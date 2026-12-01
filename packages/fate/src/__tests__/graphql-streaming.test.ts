@@ -69,6 +69,7 @@ const fixture = (streaming = true) => {
     close: () => controller.close(),
     fetch,
     initial,
+    response,
     result,
     send,
     started,
@@ -127,6 +128,7 @@ test('a late failure preserves a completed result and never normalizes failed pa
     ],
   });
   await failed;
+  expect(f.fetch).toHaveBeenCalledOnce();
   expect(data.menu).toBeDefined();
   expect(client.store.read('User:menu')).toMatchObject({ name: 'Menu' });
   expect(client.store.read('User:feed')).toBeUndefined();
@@ -182,6 +184,42 @@ test('streaming accepts a complete ordinary JSON response', async () => {
     id: '1',
     name: 'Menu',
   });
+});
+
+test('retries a batch as ordinary JSON when the multipart response omits incrementalSpec', async () => {
+  const f = fixture();
+  f.response.headers.set('content-type', 'multipart/mixed; boundary="test"');
+  f.fetch.mockResolvedValueOnce(f.response).mockResolvedValueOnce(
+    Response.json({
+      data: {
+        f1: { __typename: 'User', id: 'User-1', name: 'Menu' },
+        f2: { __typename: 'User', id: 'User-2', name: 'Feed' },
+      },
+    }),
+  );
+  const menu = f.transport.fetchQuery!('menu', paths);
+  const feed = f.transport.fetchQuery!('feed', paths);
+  await expect(Promise.all([menu, feed])).resolves.toMatchObject([
+    { name: 'Menu' },
+    { name: 'Feed' },
+  ]);
+  expect(f.cancel).toHaveBeenCalledOnce();
+  expect(f.fetch).toHaveBeenCalledTimes(2);
+  const init = f.fetch.mock.calls[1][1]!;
+  expect(String(init.body)).not.toContain('@defer');
+  expect(new Headers(init.headers).get('accept') || '').not.toContain('multipart/mixed');
+});
+
+test.each([
+  ['multipart/mixed;boundary=test', 2],
+  ['multipart/mixed;boundary=test;incrementalSpec=v0.1', 1],
+])('bounds retries for %s', async (contentType, calls) => {
+  const f = fixture();
+  f.fetch.mockImplementation(
+    async () => new Response('', { headers: { 'content-type': contentType } }),
+  );
+  await expect(f.transport.fetchQuery!('menu', paths)).rejects.toMatchObject({ kind: 'protocol' });
+  expect(f.fetch).toHaveBeenCalledTimes(calls);
 });
 
 test('generated streamed queries execute with GraphQL incremental delivery', async () => {
@@ -337,4 +375,7 @@ test('streaming never applies incremental directives or negotiation to mutations
     id: '1',
     name: 'New',
   });
+  fetch.mockResolvedValueOnce(new Response('', { headers: { 'content-type': 'multipart/mixed' } }));
+  await expect(transport.mutate!('rename', { name: 'Again' }, paths)).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

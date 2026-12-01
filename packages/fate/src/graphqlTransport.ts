@@ -1038,26 +1038,37 @@ export function createGraphQLTransport<
       );
       const variableDefinitions = definitions.length ? `(${definitions.join(', ')})` : '';
       const incremental = streaming && kind === 'query';
-      const response = await graphQLRequest({
-        fetchImpl,
-        headers,
-        identity,
-        query: `${kind} Fate${kind === 'query' ? 'Query' : 'Mutation'}${variableDefinitions}${identity ? ' @fateDurable' : ''} { ${operations
-          .map((entry) =>
-            incremental
-              ? `... @defer(label: "${entry.alias}") { ${entry.alias}: ${entry.selection} }`
-              : `${entry.alias}: ${entry.selection}`,
-          )
-          .join(' ')} }`,
-        signal: control?.signal,
-        streaming: incremental,
-        url: endpoint,
-        variables: schema
-          ? Object.fromEntries(
-              Object.entries(variables).map(([name, variable]) => [name, variable.value]),
+      const request = (defer: boolean) =>
+        graphQLRequest({
+          fetchImpl,
+          headers,
+          identity,
+          query: `${kind} Fate${kind === 'query' ? 'Query' : 'Mutation'}${variableDefinitions}${identity ? ' @fateDurable' : ''} { ${operations
+            .map((entry) =>
+              defer
+                ? `... @defer(label: "${entry.alias}") { ${entry.alias}: ${entry.selection} }`
+                : `${entry.alias}: ${entry.selection}`,
             )
-          : undefined,
-      });
+            .join(' ')} }`,
+          signal: control?.signal,
+          streaming: defer,
+          url: endpoint,
+          variables: schema
+            ? Object.fromEntries(
+                Object.entries(variables).map(([name, variable]) => [name, variable.value]),
+              )
+            : undefined,
+        });
+      let response = await request(incremental);
+      const contentType = response.headers.get('content-type') || '';
+      if (
+        incremental &&
+        /^multipart\/mixed\s*(?:;|$)/i.test(contentType) &&
+        !/;\s*incrementalSpec\s*=/i.test(contentType.replaceAll(/"(?:\\.|[^"\\])*"/g, ''))
+      ) {
+        void response.body?.cancel().catch(() => {});
+        response = await request(false);
+      }
       const status = response.status;
       const deliver = (
         operation: PendingOperation,
