@@ -33,6 +33,11 @@
       "@nkzw/source": "./src/clientStub.ts",
       "default": "./lib/clientStub.mjs"
     },
+    "./codegen": {
+      "types": "./lib/codegen.d.mts",
+      "@nkzw/source": "./src/codegen.ts",
+      "default": "./lib/codegen.mjs"
+    },
     "./list": {
       "types": "./lib/list.d.mts",
       "@nkzw/source": "./src/list.ts",

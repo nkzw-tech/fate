@@ -677,6 +677,42 @@ The plugin writes project-local types under `.fate/`. If your TypeScript config 
 }
 ```
 
+### Generating a client without Vite
+
+Call `createClientSource` from a Node script to write a TypeScript client that your app can import directly. For a native HTTP server in `server/fate.ts`, save the following as `scripts/generate-fate.mjs`.
+
+```js
+import { mkdir, writeFile } from 'node:fs/promises';
+import { createClientSource } from '@nkzw/fate/codegen';
+import * as moduleExports from '../server/fate.ts';
+
+const output = new URL('../.fate/', import.meta.url);
+const source = createClientSource({
+  moduleExports,
+  moduleName: '../server/fate.ts',
+  transport: 'native',
+});
+
+await mkdir(output, { recursive: true });
+await writeFile(new URL('client.generated.ts', output), source);
+```
+
+`moduleName` is the import specifier **from the generated file** to your server module. Set `clientModule` to `'react-fate'` or `'vue-fate'` for those adapters. It defaults to `'@nkzw/fate'`.
+
+Run the script before building your app and whenever the server schema changes.
+
+```sh
+node scripts/generate-fate.mjs
+```
+
+Then import the generated client in `src/client.ts`.
+
+```ts
+import { createFateClient } from '../.fate/client.generated.ts';
+
+export const client = createFateClient({ url: '/fate' });
+```
+
 ## Creating a _fate_ Client
 
 Now that the Vite plugin has connected the types, create a fate client instance and provide it to your app with the `FateClient` provider:

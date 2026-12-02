@@ -161,7 +161,6 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       await writeFile(
         path.join(directory, 'usage.ts'),
         `
-      import '${clientModule}/client';
       import { alias, viewFor, when, view, type ViewData, type ViewRef, type RefetchArguments } from '@nkzw/fate';
       import type { GraphQLEntities, GraphQLInputs, GraphQLResponses, GraphQLTypes } from './client.ts';
       const biome: GraphQLInputs['Biome'] = 'Grassland';

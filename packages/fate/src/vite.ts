@@ -8,24 +8,21 @@ import {
   type ResolvedConfig,
   type ViteDevServer,
 } from 'vite';
-import { createClientSource } from './codegen/client.ts';
-import type { FateViteTransport } from './viteTypes.ts';
-
-type ClientRuntime = '@nkzw/fate' | 'react-fate' | 'vue-fate';
+import { createClientSource, type ClientSourceOptions } from './codegen.ts';
 
 type ModuleExports = Record<string, unknown>;
 
+export type FateViteTransport = NonNullable<ClientSourceOptions['transport']>;
+
 export type FateVitePluginOptions = {
-  clientModule?: ClientRuntime;
+  clientModule?: ClientSourceOptions['clientModule'];
   generatedFile?: false | string;
   module: string;
   transport?: FateViteTransport;
   tsconfigFile?: false | string;
 };
 
-export type { FateViteTransport };
-
-const defaultClientRuntime: ClientRuntime = '@nkzw/fate';
+const defaultClientRuntime = '@nkzw/fate';
 const defaultClientModule = `${defaultClientRuntime}/client`;
 const defaultGeneratedFile = '.fate/client.generated.ts';
 const legacyDeclarationFile = '.fate/client.d.ts';

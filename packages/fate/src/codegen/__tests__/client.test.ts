@@ -1,12 +1,12 @@
 import { expect, test } from 'vite-plus/test';
 import { singleSource } from '../../__tests__/fixtures/single-source.ts';
+import { createClientSource } from '../../codegen.ts';
 import { graphqlMutation, graphqlValueMutation, graphqlValueRoot } from '../../graphqlTransport.ts';
 import { dataView, list } from '../../server/dataView.ts';
 import { createSourceRegistry } from '../../server/executor.ts';
 import { createFateServer } from '../../server/http.ts';
 import { createLiveEventBus } from '../../server/live.ts';
 import type { SourceDefinition } from '../../server/source.ts';
-import { createClientSource } from '../client.ts';
 
 const importExampleModule = async <Module>(path: string) =>
   import(/* @vite-ignore */ new URL(path, import.meta.url).href) as Promise<Module>;
@@ -146,7 +146,7 @@ test('infers connection roots and related entity roots from the schema without d
   expect(source).toContain('node: Post');
   expect(source).toContain("'tag': clientRoot<Array<Tag>, 'Tag'>('Tag')");
   expect(source).not.toContain("'node': clientRoot<Array<Node>");
-  expect(source).not.toContain('import type {');
+  expect(source).not.toContain("from '@org/blog'");
 });
 
 test('generates nullable connection result types from GraphQL schema', () => {
@@ -245,6 +245,7 @@ test('generates a native HTTP client source', () => {
   });
 
   const sourceText = createClientSource({
+    clientModule: 'react-fate',
     moduleExports: {
       fate,
       postDataView,
@@ -284,7 +285,6 @@ test('generates a native HTTP client source without react-fate for core clients'
   });
 
   const sourceText = createClientSource({
-    clientModule: '@nkzw/fate',
     moduleExports: {
       fate,
       postDataView,
@@ -485,7 +485,7 @@ test('generates a GraphQL client source with Relay roots and configured mutation
   expect(sourceText).toContain('import type { Comment, fateGraphQL, Post, User }');
   expect(sourceText).toContain("'post': clientRoot<Array<Post>, 'Post'>('Post')");
   expect(sourceText).toContain("'posts': clientRoot<{");
-  expect(sourceText).toContain("pagination: import('react-fate').Pagination;");
+  expect(sourceText).toContain("pagination: import('@nkzw/fate').Pagination;");
   expect(sourceText).toContain('"field": "allPosts"');
   expect(sourceText).toContain("'post.like': mutation<");
   expect(sourceText).toContain("GraphQLMutationInput<typeof fateGraphQL.mutations['post.like']>");

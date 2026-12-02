@@ -3,6 +3,7 @@
   "docsRoot": "./docs",
   "entryPoints": [
     "packages/fate/src/index.ts",
+    "packages/fate/src/codegen.ts",
     "packages/fate/src/persistence.ts",
     "packages/fate/src/idempotency.ts",
     "packages/fate-indexeddb/src/index.ts",
