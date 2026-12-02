@@ -51,14 +51,53 @@ test('notifications propagate across adapter instances and unsubscribe', async (
   }
 });
 
-test('uses a database-scoped Web Lock and refuses unsafe fallback', async () => {
+test('uses a database-scoped Web Lock when available', async () => {
   const request = vi.fn(async (_key: string, run: () => Promise<unknown>) => run());
   vi.stubGlobal('navigator', { locks: { request } });
   const storage = createIndexedDBStorage({ name: 'test-db' });
   await expect(storage.exclusive('account:write', async () => 42)).resolves.toBe(42);
   expect(request.mock.calls[0][0]).toBe('fate:["test-db","account:write"]');
+});
+
+test('without Web Locks, adapters queue updates to the same key even after a failure', async () => {
   vi.stubGlobal('navigator', {});
-  expect(() => storage.exclusive('key', async () => {})).toThrow(/Web Locks/);
+  const name = crypto.randomUUID();
+  const first = createIndexedDBStorage({ name });
+  const second = createIndexedDBStorage({ name });
+  const append = (storage: typeof first, value: string) =>
+    storage.exclusive('write', async () => {
+      const previous = (await storage.read('edits')) ?? '';
+      const next = String(previous) + value;
+      await storage.writeBatch([['edits', next]]);
+      return next;
+    });
+
+  const error = new Error('failed edit');
+  const results = await Promise.allSettled([
+    append(first, 'a'),
+    second.exclusive('write', async () => {
+      throw error;
+    }),
+    append(second, 'b'),
+    append(first, 'c'),
+  ]);
+  expect(results).toEqual([
+    { status: 'fulfilled', value: 'a' },
+    { reason: error, status: 'rejected' },
+    { status: 'fulfilled', value: 'ab' },
+    { status: 'fulfilled', value: 'abc' },
+  ]);
+  expect(await createIndexedDBStorage({ name }).read('edits')).toBe('abc');
+});
+
+test('without Web Locks, unrelated keys and databases can run independently', async () => {
+  vi.stubGlobal('navigator', undefined);
+  const first = createIndexedDBStorage({ name: 'first' });
+  const other = createIndexedDBStorage({ name: 'other' });
+  await first.exclusive('a', async () => {
+    await first.exclusive('b', async () => {});
+    await other.exclusive('a', async () => {});
+  });
 });
 
 test('long lock names fit Safari limits and preserve database and key isolation', async () => {

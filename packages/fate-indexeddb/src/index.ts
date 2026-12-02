@@ -3,6 +3,8 @@ import { openDB } from 'idb';
 
 export type IndexedDBStorageOptions = Readonly<{ name?: string }>;
 
+const localLocks = new Map<string, Promise<unknown>>();
+
 // IndexedDB sorts strings by UTF-16 code units.
 const prefixEnd = (prefix: string) => {
   for (let index = prefix.length - 1; index >= 0; index--) {
@@ -75,23 +77,28 @@ export function createIndexedDBStorage({
   };
   return {
     exclusive(key, run) {
-      if (typeof navigator === 'undefined' || !navigator.locks) {
-        throw new Error(
-          'fate(indexeddb): Web Locks are required for safe durable writes across tabs.',
-        );
-      }
       const lockName = `fate:${JSON.stringify([name, key])}`;
-      const request = (lockName: string) =>
-        navigator.locks.request(lockName, async () => {
-          // A cache traversal performs many small transactions. Reuse its database
-          // connection for the lock's lifetime, and close it when all work finishes.
-          connectionLeases++;
-          try {
-            return await run();
-          } finally {
-            releaseDatabase();
+      const withConnection = async () => {
+        // A cache traversal can reuse one connection across many small transactions.
+        connectionLeases++;
+        try {
+          return await run();
+        } finally {
+          releaseDatabase();
+        }
+      };
+      const locks = globalThis.navigator?.locks;
+      if (!locks?.request) {
+        const previous = localLocks.get(lockName) ?? Promise.resolve();
+        const next = previous.then(withConnection, withConnection);
+        localLocks.set(lockName, next);
+        return next.finally(() => {
+          if (localLocks.get(lockName) === next) {
+            localLocks.delete(lockName);
           }
         });
+      }
+      const request = (lockName: string) => locks.request(lockName, withConnection);
       return lockName.length <= 1024
         ? request(lockName)
         : crypto.subtle

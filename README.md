@@ -1900,9 +1900,9 @@ Values can be stored as JSON. `scan` returns keys in ascending order after the o
 
 `exclusive` coordinates tabs or processes sharing storage. Different lock names must be independent and allow nesting. `subscribe` notifies other clients after a write commits; without it, clients check during delivery and explicit retries.
 
-The IndexedDB adapter requires a secure browser context with Web Locks. Browser storage can be cleared or evicted, so choose another backend if your app needs stronger retention.
+The IndexedDB adapter uses Web Locks to coordinate writes and mutation delivery across tabs. When Web Locks are unavailable, it queues operations for the same database and key within each tab. Writes still persist, but simultaneous edits from different tabs can overwrite each other.
 
-Persistence coordinates delivery across tabs. Use refetching or [Live Views](/docs/guide/live-views.md) to receive fresh server data.
+Browser storage can be cleared or evicted, so choose another backend if your app needs stronger retention. Use refetching or [Live Views](/docs/guide/live-views.md) to receive fresh server data.
 
 ## Vue
 
