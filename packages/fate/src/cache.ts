@@ -1,4 +1,5 @@
 import { argumentFieldKey } from './field-key.ts';
+import { createRevision, publishRevision, RevisionSelection, type Revision } from './revision.ts';
 import {
   FateThenable,
   ViewSnapshot,
@@ -10,35 +11,65 @@ import {
 } from './types.ts';
 
 type CachedSnapshot = FateThenable<ViewSnapshot<any, any>>;
-type FieldRevision = { revision: number };
 export type ViewDependencies = {
-  dependencies: ReadonlyArray<{
-    cache: EntityCache;
-    fields: ReadonlySet<string> | null;
-    variants?: ReadonlyArray<FieldRevision>;
-  }>;
+  coverage: ReadonlyArray<readonly [EntityId, ReadonlySet<string>]>;
   epoch: object;
   revision: number;
+  selection: RevisionSelection;
+  sourceGeneration: number;
+  unknownFields?: EntityId;
 };
-type CacheEntry = ViewDependencies & {
+type CacheEntry = {
+  active?: ViewDependencies;
+  epoch: object;
   previous?: WeakRef<object>;
+  previousDependencies?: WeakRef<ViewDependencies>;
   previousSnapshot?: WeakRef<ViewSnapshot<any, any>>;
+  revision: number;
   thenable?: CachedSnapshot;
 };
 type EntityCache = {
+  allChanges?: Revision;
   created: number;
-  fields?: Map<string, number>;
+  deletion?: Revision;
+  fields?: Map<string, Revision>;
   invalidated: number;
   revision: number;
-  variants?: Map<string, FieldRevision>;
   views?: WeakMap<View<any, any>, WeakMap<ViewRef<string>, CacheEntry>>;
 };
+
+function sameCoverage(previous: ViewDependencies['coverage'], next: ViewDependencies['coverage']) {
+  if (previous.length !== next.length) {
+    return false;
+  }
+  for (let index = 0; index < next.length; index++) {
+    const [previousId, previousFields] = previous[index]!;
+    const [id, fields] = next[index]!;
+    if (previousId !== id || previousFields.size !== fields.size) {
+      return false;
+    }
+    if (previousFields !== fields) {
+      for (const field of fields) {
+        if (!previousFields.has(field)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
 
 export default class ViewDataCache {
   constructor(private readonly isEnabled: () => boolean = () => true) {}
 
   private cache = new Map<EntityId, EntityCache>();
   private revision = 0;
+  // Field collection and entity deletion can replace a revision source without changing the selection.
+  private sourceGeneration = 0;
+  private coverageIndexes = new WeakMap<
+    ViewDependencies['coverage'],
+    ReadonlyMap<EntityId, ReadonlySet<string>>
+  >();
   private epoch = {};
 
   private entityCache(entityId: EntityId): EntityCache {
@@ -71,9 +102,10 @@ export default class ViewDataCache {
     if (!entry?.thenable) {
       return null;
     }
-    if (!this.isCurrent(entry)) {
+    if (!this.isCurrent(entry.active)) {
       return this.expire(entry);
     }
+    entry.revision = this.revision;
     return entry.thenable;
   }
 
@@ -82,26 +114,8 @@ export default class ViewDataCache {
       return false;
     }
     if (entry.revision !== this.revision) {
-      for (const { cache, fields, variants } of entry.dependencies) {
-        if (cache.invalidated > entry.revision) {
-          return false;
-        }
-        if (cache.revision <= entry.revision) {
-          continue;
-        }
-        if (!fields) {
-          return false;
-        }
-        for (const field of fields) {
-          if ((cache.fields?.get(field) ?? 0) > entry.revision) {
-            return false;
-          }
-        }
-        for (const field of variants ?? []) {
-          if (field.revision > entry.revision) {
-            return false;
-          }
-        }
+      if (!entry.selection.isCurrent(entry.revision)) {
+        return false;
       }
       entry.revision = this.revision;
     }
@@ -114,7 +128,8 @@ export default class ViewDataCache {
     const data = entry.thenable?.value?.data;
     entry.previous = data && typeof data === 'object' ? new WeakRef(data) : undefined;
     entry.thenable = undefined;
-    entry.dependencies = [];
+    entry.previousDependencies = entry.active && new WeakRef(entry.active);
+    entry.active = undefined;
     return null;
   }
 
@@ -130,9 +145,17 @@ export default class ViewDataCache {
   previousState(entityId: EntityId, view: View<any, any>, ref: ViewRef<string>) {
     const entry = this.cache.get(entityId)?.views?.get(view)?.get(ref);
     const snapshot = entry?.thenable?.value ?? entry?.previousSnapshot?.deref();
-    return entry && snapshot
-      ? { coverage: snapshot.coverage, epoch: entry.epoch, revision: entry.revision }
-      : undefined;
+    if (!entry || !snapshot) {
+      return;
+    }
+    const active = entry.active ?? entry.previousDependencies?.deref();
+    const entries = active?.coverage ?? snapshot.coverage;
+    let coverage = this.coverageIndexes.get(entries);
+    if (!coverage) {
+      coverage = new Map(entries);
+      this.coverageIndexes.set(entries, coverage);
+    }
+    return { coverage, epoch: entry.epoch, revision: entry.revision };
   }
 
   unchangedEntity(entityId: EntityId, previous: { epoch: object; revision: number }) {
@@ -162,59 +185,74 @@ export default class ViewDataCache {
       viewMap = new WeakMap();
       entityMap.set(view, viewMap);
     }
-    const tracked = this.capture(thenable.value?.coverage ?? [])!;
-    if (!thenable.value?.coverage.some(([id]) => id === entityId)) {
-      (tracked.dependencies as Array<ViewDependencies['dependencies'][number]>).push({
-        cache: this.entityCache(entityId),
-        fields: null,
-      });
-    }
-    viewMap.set(ref, { ...tracked, thenable });
+    const coverage = thenable.value?.coverage ?? [];
+    const previous = viewMap.get(ref);
+    const tracked = this.capture(
+      coverage,
+      previous?.active ?? previous?.previousDependencies?.deref(),
+      coverage.some(([id]) => id === entityId) ? undefined : entityId,
+    )!;
+    viewMap.set(ref, {
+      active: tracked,
+      epoch: tracked.epoch,
+      revision: tracked.revision,
+      thenable,
+    });
   }
 
   /** Track field revisions without retaining records or result objects. */
   capture(
     coverage: Iterable<readonly [EntityId, ReadonlySet<string>]>,
     previous?: ViewDependencies,
+    unknownFields?: EntityId,
   ): ViewDependencies | undefined {
     if (!this.isEnabled()) {
       return;
     }
-    const dependencies: Array<ViewDependencies['dependencies'][number]> = [];
-    const reusable = previous?.epoch === this.epoch ? previous.dependencies : undefined;
-    let index = 0;
-    for (const [id, fields] of coverage) {
-      const cache = this.entityCache(id);
-      const before = reusable?.[index++];
-      if (
-        before?.cache === cache &&
-        !before.variants &&
-        before.fields &&
-        (before.fields === fields ||
-          (before.fields.size === fields.size &&
-            [...fields].every((field) => before.fields!.has(field))))
-      ) {
-        dependencies.push(before);
-        continue;
-      }
-      let variants: Array<FieldRevision> | undefined;
-      // Only argument variants can be collected individually. Ordinary fields
-      // can reuse the snapshot's coverage without allocating revision cells.
-      for (const field of fields) {
-        if (!field.includes('(')) {
-          continue;
-        }
-        const revisions = (cache.variants ??= new Map());
-        let revision = revisions.get(field);
-        if (!revision) {
-          revision = { revision: 0 };
-          revisions.set(field, revision);
-        }
-        (variants ??= []).push(revision);
-      }
-      dependencies.push({ cache, fields, variants });
+    const entries: ViewDependencies['coverage'] = Array.isArray(coverage)
+      ? coverage
+      : [...coverage];
+    if (
+      previous?.epoch === this.epoch &&
+      previous.sourceGeneration === this.sourceGeneration &&
+      previous.unknownFields === unknownFields &&
+      sameCoverage(previous.coverage, entries)
+    ) {
+      return {
+        coverage: previous.coverage,
+        epoch: this.epoch,
+        revision: this.revision,
+        selection: previous.selection,
+        sourceGeneration: this.sourceGeneration,
+        unknownFields,
+      };
     }
-    return { dependencies, epoch: this.epoch, revision: this.revision };
+    const inputs: Array<Revision> = [];
+    if (unknownFields !== undefined) {
+      const owner = this.entityCache(unknownFields);
+      inputs.push((owner.allChanges ??= createRevision()));
+    }
+    for (const [id, fields] of entries) {
+      const cache = this.entityCache(id);
+      inputs.push((cache.deletion ??= createRevision()));
+      for (const field of fields) {
+        const revisions = (cache.fields ??= new Map());
+        let source = revisions.get(field);
+        if (!source) {
+          source = createRevision();
+          revisions.set(field, source);
+        }
+        inputs.push(source);
+      }
+    }
+    return {
+      coverage: entries,
+      epoch: this.epoch,
+      revision: this.revision,
+      selection: new RevisionSelection(inputs),
+      sourceGeneration: this.sourceGeneration,
+      unknownFields,
+    };
   }
 
   invalidateField(entityId: EntityId, field: string, hash?: string) {
@@ -224,8 +262,9 @@ export default class ViewDataCache {
   }
 
   collectFields(entityId: EntityId, fields: ReadonlySet<string>) {
+    this.sourceGeneration++;
     this.invalidate(entityId, fields);
-    const revisions = this.cache.get(entityId)?.variants;
+    const revisions = this.cache.get(entityId)?.fields;
     for (const field of fields) {
       // Old snapshots still see the invalidated revision through their cell.
       revisions?.delete(field);
@@ -245,26 +284,28 @@ export default class ViewDataCache {
       for (const path of paths) {
         revision ||= ++this.revision;
         const field = path.split('.')[0];
-        if (field.includes('(')) {
-          const variant = cache.variants?.get(field);
-          if (variant) {
-            variant.revision = revision;
-          }
-        } else {
-          (cache.fields ??= new Map()).set(field, revision);
+        const source = cache.fields?.get(field);
+        if (source) {
+          publishRevision(source, revision);
         }
       }
     }
     if (revision) {
       cache.revision = revision;
     } else {
-      cache.invalidated = ++this.revision;
+      this.sourceGeneration++;
+      cache.invalidated = revision = ++this.revision;
+      if (cache.deletion) {
+        publishRevision(cache.deletion, revision);
+      }
       // Unread parents can retain this revision metadata after the entity is
       // removed. Drop its view storage without allocating a replacement map.
       cache.fields = undefined;
-      cache.variants = undefined;
       cache.views = undefined;
       this.cache.delete(entityId);
+    }
+    if (cache.allChanges) {
+      publishRevision(cache.allChanges, revision);
     }
   }
 }

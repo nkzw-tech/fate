@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, expect, test } from 'vite-plus/test';
@@ -8,6 +8,12 @@ const fixture = mkdtempSync(`${tmpdir()}/fate-optional-peer-`);
 
 beforeAll(() => {
   // Resolve from an isolated checkout so workspace GraphQL peers cannot hide regressions.
+  mkdirSync(`${fixture}/node_modules/@isograph`, { recursive: true });
+  symlinkSync(
+    new URL('../../node_modules/@isograph/pico', import.meta.url),
+    `${fixture}/node_modules/@isograph/pico`,
+    'dir',
+  );
   cpSync(new URL('../', import.meta.url), `${fixture}/src`, {
     filter: (path) => !path.includes('/__tests__'),
     recursive: true,

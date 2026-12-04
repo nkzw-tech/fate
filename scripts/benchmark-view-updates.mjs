@@ -5,14 +5,20 @@ import { tmpdir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import process from 'node:process';
 import { URL, URLSearchParams } from 'node:url';
+import { parseArgs } from 'node:util';
 import { chromium, webkit } from '@playwright/test';
 import { build, preview } from 'vite';
 
-const [engine = 'chromium', records = '1000', samples = '15', reportPath] = process.argv.slice(2);
+const { positionals, values } = parseArgs({
+  allowPositionals: true,
+  options: { 'wide-titles': { type: 'boolean' } },
+});
+const [engine = 'chromium', records = '1000', samples = '15', reportPath] = positionals;
+const wideTitles = values['wide-titles'];
 const browserType = { chromium, webkit }[engine];
 if (!browserType || ![records, samples].every((n) => Number.isSafeInteger(+n) && +n > 0)) {
   throw new Error(
-    'Usage: benchmark-view-updates.mjs [chromium|webkit] [records] [samples] [report.json]',
+    'Usage: benchmark-view-updates.mjs [chromium|webkit] [records] [samples] [report.json] [--wide-titles]',
   );
 }
 const repository = resolve(import.meta.dirname, '..');
@@ -59,18 +65,28 @@ try {
     build: { outDir },
     configFile: false,
     logLevel: 'error',
-    preview: { host: 'localhost', port: 0 },
+    preview: {
+      headers: wideTitles
+        ? {
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+          }
+        : undefined,
+      host: 'localhost',
+      port: 0,
+    },
     root,
   });
   browser = await browserType.launch();
   const page = await browser.newPage();
   const failed = new Promise((_, reject) => page.once('pageerror', reject));
   const run = async () => {
+    const query = new URLSearchParams({ records, samples });
+    if (wideTitles) {
+      query.set('scenario', 'wide-titles');
+    }
     await page.goto(
-      new URL(
-        `view-updates-benchmark.html?${new URLSearchParams({ records, samples })}`,
-        server.resolvedUrls.local[0],
-      ).href,
+      new URL(`view-updates-benchmark.html?${query}`, server.resolvedUrls.local[0]).href,
     );
     const output = page.locator('pre[data-status]');
     await output.waitFor({ timeout: 180_000 });

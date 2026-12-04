@@ -3,7 +3,7 @@ import process from 'node:process';
 import { createClient } from '../client.ts';
 import { clientRoot } from '../root.ts';
 import { view } from '../view.ts';
-import { createClientStateFixture } from './fixtures/client-state.ts';
+import { createClientStateFixture, type State } from './fixtures/client-state.ts';
 
 const summarize = (values: Array<number>) => {
   values.sort((a, b) => a - b);
@@ -82,6 +82,58 @@ async function graph() {
   return results;
 }
 
+// Each sample includes the writes and the synchronous read that a view consumer requests.
+async function cachedTitleLists() {
+  const results = [];
+  for (const n of [100, 1000, 10_000]) {
+    for (const selectedWrites of [0, 1, 10]) {
+      const { makeCore, seed } = createClientStateFixture(n);
+      const client = makeCore();
+      seed(client);
+      const fields = { items: { title: true } } as const;
+      const titles = view<State>()(fields);
+      const ref = client.ref<State>('State', 'main', titles);
+      const read = () => {
+        const { value } = client.readViewForRender<State, typeof fields, typeof titles>(
+          titles,
+          ref,
+        );
+        if (!value) {
+          throw Error('Expected a synchronous snapshot');
+        }
+        return value;
+      };
+      let previous = read();
+      let version = 0;
+      let done = false;
+      const titleFields = new Set(['id', 'title']);
+      const doneFields = new Set(['id', 'done']);
+      const elapsedForTenWrites = await measure(() => {
+        for (let i = 0; i < 10; i++) {
+          const changed = i < selectedWrites;
+          if (changed) {
+            client.write('Item', { id: '0', title: String(++version) }, titleFields);
+          } else {
+            done = !done;
+            client.write('Item', { done, id: '0' }, doneFields);
+          }
+          const next = read();
+          if (
+            changed
+              ? next === previous || next.data.items[0]?.title !== String(version)
+              : next !== previous
+          ) {
+            throw Error('The title list did not reflect the selected fields');
+          }
+          previous = next;
+        }
+      });
+      results.push({ elapsedForTenWrites, n, selectedWrites });
+    }
+  }
+  return results;
+}
+
 async function optimistic() {
   const results = [];
   const selection = view<any>()({ id: true, title: true });
@@ -139,7 +191,12 @@ async function optimistic() {
 
 console.log(
   JSON.stringify(
-    { graph: await graph(), node: process.version, optimistic: await optimistic() },
+    {
+      cachedTitleLists: await cachedTitleLists(),
+      graph: await graph(),
+      node: process.version,
+      optimistic: await optimistic(),
+    },
     null,
     2,
   ),

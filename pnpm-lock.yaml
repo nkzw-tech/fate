@@ -839,6 +839,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@isograph/pico':
+        specifier: 0.0.0-main-00c5c9f4
+        version: 0.0.0-main-00c5c9f4
       '@trpc/client':
         specifier: ^11.31.3
         version: 11.31.3(@trpc/server@11.31.3(@types/ws@8.18.2)(typescript@7.0.2))(typescript@7.0.2)
@@ -2087,6 +2090,9 @@ packages:
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
+
+  '@isograph/pico@0.0.0-main-00c5c9f4':
+    resolution: {integrity: sha512-Ym8JE2hMc8TDIfP4lI0262gA6hNhZH9u3uw/EzzPDDVu3yIkGBRSnbJ6vAJMCSOsYerFx697iFIAB3Mh7RI7mA==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -7363,6 +7369,8 @@ snapshots:
     optional: true
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
+
+  '@isograph/pico@0.0.0-main-00c5c9f4': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

@@ -1,5 +1,5 @@
 import { createClient, view, type ViewRef } from '@nkzw/fate';
-import { memo, useEffect, useLayoutEffect } from 'react';
+import { memo, useEffect, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FateClient } from '../context.tsx';
 import { useView } from '../useView.tsx';
@@ -9,6 +9,9 @@ const recordCount = Number(params.get('records') ?? 1000);
 const sampleCount = Number(params.get('samples') ?? 15);
 const output = document.querySelector('pre')!;
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+const nextTask = () =>
+  globalThis.scheduler?.postTask(() => undefined, { priority: 'background' }) ??
+  new Promise<void>((resolve) => setTimeout(resolve, 0));
 type Item = { __typename: 'Item'; done: boolean; id: string; title: string };
 type State = { __typename: 'State'; count: number; id: string; items: Array<Item> };
 const graphView = view<State>()({ count: true, items: { done: true, id: true, title: true } });
@@ -164,11 +167,120 @@ async function benchmarkParent() {
   }
 }
 
-try {
-  output.textContent = JSON.stringify({
-    ...(await benchmark()),
-    parentUpdate: await benchmarkParent(),
+async function benchmarkWideTitles(mode: 'mixed' | 'unselected') {
+  const client = make();
+  client.write('State', { count: 0, id: 'main', items: rows }, paths);
+  const titles = view<State>()({ items: { title: true } });
+  const ref = client.ref<State>('State', 'main', titles);
+  const container = document.getElementById('mount')!;
+  const root = createRoot(container);
+  const ready = Promise.withResolvers<(value: number) => void>();
+  let onCommit: ((toolbar: number, title: string) => void) | undefined;
+  const visible = rows.slice(0, 50);
+  const Page = memo(function Page({ items }: { items: ReadonlyArray<Pick<Item, 'title'>> }) {
+    return (
+      <ol>
+        {visible.map((row, index) => (
+          <li key={row.id}>{items[index].title}</li>
+        ))}
+      </ol>
+    );
   });
+  function Titles({ toolbar }: { toolbar: number }) {
+    const data = useView(titles, ref);
+    useLayoutEffect(() => onCommit?.(toolbar, data.items[0].title));
+    return (
+      <>
+        <b>{toolbar}</b>
+        <small>{data.items.length}</small>
+        <Page items={data.items} />
+      </>
+    );
+  }
+  function Parent() {
+    const [toolbar, setToolbar] = useState(0);
+    useEffect(() => ready.resolve(setToolbar), []);
+    return <Titles toolbar={toolbar} />;
+  }
+  root.render(
+    <FateClient client={client}>
+      <Parent />
+    </FateClient>,
+  );
+  const updateToolbar = await ready.promise;
+  const elapsed: Array<number> = [];
+  const warmup = 30;
+  const titlePaths = new Set(['id', 'title']);
+  const donePaths = new Set(['id', 'done']);
+  let title = rows[0].title;
+  let done = false;
+  let selectedWrites = 0;
+  try {
+    for (let i = 1; elapsed.length < sampleCount; i++) {
+      await nextTask();
+      const commit = Promise.withResolvers<number>();
+      onCommit = (toolbar, renderedTitle) => {
+        if (toolbar === i && renderedTitle === title) {
+          commit.resolve(performance.now());
+        }
+      };
+      const selected = mode === 'mixed' && (i - 1) % 10 === 0;
+      if (selected) {
+        title = `Edit ${i}`;
+      } else {
+        done = !done;
+      }
+      const start = performance.now();
+      if (selected) {
+        client.write('Item', { id: '0', title }, titlePaths);
+      } else {
+        client.write('Item', { done, id: '0' }, donePaths);
+      }
+      updateToolbar(i);
+      const duration = (await commit.promise) - start;
+      const items = container.querySelectorAll('li');
+      if (
+        container.querySelector('b')?.textContent !== String(i) ||
+        container.querySelector('small')?.textContent !== String(recordCount) ||
+        items.length !== visible.length ||
+        visible.some((row, index) => items[index].textContent !== (index === 0 ? title : row.title))
+      ) {
+        throw new Error('Incorrect toolbar or titles');
+      }
+      if (i > warmup) {
+        elapsed.push(duration);
+        if (selected) {
+          selectedWrites++;
+        }
+      }
+    }
+    return {
+      elapsedToCommitMs: {
+        ...summarize(elapsed),
+        mean: elapsed.reduce((a, b) => a + b, 0) / elapsed.length,
+      },
+      selectedWrites,
+    };
+  } finally {
+    root.unmount();
+  }
+}
+
+try {
+  output.textContent =
+    params.get('scenario') === 'wide-titles'
+      ? JSON.stringify({
+          recordCount,
+          sampleCount,
+          wideTitles: {
+            mixed: await benchmarkWideTitles('mixed'),
+            unselected: await benchmarkWideTitles('unselected'),
+          },
+        })
+      : JSON.stringify({
+          ...(await benchmark()),
+          parentUpdate: await benchmarkParent(),
+        });
   output.dataset.status = 'done';
 } catch (error) {
   output.textContent = error instanceof Error ? (error.stack ?? error.message) : String(error);

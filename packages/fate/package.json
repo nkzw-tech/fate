@@ -16,6 +16,7 @@
     "fate": "./lib/cli.mjs"
   },
   "files": [
+    "LICENSE-PICO",
     "docs",
     "lib"
   ],
@@ -84,6 +85,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@isograph/pico": "0.0.0-main-00c5c9f4",
     "@trpc/client": "^11.31.3",
     "@trpc/server": "^11.31.3",
     "drizzle-orm": "^0.45.4",

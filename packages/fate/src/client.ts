@@ -7606,7 +7606,7 @@ export class FateClient<
 
     const argsKey = JSON.stringify([...plan.args].map(([path, args]) => [path, args.hash]));
     const previousState = this.viewDataCache.previousState(entityId, viewComposition, ref);
-    const previousCoverage = previousState && new Map(previousState.coverage);
+    const previousCoverage = previousState?.coverage;
     const flatSelections = new WeakMap<object, Map<string, boolean>>();
     const isFlat = (selection: object, type: string) => {
       let types = flatSelections.get(selection);
