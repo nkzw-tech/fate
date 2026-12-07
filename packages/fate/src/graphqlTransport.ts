@@ -17,7 +17,7 @@ import {
   type NormalizationInput,
 } from './normalization-input.ts';
 import type { MutationIdentity } from './persistence-types.ts';
-import { abortable, batchReadControl } from './read-control.ts';
+import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isDate, isRecord } from './record.ts';
 import { encodeRefetchArgs, getRefetchFields } from './refetch.ts';
 import type { ReadContext, ResolvedArgsPayload, Transport } from './transport.ts';
@@ -849,7 +849,7 @@ const graphQLRequest = async ({
       : { 'content-type': 'application/json' },
     headers,
   );
-  signal?.throwIfAborted();
+  throwIfAborted(signal);
   const response = await fetchImpl(url, {
     body: JSON.stringify({
       ...(identity && { extensions: { fateMutation: identity } }),
@@ -1018,7 +1018,7 @@ export function createGraphQLTransport<
   const execute = async (queued: ReadonlyArray<PendingOperation>) => {
     const operations = queued.filter((operation) => {
       if (operation.signal?.aborted) {
-        operation.reject(operation.signal.reason);
+        operation.reject(getAbortReason(operation.signal));
         return false;
       }
       return true;
@@ -1076,7 +1076,7 @@ export function createGraphQLTransport<
         errors: ReadonlyArray<GraphQLErrorPayload>,
       ) => {
         if (operation.signal?.aborted) {
-          operation.reject(operation.signal.reason);
+          operation.reject(getAbortReason(operation.signal));
         } else if (errors.length) {
           operation.reject(new GraphQLRequestError(errors, { data, status }));
         } else {
@@ -1128,7 +1128,7 @@ export function createGraphQLTransport<
 
       for (const operation of operations) {
         if (operation.signal?.aborted) {
-          operation.reject(operation.signal.reason);
+          operation.reject(getAbortReason(operation.signal));
           continue;
         }
 

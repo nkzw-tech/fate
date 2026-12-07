@@ -1,5 +1,5 @@
 import { GraphQLRequestError } from './graphql-error.ts';
-import { abortable } from './read-control.ts';
+import { abortable, throwIfAborted } from './read-control.ts';
 
 export const graphQLProtocolError = (message: string, status?: number) =>
   new GraphQLRequestError([], { kind: 'protocol', message: `fate(graphql): ${message}`, status });
@@ -81,7 +81,7 @@ export async function* readGraphQLMultipart(response: Response, signal?: AbortSi
           buffer = buffer.slice(length);
         }
       }
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       const chunk = await abortable(reader.read(), signal);
       if (chunk.done) {
         throw graphQLProtocolError(

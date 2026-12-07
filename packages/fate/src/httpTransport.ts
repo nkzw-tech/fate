@@ -11,7 +11,7 @@ import type {
   FateProtocolResponse,
 } from './protocol.ts';
 import { errorCodeFromStatus, FateRequestError } from './protocol.ts';
-import { abortable, batchReadControl } from './read-control.ts';
+import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isRecord } from './record.ts';
 import type { Transport } from './transport.ts';
 import type { MutationShape, Pagination } from './types.ts';
@@ -392,7 +392,7 @@ export function createHTTPTransport<
     scheduled = false;
     const batch = pending.filter((entry) => {
       if (entry.signal?.aborted) {
-        entry.reject(entry.signal.reason);
+        entry.reject(getAbortReason(entry.signal));
         return false;
       }
       return true;
@@ -409,7 +409,7 @@ export function createHTTPTransport<
         { 'content-type': 'application/json' },
         headers,
       );
-      control?.signal.throwIfAborted();
+      throwIfAborted(control?.signal);
       const response = await fetchImpl(endpoint, {
         body: JSON.stringify({
           operations: batch.map((entry) => entry.operation),
@@ -431,7 +431,7 @@ export function createHTTPTransport<
 
       for (const entry of batch) {
         if (entry.signal?.aborted) {
-          entry.reject(entry.signal.reason);
+          entry.reject(getAbortReason(entry.signal));
           continue;
         }
         const result = results.get(entry.operation.id);
@@ -560,7 +560,7 @@ export function createHTTPTransport<
       const client = liveConnector(liveEndpointUrl, {
         eventSource,
         async fetch(input, init) {
-          signal.throwIfAborted();
+          throwIfAborted(signal);
           const requestSignal =
             init?.signal ?? (typeof input === 'object' && 'signal' in input ? input.signal : null);
           return fetchImpl(input, {

@@ -97,7 +97,14 @@ import type {
   RequestPersistenceOptions,
 } from './persistence-types.ts';
 import { FateRequestError, type FateLiveConnectionEvent } from './protocol.ts';
-import { abortable, readControl, SharedReads, validateTimeout } from './read-control.ts';
+import {
+  abortable,
+  readControl,
+  SharedReads,
+  validateTimeout,
+  getAbortReason,
+  throwIfAborted,
+} from './read-control.ts';
 import { isRecord, setRecordValue } from './record.ts';
 import { recycleViewResult } from './recycle-view.ts';
 import {
@@ -4212,7 +4219,7 @@ export class FateClient<
     let generation = ++this.writeGeneration;
     const direction = options.direction ?? 'forward';
     const { invalidation, recoverySignal } = options;
-    recoverySignal?.throwIfAborted();
+    throwIfAborted(recoverySignal);
     const replacing = invalidation !== undefined;
     const withRecoveredWindows = (next: List): List => {
       const windows = recoverySignal && this.store.getListState(connection.key)?.windows;
@@ -4259,7 +4266,7 @@ export class FateClient<
         this.clientState.remoteArgs(connection.type, argsPayload, new Set(plan.args.keys()), plan),
         ...(context ? [context] : []),
       );
-      recoverySignal?.throwIfAborted();
+      throwIfAborted(recoverySignal);
       this.assertPersistenceActive();
 
       if (connectionResult === null) {
@@ -4343,7 +4350,7 @@ export class FateClient<
       scopedArgsPayload,
       recoverySignal,
     );
-    recoverySignal?.throwIfAborted();
+    throwIfAborted(recoverySignal);
     this.assertPersistenceActive();
 
     generation = response?.generation ?? generation;
@@ -5422,7 +5429,7 @@ export class FateClient<
     }
     const execute = (): Promise<RequestResult<Roots, Request>> => {
       this.assertPersistenceActive();
-      control?.signal.throwIfAborted();
+      throwIfAborted(control?.signal);
       if (mode === 'stale-while-revalidate' && this.hasRequestData(handle.descriptor)) {
         background = true;
         void this.executeRequest(handle.descriptor, executionOptions).then(
@@ -5445,7 +5452,7 @@ export class FateClient<
       ? this.withPersistenceLifecycle(() =>
           persistence.ready
             .then(() => {
-              control?.signal.throwIfAborted();
+              throwIfAborted(control?.signal);
               return mode === 'network-only'
                 ? undefined
                 : persistence.restoreRequest(handle.descriptor);
@@ -5453,7 +5460,7 @@ export class FateClient<
             .then(execute),
         )
       : control?.signal.aborted
-        ? Promise.reject(control.signal.reason)
+        ? Promise.reject(getAbortReason(control.signal))
         : execute();
     handle.start(
       abortable(execution, control?.signal).then(
@@ -6212,7 +6219,7 @@ export class FateClient<
               ),
               signal,
             );
-            signal?.throwIfAborted();
+            throwIfAborted(signal);
             this.assertPersistenceActive();
             if (record == null) {
               throw new FateRequestError(
@@ -6398,7 +6405,7 @@ export class FateClient<
           sharedSignal,
           plan,
         );
-        sharedSignal?.throwIfAborted();
+        throwIfAborted(sharedSignal);
         this.assertPersistenceActive();
         const normalization = batch?.normalization ?? createNormalizationContext();
         // Expose the confirmed base once for the entire response. Rebasing each
@@ -6449,7 +6456,7 @@ export class FateClient<
             () => true,
             () => false,
           );
-          signal?.throwIfAborted();
+          throwIfAborted(signal);
           if (
             completed &&
             [...read.ids].every(
@@ -6546,7 +6553,7 @@ export class FateClient<
         ),
         signal,
       );
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       this.assertPersistenceActive();
       const acceptRoot = () => {
         const previous = this.rootRequests.get(this.queryResultKey(item));
@@ -6593,7 +6600,7 @@ export class FateClient<
         ),
         signal,
       );
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       this.assertPersistenceActive();
       if (this.acceptWrite(`root:${item.queryKey}`, generation)) {
         this.rootValues.set(item.queryKey, value);
@@ -6629,7 +6636,7 @@ export class FateClient<
         ),
         signal,
       );
-      signal?.throwIfAborted();
+      throwIfAborted(signal);
       this.assertPersistenceActive();
       const acceptList = this.acceptWrite(`list:${item.listKey}`, generation);
       if (connection === null) {

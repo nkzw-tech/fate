@@ -20,6 +20,34 @@ const setup = () => {
   return { client, fetchQuery, pending, request };
 };
 
+test('reads and cancels on WebViews without AbortSignal.throwIfAborted or reason', async () => {
+  class LegacyAbortController extends AbortController {
+    constructor() {
+      super();
+      Object.defineProperties(this.signal, {
+        reason: { value: undefined },
+        throwIfAborted: { value: undefined },
+      });
+    }
+  }
+
+  vi.stubGlobal('AbortController', LegacyAbortController);
+  try {
+    const { client, pending, request } = setup();
+    const controller = new AbortController();
+    const read = client.request(request, { signal: controller.signal });
+    pending.resolve('done');
+    await expect(read).resolves.toEqual({ value: 'done' });
+
+    controller.abort();
+    await expect(
+      client.request(request, { mode: 'network-only', signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 test('bounds a hung read and never writes its late response', async () => {
   vi.useFakeTimers();
   const { client, fetchQuery, pending, request } = setup();

@@ -1,12 +1,23 @@
+export const getAbortReason = (signal: AbortSignal): unknown =>
+  signal.reason === undefined
+    ? new DOMException('The operation was aborted.', 'AbortError')
+    : signal.reason;
+
+export const throwIfAborted = (signal?: AbortSignal) => {
+  if (signal?.aborted) {
+    throw getAbortReason(signal);
+  }
+};
+
 /** Wait for one reader without letting its cancellation settle another reader's promise. */
 export const abortable = <T>(promise: PromiseLike<T>, signal?: AbortSignal): Promise<T> => {
   if (!signal) {
     return Promise.resolve(promise);
   }
   return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
+    const abort = () => reject(getAbortReason(signal));
     if (signal.aborted) {
-      reject(signal.reason);
+      reject(getAbortReason(signal));
     } else {
       signal.addEventListener('abort', abort, { once: true });
     }
@@ -83,7 +94,7 @@ export class SharedReads<T, Key = string> {
 
   run(key: Key, execute: (signal?: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) {
-      return Promise.reject(signal.reason);
+      return Promise.reject(getAbortReason(signal));
     }
     let entry = this.pending.get(key);
     if (!entry) {
