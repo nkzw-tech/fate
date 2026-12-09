@@ -89,6 +89,14 @@ CREATE DATABASE fate;
 ALTER DATABASE fate OWNER TO fate;
 ```
 
+If you don't want to run Docker or install Postgres, create a temporary [Prisma Postgres](https://www.prisma.io/postgres) database and set `DATABASE_URL` in `server/.env` to the connection string it prints:
+
+```bash
+npx create-db@latest
+```
+
+The command also prints when the database is deleted and a link to claim it if you want to keep it.
+
 For local development, push the Prisma schema and seed the database:
 
 ```bash
