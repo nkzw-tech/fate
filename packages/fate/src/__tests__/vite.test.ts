@@ -1,8 +1,9 @@
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildSchema, graphql } from 'graphql';
-import { createServer } from 'vite';
-import { expect, test } from 'vite-plus/test';
+import { createServer, type RunnableDevEnvironment } from 'vite';
+import { expect, test, vi } from 'vite-plus/test';
 import { fate } from '../vite.ts';
 
 const setExampleEnv = () => {
@@ -398,3 +399,60 @@ test.each(['react-fate', 'vue-fate'] as const)(
     }
   },
 );
+
+test('refreshes the generated client in every environment when the server module changes', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-hot-update-')));
+  const serverModule = path.join(root, 'graphql.ts');
+  const writeServerModule = (root: string) =>
+    writeFile(
+      serverModule,
+      `export const fateGraphQL = {
+        schema: 'type Query { ${root}: Price! } type Price { amount: Int! }',
+        roots: { ${root}: { embedded: true, type: 'Price' } },
+      };`,
+    );
+  let server: Awaited<ReturnType<typeof createServer>> | undefined;
+  try {
+    await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+    await writeServerModule('prices');
+    server = await createServer({
+      configFile: false,
+      // A custom environment, like the worker environments of `@cloudflare/vite-plugin`.
+      environments: { worker: {} },
+      logLevel: 'silent',
+      plugins: [fate({ module: './graphql.ts', transport: 'graphql' })],
+      resolve: {
+        alias: [
+          { find: /^@nkzw\/fate$/, replacement: path.resolve(import.meta.dirname, '../index.ts') },
+        ],
+      },
+      root,
+      server: { middlewareMode: true },
+    });
+    const environments = ['ssr', 'worker'] as const;
+    const runner = (name: (typeof environments)[number]) =>
+      (server!.environments[name] as RunnableDevEnvironment).runner;
+    const before = new Map<string, unknown>();
+    for (const name of environments) {
+      before.set(name, await runner(name).import('@nkzw/fate/client'));
+    }
+
+    for (const change of ['quotes', 'trades']) {
+      await writeServerModule(change);
+      server.watcher.emit('change', serverModule);
+
+      for (const name of environments) {
+        await vi.waitFor(async () => {
+          const generated = await runner(name).import('@nkzw/fate/client');
+          expect(generated).not.toBe(before.get(name));
+          before.set(name, generated);
+        });
+        const code = (await server.environments[name].transformRequest('@nkzw/fate/client'))?.code;
+        expect(code).toContain(change);
+      }
+    }
+  } finally {
+    await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
