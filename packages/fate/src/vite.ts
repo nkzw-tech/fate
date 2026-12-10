@@ -96,6 +96,9 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
   let dependencies = new Set<string>();
   let generatedSource: string | null = null;
   let generationPromise: Promise<string> | null = null;
+  let regeneratedAt: number | null = null;
+  let regeneration: Promise<string> | null = null;
+  let serverModuleFile: string | null = null;
   let server: ViteDevServer | null = null;
 
   const getGeneratedFile = () =>
@@ -159,6 +162,10 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
 
     const result = await runnerImport<ModuleExports>(options.module, inlineConfig);
     dependencies = new Set(result.dependencies.map((dependency) => path.normalize(dependency)));
+    // `runnerImport` does not list the entry module itself.
+    if (serverModuleFile) {
+      dependencies.add(serverModuleFile);
+    }
     return result.module;
   };
 
@@ -196,7 +203,8 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
 
       const resolvedServerModule = await this.resolve(options.module);
       if (resolvedServerModule) {
-        dependencies.add(path.normalize(resolvedServerModule.id));
+        serverModuleFile = path.normalize(resolvedServerModule.id);
+        dependencies.add(serverModuleFile);
       }
 
       for (const dependency of dependencies) {
@@ -217,18 +225,25 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       server = viteServer;
     },
     enforce: 'pre',
-    handleHotUpdate: async ({ file, server: viteServer }) => {
-      if (!dependencies.has(path.normalize(file))) {
-        return;
+    async hotUpdate({ file, modules, timestamp }) {
+      // Vite calls this once per environment for the same change. Regenerate on the first
+      // call and let the other environments reuse the result.
+      if (regeneratedAt !== timestamp) {
+        if (!dependencies.has(path.normalize(file))) {
+          return;
+        }
+
+        regeneratedAt = timestamp;
+        generatedSource = null;
+        regeneration = ensureGenerated();
       }
+      await regeneration;
 
-      generatedSource = null;
-      await ensureGenerated();
-
-      const clientModuleNode = viteServer.moduleGraph.getModuleById(resolvedClientModule);
+      const { moduleGraph } = this.environment;
+      const clientModuleNode = moduleGraph.getModuleById(resolvedClientModule);
       if (clientModuleNode) {
-        viteServer.moduleGraph.invalidateModule(clientModuleNode);
-        return [clientModuleNode];
+        moduleGraph.invalidateModule(clientModuleNode);
+        return modules.includes(clientModuleNode) ? modules : [...modules, clientModuleNode];
       }
     },
     load: async (id) => {
