@@ -278,6 +278,13 @@ const mergeHydrationRecords = (
   return result;
 };
 
+/** Let snapshot values win, keeping fields the snapshot doesn't contain. */
+const mergePreferringSnapshot = (incoming: AnyRecord, existing: AnyRecord): AnyRecord =>
+  // oxlint-disable-next-line quality/no-known-value-widening -- Only recursively merge plain objects; other record-shaped instances must retain their identity.
+  isPlainRecord(incoming) && isPlainRecord(existing)
+    ? mergeHydrationRecords(existing, incoming)
+    : incoming;
+
 /** Keep each field's snapshot metadata with the value selected by the merge. */
 export const mergePreservingExisting = (incoming: AnyRecord, existing: AnyRecord): AnyRecord =>
   // oxlint-disable-next-line quality/no-known-value-widening -- Only recursively merge plain objects; other record-shaped instances must retain their identity.
@@ -1033,7 +1040,7 @@ export class Store {
 
   hydrate(
     state: StoreHydrationState,
-    mode: 'preserve-existing' | 'replace',
+    mode: 'prefer-snapshot' | 'preserve-existing' | 'replace',
     options: { deferNotifications?: boolean; initialRecords?: WeakSet<AnyRecord> } = {},
   ) {
     if (this.transactionChanges || this.rebase) {
@@ -1087,9 +1094,11 @@ export class Store {
       this.deletedRecords.delete(id);
       const previous = records.get(id);
       const next =
-        previous && mode === 'preserve-existing' && !options.initialRecords?.has(previous)
+        previous && mode !== 'replace' && !options.initialRecords?.has(previous)
           ? (reconcileOptimisticDeletion(previous, incoming) ??
-            mergePreservingExisting(incoming, previous))
+            (mode === 'prefer-snapshot'
+              ? mergePreferringSnapshot(incoming, previous)
+              : mergePreservingExisting(incoming, previous)))
           : incoming;
       records.set(id, previous && areHydrationValuesEqual(previous, next) ? previous : next);
       if (optimisticDeletionRevision(next) !== undefined) {
@@ -1106,12 +1115,21 @@ export class Store {
       const previous = coverage.get(id);
       if (
         previous &&
-        mode === 'preserve-existing' &&
+        mode !== 'replace' &&
         !options.initialRecords?.has(previousRecords.get(id)!)
       ) {
         union(previous, incoming);
       } else {
         coverage.set(id, incoming);
+      }
+      if (mode === 'prefer-snapshot') {
+        // Fields the snapshot contains are as fresh as the snapshot.
+        const stale = this.stalePaths.get(id)?.filter((path) => !paths.includes(path));
+        if (stale?.length) {
+          this.stalePaths.set(id, stale);
+        } else {
+          this.stalePaths.delete(id);
+        }
       }
     }
 
@@ -1121,7 +1139,7 @@ export class Store {
       // Replacing an untouched initializer also replaces its relationship membership.
       const initialOwner =
         owner && options.initialRecords?.has(previousRecords.get(owner.ownerId)!);
-      if (mode === 'replace' || !previous || initialOwner) {
+      if (mode !== 'preserve-existing' || !previous || initialOwner) {
         lists.set(key, previous && areHydrationValuesEqual(previous, list) ? previous : list);
       }
     }

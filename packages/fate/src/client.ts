@@ -1393,7 +1393,7 @@ export class FateClient<
     }
 
     const mode = options.merge ?? 'preserve-existing';
-    if (mode !== 'preserve-existing' && mode !== 'replace') {
+    if (mode !== 'preserve-existing' && mode !== 'prefer-snapshot' && mode !== 'replace') {
       throw new Error(`fate: Unsupported hydration merge mode.`);
     }
 
@@ -1430,13 +1430,13 @@ export class FateClient<
     }
 
     for (const [key, entityId] of decoded.rootRequests) {
-      if (mode === 'replace' || !this.rootRequests.has(key)) {
+      if (mode !== 'preserve-existing' || !this.rootRequests.has(key)) {
         this.rootRequests.set(key, entityId);
       }
     }
 
     for (const [key, value] of decoded.rootValues ?? []) {
-      if (mode === 'replace' || !this.rootValues.has(key)) {
+      if (mode !== 'preserve-existing' || !this.rootValues.has(key)) {
         this.rootValues.set(key, value);
       }
     }

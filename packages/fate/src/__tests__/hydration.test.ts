@@ -247,6 +247,37 @@ test('preserves existing browser fields by default and supports authoritative re
   });
 });
 
+test('prefers snapshot values and keeps browser data the snapshot does not contain', () => {
+  const PostView = view<Post>()({ content: true, id: true, title: true });
+  const server = createHydrationClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Server title' },
+    new Set(['id', 'title']),
+  );
+  const state = server.dehydrate();
+
+  const browser = createHydrationClient();
+  browser.write(
+    'Post',
+    { __typename: 'Post', content: 'Browser content', id: 'post-1', title: 'Browser title' },
+    new Set(['content', 'id', 'title']),
+  );
+  browser.write(
+    'Post',
+    { __typename: 'Post', content: 'Other', id: 'post-2', title: 'Other' },
+    new Set(['content', 'id', 'title']),
+  );
+  browser.hydrate(state, { merge: 'prefer-snapshot' });
+
+  expect(unwrap(browser.readView(PostView, browser.ref('Post', 'post-1', PostView)))).toMatchObject(
+    { content: 'Browser content', title: 'Server title' },
+  );
+  expect(unwrap(browser.readView(PostView, browser.ref('Post', 'post-2', PostView)))).toMatchObject(
+    { content: 'Other', title: 'Other' },
+  );
+});
+
 test('preserves nested browser scalar fields while merging hydrated fields', () => {
   const server = createMetadataClient();
   server.write(
