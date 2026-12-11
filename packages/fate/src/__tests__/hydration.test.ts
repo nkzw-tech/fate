@@ -5,11 +5,12 @@ import {
   encodeHydrationValue,
   type FateDehydratedState,
 } from '../hydration.ts';
+import { mutation } from '../mutation.ts';
 import { createNodeRef, getNodeRefId } from '../node-ref.ts';
 import { toEntityId } from '../ref.ts';
 import { clientRoot } from '../root.ts';
 import { getListKey } from '../store.ts';
-import type { AnyRecord, SelectionOf, ViewSnapshot } from '../types.ts';
+import type { AnyRecord, FateRoots, SelectionOf, ViewSnapshot } from '../types.ts';
 import { view } from '../view.ts';
 
 type Post = {
@@ -673,9 +674,7 @@ test('rejects unsafe hydration values, unknown versions, and optimistic state', 
 
   const settle = client.store.optimisticUpdate(() => {});
   expect(() => client.dehydrate()).toThrow(/optimistic updates are active/);
-  expect(() => client.hydrate(hydrationState(emptyHydrationState()))).toThrow(
-    /optimistic updates are active/,
-  );
+  expect(() => client.hydrate(hydrationState(emptyHydrationState()))).not.toThrow();
   settle();
 
   expect(() => decodeHydrationValue(['null', 'unexpected'])).toThrow(/Invalid hydration payload/);
@@ -1000,6 +999,108 @@ test('lets an in-flight root query override a hydrated root request', async () =
   expect(
     unwrap(browser.readView<User, SelectionOf<typeof UserView>, typeof UserView>(UserView, viewer)),
   ).toMatchObject({ id: 'user-2', name: 'Response' });
+});
+
+for (const outcome of ['commit', 'rollback'] as const) {
+  test(`hydrates beneath an active optimistic update until it ${outcome === 'commit' ? 'commits' : 'rolls back'}`, async () => {
+    type User = { __typename: 'User'; id: string; name: string; score: number };
+    const userId = toEntityId('User', '1');
+    const response = Promise.withResolvers<Partial<User>>();
+    const mutations = { edit: mutation<User, { id: string }, Partial<User>>('User') };
+    const userTypes = [{ fields: { name: 'scalar', score: 'scalar' }, type: 'User' }] as const;
+    const browser = createClient<[FateRoots, typeof mutations]>({
+      hydrationScope: 'users',
+      mutations,
+      roots: {},
+      transport: { fetchById: vi.fn(), mutate: vi.fn(() => response.promise) as never },
+      types: userTypes,
+    });
+    const server = createClient({
+      hydrationScope: 'users',
+      roots: {},
+      transport: { fetchById: vi.fn() },
+      types: userTypes,
+    });
+    browser.write(
+      'User',
+      { __typename: 'User', id: '1', name: 'Initial' },
+      new Set(['id', 'name']),
+    );
+    server.write(
+      'User',
+      { __typename: 'User', id: '1', name: 'Server', score: 5 },
+      new Set(['id', 'name', 'score']),
+    );
+
+    const edit = browser.mutations.edit({ input: { id: '1' }, optimistic: { name: 'Pending' } });
+    const result = outcome === 'rollback' ? edit.catch(() => undefined) : edit;
+    expect(browser.store.read(userId)?.name).toBe('Pending');
+
+    const listener = vi.fn();
+    browser.store.subscribe(userId, listener);
+    browser.hydrate(jsonRoundTrip(server.dehydrate()));
+
+    expect(listener).toHaveBeenCalled();
+    expect(browser.store.read(userId)).toMatchObject({ name: 'Pending', score: 5 });
+    // The browser's confirmed name is preserved; the snapshot fills the gap.
+    expect(browser.store.readConfirmed(userId)?.record).toMatchObject({
+      name: 'Initial',
+      score: 5,
+    });
+
+    if (outcome === 'commit') {
+      response.resolve({ id: '1', name: 'Saved' });
+    } else {
+      response.reject(new Error('failed'));
+    }
+    await result;
+
+    expect(browser.store.hasOptimisticUpdates).toBe(false);
+    expect(browser.store.read(userId)).toMatchObject({
+      name: outcome === 'commit' ? 'Saved' : 'Initial',
+      score: 5,
+    });
+  });
+}
+
+test('replacement hydration beneath an optimistic update rolls back to the snapshot', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const browser = createClient({
+    hydrationScope: 'posts',
+    roots: {},
+    transport: { fetchById: vi.fn() },
+    types,
+  });
+  const server = createClient({
+    hydrationScope: 'posts',
+    roots: {},
+    transport: { fetchById: vi.fn() },
+    types,
+  });
+  browser.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Initial' },
+    new Set(['id', 'title']),
+  );
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Server' },
+    new Set(['id', 'title']),
+  );
+
+  const settle = browser.store.optimisticUpdate(() =>
+    browser.write('Post', { id: 'post-1', title: 'Pending' }, new Set(['id', 'title'])),
+  );
+  const listener = vi.fn();
+  browser.store.subscribe(postId, listener);
+  browser.hydrate(server.dehydrate(), { merge: 'replace' });
+  expect(browser.store.read(postId)?.title).toBe('Pending');
+  // Nothing visible changed, so readers are not woken up.
+  expect(listener).not.toHaveBeenCalled();
+
+  settle();
+  expect(browser.store.read(postId)?.title).toBe('Server');
+  expect(listener).toHaveBeenCalled();
 });
 
 test('rejects malformed snapshots atomically', () => {
