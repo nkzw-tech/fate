@@ -3,8 +3,10 @@
  */
 
 import type { PersistenceOptions } from '@nkzw/fate/persistence';
-import { StrictMode, act } from 'react';
-import { createRoot } from 'react-dom/client';
+import { StrictMode, Suspense, act, useLayoutEffect } from 'react';
+import { createRoot, hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
+import { useFateClient } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { VoidFateClient, type VoidFateClientProps } from '../react.tsx';
 
@@ -137,5 +139,83 @@ test('unmounting one provider leaves an independently mounted provider subscribe
     expect(surviving.closeLiveSubscriptions).not.toHaveBeenCalled();
   } finally {
     act(() => second.root.unmount());
+  }
+});
+
+test('an abandoned Suspense render never starts a persistence session', async () => {
+  vi.stubGlobal('indexedDB', {});
+  const pending = new Promise<never>(() => {});
+  const Suspend = () => {
+    throw pending;
+  };
+  const root = createRoot(document.createElement('div'));
+  act(() =>
+    root.render(
+      <Suspense fallback={null}>
+        <VoidFateClient persistence userId="abandoned">
+          {null}
+        </VoidFateClient>
+        <Suspend />
+      </Suspense>,
+    ),
+  );
+  act(() => root.unmount());
+  await settle();
+  expect(clients.filter((client) => client.persistence)).toHaveLength(0);
+});
+
+test('hydration keeps the server markup and commits children with a persistent client', async () => {
+  const committed = vi.fn();
+  const Child = () => {
+    const client = useFateClient();
+    useLayoutEffect(() => {
+      committed(Boolean(client.persistence));
+    }, [client]);
+    return <button type="button">Open</button>;
+  };
+  const element = (
+    <VoidFateClient persistence userId="hydration">
+      <Child />
+    </VoidFateClient>
+  );
+  const container = document.createElement('div');
+  container.innerHTML = renderToString(element);
+  const button = container.querySelector('button');
+  expect(button).not.toBeNull();
+  vi.stubGlobal('indexedDB', {});
+  const onRecoverableError = vi.fn();
+  const root = hydrateRoot(container, element, { onRecoverableError });
+  try {
+    await settle();
+    expect(onRecoverableError).not.toHaveBeenCalled();
+    expect(container.querySelector('button')).toBe(button);
+    expect(committed.mock.calls).toEqual([[true]]);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+test('replacing client options keeps the signed-in user’s mounted form', () => {
+  vi.stubGlobal('indexedDB', {});
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const update = (rpcPath: string) =>
+    act(() =>
+      root.render(
+        <VoidFateClient persistence rpcPath={rpcPath} userId="u1">
+          <input />
+        </VoidFateClient>,
+      ),
+    );
+  try {
+    update('/first');
+    const input = container.querySelector('input')!;
+    input.value = 'Unsaved edit';
+    update('/second');
+    expect(container.querySelector('input')).toBe(input);
+    expect(container.querySelector('input')!.value).toBe('Unsaved edit');
+    expect(clients.at(-1)?.options.rpcPath).toBe('/second');
+  } finally {
+    act(() => root.unmount());
   }
 });

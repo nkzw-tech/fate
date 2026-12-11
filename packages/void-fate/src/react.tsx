@@ -5,7 +5,15 @@ import {
   type PersistenceOptions,
   type PersistenceStorage,
 } from '@nkzw/fate/persistence';
-import { type ReactNode, useEffect, useLayoutEffect, useMemo } from 'react';
+import {
+  Activity,
+  type ReactNode,
+  use,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { FateClient } from 'react-fate';
 import { createFateClient as createGeneratedFateClient } from 'react-fate/client';
 import { getVoidFatePersistenceKey } from './persistence.ts';
@@ -55,31 +63,40 @@ const createVoidFateClient = createGeneratedFateClient as unknown as (
   options?: CreateVoidFateClientOptions,
 ) => FateClientType<any, any>;
 
-function lazyClient(create: () => FateClientType<any, any>) {
-  let client: FateClientType<any, any> | undefined;
-  return () => (client ??= create());
-}
+type Client = FateClientType<any, any>;
 
-const mounted = new Map<FateClientType<any, any>, number>();
-
-// Dispose of a persistence session once no mounted provider uses its client.
-// Waiting a task lets React remount the same client in Strict Mode.
-const retain = (client: FateClientType<any, any>) => {
-  mounted.set(client, (mounted.get(client) ?? 0) + 1);
-  return () => {
-    const count = mounted.get(client)! - 1;
-    if (count > 0) {
-      mounted.set(client, count);
-      return;
-    }
-    mounted.delete(client);
-    setTimeout(() => {
-      if (!mounted.has(client)) {
-        client.persistence?.dispose();
+function createClientStore(create: () => Client, persist: boolean) {
+  let live: Client | undefined;
+  const ready = Promise.withResolvers<Client>();
+  let disposeTimer: ReturnType<typeof setTimeout> | undefined;
+  const listeners = new Set<() => void>();
+  const getSnapshot = () => (persist ? live : (live ??= create()));
+  return {
+    getServerSnapshot: () => (persist ? (live ?? ready.promise) : getSnapshot()),
+    getSnapshot,
+    mount() {
+      if (!persist) {
+        return () => {};
       }
-    });
+      clearTimeout(disposeTimer);
+      live ??= create();
+      ready.resolve(live);
+      for (const notify of listeners) {
+        notify();
+      }
+      return () => {
+        // Strict Mode reconnects before the next task.
+        disposeTimer = setTimeout(() => live?.persistence?.dispose());
+      };
+    },
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => {
+        listeners.delete(notify);
+      };
+    },
   };
-};
+}
 
 export function VoidFateClient({
   children,
@@ -114,33 +131,35 @@ export function VoidFateClient({
       ? (key ?? getVoidFatePersistenceKey(userId))
       : undefined;
 
-  const getClient = useMemo(
+  const store = useMemo(
     () =>
-      lazyClient(() =>
-        createVoidFateClient({
-          fetch,
-          headers,
-          livePath,
-          liveRetryMs,
-          liveUrl,
-          onLiveError,
-          origin,
-          persistence: persistenceKey
-            ? createPersistence({
-                clientState,
-                key: persistenceKey,
-                maxAge,
-                maxBytes,
-                mutationMaxAge,
-                online,
-                retryDelay,
-                storage: storage ?? createIndexedDBStorage({ name: name ?? 'void-fate' }),
-              })
-            : undefined,
-          rpcPath,
-          url,
-          userId,
-        }),
+      createClientStore(
+        () =>
+          createVoidFateClient({
+            fetch,
+            headers,
+            livePath,
+            liveRetryMs,
+            liveUrl,
+            onLiveError,
+            origin,
+            persistence: persistenceKey
+              ? createPersistence({
+                  clientState,
+                  key: persistenceKey,
+                  maxAge,
+                  maxBytes,
+                  mutationMaxAge,
+                  online,
+                  retryDelay,
+                  storage: storage ?? createIndexedDBStorage({ name: name ?? 'void-fate' }),
+                })
+              : undefined,
+            rpcPath,
+            url,
+            userId,
+          }),
+        Boolean(persistenceKey),
       ),
     [
       clientState,
@@ -165,15 +184,41 @@ export function VoidFateClient({
     ],
   );
 
-  const fate = getClient();
-
-  // Close the old stream before its views release subscriptions using the new session cookie.
-  useLayoutEffect(() => () => fate.closeLiveSubscriptions(), [fate]);
-  useEffect(() => retain(fate), [fate]);
-
-  return (
-    <FateClient client={fate} key={userId ?? undefined}>
+  useLayoutEffect(() => store.mount(), [store]);
+  const content = (
+    <ClientContent key={JSON.stringify([userId, persistenceKey])} store={store}>
       {children}
-    </FateClient>
+    </ClientContent>
   );
+  // A visible Activity lets React leave the server HTML in place until the
+  // browser provider commits and its persistent client can hydrate the children.
+  return persistence && userId ? <Activity mode="visible">{content}</Activity> : content;
+}
+
+function ClientContent({
+  children,
+  store,
+}: {
+  children: ReactNode;
+  store: ReturnType<typeof createClientStore>;
+}) {
+  const snapshot = useSyncExternalStore<Client | Promise<Client> | undefined>(
+    store.subscribe,
+    store.getSnapshot,
+    store.getServerSnapshot,
+  );
+  const fate = snapshot && 'then' in snapshot ? use(snapshot) : snapshot;
+  // Close the old stream before its views release subscriptions using the new session cookie.
+  useLayoutEffect(() => () => fate?.closeLiveSubscriptions(), [fate]);
+  const content = useMemo(
+    () => (fate ? <FateClient client={fate}>{children}</FateClient> : null),
+    [children, fate],
+  );
+  // While replacement options commit, keep the last tree for this account
+  // and scope so a new client does not remount forms or discard local state.
+  const [previous, setPrevious] = useState(content);
+  if (content && previous !== content) {
+    setPrevious(content);
+  }
+  return content ?? previous;
 }
