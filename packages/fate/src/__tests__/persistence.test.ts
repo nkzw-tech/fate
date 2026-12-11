@@ -423,7 +423,7 @@ test.each([false, true])(
   },
 );
 
-test.each(['reject', 'discard', 'dispose'] as const)(
+test.each(['reject', 'discard', 'disconnect', 'dispose'] as const)(
   'durable %s releases reads waiting on optimistic fields',
   async (outcome) => {
     let online = false;
@@ -452,6 +452,8 @@ test.each(['reject', 'discard', 'dispose'] as const)(
       session.retry();
     } else if (outcome === 'discard') {
       await session.discard(session.getSnapshot().mutations[0].id);
+    } else if (outcome === 'disconnect') {
+      session.setConnected!(false);
     } else {
       session.dispose();
     }

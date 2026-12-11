@@ -27,7 +27,7 @@ afterEach(() => {
   }
   vi.restoreAllMocks();
 });
-const setup = (storage = memoryStorage(), online = false) => {
+const setup = (storage = memoryStorage(), online = false, autoConnect = true) => {
   const roots = { post: clientRoot('Post'), posts: clientRoot('Post') };
   const fetchById = vi.fn(async () => [
     {
@@ -50,7 +50,12 @@ const setup = (storage = memoryStorage(), online = false) => {
   const mutate = vi.fn(async (): Promise<any> => null);
   const client = createClient<[typeof roots, typeof mutations]>({
     mutations,
-    persistence: createPersistence({ key: 'lifecycle', online: () => online, storage }),
+    persistence: createPersistence({
+      autoConnect,
+      key: 'lifecycle',
+      online: () => online,
+      storage,
+    }),
     roots,
     transport: {
       fetchById,
@@ -483,3 +488,32 @@ test.each([
     expect(third.fetchById).not.toHaveBeenCalled();
   },
 );
+
+test('a managed session restores on demand and delivers queued work only while connected', async () => {
+  const storage = memoryStorage();
+  const offline = setup(storage);
+  const pending = offline.client.mutations.edit({ input: { id: '1', title: 'Queued' } });
+  void pending.catch(() => {});
+  await pending.locallyPersisted;
+  offline.session.dispose();
+
+  const subscribe = vi.spyOn(storage, 'subscribe');
+  const exclusive = vi.spyOn(storage, 'exclusive');
+  const { client, mutate, session } = setup(storage, true, false);
+  expect(exclusive).not.toHaveBeenCalled();
+  await session.ready;
+  session.retry();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(subscribe).not.toHaveBeenCalled();
+  expect(mutate).not.toHaveBeenCalled();
+
+  session.setConnected!(true);
+  await vi.waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+  session.setConnected!(false);
+  await expect(
+    client.mutations.edit({ input: { id: '1', title: 'Disconnected' } }),
+  ).rejects.toThrow('disconnected');
+  session.setConnected!(true);
+  await client.mutations.edit({ input: { id: '1', title: 'Reconnected' } });
+  expect(mutate).toHaveBeenCalledTimes(2);
+});

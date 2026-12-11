@@ -97,6 +97,8 @@ export interface PersistenceStorage {
 }
 
 export type PersistenceOptions = Readonly<{
+  /** Start storage subscriptions and mutation delivery when the client is created. Defaults to true. */
+  autoConnect?: boolean;
   /** Durable client state configuration, independent of cache schema and expiry. */
   clientState?: ClientStatePersistenceOptions;
   key: string;
@@ -147,6 +149,7 @@ const decodeCommand = (value: Encoded): MutationCommand => {
  * isolate authenticated accounts/workspaces and match the server's identity scope.
  */
 export function createPersistence({
+  autoConnect = true,
   clientState,
   key,
   maxAge = 86_400_000,
@@ -186,12 +189,13 @@ export function createPersistence({
         maxBytes,
         clientStateOptions,
         mutationMaxAge,
+        autoConnect,
       ),
   };
 }
 
 class Session implements PersistenceRuntime {
-  readonly ready: Promise<void>;
+  private restoration?: Promise<void>;
   private snapshot: PersistenceSnapshot = { mutations: [], status: 'restoring' };
   private listeners = new Set<() => void>();
   private commands = new Map<
@@ -235,6 +239,7 @@ class Session implements PersistenceRuntime {
     maxBytes: number,
     clientStateOptions: ReturnType<typeof resolveClientStateOptions>,
     private readonly mutationMaxAge: number,
+    private connected: boolean,
   ) {
     this.journal = new PersistenceJournal(storage, key, (entry) => {
       decodeCommand(entry.command);
@@ -246,15 +251,85 @@ class Session implements PersistenceRuntime {
     } catch (error) {
       this.mutationError = error instanceof Error ? error : new Error(String(error));
     }
-    this.ready = this.restore().catch((error: unknown) => {
-      this.unsubscribeClientState?.();
-      this.unsubscribeClientState = undefined;
-      if (!this.disposed) {
-        this.snapshot = { ...this.snapshot, status: 'error' };
-      }
-      throw error;
-    });
-    void this.ready.catch((error: unknown) => this.report(error));
+    if (this.connected) {
+      void this.ready;
+    }
+  }
+
+  get ready(): Promise<void> {
+    if (!this.restoration) {
+      this.restoration = this.restore();
+      void this.restoration.catch((error: unknown) => {
+        if (!this.disposed) {
+          this.disconnect();
+          this.snapshot = { ...this.snapshot, status: 'error' };
+          this.report(error);
+        }
+      });
+    }
+    return this.restoration;
+  }
+
+  setConnected(connected: boolean) {
+    if (this.disposed || this.connected === connected) {
+      return;
+    }
+    if (!connected) {
+      this.disconnect();
+      return;
+    }
+    this.connected = true;
+    if (!this.restoration) {
+      void this.ready;
+    } else {
+      // Subscribe before catching up on commits made while disconnected.
+      void this.ready
+        .then(async () => {
+          if (!this.connected) {
+            return;
+          }
+          this.watchJournal();
+          await this.restoreClientState();
+          await this.refresh();
+          if (this.flushRequested) {
+            this.scheduleSave();
+          }
+        })
+        .catch((error: unknown) => this.report(error));
+    }
+  }
+
+  private disconnect() {
+    this.connected = false;
+    this.flushRequested ||= this.saveTimer !== undefined;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.unsubscribeClientState?.();
+    this.unsubscribeClientState = undefined;
+    globalThis.removeEventListener?.('online', this.onOnline);
+    for (const operation of this.operations.values()) {
+      operation.rollback();
+    }
+    this.operations.clear();
+    for (const waiter of this.waiters.values()) {
+      waiter.reject(
+        new Error(
+          `fate: Persistence ${this.disposed ? 'was disposed' : 'disconnected'}; pending mutations remain stored.`,
+        ),
+      );
+    }
+    this.waiters.clear();
+  }
+
+  private assertConnected() {
+    this.assertActive();
+    if (!this.connected) {
+      throw new Error('fate: Persistence is disconnected.');
+    }
   }
 
   getSnapshot = () => this.snapshot;
@@ -377,17 +452,7 @@ class Session implements PersistenceRuntime {
     if (this.disposed) {
       return;
     }
-    // registerClientSchema() seeds the roots during synchronous setup.
-    if (this.client.hasClientState()) {
-      // Client writes update their own header, not the durable mutation journal.
-      // Subscribe before reading so a commit during restoration cannot be missed.
-      this.unsubscribeClientState = this.clientState.subscribe(() => {
-        if (!this.disposed) {
-          void this.clientState.restore().catch((error: unknown) => this.report(error));
-        }
-      });
-      await this.clientState.restore();
-    }
+    await this.restoreClientState();
     for (const entry of data.mutations) {
       if (isPendingMutation(entry)) {
         if (entry.base && this.client.isPersistenceScopeCompatible(entry.base.scope)) {
@@ -406,16 +471,33 @@ class Session implements PersistenceRuntime {
         this.report(error);
       }
     }
-    if (this.disposed) {
-      return;
+    if (this.connected) {
+      this.watchJournal();
+      this.retry();
     }
-    this.unsubscribe = this.storage.subscribe?.(this.key, () => {
-      void this.refresh().catch((error: unknown) => this.report(error));
+  }
+
+  private async restoreClientState() {
+    if (this.client.hasClientState()) {
+      // Subscribe before reading so a commit during restoration cannot be missed.
+      if (this.connected) {
+        this.unsubscribeClientState ??= this.clientState.subscribe(() => {
+          if (this.connected) {
+            void this.clientState.restore().catch((error: unknown) => this.report(error));
+          }
+        });
+      }
+      await this.clientState.restore();
+    }
+  }
+
+  private watchJournal() {
+    this.unsubscribe ??= this.storage.subscribe?.(this.key, () => {
+      if (this.connected) {
+        void this.refresh().catch((error: unknown) => this.report(error));
+      }
     });
-    if (typeof globalThis.addEventListener === 'function') {
-      globalThis.addEventListener('online', this.onOnline);
-    }
-    this.retry();
+    globalThis.addEventListener?.('online', this.onOnline);
   }
 
   private async reconcile(data: Data) {
@@ -459,6 +541,9 @@ class Session implements PersistenceRuntime {
         this.operations.delete(entry.id);
         this.waiters.delete(entry.id);
       } else if (
+        // A speculative read can restore the cache before its owner connects.
+        // Install pending optimistic operations when delivery can make progress.
+        this.connected &&
         !this.operations.has(entry.id) &&
         this.client.isPersistenceScopeCompatible(entry.scope)
       ) {
@@ -562,9 +647,10 @@ class Session implements PersistenceRuntime {
     // Capture values at invocation, before any asynchronous restoration.
     const encoded = encodeCommand(command);
     await this.ready;
-    this.assertActive();
+    this.assertConnected();
     const id = createMutationId(this.mutationMaxAge);
     const admission = this.mutationAdmission.then(async () => {
+      this.assertConnected();
       if (this.needsCheckpoint) {
         await this.flushCache().catch((error: unknown) => this.report(error));
       }
@@ -587,7 +673,7 @@ class Session implements PersistenceRuntime {
     // Failed admission must not prevent the next invocation from being saved.
     this.mutationAdmission = admission.catch(() => {});
     const base = await admission;
-    this.assertActive();
+    this.assertConnected();
     this.cache.restoreBase(decodeClientHydrationState(base.data, undefined, true));
     const result = new Promise((resolve, reject) => this.waiters.set(id, { reject, resolve }));
     try {
@@ -615,7 +701,7 @@ class Session implements PersistenceRuntime {
     run: (commit: (apply: () => void) => Promise<void>) => Promise<T>,
   ): Promise<T> {
     await this.ready;
-    this.assertActive();
+    this.assertConnected();
     return this.clientState.mutate(run);
   }
 
@@ -666,7 +752,7 @@ class Session implements PersistenceRuntime {
     if (this.disposed || this.snapshot.status !== 'ready') {
       return;
     }
-    if (this.flushing || this.draining) {
+    if (!this.connected || this.flushing || this.draining) {
       this.flushRequested = true;
     } else {
       this.scheduleSave();
@@ -688,7 +774,7 @@ class Session implements PersistenceRuntime {
   }
 
   private scheduleSave() {
-    if (!this.saveTimer && !this.disposed) {
+    if (!this.saveTimer && this.connected) {
       this.saveTimer = setTimeout(() => {
         this.saveTimer = undefined;
         void this.flush().catch((error: unknown) => this.report(error));
@@ -810,7 +896,12 @@ class Session implements PersistenceRuntime {
   }
 
   retry() {
-    if (this.mutationError || this.disposed || this.snapshot.status !== 'ready' || this.draining) {
+    if (
+      !this.connected ||
+      this.mutationError ||
+      this.snapshot.status !== 'ready' ||
+      this.draining
+    ) {
       return;
     }
     if (this.timer) {
@@ -826,7 +917,7 @@ class Session implements PersistenceRuntime {
   }
 
   private scheduleRetry(delay = this.retryDelay) {
-    if (!this.disposed && !this.timer) {
+    if (this.connected && !this.timer) {
       this.timer = setTimeout(() => {
         this.timer = undefined;
         this.retry();
@@ -859,13 +950,13 @@ class Session implements PersistenceRuntime {
   private async recoverOperation(id: string, operation: PreparedOperation) {
     try {
       const result = await operation.execute({ id, replayOnly: true, scope: this.key });
-      if (this.disposed) {
+      if (this.operations.get(id) !== operation) {
         return;
       }
       operation.commit(result, false);
       this.waiters.get(id)?.resolve(result);
     } catch (error) {
-      if (this.disposed) {
+      if (this.operations.get(id) !== operation) {
         return;
       }
       if (!(error instanceof Error) || ![404, 410].includes(getErrorStatusCode(error) ?? 0)) {
@@ -895,7 +986,7 @@ class Session implements PersistenceRuntime {
         this.scheduleRetry();
         return false;
       }
-      if (this.disposed) {
+      if (!this.connected) {
         return false;
       }
     }
@@ -947,8 +1038,8 @@ class Session implements PersistenceRuntime {
     try {
       result = await operation.execute({ id: entry.id, scope: this.key });
     } catch (error) {
-      if (this.disposed) {
-        return false;
+      if (this.operations.get(entry.id) !== operation) {
+        return this.connected;
       }
       const status = error instanceof Error ? getErrorStatusCode(error) : undefined;
       if (isTerminalDeliveryError(status)) {
@@ -958,8 +1049,8 @@ class Session implements PersistenceRuntime {
       await this.queueRetry(entry.id, error, status);
       return false;
     }
-    if (this.disposed) {
-      return false;
+    if (this.operations.get(entry.id) !== operation) {
+      return this.connected;
     }
 
     let encodedResult: Encoded;
@@ -977,7 +1068,7 @@ class Session implements PersistenceRuntime {
       await this.confirm(entry, operation, encodedResult);
       return true;
     } catch (error) {
-      if (this.disposed) {
+      if (!this.connected) {
         return false;
       }
       const status = error instanceof Error ? getErrorStatusCode(error) : undefined;
@@ -987,18 +1078,18 @@ class Session implements PersistenceRuntime {
   }
 
   private async drain() {
-    if (this.draining || this.disposed || !this.online()) {
+    if (this.draining || !this.connected || !this.online()) {
       return;
     }
     this.draining = true;
     try {
       await this.storage.exclusive(`${this.key}:delivery`, async () => {
-        while (!this.disposed && this.online()) {
+        while (this.connected && this.online()) {
           const data = await this.loadJournal();
           await this.reconcile(data);
           // Missing local entries may have been checkpointed while this tab was
           // suspended. A receipt-only lookup also distinguishes discarded work.
-          if (!(await this.recoverRemovedOperations(data))) {
+          if (!this.connected || !(await this.recoverRemovedOperations(data))) {
             return;
           }
           const entry = data.mutations.find(
@@ -1032,7 +1123,7 @@ class Session implements PersistenceRuntime {
           }
           this.client.validatePersistence(command.key);
           const claimed = await this.claim(entry);
-          if (this.disposed) {
+          if (!this.connected) {
             return;
           }
           if (!claimed) {
@@ -1043,7 +1134,7 @@ class Session implements PersistenceRuntime {
           }
         }
       });
-      if ((this.needsCheckpoint || this.flushRequested) && !this.disposed) {
+      if ((this.needsCheckpoint || this.flushRequested) && this.connected) {
         await this.flush().catch((error: unknown) => this.report(error));
       }
     } finally {
@@ -1127,23 +1218,8 @@ class Session implements PersistenceRuntime {
     this.client.disposePersistence();
     this.cache.dispose();
     this.journal.dispose();
-    clearTimeout(this.timer);
-    clearTimeout(this.saveTimer);
-    this.unsubscribe?.();
-    this.unsubscribeClientState?.();
-    this.unsubscribeClientState = undefined;
-    if (typeof globalThis.removeEventListener === 'function') {
-      globalThis.removeEventListener('online', this.onOnline);
-    }
-    for (const operation of this.operations.values()) {
-      operation.rollback();
-    }
-    this.operations.clear();
+    this.disconnect();
     this.commands.clear();
-    for (const waiter of this.waiters.values()) {
-      waiter.reject(new Error('fate: Persistence was disposed; pending mutations remain stored.'));
-    }
-    this.waiters.clear();
     this.snapshot = { ...this.snapshot, status: 'disposed' };
     this.publish();
   }

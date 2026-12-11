@@ -306,6 +306,8 @@ await session.discard(mutationId);
 
 `retry()` respects the retry delay. Once a mutation has been attempted, it cannot be discarded until its outcome is known: it may have committed on the server.
 
+A framework integration can pass `autoConnect: false` to `createPersistence` and call `session.setConnected?.(true)` on mount. Reads can restore saved data before mount. Disconnecting stops subscriptions and background delivery. Pending mutation promises reject, and saved mutations remain queued for the next connection.
+
 When leaving an account, dispose its session and unsubscribe:
 
 ```tsx
