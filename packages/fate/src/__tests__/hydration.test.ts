@@ -9,7 +9,7 @@ import { mutation } from '../mutation.ts';
 import { createNodeRef, getNodeRefId } from '../node-ref.ts';
 import { toEntityId } from '../ref.ts';
 import { clientRoot } from '../root.ts';
-import { getListKey, Store } from '../store.ts';
+import { getListKey, parseListKey, Store } from '../store.ts';
 import type { AnyRecord, FateRoots, SelectionOf, ViewSnapshot } from '../types.ts';
 import { view } from '../view.ts';
 
@@ -1160,6 +1160,101 @@ test('publishes confirmed changes that an optimistic update hides', () => {
   );
   settle();
   expect(browser.read(postId)?.title).toBe('Server');
+});
+
+test('publishes a confirmed record that an optimistic deletion hides', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const server = new Store();
+  server.merge(postId, { __typename: 'Post', id: 'post-1', title: 'Server' }, ['id', 'title']);
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+
+  const settle = browser.optimisticUpdate(() => browser.deleteRecord(postId));
+  onChange.mockClear();
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+
+  expect(browser.read(postId)).toBeUndefined();
+  expect(browser.confirmedRecord(postId)?.title).toBe('Server');
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: postId, kind: 'record' }),
+    undefined,
+  );
+  settle();
+  expect(browser.read(postId)?.title).toBe('Server');
+});
+
+test('reports confirmed reference changes that an optimistic update hides', () => {
+  const postId = toEntityId('Post', 'p1');
+  const server = new Store();
+  server.merge(
+    postId,
+    { __typename: 'Post', author: createNodeRef(toEntityId('User', 'u3')), id: 'p1', likes: 5 },
+    ['author', 'id', 'likes'],
+  );
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+  browser.merge(postId, { __typename: 'Post', id: 'p1', title: 'Title' }, ['id', 'title']);
+
+  const settle = browser.optimisticUpdate(() =>
+    browser.merge(postId, { author: createNodeRef(toEntityId('User', 'u2')) }, ['author']),
+  );
+  onChange.mockClear();
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+
+  // `likes` is visible, so this goes through the visible change path.
+  expect(browser.read(postId)?.likes).toBe(5);
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: postId, kind: 'record', referencesChanged: true }),
+    undefined,
+  );
+  settle();
+});
+
+test('publishes confirmed list changes that an optimistic update hides', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const listKey = getListKey(postId, 'comments');
+  const [c1, c2, c9] = ['c1', 'c2', 'c9'].map((id) => toEntityId('Comment', id));
+  const server = new Store();
+  server.setList(listKey, { ids: [c1, c2] });
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+
+  const settle = browser.optimisticUpdate(() => browser.setList(listKey, { ids: [c9] }));
+  onChange.mockClear();
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+
+  expect(browser.getList(listKey)).toEqual([c9]);
+  expect(browser.readConfirmedList(listKey)?.ids).toEqual([c1, c2]);
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: listKey, kind: 'list' }),
+    parseListKey(listKey),
+  );
+  settle();
+  expect(browser.getList(listKey)).toEqual([c1, c2]);
+});
+
+test('hydration replays optimistic layers with fresh write tracking', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const server = new Store();
+  server.merge(postId, { __typename: 'Post', id: 'post-1', locked: true }, ['id', 'locked']);
+  const browser = new Store();
+  browser.merge(postId, { __typename: 'Post', id: 'post-1', title: 'Initial' }, ['id', 'title']);
+
+  browser.optimisticUpdate(() => browser.merge(postId, { title: 'A' }, ['title']));
+  // The newer update stops writing the title once the record is locked.
+  const settleB = browser.optimisticUpdate(() => {
+    if (!browser.read(postId)?.locked) {
+      browser.merge(postId, { title: 'B' }, ['title']);
+    }
+  });
+  expect(browser.read(postId)?.title).toBe('B');
+
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+  expect(browser.read(postId)?.title).toBe('A');
+
+  // Stale writes from before hydration would keep 'B' over the pending 'A'.
+  settleB(() => {});
+  expect(browser.read(postId)?.title).toBe('A');
 });
 
 for (const outcome of ['commit', 'rollback'] as const) {

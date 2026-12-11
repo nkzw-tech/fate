@@ -1187,24 +1187,34 @@ export class Store {
     const hiddenRecordChanges = new Map<EntityId, boolean>();
     const hiddenListChanges = new Map<string, List | undefined>();
     if (layered) {
-      for (const id of new Set([...previousRecords.keys(), ...this.records.keys()])) {
-        if (changedRecordIds.has(id)) {
-          continue;
-        }
+      for (const id of new Set([
+        ...previousRecords.keys(),
+        ...this.records.keys(),
+        ...this.optimisticBase.records.keys(),
+      ])) {
         const snapshot = this.optimisticBase.records.get(id);
         const record = snapshot ? snapshot.record : this.records.get(id);
         const mask = snapshot ? snapshot.mask : this.coverage.get(id);
         if (
-          !areHydrationValuesEqual(previousRecords.get(id), record) ||
-          !areMasksEqual(previousCoverage.get(id), mask)
+          areHydrationValuesEqual(previousRecords.get(id), record) &&
+          areMasksEqual(previousCoverage.get(id), mask)
         ) {
-          hiddenRecordChanges.set(
-            id,
-            this.recordReferencesChanged(previousRecords.get(id), record),
-          );
+          continue;
+        }
+        const referencesChanged = this.recordReferencesChanged(previousRecords.get(id), record);
+        if (changedRecordIds.has(id)) {
+          if (referencesChanged) {
+            changedRecordReferences.add(id);
+          }
+        } else {
+          hiddenRecordChanges.set(id, referencesChanged);
         }
       }
-      for (const key of new Set([...previousLists.keys(), ...this.lists.keys()])) {
+      for (const key of new Set([
+        ...previousLists.keys(),
+        ...this.lists.keys(),
+        ...this.optimisticBase.lists.keys(),
+      ])) {
         if (
           !changedListKeys.has(key) &&
           !areHydrationValuesEqual(previousLists.get(key), this.readConfirmedList(key))
