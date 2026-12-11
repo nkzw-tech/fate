@@ -159,16 +159,17 @@ export function createVoidIdempotencyStore<Context, TransactionContext extends C
   const db = database as Database;
   const dialect = getDialect(table);
   const receipt = (scope: string, id: string) => and(eq(table.scope, scope), eq(table.id, id));
-  const prune = async () => {
+  // Cleanup runs alongside the mutation instead of delaying it.
+  const prune = () => {
     if (Math.random() < pruneProbability) {
-      await deleteExpiredFateMutationReceipts({ db, table }).catch(() => {});
+      void deleteExpiredFateMutationReceipts({ db, table }).catch(() => {});
     }
   };
 
   if (dialect !== 'sqlite') {
     return {
       async transaction(context, scope, id, run) {
-        await prune();
+        prune();
         return db.transaction(async (transaction: Database) => {
           const pending = { claimedAt: Date.now(), id, scope, status: 'pending' } as const;
           // Inserting first makes a concurrent request for the same mutation wait
@@ -251,7 +252,7 @@ export function createVoidIdempotencyStore<Context, TransactionContext extends C
         // The client retries this error after a delay.
         throw new FateRequestError('INTERNAL_ERROR', 'This mutation is still being applied.');
       }
-      await prune();
+      prune();
       try {
         return await run({
           context: context as TransactionContext,
