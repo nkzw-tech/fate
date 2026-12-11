@@ -224,7 +224,13 @@ const fate = createClient({
 });
 ```
 
-By default, hydration adds missing data and preserves values already in the browser cache. To replace existing values with the snapshot instead, pass `merge: 'replace'`:
+By default, hydration adds missing data and preserves values already in the browser cache. When the snapshot is newer than the browser cache, for example on a client-side navigation, pass `merge: 'prefer-snapshot'`. The snapshot's values win, and cached data it doesn't contain is kept:
+
+```tsx
+fate.hydrate(loaderData.fate, { merge: 'prefer-snapshot' });
+```
+
+To treat the snapshot as the only data, pass `merge: 'replace'`. It drops everything else in the browser cache:
 
 ```tsx
 fate.hydrate(loaderData.fate, { merge: 'replace' });
