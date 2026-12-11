@@ -26,6 +26,7 @@ if [[ "${framework}" == "vue" ]]; then
   vp run --filter vue-fate build
 fi
 if [[ "${template}" == "void" ]]; then
+  vp run --filter '@nkzw/fate-indexeddb' build
   vp run --filter void-fate build
 fi
 
@@ -44,6 +45,7 @@ if [[ "${framework}" == "vue" ]]; then
   vp pm pack --filter vue-fate --out "${package_dir}/vue-fate.tgz"
 fi
 if [[ "${template}" == "void" ]]; then
+  vp pm pack --filter '@nkzw/fate-indexeddb' --out "${package_dir}/fate-indexeddb.tgz"
   vp pm pack --filter void-fate --out "${package_dir}/void-fate.tgz"
 fi
 
@@ -70,6 +72,7 @@ TEMPLATE_DIR="${target_dir}" \
 TEMPLATE="${template}" \
 FRAMEWORK="${framework}" \
 FATE_PACKAGE="file:${package_dir}/fate.tgz" \
+FATE_INDEXEDDB_PACKAGE="file:${package_dir}/fate-indexeddb.tgz" \
 REACT_FATE_PACKAGE="file:${package_dir}/react-fate.tgz" \
 VUE_FATE_PACKAGE="file:${package_dir}/vue-fate.tgz" \
 VOID_FATE_PACKAGE="file:${package_dir}/void-fate.tgz" \
@@ -85,7 +88,10 @@ const overrides = [
     ? [`  vue-fate: ${quoteYaml(process.env.VUE_FATE_PACKAGE)}`]
     : []),
   ...(process.env.TEMPLATE === 'void'
-    ? [`  void-fate: ${quoteYaml(process.env.VOID_FATE_PACKAGE)}`]
+    ? [
+        `  '@nkzw/fate-indexeddb': ${quoteYaml(process.env.FATE_INDEXEDDB_PACKAGE)}`,
+        `  void-fate: ${quoteYaml(process.env.VOID_FATE_PACKAGE)}`,
+      ]
     : []),
 ].join('\n');
 
