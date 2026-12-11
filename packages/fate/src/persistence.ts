@@ -55,6 +55,7 @@ type PreparedOperation = Omit<ReturnType<typeof prepareMutation>, 'commit' | 'ro
   commit(result: unknown, persist?: boolean): void;
   getCacheUpdates(): Encoded | undefined;
   rollback(persist?: boolean): void;
+  trackPendingReads(): void;
 };
 
 const isPendingMutation = (entry: JournalEntry): entry is PendingJournalEntry =>
@@ -195,6 +196,7 @@ export function createPersistence({
 }
 
 class Session implements PersistenceRuntime {
+  private connection: 'initial' | 'connected' | 'disconnected';
   private restoration?: Promise<void>;
   private snapshot: PersistenceSnapshot = { mutations: [], status: 'restoring' };
   private listeners = new Set<() => void>();
@@ -239,8 +241,9 @@ class Session implements PersistenceRuntime {
     maxBytes: number,
     clientStateOptions: ReturnType<typeof resolveClientStateOptions>,
     private readonly mutationMaxAge: number,
-    private connected: boolean,
+    autoConnect: boolean,
   ) {
+    this.connection = autoConnect ? 'connected' : 'initial';
     this.journal = new PersistenceJournal(storage, key, (entry) => {
       decodeCommand(entry.command);
     });
@@ -254,6 +257,10 @@ class Session implements PersistenceRuntime {
     if (this.connected) {
       void this.ready;
     }
+  }
+
+  private get connected() {
+    return this.connection === 'connected';
   }
 
   get ready(): Promise<void> {
@@ -271,14 +278,17 @@ class Session implements PersistenceRuntime {
   }
 
   setConnected(connected: boolean) {
-    if (this.disposed || this.connected === connected) {
+    if (this.disposed || this.connection === (connected ? 'connected' : 'disconnected')) {
       return;
     }
     if (!connected) {
       this.disconnect();
       return;
     }
-    this.connected = true;
+    this.connection = 'connected';
+    for (const operation of this.operations.values()) {
+      operation.trackPendingReads();
+    }
     if (!this.restoration) {
       void this.ready;
     } else {
@@ -300,7 +310,7 @@ class Session implements PersistenceRuntime {
   }
 
   private disconnect() {
-    this.connected = false;
+    this.connection = 'disconnected';
     this.flushRequested ||= this.saveTimer !== undefined;
     clearTimeout(this.saveTimer);
     this.saveTimer = undefined;
@@ -541,9 +551,7 @@ class Session implements PersistenceRuntime {
         this.operations.delete(entry.id);
         this.waiters.delete(entry.id);
       } else if (
-        // A speculative read can restore the cache before its owner connects.
-        // Install pending optimistic operations when delivery can make progress.
-        this.connected &&
+        this.connection !== 'disconnected' &&
         !this.operations.has(entry.id) &&
         this.client.isPersistenceScopeCompatible(entry.scope)
       ) {
@@ -579,10 +587,15 @@ class Session implements PersistenceRuntime {
     let cacheUpdates: Encoded | undefined;
     let commitError: unknown;
     let commitFailed = false;
-    if (operation.entityId) {
-      // Restored operations have no caller promise, but reads must still wait for
-      // their optimistic record to be confirmed or rolled back before fetching.
-      this.client.registerPendingOptimisticMutation(operation.entityId, promise);
+    const trackPendingReads = () => {
+      if (operation.entityId) {
+        this.client.registerPendingOptimisticMutation(operation.entityId, promise);
+      }
+    };
+    // A read for missing fields can suspend the provider before its first commit.
+    // Start waiting for confirmation only once the provider can deliver the mutation.
+    if (this.connected) {
+      trackPendingReads();
     }
     return {
       ...operation,
@@ -617,6 +630,7 @@ class Session implements PersistenceRuntime {
           resolve();
         }
       },
+      trackPendingReads,
     };
   }
 
