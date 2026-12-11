@@ -10,7 +10,7 @@ export default defineConfig({
           output: ['lib/**'],
         },
         command:
-          'vp pack --tsconfig tsconfig.json -d lib --target=node24 src/index.ts src/react.tsx src/server.ts',
+          'vp pack --tsconfig tsconfig.json -d lib --target=node24 src/index.ts src/persistence.ts src/react.tsx src/server.ts src/schema-d1.ts src/schema-pg.ts src/schema-mysql.ts',
       },
     },
   },

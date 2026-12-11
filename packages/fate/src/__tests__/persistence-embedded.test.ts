@@ -155,3 +155,83 @@ test('concurrent tabs preserve edits to independent embedded fields', async () =
     }
   }
 });
+
+type ProfileNote = { __typename: 'Note'; id: string; profile: { bio: string; name: string } };
+const bioView = view<ProfileNote>()({ id: true, profile: { bio: true } });
+const bioRequest = { note: { id: '1', view: bioView } };
+
+function openProfileClient(
+  storage: ReturnType<typeof memoryStorage>,
+  note?: { id: string; profile: Partial<ProfileNote['profile']> },
+) {
+  const roots = { note: clientRoot('Note') };
+  const client = createClient<[typeof roots, Record<never, never>]>({
+    persistence: createPersistence({ key: 'profile', online: () => false, storage }),
+    roots,
+    transport: {
+      fetchById: async () => {
+        if (!note) {
+          throw new Error('Offline');
+        }
+        return [note];
+      },
+    },
+    types: [{ fields: { profile: { embedded: 'Profile' } }, type: 'Note' }],
+  });
+  return client;
+}
+
+test('a narrower network fetch preserves the values of saved embedded siblings', async () => {
+  const storage = memoryStorage();
+  const first = openProfileClient(storage, { id: '1', profile: { bio: 'Saved bio' } });
+  await first.request(bioRequest);
+  await first.persistence!.flush();
+  first.persistence!.dispose();
+
+  const nameRequest = {
+    note: { id: '1', view: view<ProfileNote>()({ id: true, profile: { name: true } }) },
+  };
+  const second = openProfileClient(storage, { id: '1', profile: { name: 'New name' } });
+  await second.request(nameRequest, { mode: 'network-only' });
+  await second.persistence!.flush();
+  second.persistence!.dispose();
+
+  const offline = openProfileClient(storage);
+  try {
+    await offline.request(bioRequest);
+    await offline.request(nameRequest);
+    expect(offline.store.read('Note:1')?.profile).toEqual({ bio: 'Saved bio', name: 'New name' });
+  } finally {
+    offline.persistence!.dispose();
+  }
+});
+
+test('a fresh client writing a saved field persists the new optimistic revision', async () => {
+  const storage = memoryStorage();
+  const first = openProfileClient(
+    storage,
+    withOptimisticSnapshot({ id: '1', profile: { bio: 'Old' } }, { revision: 1 }),
+  );
+  await first.request(bioRequest);
+  await first.persistence!.flush();
+  first.persistence!.dispose();
+
+  const writer = openProfileClient(storage);
+  writer.write(
+    'Note',
+    withOptimisticSnapshot({ id: '1', profile: { bio: 'Updated' } }, { revision: 3 }),
+    new Set(['id', 'profile.bio']),
+  );
+  await writer.persistence!.flush();
+  writer.persistence!.dispose();
+
+  const offline = openProfileClient(storage);
+  try {
+    await offline.request(bioRequest);
+    const record = offline.store.read('Note:1');
+    expect(record?.profile).toEqual({ bio: 'Updated' });
+    expect(readOptimisticField(record, 'profile.bio')?.revision).toBe(3);
+  } finally {
+    offline.persistence!.dispose();
+  }
+});

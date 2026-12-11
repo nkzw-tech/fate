@@ -36,7 +36,13 @@ import { toEntityId } from './ref.ts';
 import { getRefetchFields } from './refetch.ts';
 import type { RequestDescriptor } from './request-descriptor.ts';
 import type { SelectionPlan } from './selection.ts';
-import { expandStalePaths, getListKey, type List, type StoreChange } from './store.ts';
+import {
+  areHydrationValuesEqual,
+  expandStalePaths,
+  getListKey,
+  type List,
+  type StoreChange,
+} from './store.ts';
 import type { AnyRecord } from './types.ts';
 
 type Encoded = ReturnType<typeof encodeHydrationValue>;
@@ -160,9 +166,10 @@ const patchRecord = (
   before: AnyRecord,
   after: AnyRecord,
   fields: Set<string>,
-  reconcile = true,
+  replaced?: Array<string>,
+  prefix = '',
 ): AnyRecord => {
-  if (reconcile) {
+  if (!prefix) {
     // A changed revision carries its value even when it was unchanged in this tab.
     const paths = new Set(fields);
     for (const field of fields) {
@@ -203,44 +210,74 @@ const patchRecord = (
     }
   }
   for (const [field, paths] of nested) {
-    if (!fields.has(field) && Object.hasOwn(after, field)) {
-      const oldValue = Object.hasOwn(before, field) ? before[field] : undefined;
-      const value = after[field];
-      setRecordValue(
-        record,
-        field,
-        isRecord(oldValue) && isRecord(value) && !isNodeRef(oldValue) && !isNodeRef(value)
-          ? patchRecord(oldValue, value, paths, false)
-          : value,
-      );
+    if (!Object.hasOwn(after, field)) {
+      continue;
+    }
+    const oldValue = Object.hasOwn(before, field) ? before[field] : undefined;
+    const value = after[field];
+    const path = prefix + field;
+    if (
+      !fields.has(field) &&
+      isRecord(oldValue) &&
+      isRecord(value) &&
+      !isNodeRef(oldValue) &&
+      !isNodeRef(value)
+    ) {
+      setRecordValue(record, field, patchRecord(oldValue, value, paths, replaced, path + '.'));
+    } else {
+      setRecordValue(record, field, value);
+      // Replacing an embedded branch loses its unselected descendants. Linked
+      // records retain their own coverage, which collect() checks separately.
+      if (
+        replaced &&
+        !isNodeRef(value) &&
+        !(Array.isArray(value) && value.length && value.every(isNodeRef)) &&
+        !areHydrationValuesEqual(oldValue, value)
+      ) {
+        replaced.push(path);
+      }
     }
   }
   return record;
 };
 
+const patchCoveredRecord = (before: AnyRecord, after: RecordValue, replaced: Array<string>) =>
+  patchRecord(
+    before,
+    after.record,
+    new Set([
+      '__typename',
+      'id',
+      ...after.paths,
+      ...Object.keys(after.record).filter(
+        (key) => key === optimisticSnapshotKey || isOptimisticFieldKey(key),
+      ),
+    ]),
+    replaced,
+  );
+
 const applyRecordUpdate = (
   before: RecordValue,
   after: RecordValue,
   fields?: Set<string>,
+  refresh = true,
 ): RecordValue => {
   const incarnation = reconcileOptimisticDeletion(before.record, after.record);
   if (incarnation) {
     return incarnation === before.record ? before : { ...after, record: incarnation };
   }
+  const replaced: Array<string> = [];
+  const record = fields
+    ? patchRecord(before.record, after.record, fields)
+    : patchCoveredRecord(before.record, after, replaced);
+  const overwritten = (path: string) => replaced.some((field) => pathsOverlap(path, field));
+  const updated = (path: string) => after.paths.some((field) => isWithinPath(path, field));
   if (after.invalidate) {
-    const diskOnly = before.paths.filter(
-      (path) => !after.paths.some((cached) => isWithinPath(path, cached)),
-    );
+    const diskOnly = before.paths.filter((path) => !updated(path) && !overwritten(path));
     const diskStale = expandStalePaths(before.record, diskOnly).filter(
       (path) => !after.paths.some((cached) => isWithinPath(path, cached)),
     );
     const paths = [...after.paths, ...diskOnly];
-    // Older receipts may omit the field mask. New invalidation-only updates use an empty mask.
-    const record = patchRecord(
-      before.record,
-      after.record,
-      fields ?? new Set(['__typename', 'id', ...after.paths]),
-    );
     return {
       paths,
       record,
@@ -251,10 +288,22 @@ const applyRecordUpdate = (
     };
   }
   if (!fields) {
+    // Without a field mask, the update is this tab's view of the record, which
+    // may cover less than other saved requests. Merge it into the saved coverage
+    // so fields that only those requests selected stay complete on disk.
+    const stale = [
+      ...(before.stale ?? []).filter((path) => !(refresh && updated(path)) && !overwritten(path)),
+      ...(after.stale ?? []),
+    ];
     return {
-      paths: after.paths,
-      record: preserveNewerOptimisticFields(before.record, { ...before.record, ...after.record }),
-      ...(after.stale && { stale: after.stale }),
+      ...(stale.length && { stale: [...new Set(stale)] }),
+      paths: [
+        ...new Set([
+          ...before.paths.filter((path) => !updated(path) && !overwritten(path)),
+          ...after.paths,
+        ]),
+      ],
+      record: preserveNewerOptimisticFields(before.record, record),
     };
   }
   const changed = [...fields];
@@ -271,10 +320,7 @@ const applyRecordUpdate = (
         ...changed.filter((field) => after.paths.some((path) => isWithinPath(field, path))),
       ]),
     ],
-    record: preserveNewerOptimisticFields(
-      before.record,
-      patchRecord(before.record, after.record, fields),
-    ),
+    record: preserveNewerOptimisticFields(before.record, record),
   };
 };
 
@@ -1391,26 +1437,9 @@ export class PersistenceCache {
             ? applyRecordUpdate(stored, incoming, this.flushingNodes.recordFields.get(key))
             : stored;
           const after = next?.value as RecordValue | undefined;
-          const incarnation = after && reconcileOptimisticDeletion(before.record, after.record);
-          const stale = new Set([
-            ...(before.stale ?? []).filter(
-              (path) =>
-                !fromNetwork || !after?.paths.some((selected) => isWithinPath(path, selected)),
-            ),
-            ...(after?.stale ?? []),
-          ]);
-          const combined = incarnation
-            ? incarnation === before.record
-              ? before
-              : { ...after!, record: incarnation }
-            : {
-                paths: [...new Set([...before.paths, ...(after?.paths ?? [])])],
-                record: preserveNewerOptimisticFields(before.record, {
-                  ...before.record,
-                  ...after?.record,
-                }),
-                ...(stale.size && { stale: [...stale] }),
-              };
+          const combined = after
+            ? applyRecordUpdate(before, after, undefined, fromNetwork)
+            : before;
           value = projectRecord(
             combined,
             Object.values(claims).flatMap((claim) => claim.paths),

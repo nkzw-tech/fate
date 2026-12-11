@@ -147,6 +147,47 @@ export default function Layout({
 }
 ```
 
+## Persistence
+
+Pass `persistence` to save loaded data and queued mutations in IndexedDB for
+the signed-in user:
+
+```tsx
+<VoidFateClient origin={origin} persistence userId={userId}>
+  {children}
+</VoidFateClient>
+```
+
+Durable mutations need a receipts table and an idempotency store on the server.
+Re-export the table for your database from `db/schema.ts`, then run
+`vp exec void db generate`:
+
+```ts
+// db/schema.ts
+export { fateMutationReceipts } from 'void-fate/schema-d1'; // or schema-pg, schema-mysql
+```
+
+```ts
+// src/fate/server.ts
+import { createVoidMutationIdempotency, getVoidFatePersistenceKey } from 'void-fate/server';
+import { db } from 'void/db';
+import { fateMutationReceipts } from '../../db/schema.ts';
+
+export const fateServer = createFateServer({
+  idempotency: createVoidMutationIdempotency<AppContext>({
+    db,
+    scope: (ctx) => (ctx.sessionUser ? getVoidFatePersistenceKey(ctx.sessionUser.id) : ''),
+    table: fateMutationReceipts,
+  }),
+  // ...
+});
+```
+
+`scope` must match the client's persistence key. On D1, durable mutations must
+be safe to run twice; use `persist: false` for the rest. See the
+[Void integration](https://fate.technology/integrations/void#persistence) for
+PostgreSQL and MySQL transactions, which mutations to skip, and receipt cleanup.
+
 ## Custom Paths
 
 The defaults are intended to work without configuration. If your Void routes use

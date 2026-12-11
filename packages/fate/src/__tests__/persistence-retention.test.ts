@@ -665,3 +665,20 @@ test('zero retention overrides an in-flight request before it reaches disk', asy
   const next = setup({ offline: true, storage: first.storage });
   await expect(next.client.request(request('1'))).rejects.toThrow('Offline');
 });
+
+test('a later tab saving another view of a record keeps the coverage of earlier views', async () => {
+  const Body = view<Note>()({ body: true, id: true });
+  const first = setup();
+  await first.client.request(request('1'));
+  await first.session.flush();
+  first.session.dispose();
+  const second = setup({ storage: first.storage });
+  await second.client.request({ note: { id: '1', view: Body } }, { mode: 'network-only' });
+  await second.session.flush();
+  second.session.dispose();
+  const third = setup({ offline: true, storage: first.storage });
+  await expect(third.client.request(request('1'))).resolves.toBeDefined();
+  await expect(third.client.request({ note: { id: '1', view: Body } })).resolves.toBeDefined();
+  expect(third.fetchById).not.toHaveBeenCalled();
+  expect(third.client.store.read('Note:1')).toMatchObject({ body: 'Body 1', title: 'Saved' });
+});

@@ -45,6 +45,8 @@ export interface PersistenceSession {
   getSnapshot(): PersistenceSnapshot;
   readonly ready: Promise<void>;
   retry(): void;
+  /** Connect or disconnect background delivery and storage subscriptions. */
+  setConnected?(connected: boolean): void;
   subscribe(listener: () => void): () => void;
 }
 

@@ -195,7 +195,7 @@ const server = createFateServer({
 });
 ```
 
-Your app supplies the database and receipt helpers. Lock each `(scope, id)` across server processes, and use `ctx.db` for mutation writes so they share the receipt's transaction. See the [complete SQLite example](https://github.com/nkzw-tech/fate/blob/main/example/persistence/server.ts).
+Your app supplies the database and receipt helpers. Lock each `(scope, id)` across server processes, and use `ctx.db` for mutation writes so they share the receipt's transaction. See the [complete SQLite example](https://github.com/nkzw-tech/fate/blob/main/example/persistence/server.ts). In a Void app, use the store from `void-fate`; see the [Void integration](/integrations/void#persistence).
 
 Keep receipts for as long as an offline client might retry. For mutations with an expiry, we can clean up their receipts as described in [Receipt Retention](#receipt-retention). For effects outside the database, such as payments or emails, use the destination's idempotency support and a transactional outbox.
 
@@ -305,6 +305,8 @@ await session.discard(mutationId);
 ```
 
 `retry()` respects the retry delay. Once a mutation has been attempted, it cannot be discarded until its outcome is known: it may have committed on the server.
+
+A framework integration can pass `autoConnect: false` to `createPersistence` and call `session.setConnected?.(true)` on mount. Reads can restore saved data before mount. Disconnecting stops subscriptions and background delivery. Pending mutation promises reject, and saved mutations remain queued for the next connection.
 
 When leaving an account, dispose its session and unsubscribe:
 

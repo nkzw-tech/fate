@@ -25,10 +25,30 @@
       "@nkzw/source": "./src/index.ts",
       "default": "./lib/index.mjs"
     },
+    "./persistence": {
+      "types": "./lib/persistence.d.mts",
+      "@nkzw/source": "./src/persistence.ts",
+      "default": "./lib/persistence.mjs"
+    },
     "./react": {
       "types": "./lib/react.d.mts",
       "@nkzw/source": "./src/react.tsx",
       "default": "./lib/react.mjs"
+    },
+    "./schema-d1": {
+      "types": "./lib/schema-d1.d.mts",
+      "@nkzw/source": "./src/schema-d1.ts",
+      "default": "./lib/schema-d1.mjs"
+    },
+    "./schema-mysql": {
+      "types": "./lib/schema-mysql.d.mts",
+      "@nkzw/source": "./src/schema-mysql.ts",
+      "default": "./lib/schema-mysql.mjs"
+    },
+    "./schema-pg": {
+      "types": "./lib/schema-pg.d.mts",
+      "@nkzw/source": "./src/schema-pg.ts",
+      "default": "./lib/schema-pg.mjs"
     },
     "./server": {
       "types": "./lib/server.d.mts",
@@ -38,11 +58,18 @@
   },
   "dependencies": {
     "@nkzw/fate": "workspace:*",
+    "@nkzw/fate-indexeddb": "workspace:*",
     "react-fate": "workspace:*"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.4.3",
     "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "drizzle-orm": "^0.45.4",
+    "happy-dom": "^21.0.4",
+    "miniflare": "5.20261104.0-beta",
     "react": "catalog:",
+    "react-dom": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "void": "^1.12.0"

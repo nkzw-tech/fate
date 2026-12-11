@@ -27,7 +27,7 @@ afterEach(() => {
   }
   vi.restoreAllMocks();
 });
-const setup = (storage = memoryStorage(), online = false) => {
+const setup = (storage = memoryStorage(), online = false, autoConnect = true) => {
   const roots = { post: clientRoot('Post'), posts: clientRoot('Post') };
   const fetchById = vi.fn(async () => [
     {
@@ -50,7 +50,12 @@ const setup = (storage = memoryStorage(), online = false) => {
   const mutate = vi.fn(async (): Promise<any> => null);
   const client = createClient<[typeof roots, typeof mutations]>({
     mutations,
-    persistence: createPersistence({ key: 'lifecycle', online: () => online, storage }),
+    persistence: createPersistence({
+      autoConnect,
+      key: 'lifecycle',
+      online: () => online,
+      storage,
+    }),
     roots,
     transport: {
       fetchById,
@@ -455,4 +460,87 @@ test('promoting a buffered item in a stale tab cannot resurrect a remote deletio
   expect(next.fetchList).not.toHaveBeenCalled();
   expect(next.client.store.getListState(key)?.ids).toEqual(['Post:2']);
   expect(next.client.store.read('Post:1')).toBeUndefined();
+});
+
+test.each([
+  ['a relationship', 'a scalar'],
+  ['a scalar', 'a relationship'],
+] as const)(
+  'saving %s view after reload keeps the saved coverage of %s view',
+  async (later, earlier) => {
+    const views = {
+      'a relationship': view<Post>()({ author: AuthorView, id: true }),
+      'a scalar': view<Post>()({ id: true, title: true }),
+    };
+    const request = (name: keyof typeof views) => ({ post: { id: '1', view: views[name] } });
+    const first = setup();
+    await first.client.request(request(earlier));
+    await first.session.flush();
+    first.session.dispose();
+    const second = setup(first.storage);
+    await second.client.request(request(later), { mode: 'network-only' });
+    await second.session.flush();
+    second.session.dispose();
+    const third = setup(first.storage);
+    third.fetchById.mockRejectedValue(new TypeError('Offline'));
+    await expect(third.client.request(request(earlier))).resolves.toBeDefined();
+    await expect(third.client.request(request(later))).resolves.toBeDefined();
+    expect(third.fetchById).not.toHaveBeenCalled();
+  },
+);
+
+test('a managed session restores on demand and delivers queued work only while connected', async () => {
+  const storage = memoryStorage();
+  const offline = setup(storage);
+  const pending = offline.client.mutations.edit({ input: { id: '1', title: 'Queued' } });
+  void pending.catch(() => {});
+  await pending.locallyPersisted;
+  offline.session.dispose();
+
+  const subscribe = vi.spyOn(storage, 'subscribe');
+  const exclusive = vi.spyOn(storage, 'exclusive');
+  const { client, mutate, session } = setup(storage, true, false);
+  expect(exclusive).not.toHaveBeenCalled();
+  await session.ready;
+  session.retry();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(subscribe).not.toHaveBeenCalled();
+  expect(mutate).not.toHaveBeenCalled();
+
+  session.setConnected!(true);
+  await vi.waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+  session.setConnected!(false);
+  await expect(
+    client.mutations.edit({ input: { id: '1', title: 'Disconnected' } }),
+  ).rejects.toThrow('disconnected');
+  session.setConnected!(true);
+  await client.mutations.edit({ input: { id: '1', title: 'Reconnected' } });
+  expect(mutate).toHaveBeenCalledTimes(2);
+});
+
+test('disconnecting during a journal write preserves the local admission milestone', async () => {
+  const first = setup();
+  await first.session.ready;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const write = first.storage.writeBatch;
+  first.storage.writeBatch = async (entries) => {
+    if (entries.some(([key]) => key.includes('journal'))) {
+      entered.resolve();
+      await resume.promise;
+    }
+    await write(entries);
+  };
+  const input = { id: '1', title: 'Saved' };
+  const pending = first.client.mutations.edit({ input });
+  const disconnected = expect(pending).rejects.toThrow('disconnected');
+  await entered.promise;
+  first.session.setConnected!(false);
+  resume.resolve();
+  await disconnected;
+  await expect(pending.locallyPersisted).resolves.toBeUndefined();
+
+  const next = setup(first.storage, true);
+  await vi.waitFor(() => expect(next.mutate).toHaveBeenCalledOnce());
+  expect(next.session.getSnapshot().mutations).toEqual([]);
 });

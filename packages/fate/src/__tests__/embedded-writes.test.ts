@@ -345,12 +345,14 @@ test('omitted prototype-named embedded fields become undefined without inheritin
 });
 
 test.each(
-  [false, true].flatMap((refresh) =>
-    [false, true].map((referencesChanged) => ({ referencesChanged, refresh })),
+  [false, true].flatMap((reopen) =>
+    [false, true].flatMap((refresh) =>
+      [false, true].map((referencesChanged) => ({ referencesChanged, refresh, reopen })),
+    ),
   ),
 )(
-  'embedded replacement coverage stays removed after persistence restarts (refresh: $refresh, references: $referencesChanged)',
-  async ({ referencesChanged, refresh }) => {
+  'embedded replacement coverage stays removed after persistence restarts (reopen: $reopen, refresh: $refresh, references: $referencesChanged)',
+  async ({ referencesChanged, refresh, reopen }) => {
     type Profile = {
       __typename: 'User';
       characters: Array<{ __typename: 'Character'; color: number; unitId: number }>;
@@ -389,10 +391,14 @@ test.each(
           },
         ],
       });
-    const first = setup();
+    let first = setup();
     try {
       await first.request({ user: { view: Full } });
       await first.persistence!.flush();
+      if (reopen) {
+        first.persistence!.dispose();
+        first = setup();
+      }
       const replacement = {
         characters: [{ color: 2 }],
         friend: { id: referencesChanged ? '3' : '2' },

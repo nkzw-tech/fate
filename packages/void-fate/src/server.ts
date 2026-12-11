@@ -244,3 +244,16 @@ export function defineVoidFateLiveRoute(stream: VoidFateLiveStream) {
     POST: defineHandler((context) => stream.control(context)),
   };
 }
+
+export {
+  createVoidIdempotencyStore,
+  createVoidMutationIdempotency,
+  deleteExpiredFateMutationReceipts,
+} from './idempotency.ts';
+export type {
+  VoidFateDatabase,
+  VoidFateReceiptTable,
+  VoidIdempotencyStoreOptions,
+  VoidMutationIdempotencyOptions,
+} from './idempotency.ts';
+export { getVoidFatePersistenceKey } from './persistence.ts';
