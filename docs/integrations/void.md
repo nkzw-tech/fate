@@ -529,9 +529,9 @@ export const loader = defineHandler(async (c) => {
 In the page, export `prefetch` next to the component. Void calls it in the browser when it prefetches the page and when a visit to the page starts:
 
 ```tsx
+// pages/post/[id].tsx
 import { useRequest } from 'react-fate';
 import { type FatePageMode, FatePage } from 'void-fate/react';
-// pages/post/[id].tsx
 import type { PagePrefetch } from 'void/routes';
 import { postRequest, postRequestOptions } from '../../src/requests/post.ts';
 import { PostCard } from '../../src/ui/PostCard.tsx';
@@ -586,7 +586,7 @@ export default defineConfig({
 import type {} from 'void-fate/prefetch-context';
 ```
 
-`context.fate.request` sends the request through your app's `<VoidFateClient>` with `network-only`, so each prefetch refreshes data that an earlier visit cached. Void doesn't call `prefetch` again for the same page within its [`cacheFor`](https://void.cloud/reference/api/pages#prefetching), and calls it again on the next hover or visit if the request fails.
+`context.fate.request` sends the request through your app's `<VoidFateClient>` with `network-only`, so each prefetch refreshes data that an earlier visit cached. It keeps the data from garbage collection for a minute, until the page that reads it mounts. Void doesn't call `prefetch` again for the same page within its [`cacheFor`](https://void.cloud/reference/api/pages#prefetching), and calls it again on the next hover or visit if the request fails. Prefetches use the most recently mounted `<VoidFateClient>`, so render one for the whole app rather than nesting them.
 
 `FatePage` picks the request mode once when the page renders, and keeps it until `status`, `record` or the URL changes. On a client navigation, it asks Void's `router.isPrefetched()` whether the page's `prefetch` is running or ran within its `cacheFor`. That includes the call a visit starts by itself, so most client navigations to a page that exports `prefetch` read `cache-first`:
 
@@ -594,9 +594,15 @@ import type {} from 'void-fate/prefetch-context';
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
 | A full page load (`found`)                                                                                                                    | `cache-first`            |
 | A client navigation while the page's `prefetch` is running or within its `cacheFor`                                                           | `cache-first`            |
-| `router.refresh()`, a rejected or expired `prefetch`, a page without a `prefetch` export, or a page that renders before its `prefetch` starts | `stale-while-revalidate` |
+| A client navigation after the `prefetch` rejected or expired, to a page without a `prefetch` export, or that renders before `prefetch` starts | `stale-while-revalidate` |
 
-After a prefetch, `cache-first` reads the prefetch's request instead of starting another one, and shows its data as soon as it arrives. In the other cases, `stale-while-revalidate` shows cached data right away and refreshes it in the background.
+`router.refresh()` runs the loader again, which `prefetchPage` treats as a client navigation, but it doesn't call `prefetch`. After a full page load, the page turns from `found` into `navigated` and picks again: `cache-first` if a `prefetch` for this URL is still within its `cacheFor`, and `stale-while-revalidate` otherwise. A page that was already `navigated` keeps its mode, and its fate data isn't fetched again.
+
+::: warning TODO: minimum fate version
+Until a `cache-first` read can join an in-flight `network-only` read of the same request ([nkzw-tech/fate#49](https://github.com/nkzw-tech/fate/pull/49)), a page that renders while its prefetch is still loading sends a second request. With **TODO: the fate release that includes #49**, `cache-first` reads the prefetch's request instead of starting another one, and shows its data as soon as it arrives.
+:::
+
+In the other cases, `stale-while-revalidate` shows cached data right away and refreshes it in the background.
 
 Void runs `prefetch` for the page that the URL matches in the browser, before middleware. If middleware redirects or rewrites that URL to another page, the prefetch warmed the wrong page's data, yet `router.isPrefetched()` still answers for the URL, so the page that renders may read `cache-first` and show cached data without refreshing it. Use [`routing.rewrites`](https://void.cloud/guide/edge/rewrites#client-navigation), which Void applies in the browser, for pages that export `prefetch`.
 
