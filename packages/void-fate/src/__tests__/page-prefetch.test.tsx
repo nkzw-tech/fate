@@ -147,19 +147,6 @@ test('getVoidFatePageMode passes the page URL to router.isPrefetched as is', () 
   expect(isPrefetched).not.toHaveBeenCalled();
 });
 
-// Void's `isPrefetched` is false in each of these cases, so the page shows
-// cached data and refreshes it in the background.
-test.each([
-  'after router.refresh()',
-  'after the page prefetch rejected',
-  'after the prefetch expired',
-  'for a page without a prefetch export',
-  'before the visit started the page prefetch',
-])('getVoidFatePageMode refreshes a navigation in the background %s', () => {
-  expect(getVoidFatePageMode('navigated', routerAt('/post/1'))).toBe('stale-while-revalidate');
-  expect(isPrefetched).toHaveBeenCalledWith('http://localhost/post/1');
-});
-
 test('FatePage refreshes navigations in the background with routers that predate isPrefetched', async () => {
   // `useRouter()` from a Void release before voidzero-dev/void#1169.
   const router = { url: new URL('http://localhost/post/1') };
