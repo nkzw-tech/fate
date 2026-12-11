@@ -4,7 +4,7 @@
 
 import { clientRoot, createClient, type FateDehydratedState, view, type ViewRef } from '@nkzw/fate';
 import { RouterContext } from '@void/react';
-import { act, type ReactNode, Suspense } from 'react';
+import { act, type ReactNode, Suspense, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
@@ -357,28 +357,64 @@ test('FatePage keeps its mode across store updates and picks again for another r
   expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
 });
 
-test('FatePage picks again when a full page load turns into a navigation at the same URL', async () => {
+test('FatePage keeps its tree and mode when a full page load turns into a navigation at the same URL', async () => {
   const server = makeClient();
   await server.request(postRequest('1'));
   const snapshot = server.dehydrate();
+  fetchById.mockClear();
+  const lifecycle: Array<string> = [];
+  function Lifecycle({ children }: { children: ReactNode }) {
+    useEffect(() => {
+      lifecycle.push('mount');
+      return () => {
+        lifecycle.push('unmount');
+      };
+    }, []);
+    return children;
+  }
   const page = (status: 'found' | 'navigated') => (
-    <Suspense>
-      <FatePage {...pageProps} record="1" snapshot={snapshot} status={status}>
-        {(mode) => {
-          modes.push(mode);
-          return <PostTitle id="1" mode={mode} />;
-        }}
-      </FatePage>
-    </Suspense>
+    <FatePage {...pageProps} record="1" snapshot={snapshot} status={status}>
+      {(mode) => {
+        modes.push(mode);
+        return (
+          <Lifecycle>
+            <PostTitle id="1" mode={mode} />
+          </Lifecycle>
+        );
+      }}
+    </FatePage>
   );
-  const { render } = await mount('/post/1', page('found'));
-  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+  const { container, render } = await mount('/post/1', page('found'));
+  expect(container.textContent).toBe('First');
 
-  // For example after `router.refresh()`, whose loader sees a client navigation.
-  modes.length = 0;
+  // `router.refresh()` and actions rerun the loader, which `prefetchPage`
+  // answers as a client navigation.
   await render('/post/1', page('navigated'));
-  expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
-  expect(isPrefetched).toHaveBeenCalledWith('http://localhost/post/1');
+  await render('/post/1', page('found'));
+
+  expect(container.textContent).toBe('First');
+  expect(lifecycle).toEqual(['mount']);
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+  expect(fetchById).not.toHaveBeenCalled();
+  expect(isPrefetched).not.toHaveBeenCalled();
+});
+
+test('FatePage picks a mode when a missing record turns into a page at the same URL', async () => {
+  const page = (status: 'missing' | 'navigated') => (
+    <FatePage {...pageProps} record="1" status={status}>
+      {(mode) => {
+        modes.push(mode);
+        return <PostTitle id="1" mode={mode} />;
+      }}
+    </FatePage>
+  );
+  const { container, render } = await mount('/post/1', page('missing'));
+  expect(container.textContent).toBe('Missing');
+
+  prefetched.add('/post/1');
+  await render('/post/1', page('navigated'));
+  expect(container.textContent).toBe('First');
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
 });
 
 test('FatePage picks again when the record changes at the same URL', async () => {

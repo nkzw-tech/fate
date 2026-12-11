@@ -257,7 +257,17 @@ test('FateHydrate merges into the client only after React hydrates the tree', as
 test('FatePage renders found pages from the snapshot in cache-first mode on a full load', async () => {
   const snapshot = await prefetchPost('1');
   fetchById.mockClear();
-  const { container } = await mountFullLoad(
+  const html = renderToString(
+    <FateClient client={makeClient()}>
+      <FatePage {...pageProps} snapshot={snapshot} status="found">
+        {renderPost('1')}
+      </FatePage>
+    </FateClient>,
+  );
+  // Found and navigated pages render the same tree, including a `Suspense` boundary.
+  expect(html).toBe('<!--$--><h1>First</h1><!--/$-->');
+
+  const { container, ready } = mount(
     makeClient(),
     <FatePage {...pageProps} snapshot={snapshot} status="found">
       {renderPost('1')}

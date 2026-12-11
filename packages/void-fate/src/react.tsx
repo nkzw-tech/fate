@@ -200,44 +200,57 @@ const subscribeNever = () => () => {};
 const getClientRender = () => false;
 const getHydrationRender = () => true;
 
-/** True on the server and while React hydrates server-rendered HTML. */
-const useHydrating = () =>
-  useSyncExternalStore(subscribeNever, getClientRender, getHydrationRender);
-
-/**
- * `FateHydrate` with an optional snapshot, so a page renders the same tree
- * whether or not the server sent one.
- */
+/** Hydrates `snapshot` when given, and always renders the same tree around `children`. */
 function HydrateSnapshot({
   children,
   snapshot,
 }: Readonly<{ children: ReactNode; snapshot: FateDehydratedState | null }>) {
   const client = useFateClient();
-  const hydrating = useHydrating();
-  // On the server and while React hydrates, children read the snapshot the
-  // component first rendered with, including boundaries that hydrate later. A
-  // snapshot that arrives later, with a client navigation or a refresh, may be
-  // older than the client's data, so children read the client.
-  const [hydrationState] = useState(() => (hydrating ? (snapshot ?? undefined) : undefined));
+  // True on the server and while React hydrates server-rendered HTML.
+  const hydrating = useSyncExternalStore(subscribeNever, getClientRender, getHydrationRender);
 
-  if (snapshot && typeof window === 'undefined') {
-    // Each server render has its own client and no subscribers yet.
-    hydrateOnce(client, snapshot);
+  if (snapshot) {
+    if (typeof window === 'undefined') {
+      // Each server render has its own client and no subscribers yet.
+      hydrateOnce(client, snapshot);
+    } else if (!hydrating) {
+      // On client navigations, children need the data in this render to avoid
+      // fetching it again. Subscribers hear about it after the render.
+      hydrateOnce(client, snapshot, queueMicrotask);
+    }
   }
 
   useLayoutEffect(() => {
-    // Snapshot data replaces data `VoidFateClient` restored from disk, and
-    // keeps anything fetched or written since.
-    if (hydrationState) {
-      hydrateOnce(client, hydrationState);
+    // While React hydrates, children read the snapshot through `hydrationState`.
+    // Merge it into the client once the tree commits.
+    if (snapshot) {
+      hydrateOnce(client, snapshot);
     }
-  }, [client, hydrationState]);
+  }, [client, snapshot]);
 
   return (
-    <FateClient client={client} hydrationState={hydrationState}>
+    <FateClient client={client} hydrationState={snapshot ?? undefined}>
       {children}
     </FateClient>
   );
+}
+
+/**
+ * Whether this component first rendered on the server or while React hydrated
+ * server-rendered HTML, as opposed to during a client navigation.
+ */
+function useFullLoad() {
+  const hydrating = useSyncExternalStore(subscribeNever, getClientRender, getHydrationRender);
+  const [fullLoad] = useState(hydrating);
+  return fullLoad;
+}
+
+/**
+ * `FateHydrate` with an optional snapshot, so a page renders the same tree
+ * whether or not the server sent one.
+ */
+export function FateHydrate({ children, snapshot }: FateHydrateProps) {
+  return <HydrateSnapshot snapshot={snapshot}>{children}</HydrateSnapshot>;
 }
 
 /**
@@ -295,11 +308,13 @@ type FatePageRecord = string | number;
 /**
  * Picks the page's request mode once and keeps it while the page shows the
  * same record at the same URL. Changing the mode would start the page's
- * request again, for example when Void's prefetch entry expires.
+ * request again, for example when Void's prefetch entry expires. A refresh or
+ * an action turns a `found` page into a `navigated` one, and keeps its mode.
  */
 function useFatePageMode(status: FatePageStatus, record: FatePageRecord | null | undefined) {
   const router: FatePageRouter = useRouter();
-  const key = JSON.stringify([status, record ?? null, getFatePageHref(router)]);
+  const shown = status === 'found' || status === 'navigated' ? 'page' : status;
+  const key = JSON.stringify([shown, record ?? null, getFatePageHref(router)]);
   const [page, setPage] = useState(() => ({ key, mode: getVoidFatePageMode(status, router) }));
   if (page.key === key) {
     return page.mode;
@@ -359,11 +374,11 @@ export function FatePage(props: FatePageProps) {
     case 'found':
     case 'navigated':
       // Both statuses render the same tree, so a refresh or an action that turns
-      // a server-rendered page into a navigated one, or back, keeps its state.
+      // a server-rendered page into a navigated one keeps its state.
       return (
         <MissingBoundary
           // Start fresh when moving to another record, for example between profiles.
-          key={record}
+          key={props.record ?? undefined}
           missing={missing}
         >
           <Suspense
@@ -372,7 +387,7 @@ export function FatePage(props: FatePageProps) {
             }
           >
             <HydrateSnapshot snapshot={props.status === 'found' ? props.snapshot : null}>
-              <PageContent status={props.status}>{children}</PageContent>
+              {children(mode)}
             </HydrateSnapshot>
           </Suspense>
         </MissingBoundary>
