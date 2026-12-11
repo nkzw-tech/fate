@@ -154,3 +154,10 @@ test.each([
   expect(c.isPrefetch).not.toHaveBeenCalled();
   expect(c.vary).toEqual([]);
 });
+
+test('prefetchPage prefetches every request on Void versions without c.isClientNavigation()', async () => {
+  // A loader context from a Void release before voidzero-dev/void#1168.
+  const c = { req: { header: () => 'true' } };
+  const result = await prefetchPage(c, loadTitle);
+  expect(result?.value).toBe('Hello');
+});

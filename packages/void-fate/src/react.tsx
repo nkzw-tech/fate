@@ -298,9 +298,7 @@ type FatePageRecord = string | number;
  * request again, for example when Void's prefetch entry expires.
  */
 function useFatePageMode(status: FatePageStatus, record: FatePageRecord | null | undefined) {
-  // TODO(void): Drop the assertion once the `void` devDependency is on the
-  // release with `router.isPrefetched()` (voidzero-dev/void#1169).
-  const router = useRouter() as ReturnType<typeof useRouter> & FatePageRouter;
+  const router: FatePageRouter = useRouter();
   const key = JSON.stringify([status, record ?? null, getFatePageHref(router)]);
   const [page, setPage] = useState(() => ({ key, mode: getVoidFatePageMode(status, router) }));
   if (page.key === key) {
