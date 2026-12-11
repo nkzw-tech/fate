@@ -29,21 +29,50 @@ const noopSubscribe = () => () => {};
 const getClientRender = () => false;
 const getHydrationRender = () => true;
 
-type PreviousResult = { current: FateRecord | undefined };
+type RequestScope = Readonly<{ client: object; key: string; mode: string }>;
+type HeldResult = {
+  hydrated?: RequestScope & { result: FateRecord | undefined };
+  live?: { result: FateRecord | undefined };
+};
+
+const sameScope = (a: RequestScope, b: RequestScope) =>
+  a.client === b.client && a.key === b.key && a.mode === b.mode;
 
 // The hydration reader and the live client build separate result objects,
-// lists and values for the same roots. Keep the previous result while it holds
-// the same data so it is stable across both.
-const reusePrevious =
-  <T extends FateRecord | undefined>(previous: PreviousResult, getSnapshot: () => T) =>
-  (): T => {
-    const result = getSnapshot();
-    if (result && previous.current && sameData(result, previous.current)) {
-      return previous.current as T;
-    }
-    previous.current = result;
+// lists and values for the same roots. Once hydration ends, keep the hydrated
+// result while the live client returns the same data for the same request.
+const holdHydratedResult = <T extends FateRecord | undefined>(
+  held: HeldResult,
+  scope: RequestScope,
+  getSnapshot: () => T,
+  getServerSnapshot: () => T,
+) => ({
+  getServerSnapshot: (): T => {
+    const result = getServerSnapshot();
+    held.hydrated = { ...scope, result };
+    held.live = undefined;
     return result;
-  };
+  },
+  getSnapshot: (): T => {
+    const result = getSnapshot();
+    const { hydrated } = held;
+    if (!hydrated) {
+      return result;
+    }
+    if (!sameScope(hydrated, scope)) {
+      held.hydrated = held.live = undefined;
+      return result;
+    }
+    if (!held.live || held.live.result !== result) {
+      held.live = { result };
+      if (!result || !hydrated.result || !sameData(result, hydrated.result)) {
+        held.hydrated = held.live = undefined;
+        return result;
+      }
+    }
+    return hydrated.result as T;
+  },
+});
 
 /**
  * Declares the data a screen needs and kicks off fetching, suspending while the
@@ -78,7 +107,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
   const timeout = options?.timeout;
   const signal = options?.signal;
   const maxAge = options?.persist?.maxAge;
-  const [previous] = useState<PreviousResult>(() => ({ current: undefined }));
+  const [held] = useState<HeldResult>(() => ({}));
   const { promise, requestKey } = useMemo(
     () =>
       cacheOnly || hydrating
@@ -99,12 +128,17 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
         return { getSnapshot: () => observer.getSnapshot().data, subscribe: observer.subscribe };
       };
       const live = observe(client);
-      const getSnapshot = reusePrevious(previous, live.getSnapshot);
+      const { getServerSnapshot, getSnapshot } = hydrationReader
+        ? holdHydratedResult(
+            held,
+            { client, key, mode },
+            live.getSnapshot,
+            observe(hydrationReader).getSnapshot,
+          )
+        : { getServerSnapshot: live.getSnapshot, getSnapshot: live.getSnapshot };
       return {
         client,
-        getServerSnapshot: hydrationReader
-          ? reusePrevious(previous, observe(hydrationReader).getSnapshot)
-          : getSnapshot,
+        getServerSnapshot,
         getSnapshot,
         mode,
         requestPromise: promise,
@@ -119,7 +153,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     },
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cacheOnly, client, hydrationReader, mode, previous, promise, requestKey],
+    [cacheOnly, client, held, hydrationReader, key, mode, promise, requestKey],
   );
   const deferred = useDeferredValue(observed);
   const active = cacheOnly ? observed : deferred;
