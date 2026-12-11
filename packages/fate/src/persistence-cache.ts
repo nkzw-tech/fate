@@ -994,17 +994,19 @@ export class PersistenceCache {
           if (incoming && key.startsWith('r:')) {
             const stored = await this.node(key);
             if (stored) {
-              return applyRecordUpdate(
-                this.decodeCacheValue(stored.value) as RecordValue,
-                incoming as RecordValue,
-                // The mask lists fields this tab changed. A network result also
-                // confirms the fields it selected that were unchanged in memory,
-                // for example because server-rendered data already held them,
-                // and those may never have been saved.
-                fields && prefersNetworkResult && selected
-                  ? new Set([...fields, ...selected])
-                  : fields,
-              );
+              let saved = this.decodeCacheValue(stored.value) as RecordValue;
+              const update = incoming as RecordValue;
+              if (fields && prefersNetworkResult && selected) {
+                const missing = selected.filter(
+                  (path) => !saved.paths.some((covered) => isWithinPath(path, covered)),
+                );
+                if (missing.length) {
+                  // Fill gaps from the network result. The saved record can contain
+                  // newer writes from another tab, including siblings in embedded values.
+                  saved = applyRecordUpdate(projectRecord(update, missing), saved);
+                }
+              }
+              return applyRecordUpdate(saved, update, fields);
             }
           }
           return incoming;

@@ -18,6 +18,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 const setup = ({
+  autoConnect = true,
   maxAge = DAY,
   maxBytes = 25 * 1024 * 1024,
   offline = false,
@@ -34,6 +35,7 @@ const setup = ({
   const client = createClient<[typeof roots, Record<never, never>]>({
     gcReleaseBufferSize: 0,
     persistence: createPersistence({
+      autoConnect,
       key: 'retention',
       maxAge,
       maxBytes,
@@ -582,6 +584,33 @@ test('a second tab changing one field preserves the latest saved values of other
   expect(next.client.store.read('Note:1')).toMatchObject({ body: 'New body', title: 'New title' });
   retainFirst.dispose();
   retainSecond.dispose();
+});
+
+test('a delayed network save preserves a newer write to an unchanged field in another tab', async () => {
+  const writer = setup();
+  const detail = { note: { id: '1', view: Detail } };
+  const writerRetain = writer.client.retain(detail);
+  await writer.client.request(detail);
+  await writer.session.flush();
+
+  const reader = setup({ autoConnect: false, storage: writer.storage, title: 'New title' });
+  const readerRetain = reader.client.retain(detail);
+  await reader.client.request(detail);
+  await reader.session.flush();
+  await reader.client.request(detail, { mode: 'network-only' });
+
+  writer.client.write('Note', { body: 'New body', id: '1' }, new Set(['body', 'id']));
+  await writer.session.flush();
+  await reader.session.flush();
+
+  const offline = setup({ offline: true, storage: writer.storage });
+  await offline.client.request(detail);
+  expect(offline.client.store.read('Note:1')).toMatchObject({
+    body: 'New body',
+    title: 'New title',
+  });
+  readerRetain.dispose();
+  writerRetain.dispose();
 });
 
 test('a failed disk lookup reports the error and falls back to the network', async () => {
