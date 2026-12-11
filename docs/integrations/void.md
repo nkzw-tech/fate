@@ -458,20 +458,173 @@ export default function PostPage({ id, snapshot, status }: Props) {
 
 Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
 
-| Status        | Renders                                                                                                                                    |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `found`       | On a full page load, the page from `snapshot` with `cache-first`, without fetching again. On a client navigation, the same as `navigated`. |
-| `navigated`   | The page with `stale-while-revalidate`, showing `preview` while it loads.                                                                  |
-| `missing`     | `missing`.                                                                                                                                 |
-| `unavailable` | `unavailable`.                                                                                                                             |
+| Status        | Renders                                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------- |
+| `found`       | The page from `snapshot` with `cache-first`, without fetching again.                                    |
+| `navigated`   | The page, showing `preview` while it loads. See [Client Navigations](#client-navigations) for its mode. |
+| `missing`     | `missing`.                                                                                              |
+| `unavailable` | `unavailable`.                                                                                          |
 
-A snapshot that arrives with a client navigation may be older than the browser's data, for example after a mutation, so `FatePage` doesn't use it: client navigations fetch in the browser, and the loader's `prefetch` is wasted work there. If the page reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
+To skip the server round trip on client navigations, have your loader return `status: 'navigated'` without prefetching, along with the IDs the page needs, as [`prefetchPage`](#client-navigations) does. The page then fetches its own data in the browser. If it reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
 
 Pass `available={false}` to show `unavailable` for any status, for example while signed out.
 
 `preview` is usually drawn from data already in the cache, such as the post's card from a list. If it suspends, `FatePage` shows `fallback`, or the nearest `Suspense` boundary when you don't pass one. `FatePage` never draws its own loading UI.
 
 `navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. While `record` stays the same, the page keeps its state and its request mode, even when a refresh or an action brings a new snapshot or changes the status between `found` and `navigated`. The new snapshot isn't used, and the page keeps showing the browser's data. Pass `record` on `found` pages too: without it, `FatePage` identifies the page by its snapshot, so each new snapshot starts the page fresh.
+
+### Client Navigations
+
+A server prefetch only helps the first page load. On a client navigation, the browser already has a fate client and most of the data, so running the loader's fate requests on the server again makes the click slower. Instead, the loader returns only what the URL says, and the page's [`prefetch` export](https://void.cloud/guide/pages-routing/loaders#prefetching-client-data) starts the page's fate request in the browser as soon as a `Link` is hovered, pressed or followed.
+
+::: warning TODO: minimum Void version
+This flow needs `void` and `@void/react` **TODO: version**, the first releases with [voidzero-dev/void#1168](https://github.com/voidzero-dev/void/pull/1168) (`c.isClientNavigation()`) and [voidzero-dev/void#1169](https://github.com/voidzero-dev/void/pull/1169) (page `prefetch` exports, `prefetch.context` and `router.isPrefetched()`). With a router that has no `isPrefetched()`, `FatePage` uses `stale-while-revalidate` for every client navigation.
+:::
+
+Export the page's request and its options from one module, so the page, its `prefetch` and its loader all use the same request key. Give them the same `persist` options too: requests that keep data for different durations aren't shared.
+
+```ts
+// src/requests/post.ts
+import { PostView } from '../ui/PostCard.tsx';
+
+export const postRequest = (id: string) => ({ post: { id, view: PostView } }) as const;
+
+export const postRequestOptions = { persist: { maxAge: 24 * 60 * 60 * 1000 } } as const;
+```
+
+In the loader, use `prefetchPage`. On a full page load, it prefetches like `prefetch`. On a client navigation or a `Link` prefetch of the page, it returns `null` without running your callback, and the loader returns `navigated`:
+
+```ts
+// pages/post/[id].server.ts
+import type { InferProps } from 'void';
+import { defineHandler } from 'void';
+import { orMissing, prefetchPage } from 'void-fate/server';
+import { postRequest, postRequestOptions } from '../../src/requests/post.ts';
+import { PostView } from '../../src/ui/PostCard.tsx';
+
+export type Props = InferProps<typeof loader>;
+
+export const loader = defineHandler(async (c) => {
+  const id = c.req.param('id');
+  const result = await prefetchPage(c, async (fate) => {
+    const { post } = await fate.request(postRequest(id), postRequestOptions);
+    return orMissing(() => fate.readView(PostView, post));
+  });
+
+  if (!result) {
+    return { id, status: 'navigated' as const };
+  }
+
+  const { snapshot, value: post } = result;
+  if (!post) {
+    c.status(404);
+    return { id, snapshot, status: 'missing' as const };
+  }
+  return { id, snapshot, status: 'found' as const };
+});
+```
+
+`prefetchPage` calls `c.isClientNavigation()`, which is also `true` for a `Link` prefetch, so the click reuses the prefetched page data. It never calls `c.isPrefetch()`, which would make the click run the loader again.
+
+In the page, export `prefetch` next to the component. Void calls it in the browser when it prefetches the page and when a visit to the page starts:
+
+```tsx
+import { useRequest } from 'react-fate';
+import { type FatePageMode, FatePage } from 'void-fate/react';
+// pages/post/[id].tsx
+import type { PagePrefetch } from 'void/routes';
+import { postRequest, postRequestOptions } from '../../src/requests/post.ts';
+import { PostCard } from '../../src/ui/PostCard.tsx';
+import type { Props } from './[id].server.ts';
+
+export const prefetch: PagePrefetch<'/post/[id]'> = ({ context, params }) =>
+  context.fate.request(postRequest(params.id), postRequestOptions);
+
+function Post({ id, mode }: { id: string; mode: FatePageMode }) {
+  const { post } = useRequest(postRequest(id), { ...postRequestOptions, mode });
+  return <PostCard detail post={post} />;
+}
+
+export default function PostPage(props: Props) {
+  return (
+    <FatePage
+      {...props}
+      missing={<NotFound />}
+      preview={<PostPreview id={props.id} />}
+      record={props.id}
+      unavailable={<SignIn />}
+    >
+      {(mode) => <Post id={props.id} mode={mode} />}
+    </FatePage>
+  );
+}
+```
+
+`context.fate` comes from `void-fate/prefetch-context`. Set it as the prefetch context in your Vite config, and import its types once so `PagePrefetch` knows about `context.fate`:
+
+```tsx
+// vite.config.ts
+import { voidReact } from '@void/react/plugin';
+import { fate } from 'react-fate/vite';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [
+    voidPlugin(),
+    voidReact({ prefetch: { context: 'void-fate/prefetch-context' } }),
+    fate({
+      module: './src/fate/server.ts',
+      transport: 'void',
+    }),
+  ],
+});
+```
+
+```ts
+// src/env.d.ts
+import type {} from 'void-fate/prefetch-context';
+```
+
+`context.fate.request` sends the request through your app's `<VoidFateClient>` with `network-only`, so each prefetch refreshes data that an earlier visit cached. Void doesn't call `prefetch` again for the same page within its [`cacheFor`](https://void.cloud/reference/api/pages#prefetching), and calls it again on the next hover or visit if the request fails.
+
+`FatePage` picks the request mode once when the page renders, and keeps it until `record` or the URL changes:
+
+| How the page was reached                                 | Mode                     |
+| -------------------------------------------------------- | ------------------------ |
+| A full page load (`found`)                               | `cache-first`            |
+| A client navigation after Void ran the page's `prefetch` | `cache-first`            |
+| Any other client navigation                              | `stale-while-revalidate` |
+
+After a prefetch, `cache-first` reads the prefetch's request instead of starting another one, and shows its data as soon as it arrives. Without a prefetch, for example on a page without a `prefetch` export, `stale-while-revalidate` shows cached data right away and refreshes it in the background.
+
+To keep loaders from prefetching on client navigations by accident, ban the plain `prefetch` helper in page loaders:
+
+```ts
+// vite.config.ts
+export default defineConfig({
+  lint: {
+    overrides: [
+      {
+        files: ['pages/**/*.server.ts'],
+        rules: {
+          'no-restricted-imports': [
+            'error',
+            {
+              paths: ['void-fate', 'void-fate/server'].map((name) => ({
+                importNames: ['prefetch'],
+                message:
+                  'Use prefetchPage(c, load) so client navigations skip the server prefetch.',
+                name,
+              })),
+            },
+          ],
+        },
+      },
+    ],
+  },
+});
+```
 
 ### Hydration
 
