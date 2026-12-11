@@ -29,6 +29,15 @@ const legacyDeclarationFile = '.fate/client.d.ts';
 const defaultTsconfigFile = '.fate/tsconfig.json';
 const resolvedClientModule = `\0${defaultClientModule}.ts`;
 
+// Apps keep void-fate out of dependency pre-bundling because it imports the
+// generated client. Its imports of fate then load unbundled next to the
+// pre-bundled copy, and the two copies don't recognize each other's record refs
+// or errors. Pre-bundling these with the rest of fate keeps one copy.
+const voidDependencies = {
+  client: ['void-fate > @nkzw/fate/persistence', 'void-fate > @nkzw/fate-indexeddb'],
+  server: ['void-fate > @nkzw/fate/persistence/server'],
+} as const;
+
 const toTsconfigPath = (fromFile: string, toFile: string) => {
   const relativePath = path.relative(path.dirname(fromFile), toFile).replaceAll(path.sep, '/');
   return relativePath.startsWith('.') ? relativePath : `./${relativePath}`;
@@ -218,6 +227,23 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
         ],
       },
     }),
+    configEnvironment: (name, environment) => {
+      if (options.transport !== 'void') {
+        return;
+      }
+
+      const consumer = environment.consumer ?? (name === 'client' ? 'client' : 'server');
+      // When the app doesn't pre-bundle fate itself, every copy is already unbundled.
+      if (
+        environment.optimizeDeps?.exclude?.includes(
+          consumer === 'client' ? defaultClientRuntime : `${defaultClientRuntime}/server`,
+        )
+      ) {
+        return;
+      }
+
+      return { optimizeDeps: { include: [...voidDependencies[consumer]] } };
+    },
     configResolved: (resolvedConfig) => {
       config = resolvedConfig;
     },

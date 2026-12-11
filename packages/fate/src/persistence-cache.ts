@@ -256,6 +256,20 @@ const patchCoveredRecord = (before: AnyRecord, after: RecordValue, replaced: Arr
     replaced,
   );
 
+const readRecordPath = (record: AnyRecord, path: string): unknown => {
+  let value: unknown = record;
+  for (const field of path.split('.')) {
+    if (!isRecord(value) || isNodeRef(value)) {
+      return undefined;
+    }
+    value = value[field];
+  }
+  return value;
+};
+
+const isLinkedValue = (value: unknown) =>
+  isNodeRef(value) || (Array.isArray(value) && value.length > 0 && value.every(isNodeRef));
+
 const applyRecordUpdate = (
   before: RecordValue,
   after: RecordValue,
@@ -307,6 +321,14 @@ const applyRecordUpdate = (
     };
   }
   const changed = [...fields];
+  // A reference or a list of references can change identity without changing
+  // what was selected through it: those fields live on the linked records, and
+  // collect() checks their coverage. Only embedded values replace their paths.
+  const linked = changed.filter((field) => isLinkedValue(readRecordPath(after.record, field)));
+  const replacesPath = (path: string) =>
+    changed.some(
+      (field) => isWithinPath(path, field) && !(path !== field && linked.includes(field)),
+    );
   const stale = [
     ...(before.stale ?? []).filter((path) => !changed.some((field) => isWithinPath(path, field))),
     ...(after.stale ?? []).filter((path) => changed.some((field) => isWithinPath(path, field))),
@@ -315,7 +337,7 @@ const applyRecordUpdate = (
     ...(stale.length && { stale }),
     paths: [
       ...new Set([
-        ...before.paths.filter((path) => !changed.some((field) => isWithinPath(path, field))),
+        ...before.paths.filter((path) => !replacesPath(path)),
         ...after.paths.filter((path) => changed.some((field) => isWithinPath(path, field))),
         ...changed.filter((field) => after.paths.some((path) => isWithinPath(field, path))),
       ]),
