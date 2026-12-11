@@ -977,3 +977,55 @@ test('rejects malformed snapshots atomically', () => {
   ).toThrow(/Invalid hydration payload/);
   expect(browser.store.read(postId)?.title).toBe('Existing');
 });
+
+test('hydration readers return the same refs as the hydrated client', () => {
+  type User = { __typename: 'User'; id: string; name: string };
+  type Article = { __typename: 'Post'; author: User; id: string; title: string };
+  const UserView = view<User>()({ id: true, name: true });
+  const ArticleView = view<Article>()({ author: UserView, id: true, title: true });
+  const articleTypes = [
+    { fields: { author: { type: 'User' }, title: 'scalar' }, type: 'Post' },
+    { fields: { name: 'scalar' }, type: 'User' },
+  ] as const;
+  const create = () =>
+    createClient({
+      roots: { post: clientRoot('Post') },
+      transport: { fetchById: vi.fn() },
+      types: articleTypes,
+    });
+
+  const server = create();
+  server.write(
+    'Post',
+    {
+      __typename: 'Post',
+      author: { __typename: 'User', id: 'user-1', name: 'Ada' },
+      id: 'post-1',
+      title: 'Title',
+    },
+    new Set(['author.id', 'author.name', 'id', 'title']),
+  );
+  const state = jsonRoundTrip(server.dehydrate());
+
+  const browser = create();
+  browser.hydrate(state);
+  const reader = browser.createHydrationReader(state);
+
+  const request = { post: { id: 'post-1', view: ArticleView } };
+  const fromReader = reader.observeRequestResult(request).getSnapshot();
+  const fromBrowser = browser.observeRequestResult(request).getSnapshot();
+  expect(fromReader.post).toBeDefined();
+  expect(fromReader.post).toBe(fromBrowser.post);
+
+  const read = (client: typeof browser) =>
+    unwrap(
+      client.readViewForRender<Article, SelectionOf<typeof ArticleView>, typeof ArticleView>(
+        ArticleView,
+        fromBrowser.post!,
+      ),
+    );
+  const readerData = read(reader);
+  const browserData = read(browser);
+  expect(readerData.author).toBeDefined();
+  expect(readerData.author).toBe(browserData.author);
+});

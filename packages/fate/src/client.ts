@@ -1035,6 +1035,9 @@ export class FateClient<
   private readonly hydrationLimits: HydrationLimits;
   private hydrationScope: HydrationScope;
   private isHydrationReader = false;
+  // A hydration reader hands out the live client's refs so components keep the
+  // same props once React switches from the snapshot to the live client.
+  private refSource?: FateClient<any, any, any>;
   private readonly persistenceScope: string;
   private readonly types: Map<string, TypeConfig>;
   private readonly viewDataCache = new ViewDataCache(() => !this.store.isRebasing);
@@ -1461,6 +1464,7 @@ export class FateClient<
     reader.cacheOnlyRefs = this.cacheOnlyRefs;
     reader.deferredTargets = this.deferredTargets;
     reader.listTargets = this.listTargets;
+    reader.refSource = this;
     return reader;
   }
 
@@ -2656,6 +2660,9 @@ export class FateClient<
     id: string | number,
     viewNames: ReadonlySet<string>,
   ): ViewRef<TName> {
+    if (this.refSource) {
+      return this.refSource.stableRefWithViewNames(type, id, viewNames);
+    }
     const entityId = toEntityId(type, id);
     const names = viewNamesForType(viewNames, type);
     const key = `${typeof id}:${String(id)}:${getViewNamesKey(names)}`;
