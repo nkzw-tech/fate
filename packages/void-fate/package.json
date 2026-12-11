@@ -86,5 +86,6 @@
     "react": "^19.2.0",
     "react-fate": "^2.0.0",
     "void": ">=1.0.0"
-  }
+  },
+  "//": "TODO: Raise the void and @void/react peer ranges to the first releases with voidzero-dev/void#1168 and voidzero-dev/void#1169."
 }

@@ -33,6 +33,9 @@ export type VoidFatePrefetchFate = Readonly<{
   ) => Promise<RequestResult<Roots, R>>;
 }>;
 
+/** The context `void-fate/prefetch-context` adds to each page's `prefetch`. */
+export type VoidFatePrefetchContext = Readonly<{ fate: VoidFatePrefetchFate }>;
+
 declare module 'void/routes' {
   interface PagePrefetchContext {
     /** The app's fate client, from `void-fate/prefetch-context`. */
@@ -69,6 +72,6 @@ const fate: VoidFatePrefetchFate = {
  * `context.fate` sends requests through the app's `<VoidFateClient>`, including
  * after it changes, for example when another user signs in.
  */
-export default function voidFatePrefetchContext() {
+export default function voidFatePrefetchContext(): VoidFatePrefetchContext {
   return { fate };
 }
