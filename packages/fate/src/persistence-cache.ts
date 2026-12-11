@@ -966,7 +966,8 @@ export class PersistenceCache {
     const prefetched = new Map<string, unknown>();
     const queue: Array<{ id: string; paths: Array<string>; plan: SelectionPlan; prefix: string }> =
       [];
-    const readNode = async (key: string): Promise<unknown> => {
+    // `selected` is what this request selected on a record, in storage paths.
+    const readNode = async (key: string, selected?: ReadonlyArray<string>): Promise<unknown> => {
       await this.step();
       if (readsMemory) {
         if (key.startsWith('v:')) {
@@ -996,7 +997,13 @@ export class PersistenceCache {
               return applyRecordUpdate(
                 this.decodeCacheValue(stored.value) as RecordValue,
                 incoming as RecordValue,
-                fields,
+                // The mask lists fields this tab changed. A network result also
+                // confirms the fields it selected that were unchanged in memory,
+                // for example because server-rendered data already held them,
+                // and those may never have been saved.
+                fields && prefersNetworkResult && selected
+                  ? new Set([...fields, ...selected])
+                  : fields,
               );
             }
           }
@@ -1177,11 +1184,15 @@ export class PersistenceCache {
         this.assertActive();
         keys.forEach((key, index) => prefetched.set(key, values[index]));
       }
-      const record = local ? undefined : ((await readNode(key)) as RecordValue | undefined);
+      const storagePaths = local
+        ? []
+        : [...this.client.getRemotePersistenceSelection(type, paths)].map((path) =>
+            getStoragePath(path, plan, prefix),
+          );
+      const record = local
+        ? undefined
+        : ((await readNode(key, storagePaths)) as RecordValue | undefined);
       if (!local) {
-        const storagePaths = [...this.client.getRemotePersistenceSelection(type, paths)].map(
-          (path) => getStoragePath(path, plan, prefix),
-        );
         if (
           !record ||
           storagePaths.some(
