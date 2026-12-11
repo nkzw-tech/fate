@@ -5,6 +5,7 @@ import {
   type PersistenceOptions,
   type PersistenceStorage,
 } from '@nkzw/fate/persistence';
+import { useRouter } from '@void/react';
 import {
   Component,
   type ReactNode,
@@ -19,8 +20,19 @@ import { createFateClient as createGeneratedFateClient } from 'react-fate/client
 import {
   type FatePageMode,
   type FatePageStatus,
-  getFatePageMode,
+  getFatePageHref,
+  getVoidFatePageMode,
   hydrateOnce,
+  isFateNotFoundError,
+} from './page.ts';
+import { getVoidFatePersistenceKey } from './persistence.ts';
+
+export {
+  type FatePageMode,
+  type FatePageRouter,
+  type FatePageStatus,
+  getFatePageMode,
+  getVoidFatePageMode,
   isFateNotFoundError,
   type VoidFateSnapshot,
 } from './page.ts';
@@ -276,20 +288,20 @@ type FatePageBaseProps = Readonly<{
 type FatePageRecord = string | number;
 
 /**
- * Picks the page's request mode once, when the page mounts. Changing the mode
- * would start the page's request again, so a refresh or an action that brings
- * a new snapshot, or turns a `found` page into a `navigated` one, keeps it.
+ * Picks the page's request mode once and keeps it while the page shows the
+ * same record at the same URL. Changing the mode would start the page's
+ * request again, for example when Void's prefetch entry expires.
  */
-function PageContent({
-  children,
-  status,
-}: Readonly<{ children: (mode: FatePageMode) => ReactNode; status: FatePageStatus }>) {
-  // This sits inside the page's Suspense boundary: if it sat above, the
-  // re-render once React hydrates would reach the boundary before it hydrates,
-  // and React would replace the server HTML with the preview.
-  const hydrating = useHydrating();
-  const [mode] = useState(() => getFatePageMode(status, hydrating));
-  return children(mode);
+function useFatePageMode(status: FatePageStatus, record: FatePageRecord | null | undefined) {
+  const router = useRouter();
+  const key = JSON.stringify([status, record ?? null, getFatePageHref(router)]);
+  const [page, setPage] = useState(() => ({ key, mode: getVoidFatePageMode(status, router) }));
+  if (page.key === key) {
+    return page.mode;
+  }
+  const next = { key, mode: getVoidFatePageMode(status, router) };
+  setPage(next);
+  return next.mode;
 }
 
 export type FatePageProps = FatePageBaseProps &
@@ -322,16 +334,14 @@ export type FatePageProps = FatePageBaseProps &
   );
 
 /**
- * Renders a page from a server snapshot on a full page load, and from the
- * client's own data on client navigations. Children read `cache-first` on a
- * full page load and `stale-while-revalidate` otherwise. The mode stays the
- * same until the record changes.
+ * Renders a page that is server-rendered from a snapshot on the first load and
+ * fetches its own data on client navigations. Children read `cache-first` on
+ * the first load and after a page `prefetch`, and `stale-while-revalidate`
+ * otherwise. The mode stays the same until the record or URL changes.
  */
 export function FatePage(props: FatePageProps) {
   const { available = true, children, fallback, missing, preview, unavailable } = props;
-  // Identifies what the page shows. Without a `record`, each new snapshot is a
-  // new visit.
-  const record = props.record ?? (props.status === 'found' ? props.snapshot.id : undefined);
+  const mode = useFatePageMode(props.status, props.record);
   if (!available) {
     return unavailable;
   }

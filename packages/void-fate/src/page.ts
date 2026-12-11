@@ -20,12 +20,50 @@ export type FatePageStatus = 'found' | 'missing' | 'navigated' | 'unavailable';
 export type FatePageMode = 'cache-first' | 'stale-while-revalidate';
 
 /**
- * Picks the request mode for a page's children. A full page load reads the
- * hydrated snapshot without fetching again. Client navigations draw cached
- * data right away and refresh it in the background.
+ * Picks the request mode for a page's children:
+ *
+ * - A server-rendered page (`found`) reads the hydrated snapshot without
+ *   fetching again.
+ * - A client navigation whose page `prefetch` already requested its data reads
+ *   that request instead of starting another one.
+ * - Any other client navigation draws cached data right away and refreshes it
+ *   in the background.
  */
-export const getFatePageMode = (status: FatePageStatus, fullLoad: boolean): FatePageMode =>
-  status === 'found' && fullLoad ? 'cache-first' : 'stale-while-revalidate';
+export const getFatePageMode = (status: FatePageStatus, prefetched = false): FatePageMode =>
+  status === 'found' || (status === 'navigated' && prefetched)
+    ? 'cache-first'
+    : 'stale-while-revalidate';
+
+/** The part of Void's client router that `FatePage` reads. */
+export type FatePageRouter = Readonly<{
+  url: URL;
+}>;
+
+// TODO(void): `router.isPrefetched()` ships in voidzero-dev/void#1169. Older
+// routers don't have it, and their pages refresh in the background instead.
+type PrefetchAwareRouter = FatePageRouter & Readonly<{ isPrefetched?: (href: string) => boolean }>;
+
+/**
+ * Whether Void ran the page `prefetch` for `href` recently, or is still running
+ * it. This is the only place that names Void's router API.
+ */
+const isPagePrefetched = (router: FatePageRouter, href: string): boolean =>
+  (router as PrefetchAwareRouter).isPrefetched?.(href) === true;
+
+/** The page's URL without its hash, so following an anchor keeps the page as it is. */
+export const getFatePageHref = (router: FatePageRouter): string =>
+  router.url.pathname + router.url.search;
+
+/**
+ * Picks the request mode for a page rendered at the router's current URL. Call
+ * it once per page and keep the result: a mode that changes while the page is
+ * shown starts its request again.
+ */
+export const getVoidFatePageMode = (status: FatePageStatus, router: FatePageRouter): FatePageMode =>
+  getFatePageMode(
+    status,
+    status === 'navigated' && isPagePrefetched(router, getFatePageHref(router)),
+  );
 
 /** Returns whether `error` is a fate `NOT_FOUND` error. */
 export const isFateNotFoundError = (error: unknown): boolean =>
