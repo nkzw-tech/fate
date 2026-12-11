@@ -10,7 +10,7 @@ import { useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { ssrProxy, type VoidRouter } from 'void/pages-client';
 import { type FatePageRouter, getFatePageMode, getVoidFatePageMode } from '../page.ts';
-import voidFatePrefetchContext from '../prefetch-context.ts';
+import voidFatePrefetchContext, { VOID_FATE_PREFETCH_RETAIN_MS } from '../prefetch-context.ts';
 import { FatePage, type FatePageMode, VoidFateClient } from '../react.tsx';
 
 // @ts-expect-error React test environment.
@@ -216,6 +216,54 @@ test('context.fate.request rejects when the request fails or no client is mounte
     act(() => root.unmount());
   }
   await expect(fate.request(postRequest('1'))).rejects.toThrow('<VoidFateClient>');
+});
+
+test('context.fate.request keeps prefetched data through garbage collection until the page reads it', async () => {
+  const { container, render } = await mount('/', null);
+  const { fate } = voidFatePrefetchContext();
+  await act(() => fate.request(postRequest('1')));
+  fetchById.mockClear();
+
+  // Leaving the current page releases its requests, which collects garbage.
+  lastClient().gc();
+  prefetched.add('/post/1');
+  await render('/post/1', navigatedPost('1'));
+
+  expect(container.textContent).toBe('First');
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+  expect(fetchById).not.toHaveBeenCalled();
+});
+
+test('context.fate.request lets go of prefetched data after a while or when it fails', async () => {
+  await mount('/', null);
+  const client = lastClient();
+  const retain = client.retain.bind(client);
+  const disposals: Array<ReturnType<typeof vi.fn>> = [];
+  vi.spyOn(client, 'retain').mockImplementation((request) => {
+    const dispose = vi.fn(retain(request).dispose);
+    disposals.push(dispose);
+    return { dispose };
+  });
+  const { fate } = voidFatePrefetchContext();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await fate.request(postRequest('1'));
+    // A later prefetch of the same request replaces the earlier hold.
+    await fate.request(postRequest('1'));
+    expect(disposals.map((dispose) => dispose.mock.calls.length)).toEqual([1, 0]);
+
+    vi.advanceTimersByTime(VOID_FATE_PREFETCH_RETAIN_MS - 1);
+    expect(disposals[1]).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(disposals[1]).toHaveBeenCalledOnce();
+
+    fetchById.mockRejectedValueOnce(new Error('Offline'));
+    await expect(fate.request(postRequest('2'))).rejects.toThrow('Offline');
+    expect(disposals[2]).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('FatePage reads a full page load from the snapshot without asking the router', async () => {

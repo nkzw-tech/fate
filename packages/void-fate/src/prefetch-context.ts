@@ -4,6 +4,7 @@
 import type {
   CheckedRequest,
   ClientDefinitionOf,
+  FateClient,
   FateRoots,
   Request,
   RequestOptions,
@@ -43,6 +44,43 @@ declare module 'void/routes' {
   }
 }
 
+/**
+ * How long a prefetch keeps its data from garbage collection. Once the page
+ * that reads it mounts, `useRequest` keeps it instead. Void doesn't expose a
+ * link's `cacheFor`, so this outlasts its 30 second default.
+ */
+export const VOID_FATE_PREFETCH_RETAIN_MS = 60_000;
+
+const retained = new WeakMap<FateClient<any, any>, Map<string, () => void>>();
+
+/** Keeps `request`'s data for a while, replacing an earlier prefetch's hold on it. */
+function retainPrefetch(client: FateClient<any, any>, request: Request): () => void {
+  const key = client.getRequestKey(request);
+  let holds = retained.get(client);
+  if (!holds) {
+    holds = new Map();
+    retained.set(client, holds);
+  }
+  holds.get(key)?.();
+
+  const handle = client.retain(request);
+  let released = false;
+  const release = () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    clearTimeout(timer);
+    if (holds.get(key) === release) {
+      holds.delete(key);
+    }
+    handle.dispose();
+  };
+  const timer = setTimeout(release, VOID_FATE_PREFETCH_RETAIN_MS);
+  holds.set(key, release);
+  return release;
+}
+
 const fate: VoidFatePrefetchFate = {
   request: (request, options) => {
     const client = getActiveVoidFateClient();
@@ -52,12 +90,15 @@ const fate: VoidFatePrefetchFate = {
         new Error('void-fate: Page prefetches need a mounted `<VoidFateClient>`.'),
       );
     }
+    // Garbage collection between the hover and the click would otherwise drop
+    // the data, and the page would fetch it again.
+    const release = retainPrefetch(client, request as Request);
     // `network-only` refreshes data an earlier visit cached, and lets a failed
     // request reject so that Void retries the prefetch. Void also skips repeated
     // prefetches of the same page within `cacheFor`.
-    return client.request(request as Request, { ...options, mode: 'network-only' }) as Promise<
-      RequestResult<Roots, typeof request>
-    >;
+    const result = client.request(request as Request, { ...options, mode: 'network-only' });
+    result.catch(release);
+    return result as Promise<RequestResult<Roots, typeof request>>;
   },
 };
 
