@@ -1037,3 +1037,63 @@ test('renders a viewer after its empty connection implicitly fetches a slug loca
     await act(async () => root.unmount());
   }
 });
+
+test('a cache-first request mounted during an in-flight network-only request of the same request shares it', async () => {
+  const PostView = view<Post>()({ content: true, id: true });
+  const response = Promise.withResolvers<void>();
+  const fetchList = vi.fn(async () => {
+    await response.promise;
+    return {
+      items: [
+        { cursor: 'post-1', node: { __typename: 'Post', content: 'Prefetched', id: 'post-1' } },
+      ],
+      pagination: { hasNext: false, hasPrevious: false },
+    };
+  });
+  const roots = { posts: clientRoot<{ items: Array<{ node: Post }> }, 'Post'>('Post') };
+  const client = createClient<[typeof roots, Record<never, never>]>({
+    roots,
+    transport: { fetchById: vi.fn(), fetchList },
+    types: [{ fields: { content: 'scalar' }, type: 'Post' }],
+  });
+  const request = { posts: { args: { first: 1 }, list: PostView } };
+  const Row = ({ post }: { post: ViewRef<'Post'> }) => (
+    <span>{useView(PostView, post).content}</span>
+  );
+  const Component = () => {
+    const { posts } = useRequest(request);
+    return posts.map((post) => <Row key={post.id} post={post} />);
+  };
+  const container = document.createElement('div');
+  const root = createRoot(container);
+
+  try {
+    const prefetch = client.request(request, { mode: 'network-only' });
+    await act(async () => {
+      await flushAsync();
+    });
+    expect(fetchList).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(
+        <FateClient client={client}>
+          <Suspense fallback={<span>Loading</span>}>
+            <Component />
+          </Suspense>
+        </FateClient>,
+      );
+      await flushAsync();
+    });
+    expect(container.textContent).toBe('Loading');
+
+    await act(async () => {
+      response.resolve();
+      await prefetch;
+      await flushAsync();
+    });
+    expect(container.textContent).toBe('Prefetched');
+    expect(fetchList).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
