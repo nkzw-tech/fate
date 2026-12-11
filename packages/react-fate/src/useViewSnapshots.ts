@@ -1,5 +1,4 @@
 import {
-  ConnectionTag,
   type Deferred,
   type EntityId,
   type FateClient,
@@ -424,8 +423,21 @@ const isPlainObject = (value: unknown): value is FateRecord => {
   return prototype === Object.prototype || prototype === null;
 };
 
-const connectionOf = (value: FateRecord) =>
-  (value as { readonly [ConnectionTag]?: unknown })[ConnectionTag];
+// View names on refs and connection metadata live under symbol keys.
+const sameTags = (a: FateRecord, b: FateRecord) => {
+  const tags = Object.getOwnPropertySymbols(a);
+  return (
+    tags.length === Object.getOwnPropertySymbols(b).length &&
+    tags.every(
+      (tag) =>
+        Object.hasOwn(b, tag) &&
+        sameData(
+          Object.getOwnPropertyDescriptor(a, tag)?.value,
+          Object.getOwnPropertyDescriptor(b, tag)?.value,
+        ),
+    )
+  );
+};
 
 /**
  * @internal Compares data read from two clients holding the same records.
@@ -444,7 +456,7 @@ export const sameData = (a: unknown, b: unknown): boolean => {
       a.every((value, index) => sameData(value, b[index]))
     );
   }
-  if (!isPlainObject(a) || !isPlainObject(b) || !sameData(connectionOf(a), connectionOf(b))) {
+  if (!isPlainObject(a) || !isPlainObject(b) || !sameTags(a, b)) {
     return false;
   }
   const keys = Object.keys(a);
