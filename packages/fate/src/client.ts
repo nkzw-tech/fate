@@ -143,7 +143,6 @@ import {
   type SelectionPlan,
 } from './selection.ts';
 import {
-  areHydrationValuesEqual,
   compileListKey,
   getListKey,
   List,
@@ -195,28 +194,10 @@ import {
 } from './view.ts';
 import { isTypeBranch } from './viewFor.ts';
 import { resolveConditionalSelection } from './when.ts';
-import WriteTimes from './write-times.ts';
 
 /**
  * Strategy used when resolving a request.
  */
-let snapshotCount = 0;
-const createSnapshotId = () =>
-  globalThis.crypto?.randomUUID?.() ??
-  `${Date.now().toString(36)}-${(++snapshotCount).toString(36)}-${Math.random().toString(36).slice(2)}`;
-
-/** A map that reports each `set`, so root entries can record when they were written. */
-class TimedMap<V> extends Map<string, V> {
-  constructor(private readonly onSet: (key: string) => void) {
-    super();
-  }
-
-  override set(key: string, value: V) {
-    this.onSet?.(key);
-    return super.set(key, value);
-  }
-}
-
 const viewNamesKeys = new WeakMap<ReadonlySet<string>, string>();
 const getViewNamesKey = (names: ReadonlySet<string>) => {
   let key = viewNamesKeys.get(names);
@@ -784,26 +765,6 @@ export class FateClient<
   private publishingHydration = false;
   private readonly writeVersions = new Map<string, number>();
   private readonly fieldWriteVersions = new Map<EntityId, Map<string, number>>();
-  private readonly writeTimes = new WriteTimes();
-  private timingWrites = true;
-  private firstWriteAt: number | undefined;
-  private readonly timeRootWrite = (key: string) => {
-    if (this.timingWrites) {
-      const now = Date.now();
-      this.firstWriteAt ??= now;
-      this.writeTimes.setRoot(key, now);
-    }
-  };
-
-  private withoutWriteTimes<T>(apply: () => T): T {
-    const previous = this.timingWrites;
-    this.timingWrites = false;
-    try {
-      return apply();
-    } finally {
-      this.timingWrites = previous;
-    }
-  }
   private undoPreviewResolution?: () => void;
 
   private acceptFieldWrite(id: EntityId, field: string, generation: number): boolean {
@@ -1004,8 +965,8 @@ export class FateClient<
     RequestDescriptor,
     { fetchAll: boolean; persist?: { maxAge: number } }
   >();
-  private readonly rootRequests = new TimedMap<EntityId | null>(this.timeRootWrite);
-  private readonly rootValues = new TimedMap<unknown>(this.timeRootWrite);
+  private readonly rootRequests = new Map<string, EntityId | null>();
+  private readonly rootValues = new Map<string, unknown>();
   private readonly clientQueryResults = new WeakMap<
     QueryRequestDescriptor,
     { dependencies: Set<string>; error?: { value: unknown }; id: EntityId | null; revision: number }
@@ -1035,21 +996,6 @@ export class FateClient<
       ]);
     },
     (change, listOwner) => {
-      if (this.timingWrites && !this.store.isRecordingOptimistic) {
-        const now = Date.now();
-        this.firstWriteAt ??= now;
-        if (change.kind === 'list') {
-          this.writeTimes.setList(change.key, now);
-        } else if (!change.invalidated) {
-          if (change.paths) {
-            for (const path of change.paths) {
-              this.writeTimes.setField(change.key, path.split('.', 1)[0], now);
-            }
-          } else {
-            this.writeTimes.setRecord(change.key, now);
-          }
-        }
-      }
       if (!this.store.isRecordingOptimistic && !this.publishingHydration) {
         const generation = this.applyingGeneration ?? ++this.writeGeneration;
         if (change.kind === 'record') {
@@ -1423,9 +1369,7 @@ export class FateClient<
         this.hydrationLimits,
         this.hasOptimisticSnapshots,
       ),
-      // Data in the snapshot is at least as new as the client's first write.
-      createdAt: this.firstWriteAt ?? Date.now(),
-      id: createSnapshotId(),
+      id: crypto.randomUUID(),
       scope: this.hydrationScope,
       version: 1,
     };
@@ -1450,7 +1394,7 @@ export class FateClient<
     }
 
     const mode = options.merge ?? 'preserve-existing';
-    if (mode !== 'preserve-existing' && mode !== 'prefer-snapshot' && mode !== 'replace') {
+    if (mode !== 'preserve-existing' && mode !== 'replace') {
       throw new Error(`fate: Unsupported hydration merge mode.`);
     }
 
@@ -1464,16 +1408,6 @@ export class FateClient<
       ([, record]) => latestOptimisticRevision(record) !== undefined,
     );
 
-    const createdAt =
-      typeof state.createdAt === 'number' && Number.isFinite(state.createdAt)
-        ? state.createdAt
-        : undefined;
-    // Snapshot data is older than anything the browser wrote after it was created.
-    const isNewer = (writtenAt: number | undefined) =>
-      writtenAt === undefined || (createdAt !== undefined && writtenAt <= createdAt);
-    const writtenAt = createdAt ?? 0;
-    this.firstWriteAt = Math.min(this.firstWriteAt ?? writtenAt, writtenAt);
-
     // Register root state first: replaying optimistic layers inserts into the
     // root lists that arrive with the snapshot.
     if (mode === 'replace') {
@@ -1483,7 +1417,6 @@ export class FateClient<
       this.rootRequests.clear();
       this.rootValues.clear();
       this.stableRefs.clear();
-      this.writeTimes.clear();
     }
 
     for (const [type, incomingKeys] of decoded.rootLists) {
@@ -1497,63 +1430,32 @@ export class FateClient<
       }
     }
 
-    const takesRoot = (roots: Map<string, unknown>, key: string) =>
-      mode === 'replace' ||
-      !roots.has(key) ||
-      (mode === 'prefer-snapshot' && isNewer(this.writeTimes.root(key)));
-    this.withoutWriteTimes(() => {
-      for (const [key, entityId] of decoded.rootRequests) {
-        if (takesRoot(this.rootRequests, key)) {
-          this.rootRequests.set(key, entityId);
-          this.writeTimes.setRoot(key, writtenAt);
-        }
+    for (const [key, entityId] of decoded.rootRequests) {
+      if (mode === 'replace' || !this.rootRequests.has(key)) {
+        this.rootRequests.set(key, entityId);
       }
-      for (const [key, value] of decoded.rootValues ?? []) {
-        if (takesRoot(this.rootValues, key)) {
-          this.rootValues.set(key, value);
-          this.writeTimes.setRoot(key, writtenAt);
-        }
+    }
+
+    for (const [key, value] of decoded.rootValues ?? []) {
+      if (mode === 'replace' || !this.rootValues.has(key)) {
+        this.rootValues.set(key, value);
       }
-    });
+    }
 
     const notify = this.store.hydrate(decoded.store, mode, {
       deferNotifications: true,
       initialRecords: this.clientState.initialRecords,
-      snapshotWins: {
-        field: (id, field) => isNewer(this.writeTimes.field(id, field)),
-        list: (key) => isNewer(this.writeTimes.list(key)),
-      },
     });
-
-    // Values that came from the snapshot are as old as the snapshot.
-    for (const [id, record] of decoded.store.records) {
-      const stored = this.store.read(id);
-      if (stored) {
-        for (const [field, value] of Object.entries(record)) {
-          if (areHydrationValuesEqual(stored[field], value)) {
-            this.writeTimes.setField(id, field, writtenAt);
-          }
-        }
-      }
-    }
-    for (const [key, list] of decoded.store.lists) {
-      if (areHydrationValuesEqual(this.store.getListState(key), list)) {
-        this.writeTimes.setList(key, writtenAt);
-      }
-    }
 
     this.stalledRequests.clear();
     this.viewDataCache.clear();
     this.requestRevision++;
-    const schedule = options.scheduleNotifications ?? ((callback: () => void) => callback());
-    schedule(() => {
-      this.publishingHydration = true;
-      try {
-        this.withoutWriteTimes(notify);
-      } finally {
-        this.publishingHydration = false;
-      }
-    });
+    this.publishingHydration = true;
+    try {
+      notify();
+    } finally {
+      this.publishingHydration = false;
+    }
   }
 
   /** @internal Creates an isolated read source for React's initial hydration renders. */
@@ -1816,12 +1718,6 @@ export class FateClient<
 
   /** @internal Merge a small disk read beneath optimistic layers. */
   restorePersistenceData(state: ClientHydrationState) {
-    // Saved data is older than anything the browser writes later.
-    this.firstWriteAt = 0;
-    this.withoutWriteTimes(() => this.restorePersistenceDataUntimed(state));
-  }
-
-  private restorePersistenceDataUntimed(state: ClientHydrationState) {
     this.store.update(() => {
       const coverage = new Map(state.store.coverage);
       this.hasOptimisticSnapshots ||= state.store.records.some(
@@ -5450,7 +5346,6 @@ export class FateClient<
 
     const swept = this.store.collectGarbage(markedRecords, markedLists, {
       onRecordDeleted: (id, record) => {
-        this.writeTimes.deleteRecord(id);
         this.persistenceRuntime?.clientRecordCollected?.(id, record);
         this.clientState.collect(id);
         this.viewDataCache.invalidate(id);
@@ -5500,9 +5395,6 @@ export class FateClient<
       }
     }
 
-    for (const key of swept.lists) {
-      this.writeTimes.deleteList(key);
-    }
     if (swept.lists.size > 0) {
       for (const [type, keys] of this.rootLists.entries()) {
         for (const key of swept.lists) {
