@@ -266,6 +266,44 @@ test('context.fate.request lets go of prefetched data after a while or when it f
   }
 });
 
+const mountClient = async (userId: string) => {
+  const root = createRoot(document.createElement('div'));
+  roots_.push(root);
+  const render = (nextUserId: string) =>
+    act(async () => {
+      root.render(<VoidFateClient userId={nextUserId}>{null}</VoidFateClient>);
+    });
+  await render(userId);
+  return { render, root };
+};
+
+test('context.fate.request uses the newest mounted VoidFateClient', async () => {
+  const { fate } = voidFatePrefetchContext();
+  const requestedBy = async () => {
+    const spies = (clients as Array<Client>).map((client) => vi.spyOn(client, 'request'));
+    await act(() => fate.request(postRequest('1')));
+    const index = spies.findIndex((spy) => spy.mock.calls.length > 0);
+    for (const spy of spies) {
+      spy.mockRestore();
+    }
+    return index;
+  };
+
+  const older = await mountClient('a');
+  const newer = await mountClient('b');
+  expect(await requestedBy()).toBe(1);
+
+  // Signing in as someone else creates a new client, which takes over.
+  await older.render('c');
+  expect(clients).toHaveLength(3);
+  expect(await requestedBy()).toBe(2);
+
+  act(() => older.root.unmount());
+  expect(await requestedBy()).toBe(1);
+  act(() => newer.root.unmount());
+  await expect(fate.request(postRequest('1'))).rejects.toThrow('<VoidFateClient>');
+});
+
 test('FatePage reads a full page load from the snapshot without asking the router', async () => {
   const server = makeClient();
   await server.request(postRequest('1'));
@@ -328,6 +366,50 @@ test('FatePage keeps its mode across store updates and picks again for another r
 
   modes.length = 0;
   await render('/post/2', navigatedPost('2'));
+  expect(container.textContent).toBe('Second');
+  expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
+});
+
+test('FatePage picks again when a full page load turns into a navigation at the same URL', async () => {
+  const server = makeClient();
+  await server.request(postRequest('1'));
+  const snapshot = server.dehydrate();
+  const page = (status: 'found' | 'navigated') => (
+    <Suspense>
+      <FatePage {...pageProps} record="1" snapshot={snapshot} status={status}>
+        {(mode) => {
+          modes.push(mode);
+          return <PostTitle id="1" mode={mode} />;
+        }}
+      </FatePage>
+    </Suspense>
+  );
+  const { render } = await mount('/post/1', page('found'));
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+
+  // For example after `router.refresh()`, whose loader sees a client navigation.
+  modes.length = 0;
+  await render('/post/1', page('navigated'));
+  expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
+  expect(isPrefetched).toHaveBeenCalledWith('http://localhost/post/1');
+});
+
+test('FatePage picks again when the record changes at the same URL', async () => {
+  prefetched.add('/post');
+  const page = (id: string) => (
+    <FatePage {...pageProps} record={id} status="navigated">
+      {(mode) => {
+        modes.push(mode);
+        return <PostTitle id={id} mode={mode} />;
+      }}
+    </FatePage>
+  );
+  const { container, render } = await mount('/post', page('1'));
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+
+  modes.length = 0;
+  prefetched.clear();
+  await render('/post', page('2'));
   expect(container.textContent).toBe('Second');
   expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
 });
