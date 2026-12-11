@@ -1,0 +1,103 @@
+/**
+ * @vitest-environment node
+ */
+
+import { clientRoot, createClient, view } from '@nkzw/fate';
+import { FateRequestError } from '@nkzw/fate/server';
+import { expect, test, vi } from 'vite-plus/test';
+import { orMissing, prefetch } from '../server.ts';
+
+type Post = { __typename: 'Post'; id: string; title: string };
+
+const PostView = view<Post>()({ id: true, title: true });
+const roots = { post: clientRoot('Post') };
+const posts = new Map<string, Post>([['1', { __typename: 'Post', id: '1', title: 'Hello' }]]);
+
+const fetchById = vi.fn(async (_type: string, ids: ReadonlyArray<string | number>) =>
+  ids.flatMap((id) => posts.get(String(id)) ?? []),
+);
+const closeLiveSubscriptions = vi.fn();
+const options = vi.hoisted(() => [] as Array<unknown>);
+
+const makeClient = () =>
+  createClient({
+    roots,
+    transport: { fetchById },
+    types: [{ fields: { title: 'scalar' }, type: 'Post' }],
+  });
+
+type Client = ReturnType<typeof makeClient>;
+
+vi.mock('@nkzw/fate/client', () => ({
+  createFateClient: (clientOptions: unknown) => {
+    options.push(clientOptions);
+    const client = makeClient();
+    vi.spyOn(client, 'closeLiveSubscriptions').mockImplementation(closeLiveSubscriptions);
+    return client;
+  },
+}));
+
+test('prefetch returns a snapshot of what `load` requested and its value', async () => {
+  const headers = { cookie: 'session=1' };
+  const { snapshot, value } = await prefetch(
+    async (fate: Client) => {
+      const { post } = await fate.request({ post: { id: '1', view: PostView } });
+      return (await fate.readView(PostView, post)).data.title;
+    },
+    { headers },
+  );
+
+  expect(value).toBe('Hello');
+  expect(options.at(-1)).toEqual({ headers });
+  expect(closeLiveSubscriptions).toHaveBeenCalledOnce();
+
+  fetchById.mockClear();
+  const browser = makeClient();
+  browser.hydrate(snapshot);
+  const { post } = await browser.request({ post: { id: '1', view: PostView } });
+  expect((await browser.readView(PostView, post)).data.title).toBe('Hello');
+  expect(fetchById).not.toHaveBeenCalled();
+});
+
+test('prefetch uses a fresh client for every call', async () => {
+  await prefetch((fate: Client) => fate.request({ post: { id: '1', view: PostView } }));
+  const { snapshot } = await prefetch(() => null);
+  const browser = makeClient();
+  browser.hydrate(snapshot);
+  await browser.request({ post: { id: '1', view: PostView } });
+  expect(fetchById).toHaveBeenCalledTimes(2);
+});
+
+test('prefetch closes the client when `load` fails', async () => {
+  const error = new Error('Failed');
+  await expect(
+    prefetch(() => {
+      throw error;
+    }),
+  ).rejects.toBe(error);
+  expect(closeLiveSubscriptions).toHaveBeenCalledOnce();
+});
+
+test('orMissing returns `null` for a missing record and the value otherwise', async () => {
+  const { value } = await prefetch(async (fate: Client) => {
+    const { post } = await fate.request({ post: { id: 'missing', view: PostView } });
+    expect(post).not.toBeNull();
+    const missing = await orMissing(() => fate.readView(PostView, post));
+    const { post: found } = await fate.request({ post: { id: '1', view: PostView } });
+    return { found: await orMissing(() => fate.readView(PostView, found)), missing };
+  });
+
+  expect(value.missing).toBeNull();
+  expect(value.found?.data.title).toBe('Hello');
+});
+
+test('orMissing rethrows other errors', async () => {
+  const forbidden = new FateRequestError('FORBIDDEN', 'Nope');
+  await expect(orMissing(() => Promise.reject(forbidden))).rejects.toBe(forbidden);
+  await expect(
+    orMissing(() => {
+      throw new FateRequestError('NOT_FOUND', 'Gone');
+    }),
+  ).resolves.toBeNull();
+  await expect(orMissing(() => 'value')).resolves.toBe('value');
+});
