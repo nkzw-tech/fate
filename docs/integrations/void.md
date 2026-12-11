@@ -426,7 +426,7 @@ Server rendering calls your fate server directly, so `prefetch` uses the request
 
 ### Pages
 
-`FatePage` renders a page from the loader's snapshot on the first load, and lets the page fetch its own data on client navigations:
+`FatePage` renders a page from the loader's snapshot. With the loader above, every visit, including client navigations, renders from a fresh snapshot:
 
 ```tsx
 // pages/post/[id].tsx
@@ -465,7 +465,9 @@ Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
 | `missing`     | `missing`.                                                                |
 | `unavailable` | `unavailable`.                                                            |
 
-Use `navigated` when your loader skips prefetching for a client navigation. If the page reads a missing record, `FatePage` shows `missing`. Other errors reach your app's error boundary. Pass `available={false}` to show `unavailable` instead, for example while signed out.
+To skip the server round trip on client navigations, have your loader return `status: 'navigated'` without calling `prefetch`, along with the IDs the page needs. The page then fetches its own data in the browser. If it reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
+
+Pass `available={false}` to show `unavailable` for any status, for example while signed out.
 
 `preview` is usually drawn from data already in the cache, such as the post's card from a list. If it suspends, `FatePage` shows `fallback`, or the nearest `Suspense` boundary when you don't pass one. `FatePage` never draws its own loading UI.
 
@@ -483,7 +485,9 @@ import { FateHydrate } from 'void-fate/react';
 </FateHydrate>;
 ```
 
-`FateHydrate` hydrates the nearest fate client once per snapshot before rendering its children, on the server and in the browser. Requests inside it read the snapshot without fetching again. The snapshot's values replace older ones already in the browser cache, and cached data the snapshot doesn't contain is kept.
+`FateHydrate` hydrates the nearest fate client with each snapshot once, including copies of it that Void caches. Requests inside it read the snapshot without fetching again. A field from the snapshot replaces the cached field unless the browser wrote it after the snapshot was created, for example with a mutation after a link prefetch. Cached data the snapshot doesn't contain is kept.
+
+While React hydrates server-rendered HTML, children read the snapshot directly, and the client takes its data once the tree commits. On client navigations, the client takes the data before its children render, and other components update after the render.
 
 ## Custom Paths
 
