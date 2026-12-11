@@ -1,13 +1,13 @@
 import type { FateClient, FateDehydratedState, RegisteredClient } from '@nkzw/fate';
 import { createFateClient as createGeneratedFateClient } from '@nkzw/fate/client';
 
+// On the server the generated client calls the fate server directly, so only
+// the headers and a custom `fetch` change what a request does.
 export type VoidFatePrefetchOptions = Readonly<{
+  /** Replaces the direct call to your fate server. */
   fetch?: typeof fetch;
+  /** Headers for each request, available to your fate server's context. */
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
-  origin?: string | URL;
-  rpcPath?: string;
-  url?: string | URL;
-  userId?: null | string;
 }>;
 
 export type VoidFatePrefetchResult<T> = Readonly<{

@@ -422,7 +422,7 @@ export const loader = defineHandler(async (c) => {
 
 A root requested by ID returns a ref even when the record doesn't exist, and reading that ref throws a `NOT_FOUND` error. `orMissing` runs a read and returns `null` for missing records instead. Other errors are rethrown.
 
-Server rendering calls your fate server directly, so `prefetch` uses the request's session. Pass `headers` or `userId` as the second argument when your server needs them.
+Server rendering calls your fate server directly, so `prefetch` uses the request's session. If your fate server's context reads request headers, pass them as `headers` in the second argument.
 
 ### Pages
 
@@ -469,7 +469,7 @@ Use `navigated` when your loader skips prefetching for a client navigation. If t
 
 `preview` is usually drawn from data already in the cache, such as the post's card from a list. If it suspends, `FatePage` shows `fallback`, or the nearest `Suspense` boundary when you don't pass one. `FatePage` never draws its own loading UI.
 
-When `record` changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. Without `record`, the page starts fresh whenever the URL changes.
+`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state.
 
 ### Hydration
 
@@ -483,7 +483,7 @@ import { FateHydrate } from 'void-fate/react';
 </FateHydrate>;
 ```
 
-`FateHydrate` hydrates the nearest fate client once per snapshot before rendering its children, on the server and in the browser. Requests inside it read the snapshot without fetching again.
+`FateHydrate` hydrates the nearest fate client once per snapshot before rendering its children, on the server and in the browser. Requests inside it read the snapshot without fetching again. The snapshot's values replace older ones already in the browser cache, and cached data the snapshot doesn't contain is kept.
 
 ## Custom Paths
 
