@@ -5,7 +5,7 @@ import {
   json,
   mysqlTable,
   primaryKey,
-  text,
+  longtext,
   varbinary,
   varchar,
 } from 'void/schema-mysql';
@@ -19,7 +19,7 @@ export const fateMutationReceipts = mysqlTable(
   {
     claimedAt: bigint('claimed_at', { mode: 'number' }).notNull(),
     expiresAt: bigint('expires_at', { mode: 'number' }),
-    fingerprint: text('fingerprint'),
+    fingerprint: longtext('fingerprint'),
     // Binary keys preserve exact identity under any database collation. Allow
     // four UTF-8 bytes per character within InnoDB's 3072-byte key limit.
     id: varbinary('id', { length: 1024 }).notNull(),
