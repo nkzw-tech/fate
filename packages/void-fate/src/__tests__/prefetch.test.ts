@@ -5,7 +5,7 @@
 import { clientRoot, createClient, view } from '@nkzw/fate';
 import { FateRequestError } from '@nkzw/fate/server';
 import { expect, test, vi } from 'vite-plus/test';
-import { orMissing, prefetch } from '../server.ts';
+import { orMissing, prefetch, prefetchPage } from '../server.ts';
 
 type Post = { __typename: 'Post'; id: string; title: string };
 
@@ -105,4 +105,52 @@ test('orMissing rethrows other errors', async () => {
     }),
   ).resolves.toBeNull();
   await expect(orMissing(() => 'value')).resolves.toBe('value');
+});
+
+// Mirrors how Void answers `c.isClientNavigation()` and `c.isPrefetch()` in a
+// page loader (voidzero-dev/void#1168).
+const pageRequest = (headers: Record<string, string>) => {
+  const vary: Array<string> = [];
+  const pages = headers['X-VoidPages'] === 'true';
+  return {
+    isClientNavigation: vi.fn(() => pages),
+    isPrefetch: vi.fn(() => {
+      vary.push('Purpose');
+      return pages && headers.Purpose === 'prefetch';
+    }),
+    vary,
+  };
+};
+
+const loadTitle = async (fate: Client) => {
+  const { post } = await fate.request({ post: { id: '1', view: PostView } });
+  return (await fate.readView(PostView, post)).data.title;
+};
+
+test('prefetchPage prefetches a full page load', async () => {
+  const c = pageRequest({});
+  const result = await prefetchPage(c, loadTitle, { headers: { cookie: 'session=1' } });
+
+  expect(result?.value).toBe('Hello');
+  expect(result?.snapshot).toBeDefined();
+  expect(options.at(-1)).toEqual({ headers: { cookie: 'session=1' } });
+  expect(c.isPrefetch).not.toHaveBeenCalled();
+  expect(c.vary).toEqual([]);
+});
+
+test.each([
+  ['a client navigation', { 'X-VoidPages': 'true' }],
+  ['a Link prefetch', { Purpose: 'prefetch', 'X-VoidPages': 'true' }],
+  ['a prerendered page data file', { 'X-VoidPages': 'true', 'X-VoidPages-Prerender': 'true' }],
+])('prefetchPage skips `load` for %s', async (_, headers) => {
+  const c = pageRequest(headers);
+  const load = vi.fn(loadTitle);
+  fetchById.mockClear();
+
+  await expect(prefetchPage(c, load)).resolves.toBeNull();
+  expect(load).not.toHaveBeenCalled();
+  expect(fetchById).not.toHaveBeenCalled();
+  // Asking about prefetches would stop the click from reusing the prefetch.
+  expect(c.isPrefetch).not.toHaveBeenCalled();
+  expect(c.vary).toEqual([]);
 });

@@ -57,3 +57,39 @@ export async function prefetch<T, Client = VoidFatePrefetchClient>(
     client.closeLiveSubscriptions();
   }
 }
+
+/** The part of a Void page loader's context that `prefetchPage` reads. */
+export type VoidFatePageRequest = Readonly<{
+  isClientNavigation: () => boolean;
+}>;
+
+/**
+ * Prefetches a page's data for a full page load, and returns `null` without
+ * running `load` for a client navigation or a `Link` prefetch. The page then
+ * fetches its data in the browser, started early by its `prefetch` export.
+ *
+ * ```ts
+ * export const loader = defineHandler(async (c) => {
+ *   const username = c.req.param('username');
+ *   const result = await prefetchPage(c, (fate) => loadProfile(fate, username));
+ *   if (!result) {
+ *     return { status: 'navigated', username };
+ *   }
+ *   const { snapshot, value: profile } = result;
+ *   return { snapshot, status: profile ? 'found' : 'missing', username };
+ * });
+ * ```
+ */
+export async function prefetchPage<T, Client = VoidFatePrefetchClient>(
+  c: VoidFatePageRequest,
+  load: (client: Client) => T | PromiseLike<T>,
+  options?: VoidFatePrefetchOptions,
+): Promise<VoidFatePrefetchResult<Awaited<T>> | null> {
+  // Only ask whether this is a client navigation, which is also true for a
+  // `Link` prefetch. Don't call `c.isPrefetch()`: it makes the response vary on
+  // `Purpose`, so the click after a prefetch can't reuse it and runs the loader again.
+  if (c.isClientNavigation()) {
+    return null;
+  }
+  return prefetch(load, options);
+}
