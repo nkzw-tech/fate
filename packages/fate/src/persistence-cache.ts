@@ -987,11 +987,11 @@ export class PersistenceCache {
             }
           }
           const fields = this.flushingNodes.recordFields.get(key);
-          if (
-            incoming &&
-            key.startsWith('r:') &&
-            (fields || (incoming as RecordValue).invalidate)
-          ) {
+          // Without a field mask, the update is this tab's view of the record,
+          // which may cover less than disk. Merge it like save() does, so fields
+          // only other saved requests selected, and the lists they reference,
+          // stay reachable.
+          if (incoming && key.startsWith('r:')) {
             const stored = await this.node(key);
             if (stored) {
               return applyRecordUpdate(

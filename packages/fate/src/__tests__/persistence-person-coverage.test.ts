@@ -193,3 +193,18 @@ test('saving a network result keeps fields that server-rendered data already hel
   // page data, which was never saved.
   await loadHomeOffline(await loadTeamsAndHome());
 });
+
+test('a reload that saves narrower views of a record keeps the fields a wider saved view needs', async () => {
+  const storage = await loadTeamsAndHome();
+
+  // Reload the teams page. Its narrower views of the person must keep reportCount
+  // and the reports list that the saved home request needs.
+  const second = setup(storage);
+  second.client.hydrate(await serverSnapshot());
+  await second.client.request(card);
+  await second.client.request(warm);
+  await second.session!.flush();
+  second.session!.dispose();
+
+  await loadHomeOffline(storage);
+});
