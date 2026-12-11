@@ -1,12 +1,13 @@
 import type { ClientDefinitionOf, RegisteredClient } from '@nkzw/fate';
 import {
   type CheckedRequest,
+  type FateRecord,
   FateRoots,
   RequestResult,
   type Request,
   type RequestOptions,
 } from '@nkzw/fate';
-import { use, useDeferredValue, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { use, useDeferredValue, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useFateClient, useHydrationReader } from './context.tsx';
 import { fulfilledThenable, isFulfilledThenable } from './thenable.ts';
 
@@ -26,6 +27,29 @@ const cacheOnlyGate = fulfilledThenable(undefined);
 const noopSubscribe = () => () => {};
 const getClientRender = () => false;
 const getHydrationRender = () => true;
+
+type PreviousResult = { current: FateRecord | undefined };
+
+const sameRoots = (result: FateRecord, previous: FateRecord) => {
+  const keys = Object.keys(result);
+  return (
+    keys.length === Object.keys(previous).length &&
+    keys.every((key) => Object.hasOwn(previous, key) && result[key] === previous[key])
+  );
+};
+
+// The hydration reader and the live client build separate result objects for
+// the same roots. Keep the previous one so the result is stable across both.
+const reusePrevious =
+  <T extends FateRecord | undefined>(previous: PreviousResult, getSnapshot: () => T) =>
+  (): T => {
+    const result = getSnapshot();
+    if (result && previous.current && sameRoots(result, previous.current)) {
+      return previous.current as T;
+    }
+    previous.current = result;
+    return result;
+  };
 
 /**
  * Declares the data a screen needs and kicks off fetching, suspending while the
@@ -60,6 +84,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
   const timeout = options?.timeout;
   const signal = options?.signal;
   const maxAge = options?.persist?.maxAge;
+  const [previous] = useState<PreviousResult>(() => ({ current: undefined }));
   const { promise, requestKey } = useMemo(
     () =>
       cacheOnly || hydrating
@@ -80,12 +105,13 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
         return { getSnapshot: () => observer.getSnapshot().data, subscribe: observer.subscribe };
       };
       const live = observe(client);
+      const getSnapshot = reusePrevious(previous, live.getSnapshot);
       return {
-        ...live,
         client,
         getServerSnapshot: hydrationReader
-          ? observe(hydrationReader).getSnapshot
-          : live.getSnapshot,
+          ? reusePrevious(previous, observe(hydrationReader).getSnapshot)
+          : getSnapshot,
+        getSnapshot,
         mode,
         requestPromise: promise,
         retain: () => client.retain(request),
@@ -94,11 +120,12 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
           ? fulfilledThenable(promise.value)
           : Promise.resolve(promise),
         requestKey,
+        subscribe: live.subscribe,
       };
     },
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cacheOnly, client, hydrationReader, mode, promise, requestKey],
+    [cacheOnly, client, hydrationReader, mode, previous, promise, requestKey],
   );
   const deferred = useDeferredValue(observed);
   const active = cacheOnly ? observed : deferred;
