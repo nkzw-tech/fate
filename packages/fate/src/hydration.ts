@@ -22,8 +22,12 @@ type FateSerializedValue =
 declare const hydrationScopeBrand: unique symbol;
 
 export type FateDehydratedState<Scope extends string = string> = Readonly<{
+  /** When the snapshot was created, in milliseconds since the epoch. */
+  createdAt?: number;
   data: FateSerializedValue;
   readonly [hydrationScopeBrand]?: Scope;
+  /** Identifies the snapshot, including copies of it. */
+  id?: string;
   scope: Scope;
   version: 1;
 }>;
@@ -32,13 +36,20 @@ export type FateDehydratedState<Scope extends string = string> = Readonly<{
 export type HydrateOptions = Readonly<{
   /**
    * `preserve-existing` keeps browser values and list windows when conflicts
-   * occur. `prefer-snapshot` takes the snapshot's values and list windows,
-   * and keeps browser data the snapshot doesn't contain. `replace` treats the
-   * snapshot as authoritative and drops everything else.
+   * occur. `prefer-snapshot` takes the snapshot's fields and list windows
+   * unless the browser wrote them after the snapshot was created, and keeps
+   * browser data the snapshot doesn't contain. `replace` treats the snapshot
+   * as authoritative and drops everything else.
    *
    * @defaultValue 'preserve-existing'
    */
   merge?: 'prefer-snapshot' | 'preserve-existing' | 'replace';
+  /**
+   * Receives a function that notifies subscribers about the hydrated data.
+   * Use it to notify outside of a render, for example with `queueMicrotask`.
+   * By default, subscribers are notified before `hydrate()` returns.
+   */
+  scheduleNotifications?: (notify: () => void) => void;
 }>;
 
 /** Resource limits applied while encoding and decoding hydration snapshots. */

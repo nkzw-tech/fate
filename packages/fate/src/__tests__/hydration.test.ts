@@ -247,35 +247,245 @@ test('preserves existing browser fields by default and supports authoritative re
   });
 });
 
-test('prefers snapshot values and keeps browser data the snapshot does not contain', () => {
-  const PostView = view<Post>()({ content: true, id: true, title: true });
+const decodeSnapshot = (state: FateDehydratedState) =>
+  decodeHydrationValue(state.data) as {
+    rootRequests: Array<[string, string | null]>;
+    rootValues: Array<[string, unknown]>;
+  };
+
+const writePostAt = (
+  time: number,
+  client: ReturnType<typeof createHydrationClient>,
+  record: Partial<Post>,
+  paths: Iterable<string>,
+) => {
+  vi.setSystemTime(time);
+  client.write('Post', { __typename: 'Post', id: 'post-1', ...record }, new Set(paths));
+};
+
+test('snapshots record an ID and when their data was written', () => {
+  vi.useFakeTimers({ now: 1000 });
+  try {
+    const server = createHydrationClient();
+    expect(server.dehydrate().createdAt).toBe(1000);
+    writePostAt(2000, server, { title: 'Title' }, ['id', 'title']);
+    vi.setSystemTime(3000);
+    const snapshot = server.dehydrate();
+    expect(snapshot.createdAt).toBe(2000);
+    expect(snapshot.id).toEqual(expect.any(String));
+    expect(server.dehydrate().id).not.toBe(snapshot.id);
+    expect(jsonRoundTrip(snapshot)).toMatchObject({ createdAt: 2000, id: snapshot.id });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('prefers snapshot fields over older browser writes and keeps newer ones', () => {
+  vi.useFakeTimers({ now: 0 });
+  try {
+    const PostView = view<Post>()({ content: true, id: true, title: true });
+    const browser = createHydrationClient();
+    writePostAt(100, browser, { content: 'Browser content', title: 'Browser title' }, [
+      'content',
+      'id',
+      'title',
+    ]);
+    const server = createHydrationClient();
+    writePostAt(200, server, { content: 'Server content', title: 'Server title' }, [
+      'content',
+      'id',
+      'title',
+    ]);
+    const snapshot = jsonRoundTrip(server.dehydrate());
+    writePostAt(300, browser, { content: 'Edited content' }, ['content']);
+    browser.write(
+      'Post',
+      { __typename: 'Post', content: 'Other', id: 'post-2', title: 'Other' },
+      new Set(['content', 'id', 'title']),
+    );
+
+    vi.setSystemTime(400);
+    browser.hydrate(snapshot, { merge: 'prefer-snapshot' });
+    const read = (id: string) =>
+      unwrap(browser.readView(PostView, browser.ref('Post', id, PostView)));
+    expect(read('post-1')).toMatchObject({ content: 'Edited content', title: 'Server title' });
+    expect(read('post-2')).toMatchObject({ content: 'Other', title: 'Other' });
+
+    // An older copy of a snapshot loses to the newer one already hydrated.
+    const older = createHydrationClient();
+    writePostAt(150, older, { title: 'Older title' }, ['id', 'title']);
+    browser.hydrate(older.dehydrate(), { merge: 'prefer-snapshot' });
+    expect(read('post-1')).toMatchObject({ title: 'Server title' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('treats restored saved data as older than any snapshot', () => {
+  const postId = toEntityId('Post', 'post-1');
   const server = createHydrationClient();
   server.write(
     'Post',
-    { __typename: 'Post', id: 'post-1', title: 'Server title' },
+    { __typename: 'Post', id: 'post-1', title: 'Server' },
     new Set(['id', 'title']),
   );
-  const state = server.dehydrate();
+  const snapshot = server.dehydrate();
+  const browser = createHydrationClient();
+  browser.restorePersistenceData({
+    rootLists: [],
+    rootRequests: [],
+    store: {
+      coverage: [[postId, ['id', 'title']]],
+      lists: [],
+      records: [[postId, { __typename: 'Post', id: 'post-1', title: 'Saved' }]],
+    },
+  });
+  browser.hydrate(snapshot, { merge: 'prefer-snapshot' });
+  expect(browser.store.read(postId)?.title).toBe('Server');
+});
 
+test('replaces covered snapshot fields wholesale like a normal write', () => {
+  const server = createMetadataClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', metadata: { a: 2 } },
+    new Set(['id', 'metadata']),
+  );
+  const snapshot = server.dehydrate();
+  const browser = createMetadataClient();
+  const written = createMetadataClient();
+  for (const client of [browser, written]) {
+    client.write(
+      'Post',
+      { __typename: 'Post', id: 'post-1', metadata: { a: 1, removed: true } },
+      new Set(['id', 'metadata']),
+    );
+  }
+  browser.hydrate(snapshot, { merge: 'prefer-snapshot' });
+  written.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', metadata: { a: 2 } },
+    new Set(['id', 'metadata']),
+  );
+  const postId = toEntityId('Post', 'post-1');
+  expect(browser.store.read(postId)?.metadata).toEqual({ a: 2 });
+  expect(browser.store.read(postId)?.metadata).toEqual(written.store.read(postId)?.metadata);
+});
+
+test('clears stale paths beneath snapshot fields that win', () => {
+  const server = createMetadataClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', metadata: { a: 2, b: 2 } },
+    new Set(['id', 'metadata']),
+  );
+  const snapshot = server.dehydrate();
+  const browser = createMetadataClient();
+  browser.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', metadata: { a: 1, b: 1 } },
+    new Set(['id', 'metadata']),
+  );
+  const postId = toEntityId('Post', 'post-1');
+  browser.store.invalidateRecord(postId);
+  expect(browser.store.hasStalePath(postId, 'metadata.a')).toBe(true);
+
+  browser.hydrate({ ...snapshot, createdAt: Date.now() + 1000 }, { merge: 'prefer-snapshot' });
+  expect(browser.store.hasStaleRecord(postId)).toBe(false);
+});
+
+test('prefers snapshot lists over older browser lists and keeps newer ones', () => {
+  vi.useFakeTimers({ now: 0 });
+  try {
+    const postId = toEntityId('Post', 'post-1');
+    const listKey = getListKey(postId, 'comments');
+    const snapshotAt = (time: number, comment: string) => {
+      const server = createHydrationClient();
+      writePostAt(time, server, { comments: [{ __typename: 'Comment', id: comment }] }, [
+        'comments.id',
+        'id',
+      ]);
+      return server.dehydrate();
+    };
+    const browser = createHydrationClient();
+    writePostAt(100, browser, { comments: [{ __typename: 'Comment', id: 'browser' }] }, [
+      'comments.id',
+      'id',
+    ]);
+    browser.hydrate(snapshotAt(200, 'newer'), { merge: 'prefer-snapshot' });
+    expect(browser.store.getListState(listKey)?.ids).toEqual([toEntityId('Comment', 'newer')]);
+
+    browser.hydrate(snapshotAt(150, 'older'), { merge: 'prefer-snapshot' });
+    expect(browser.store.getListState(listKey)?.ids).toEqual([toEntityId('Comment', 'newer')]);
+
+    browser.hydrate(snapshotAt(150, 'older'));
+    expect(browser.store.getListState(listKey)?.ids).toEqual([toEntityId('Comment', 'newer')]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+const rootsAt = (createdAt: number, post: string, value: number) =>
+  ({
+    ...hydrationState({
+      ...emptyHydrationState(),
+      rootRequests: [['post', toEntityId('Post', post)]],
+      rootValues: [['count', value]],
+    }),
+    createdAt,
+  }) as FateDehydratedState;
+
+test('prefers snapshot root entries over older ones and keeps newer ones', () => {
+  const browser = createHydrationClient();
+  const roots = () => {
+    const { rootRequests, rootValues } = decodeSnapshot(browser.dehydrate());
+    return { rootRequests, rootValues };
+  };
+
+  browser.hydrate(rootsAt(100, 'one', 1), { merge: 'prefer-snapshot' });
+  browser.hydrate(rootsAt(200, 'two', 2));
+  expect(roots()).toEqual({
+    rootRequests: [['post', toEntityId('Post', 'one')]],
+    rootValues: [['count', 1]],
+  });
+
+  browser.hydrate(rootsAt(200, 'two', 2), { merge: 'prefer-snapshot' });
+  expect(roots()).toEqual({
+    rootRequests: [['post', toEntityId('Post', 'two')]],
+    rootValues: [['count', 2]],
+  });
+
+  browser.hydrate(rootsAt(150, 'three', 3), { merge: 'prefer-snapshot' });
+  expect(roots()).toEqual({
+    rootRequests: [['post', toEntityId('Post', 'two')]],
+    rootValues: [['count', 2]],
+  });
+});
+
+test('lets callers schedule hydration notifications', () => {
+  const server = createHydrationClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Server' },
+    new Set(['id', 'title']),
+  );
   const browser = createHydrationClient();
   browser.write(
     'Post',
-    { __typename: 'Post', content: 'Browser content', id: 'post-1', title: 'Browser title' },
-    new Set(['content', 'id', 'title']),
+    { __typename: 'Post', id: 'post-1', title: 'Old' },
+    new Set(['id', 'title']),
   );
-  browser.write(
-    'Post',
-    { __typename: 'Post', content: 'Other', id: 'post-2', title: 'Other' },
-    new Set(['content', 'id', 'title']),
+  const listener = vi.fn();
+  browser.store.subscribe(toEntityId('Post', 'post-1'), listener);
+  let notify: (() => void) | undefined;
+  browser.hydrate(
+    { ...server.dehydrate(), createdAt: Date.now() + 1000 },
+    { merge: 'prefer-snapshot', scheduleNotifications: (callback) => (notify = callback) },
   );
-  browser.hydrate(state, { merge: 'prefer-snapshot' });
-
-  expect(unwrap(browser.readView(PostView, browser.ref('Post', 'post-1', PostView)))).toMatchObject(
-    { content: 'Browser content', title: 'Server title' },
-  );
-  expect(unwrap(browser.readView(PostView, browser.ref('Post', 'post-2', PostView)))).toMatchObject(
-    { content: 'Other', title: 'Other' },
-  );
+  expect(browser.store.read(toEntityId('Post', 'post-1'))?.title).toBe('Server');
+  expect(listener).not.toHaveBeenCalled();
+  notify?.();
+  expect(listener).toHaveBeenCalled();
 });
 
 test('preserves nested browser scalar fields while merging hydrated fields', () => {

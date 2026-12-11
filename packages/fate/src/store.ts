@@ -278,12 +278,30 @@ const mergeHydrationRecords = (
   return result;
 };
 
-/** Let snapshot values win, keeping fields the snapshot doesn't contain. */
-const mergePreferringSnapshot = (incoming: AnyRecord, existing: AnyRecord): AnyRecord =>
-  // oxlint-disable-next-line quality/no-known-value-widening -- Only recursively merge plain objects; other record-shaped instances must retain their identity.
-  isPlainRecord(incoming) && isPlainRecord(existing)
-    ? mergeHydrationRecords(existing, incoming)
-    : incoming;
+/**
+ * Replace each top-level field the snapshot wins wholesale, like a normal
+ * write, and keep the other browser fields.
+ */
+const mergePreferringSnapshot = (
+  incoming: AnyRecord,
+  existing: AnyRecord,
+  snapshotWins: (field: string) => boolean,
+): AnyRecord => {
+  // oxlint-disable-next-line quality/no-known-value-widening -- Only merge plain records; other record-shaped instances must retain their identity.
+  if (!isPlainRecord(incoming) || !isPlainRecord(existing)) {
+    return incoming;
+  }
+  const result: AnyRecord = { ...existing };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (
+      !Object.hasOwn(existing, key) ||
+      (!isOptimisticFieldKey(key) && !readOptimisticField(existing, key) && snapshotWins(key))
+    ) {
+      result[key] = value;
+    }
+  }
+  return result;
+};
 
 /** Keep each field's snapshot metadata with the value selected by the merge. */
 export const mergePreservingExisting = (incoming: AnyRecord, existing: AnyRecord): AnyRecord =>
@@ -1041,12 +1059,21 @@ export class Store {
   hydrate(
     state: StoreHydrationState,
     mode: 'prefer-snapshot' | 'preserve-existing' | 'replace',
-    options: { deferNotifications?: boolean; initialRecords?: WeakSet<AnyRecord> } = {},
+    options: {
+      deferNotifications?: boolean;
+      initialRecords?: WeakSet<AnyRecord>;
+      /** For `prefer-snapshot`: whether the snapshot is newer than the browser's write. */
+      snapshotWins?: Readonly<{
+        field: (id: EntityId, field: string) => boolean;
+        list: (key: string) => boolean;
+      }>;
+    } = {},
   ) {
     if (this.transactionChanges || this.rebase) {
       throw new Error('fate: Cannot hydrate during a store update.');
     }
     this.collectionRevision++;
+    const snapshotWins = options.snapshotWins ?? { field: () => true, list: () => true };
     const visibleCoverage = this.coverage;
     const visibleLists = this.lists;
     const visibleRecords = this.records;
@@ -1097,7 +1124,9 @@ export class Store {
         previous && mode !== 'replace' && !options.initialRecords?.has(previous)
           ? (reconcileOptimisticDeletion(previous, incoming) ??
             (mode === 'prefer-snapshot'
-              ? mergePreferringSnapshot(incoming, previous)
+              ? mergePreferringSnapshot(incoming, previous, (field) =>
+                  snapshotWins.field(id, field),
+                )
               : mergePreservingExisting(incoming, previous)))
           : incoming;
       records.set(id, previous && areHydrationValuesEqual(previous, next) ? previous : next);
@@ -1122,11 +1151,14 @@ export class Store {
       } else {
         coverage.set(id, incoming);
       }
-      if (mode === 'prefer-snapshot') {
-        // Fields the snapshot contains are as fresh as the snapshot.
-        const stale = this.stalePaths.get(id)?.filter((path) => !paths.includes(path));
-        if (stale?.length) {
-          this.stalePaths.set(id, stale);
+      const stale = mode === 'prefer-snapshot' ? this.stalePaths.get(id) : undefined;
+      if (stale) {
+        // Fields taken from the snapshot are as fresh as the snapshot.
+        const remaining = stale.filter(
+          (path) => !isCovered(incoming, path) || !snapshotWins.field(id, path.split('.', 1)[0]),
+        );
+        if (remaining.length) {
+          this.stalePaths.set(id, remaining);
         } else {
           this.stalePaths.delete(id);
         }
@@ -1139,7 +1171,12 @@ export class Store {
       // Replacing an untouched initializer also replaces its relationship membership.
       const initialOwner =
         owner && options.initialRecords?.has(previousRecords.get(owner.ownerId)!);
-      if (mode !== 'preserve-existing' || !previous || initialOwner) {
+      if (
+        mode === 'replace' ||
+        !previous ||
+        initialOwner ||
+        (mode === 'prefer-snapshot' && snapshotWins.list(key))
+      ) {
         lists.set(key, previous && areHydrationValuesEqual(previous, list) ? previous : list);
       }
     }
