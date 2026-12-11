@@ -47,7 +47,9 @@ declare module 'void/routes' {
 /**
  * How long a prefetch keeps its data from garbage collection. Once the page
  * that reads it mounts, `useRequest` keeps it instead. Void doesn't expose a
- * link's `cacheFor`, so this outlasts its 30 second default.
+ * link's `cacheFor`, so this outlasts its 30 second default. An expired hold
+ * enters fate's release buffer like any released request, so hovering many
+ * links without visiting them can push out pages visited earlier.
  */
 export const VOID_FATE_PREFETCH_RETAIN_MS = 60_000;
 
@@ -61,8 +63,10 @@ function retainPrefetch(client: FateClient<any, any>, request: Request): () => v
     holds = new Map();
     retained.set(client, holds);
   }
-  holds.get(key)?.();
-
+  // Retain before releasing an earlier hold on the same request. Releasing it
+  // first would drop the request into fate's release buffer, pushing out
+  // another released request.
+  const previous = holds.get(key);
   const handle = client.retain(request);
   let released = false;
   const release = () => {
@@ -78,6 +82,7 @@ function retainPrefetch(client: FateClient<any, any>, request: Request): () => v
   };
   const timer = setTimeout(release, VOID_FATE_PREFETCH_RETAIN_MS);
   holds.set(key, release);
+  previous?.();
   return release;
 }
 

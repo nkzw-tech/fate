@@ -9,6 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { ssrProxy, type VoidRouter } from 'void/pages-client';
+import { setActiveVoidFateClient } from '../active-client.ts';
 import { type FatePageRouter, getFatePageMode, getVoidFatePageMode } from '../page.ts';
 import voidFatePrefetchContext, { VOID_FATE_PREFETCH_RETAIN_MS } from '../prefetch-context.ts';
 import { FatePage, type FatePageMode, VoidFateClient } from '../react.tsx';
@@ -263,6 +264,32 @@ const mountClient = async (userId: string) => {
   await render(userId);
   return { render, root };
 };
+
+test('repeated prefetches of a request keep other released requests cached', async () => {
+  const client = createClient<[typeof roots, Record<never, never>]>({
+    gcReleaseBufferSize: 1,
+    roots,
+    transport: { fetchById, fetchList },
+    types,
+  });
+  const deactivate = setActiveVoidFateClient(client);
+  try {
+    // A page the visitor left: released, but kept in fate's release buffer.
+    await client.request(postRequest('2'));
+    client.retain(postRequest('2')).dispose();
+
+    const { fate } = voidFatePrefetchContext();
+    await fate.request(postRequest('1'));
+    await fate.request(postRequest('1'));
+    client.gc();
+    fetchById.mockClear();
+
+    await client.request(postRequest('2'));
+    expect(fetchById).not.toHaveBeenCalled();
+  } finally {
+    deactivate();
+  }
+});
 
 test('context.fate.request uses the newest mounted VoidFateClient', async () => {
   const { fate } = voidFatePrefetchContext();
