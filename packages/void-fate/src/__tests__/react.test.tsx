@@ -127,3 +127,15 @@ test('remounting with the same options after unmount creates a new session', asy
   expect(clients.at(-1)).not.toBe(disposed);
   expect(clients.at(-1)?.persistence?.dispose).not.toHaveBeenCalled();
 });
+
+test('unmounting one provider leaves an independently mounted provider subscribed', () => {
+  const first = render({ userId: 'same-user' });
+  const second = render({ userId: 'same-user' });
+  const surviving = clients.at(-1)!;
+  try {
+    act(() => first.root.unmount());
+    expect(surviving.closeLiveSubscriptions).not.toHaveBeenCalled();
+  } finally {
+    act(() => second.root.unmount());
+  }
+});

@@ -55,29 +55,10 @@ const createVoidFateClient = createGeneratedFateClient as unknown as (
   options?: CreateVoidFateClientOptions,
 ) => FateClientType<any, any>;
 
-// Strict Mode renders twice before committing. In the browser, reusing the last
-// client created with the same options keeps a discarded render from starting
-// its own persistence session. Servers render many requests and never commit,
-// so each server render gets its own client.
-let lastClient:
-  | Readonly<{ client: FateClientType<any, any>; dependencies: ReadonlyArray<unknown> }>
-  | undefined;
-
-const getClient = (
-  dependencies: ReadonlyArray<unknown>,
-  create: () => FateClientType<any, any>,
-) => {
-  if (typeof window === 'undefined') {
-    return create();
-  }
-  if (
-    lastClient?.dependencies.length !== dependencies.length ||
-    lastClient.dependencies.some((value, index) => !Object.is(value, dependencies[index]))
-  ) {
-    lastClient = { client: create(), dependencies };
-  }
-  return lastClient.client;
-};
+function lazyClient(create: () => FateClientType<any, any>) {
+  let client: FateClientType<any, any> | undefined;
+  return () => (client ??= create());
+}
 
 const mounted = new Map<FateClientType<any, any>, number>();
 
@@ -94,9 +75,6 @@ const retain = (client: FateClientType<any, any>) => {
     mounted.delete(client);
     setTimeout(() => {
       if (!mounted.has(client)) {
-        if (lastClient?.client === client) {
-          lastClient = undefined;
-        }
         client.persistence?.dispose();
       }
     });
@@ -136,55 +114,33 @@ export function VoidFateClient({
       ? (key ?? getVoidFatePersistenceKey(userId))
       : undefined;
 
-  const fate = useMemo(
+  const getClient = useMemo(
     () =>
-      getClient(
-        [
-          clientState,
+      lazyClient(() =>
+        createVoidFateClient({
           fetch,
           headers,
           livePath,
           liveRetryMs,
           liveUrl,
-          maxAge,
-          maxBytes,
-          mutationMaxAge,
-          name,
           onLiveError,
-          online,
           origin,
-          persistenceKey,
-          retryDelay,
+          persistence: persistenceKey
+            ? createPersistence({
+                clientState,
+                key: persistenceKey,
+                maxAge,
+                maxBytes,
+                mutationMaxAge,
+                online,
+                retryDelay,
+                storage: storage ?? createIndexedDBStorage({ name: name ?? 'void-fate' }),
+              })
+            : undefined,
           rpcPath,
-          storage,
           url,
           userId,
-        ],
-        () =>
-          createVoidFateClient({
-            fetch,
-            headers,
-            livePath,
-            liveRetryMs,
-            liveUrl,
-            onLiveError,
-            origin,
-            persistence: persistenceKey
-              ? createPersistence({
-                  clientState,
-                  key: persistenceKey,
-                  maxAge,
-                  maxBytes,
-                  mutationMaxAge,
-                  online,
-                  retryDelay,
-                  storage: storage ?? createIndexedDBStorage({ name: name ?? 'void-fate' }),
-                })
-              : undefined,
-            rpcPath,
-            url,
-            userId,
-          }),
+        }),
       ),
     [
       clientState,
@@ -208,6 +164,8 @@ export function VoidFateClient({
       userId,
     ],
   );
+
+  const fate = getClient();
 
   // Close the old stream before its views release subscriptions using the new session cookie.
   useLayoutEffect(() => () => fate.closeLiveSubscriptions(), [fate]);
