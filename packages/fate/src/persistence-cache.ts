@@ -250,11 +250,9 @@ const applyRecordUpdate = (
     );
     const paths = [...after.paths, ...diskOnly];
     // Older receipts may omit the field mask. New invalidation-only updates use an empty mask.
-    const record = patchRecord(
-      before.record,
-      after.record,
-      fields ?? new Set(['__typename', 'id', ...after.paths]),
-    );
+    const record = fields
+      ? patchRecord(before.record, after.record, fields)
+      : patchCoveredRecord(before.record, after);
     return {
       paths,
       record,
@@ -278,7 +276,7 @@ const applyRecordUpdate = (
       paths: [...new Set([...before.paths.filter((path) => !isUpdated(path)), ...after.paths])],
       record: preserveNewerOptimisticFields(
         before.record,
-        patchRecord(before.record, after.record, new Set(['__typename', 'id', ...after.paths])),
+        patchCoveredRecord(before.record, after),
       ),
     };
   }
