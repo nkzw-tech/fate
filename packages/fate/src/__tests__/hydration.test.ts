@@ -1233,6 +1233,69 @@ test('publishes confirmed list changes that an optimistic update hides', () => {
   expect(browser.getList(listKey)).toEqual([c1, c2]);
 });
 
+test('replacement hydration reports the previous confirmed list for hidden list changes', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const listKey = getListKey(postId, 'comments');
+  const [c0, c1, c2, c9] = ['c0', 'c1', 'c2', 'c9'].map((id) => toEntityId('Comment', id));
+  const server = new Store();
+  server.setList(listKey, { ids: [c1, c2] });
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+  browser.setList(listKey, { ids: [c0] });
+
+  const settle = browser.optimisticUpdate(() => browser.setList(listKey, { ids: [c9] }));
+  onChange.mockClear();
+  browser.hydrate(server.dehydrate(), 'replace');
+
+  expect(browser.getList(listKey)).toEqual([c9]);
+  expect(onChange).toHaveBeenCalledWith(
+    { key: listKey, kind: 'list', previousList: { ids: [c0] } },
+    parseListKey(listKey),
+  );
+  settle();
+  expect(browser.getList(listKey)).toEqual([c1, c2]);
+});
+
+const createStaleSnapshot = () => {
+  const postId = toEntityId('Post', 'p1');
+  const server = new Store();
+  server.merge(postId, { __typename: 'Post', id: 'p1', title: 'Server' }, ['id', 'title']);
+  server.invalidateRecord(postId);
+  return { postId, snapshot: server.dehydrate() };
+};
+
+for (const layered of [false, true]) {
+  test(`restores snapshot staleness for fields the confirmed base lacks (layered: ${layered})`, () => {
+    const { postId, snapshot } = createStaleSnapshot();
+    const browser = new Store();
+    browser.merge(postId, { __typename: 'Post', id: 'p1' }, ['id']);
+    const settle = layered
+      ? browser.optimisticUpdate(() => browser.merge(postId, { title: 'Pending' }, ['title']))
+      : () => {};
+
+    browser.hydrate(snapshot, 'preserve-existing');
+    settle();
+
+    expect(browser.read(postId)?.title).toBe('Server');
+    expect(browser.hasStalePath(postId, 'title')).toBe(true);
+  });
+
+  test(`keeps fresh confirmed fields fresh when hydrating stale snapshots (layered: ${layered})`, () => {
+    const { postId, snapshot } = createStaleSnapshot();
+    const browser = new Store();
+    browser.merge(postId, { __typename: 'Post', id: 'p1', title: 'Fresh' }, ['id', 'title']);
+    const settle = layered
+      ? browser.optimisticUpdate(() => browser.deleteRecord(postId))
+      : () => {};
+
+    browser.hydrate(snapshot, 'preserve-existing');
+    settle();
+
+    expect(browser.read(postId)?.title).toBe('Fresh');
+    expect(browser.hasStalePath(postId, 'title')).toBeFalsy();
+  });
+}
+
 test('hydration replays optimistic layers with fresh write tracking', () => {
   const postId = toEntityId('Post', 'post-1');
   const server = new Store();

@@ -1130,6 +1130,10 @@ export class Store {
       this.stalePaths.clear();
       this.deletedRecords.clear();
     }
+    // Judge staleness against the confirmed base rather than optimistic values,
+    // because stale paths are not layered and outlive the optimistic updates.
+    this.coverage = previousCoverage;
+    this.records = previousRecords;
     for (const [id, paths] of state.stale ?? []) {
       this.restoreRecordStaleness(id, paths, mode === 'replace');
     }
@@ -1210,11 +1214,7 @@ export class Store {
           hiddenRecordChanges.set(id, referencesChanged);
         }
       }
-      for (const key of new Set([
-        ...previousLists.keys(),
-        ...this.lists.keys(),
-        ...this.optimisticBase.lists.keys(),
-      ])) {
+      for (const key of new Set([...previousLists.keys(), ...this.lists.keys()])) {
         if (
           !changedListKeys.has(key) &&
           !areHydrationValuesEqual(previousLists.get(key), this.readConfirmedList(key))
