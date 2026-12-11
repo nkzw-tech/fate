@@ -218,6 +218,20 @@ const patchRecord = (
   return record;
 };
 
+const patchCoveredRecord = (before: AnyRecord, after: RecordValue) =>
+  patchRecord(
+    before,
+    after.record,
+    new Set([
+      '__typename',
+      'id',
+      ...after.paths,
+      ...Object.keys(after.record).filter(
+        (key) => key === optimisticSnapshotKey || isOptimisticFieldKey(key),
+      ),
+    ]),
+  );
+
 const applyRecordUpdate = (
   before: RecordValue,
   after: RecordValue,
@@ -1416,10 +1430,12 @@ export class PersistenceCache {
               : { ...after!, record: incarnation }
             : {
                 paths: [...new Set([...before.paths, ...(after?.paths ?? [])])],
-                record: preserveNewerOptimisticFields(before.record, {
-                  ...before.record,
-                  ...after?.record,
-                }),
+                record: after
+                  ? preserveNewerOptimisticFields(
+                      before.record,
+                      patchCoveredRecord(before.record, after),
+                    )
+                  : before.record,
                 ...(stale.size && { stale: [...stale] }),
               };
           value = projectRecord(
