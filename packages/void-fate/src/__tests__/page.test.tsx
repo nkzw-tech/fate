@@ -2,10 +2,10 @@
  * @vitest-environment happy-dom
  */
 
-import { clientRoot, createClient, type FateDehydratedState, mutation, view } from '@nkzw/fate';
+import { clientRoot, createClient, type FateDehydratedState, view } from '@nkzw/fate';
 import { FateRequestError } from '@nkzw/fate/server';
 import { act, Component, type ReactNode, StrictMode, Suspense, useEffect } from 'react';
-import { createRoot, hydrateRoot } from 'react-dom/client';
+import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { FateClient, useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
@@ -24,9 +24,9 @@ const posts = new Map<string, Post>([
   ['2', { __typename: 'Post', id: '2', title: 'Second' }],
 ]);
 
-const fetchById = vi.fn(async (_type: string, ids: ReadonlyArray<string | number>) =>
-  ids.flatMap((id) => posts.get(String(id)) ?? []),
-);
+const fetchPosts = async (_type: string, ids: ReadonlyArray<string | number>) =>
+  ids.flatMap((id) => posts.get(String(id)) ?? []);
+const fetchById = vi.fn(fetchPosts);
 
 const makeClient = (transport: { fetchById: typeof fetchById } = { fetchById }) =>
   createClient({ roots, transport, types });
@@ -87,12 +87,38 @@ const mount = (client: ReturnType<typeof makeClient>, element: ReactNode) => {
   return { container, ready: render(element), render };
 };
 
+// Renders `element` on the server, then hydrates it in the browser like a full page load.
+const mountFullLoad = async (
+  client: ReturnType<typeof makeClient>,
+  element: ReactNode,
+  serverElement = element,
+) => {
+  const wrap = (next: ReactNode, fate = client) => (
+    <Catch>
+      <FateClient client={fate}>{next}</FateClient>
+    </Catch>
+  );
+  const container = document.createElement('div');
+  container.innerHTML = renderToString(wrap(serverElement, makeClient()));
+  let root: Root | undefined;
+  await act(async () => {
+    root = hydrateRoot(container, wrap(element));
+  });
+  roots_.push(root!);
+  const render = (next: ReactNode) =>
+    act(async () => {
+      root!.render(wrap(next));
+    });
+  return { container, render };
+};
+
 afterEach(() => {
   for (const root of roots_.splice(0)) {
     act(() => root.unmount());
   }
   modes.length = 0;
   posts.set('1', { __typename: 'Post', id: '1', title: 'First' });
+  fetchById.mockImplementation(fetchPosts);
 });
 
 test('FateHydrate renders server data on the server and in the browser without fetching', async () => {
@@ -124,112 +150,77 @@ test('FateHydrate renders server data on the server and in the browser without f
   await act(async () => root?.unmount());
 });
 
-test('FateHydrate hydrates each snapshot once per client', async () => {
+test('FateHydrate hydrates each snapshot once per client, including copies', async () => {
   const snapshot = await prefetchPost('1');
   const client = makeClient();
   const hydrate = vi.spyOn(client, 'hydrate');
-  const tree = (key: number) => (
-    <StrictMode key={key}>
+  const tree = (copy: FateDehydratedState) => (
+    <StrictMode>
       <FateHydrate snapshot={snapshot}>
         <PostTitle id="1" mode="cache-first" />
       </FateHydrate>
-      <FateHydrate snapshot={snapshot}>
+      <FateHydrate snapshot={copy}>
         <PostTitle id="1" mode="cache-first" />
       </FateHydrate>
     </StrictMode>
   );
-  const { container, ready, render } = mount(client, tree(0));
-  await ready;
+  const { container } = await mountFullLoad(client, tree(structuredClone(snapshot)));
   expect(container.textContent).toBe('FirstFirst');
-  await render(tree(1));
   expect(hydrate).toHaveBeenCalledOnce();
 
   const other = makeClient();
   const otherHydrate = vi.spyOn(other, 'hydrate');
-  await mount(other, tree(0)).ready;
+  await mountFullLoad(other, tree(snapshot));
   expect(otherHydrate).toHaveBeenCalledOnce();
-
-  const next = await prefetchPost('2');
-  await render(
-    <FateHydrate snapshot={next}>
-      <PostTitle id="2" mode="cache-first" />
-    </FateHydrate>,
-  );
-  expect(container.textContent).toBe('Second');
-  expect(hydrate).toHaveBeenCalledTimes(2);
 });
 
-// Depends on nkzw-tech/fate#45: until it lands, `hydrate` throws "Cannot
-// hydrate while requests are pending" because the sibling's request started
-// first. Remove `.fails` once it merges.
-test.fails('FateHydrate renders after a sibling that is still fetching', async () => {
+test('FateHydrate leaves the client alone on client navigations', async () => {
+  const client = makeClient();
+  await client.request({ post: { id: '1', view: PostView } });
+  posts.set('1', { __typename: 'Post', id: '1', title: 'Edited' });
   const snapshot = await prefetchPost('1');
-  const pending = new Promise<Array<Post>>(() => {});
-  const { container, ready } = mount(
-    makeClient({ fetchById: vi.fn(() => pending) }),
+  const hydrate = vi.spyOn(client, 'hydrate');
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const header = <PostTitle id="1" mode="cache-first" />;
+  const { container, ready, render } = mount(client, header);
+  await ready;
+
+  await render(
     <>
-      <Suspense fallback="Loading">
-        <PostTitle id="2" mode="cache-first" />
-      </Suspense>
+      {header}
       <FateHydrate snapshot={snapshot}>
         <PostTitle id="1" mode="cache-first" />
       </FateHydrate>
     </>,
   );
-  await ready;
-  expect(container.textContent).toBe('LoadingFirst');
-});
-
-// Depends on nkzw-tech/fate#46 and #45: until both land, `hydrate` throws
-// while an optimistic update is active and while its mutation is pending.
-// Remove `.fails` once they merge.
-test.fails('FateHydrate renders while an optimistic update is active', async () => {
-  const snapshot = await prefetchPost('2');
-  const mutations = { rename: mutation<Post, { id: string; title: string }, Post>('Post') };
-  const client = createClient<[typeof roots, typeof mutations]>({
-    mutations,
-    roots,
-    transport: { fetchById, mutate: vi.fn(() => new Promise<never>(() => {})) },
-    types,
-  });
-  await client.request({ post: { id: '1', view: PostView } });
-  void client.mutations
-    .rename({ input: { id: '1', title: 'Renamed' }, optimistic: { title: 'Renamed' } })
-    .catch(() => {});
-  const { container, ready } = mount(
-    client,
-    <>
-      <PostTitle id="1" mode="cache-first" />
-      <FateHydrate snapshot={snapshot}>
-        <PostTitle id="2" mode="cache-first" />
-      </FateHydrate>
-    </>,
-  );
-  await ready;
-  expect(container.textContent).toBe('RenamedSecond');
-});
-
-test('FateHydrate notifies other components after rendering, not during it', async () => {
-  const client = makeClient();
-  await client.request({ post: { id: '1', view: PostView } });
-  posts.set('1', { __typename: 'Post', id: '1', title: 'Edited' });
-  const snapshot = { ...(await prefetchPost('1')), createdAt: Date.now() + 1000 };
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-  const header = <PostTitle id="1" mode="cache-first" />;
-  const { container, ready, render } = mount(client, header);
-  await ready;
-  expect(container.textContent).toBe('First');
-
-  await render(
-    <>
-      {header}
-      <FatePage {...pageProps} snapshot={snapshot} status="found">
-        {renderPost('1')}
-      </FatePage>
-    </>,
-  );
-  expect(container.textContent).toBe('EditedEdited');
+  expect(container.textContent).toBe('FirstFirst');
+  expect(hydrate).not.toHaveBeenCalled();
   expect(error).not.toHaveBeenCalled();
+});
+
+// Depends on nkzw-tech/fate#45: until it lands, `hydrate` throws "Cannot
+// hydrate while requests are pending" because a boundary that hydrated first
+// started a request. Remove `.fails` once it merges.
+test.fails('FateHydrate hydrates beside a request that is still fetching', async () => {
+  const snapshot = await prefetchPost('1');
+  const pending = new Promise<Array<Post>>(() => {});
+  const page = (sibling: ReactNode) => (
+    <>
+      <Suspense fallback="Loading">{sibling}</Suspense>
+      <Suspense fallback="Loading">
+        <FateHydrate snapshot={snapshot}>
+          <PostTitle id="1" mode="cache-first" />
+        </FateHydrate>
+      </Suspense>
+    </>
+  );
+  // The server rendered the sibling, but the browser fetches its data again.
+  const { container } = await mountFullLoad(
+    makeClient({ fetchById: vi.fn(() => pending) }),
+    page(<PostTitle id="2" mode="cache-first" />),
+    page(<h1>Second</h1>),
+  );
+  expect(container.textContent).toBe('SecondFirst');
 });
 
 test('FateHydrate merges into the client only after React hydrates the tree', async () => {
@@ -259,42 +250,83 @@ test('FateHydrate merges into the client only after React hydrates the tree', as
   await act(async () => root?.unmount());
 });
 
-test('FatePage renders found pages from the snapshot in cache-first mode', async () => {
+test('FatePage renders found pages from the snapshot in cache-first mode on a full load', async () => {
   const snapshot = await prefetchPost('1');
   fetchById.mockClear();
-  const html = renderToString(
-    <FateClient client={makeClient()}>
-      <FatePage {...pageProps} snapshot={snapshot} status="found">
-        {renderPost('1')}
-      </FatePage>
-    </FateClient>,
-  );
-  expect(html).toBe('<h1>First</h1>');
-
-  const { container, ready } = mount(
+  const { container } = await mountFullLoad(
     makeClient(),
     <FatePage {...pageProps} snapshot={snapshot} status="found">
       {renderPost('1')}
     </FatePage>,
   );
-  await ready;
   expect(container.textContent).toBe('First');
   expect(fetchById).not.toHaveBeenCalled();
   expect(new Set(modes)).toEqual(new Set(['cache-first']));
 });
 
-test('FatePage shows newer snapshot values over cached ones', async () => {
+test('FatePage reads and refreshes client data for found pages on client navigations', async () => {
+  const snapshot = await prefetchPost('1');
+  const response = Promise.withResolvers<Array<Post>>();
+  const client = makeClient({ fetchById: vi.fn(() => response.promise) });
+  const { container, ready } = mount(
+    client,
+    <FatePage {...pageProps} snapshot={snapshot} status="found">
+      {renderPost('1')}
+    </FatePage>,
+  );
+  await ready;
+  expect(container.textContent).toBe('Preview');
+  await act(async () => response.resolve([{ __typename: 'Post', id: '1', title: 'Fresh' }]));
+  expect(container.textContent).toBe('Fresh');
+  expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
+});
+
+// Like a mutation that the server saved: the server and the client both have it.
+const like = (client: ReturnType<typeof makeClient>) => {
+  posts.set('1', { __typename: 'Post', id: '1', title: 'Liked' });
+  return act(async () =>
+    client.write('Post', { __typename: 'Post', id: '1', title: 'Liked' }, new Set(['title'])),
+  );
+};
+
+test('FatePage keeps a mutation made after a link prefetch', async () => {
+  const pending = new Promise<Array<Post>>(() => {});
+  const client = makeClient({ fetchById: vi.fn(() => pending) });
+  client.write('Post', posts.get('1')!, new Set(['id', 'title']));
+  const header = <PostTitle id="1" mode="cache-first" />;
+  const { container, ready, render } = mount(client, header);
+  await ready;
+
+  // Hovering a link prefetches the page, and Void caches a copy of its data.
+  const prefetched = structuredClone(await prefetchPost('1'));
+  await like(client);
+  expect(container.textContent).toBe('Liked');
+
+  await render(
+    <>
+      {header}
+      <FatePage {...pageProps} snapshot={structuredClone(prefetched)} status="found">
+        {renderPost('1')}
+      </FatePage>
+    </>,
+  );
+  // The page reads the client's data while it refreshes it.
+  expect(container.textContent).toBe('LikedLiked');
+});
+
+test('FatePage keeps newer data when navigating back to the first page', async () => {
+  const first = await prefetchPost('1');
   const client = makeClient();
-  await client.request({ post: { id: '2', view: PostView } });
+  const hydrate = vi.spyOn(client, 'hydrate');
   const page = (snapshot: FateDehydratedState) => (
     <FatePage {...pageProps} snapshot={snapshot} status="found">
       {renderPost('1')}
     </FatePage>
   );
-  const { container, ready, render } = mount(client, page(await prefetchPost('1')));
-  await ready;
+  const { container, render } = await mountFullLoad(client, page(first));
   expect(container.textContent).toBe('First');
 
+  await like(client);
   await render(
     <FatePage {...pageProps} record="2" status="navigated">
       {renderPost('2')}
@@ -302,90 +334,11 @@ test('FatePage shows newer snapshot values over cached ones', async () => {
   );
   expect(container.textContent).toBe('Second');
 
-  posts.set('1', { __typename: 'Post', id: '1', title: 'Edited' });
-  const edited = await prefetchPost('1');
-  fetchById.mockClear();
-  await render(page(edited));
-  expect(container.textContent).toBe('Edited');
-  expect(fetchById).not.toHaveBeenCalled();
-  // Cached records the snapshot doesn't contain are kept.
-  await render(
-    <FatePage {...pageProps} record="2" status="navigated">
-      {renderPost('2')}
-    </FatePage>,
-  );
-  expect(container.textContent).toBe('Second');
-});
-
-test('FatePage keeps a mutation made after a link prefetch', async () => {
-  vi.useFakeTimers({ now: 1000, toFake: ['Date'] });
-  try {
-    const client = makeClient();
-    await client.request({ post: { id: '1', view: PostView } });
-    const header = <PostTitle id="1" mode="cache-first" />;
-    const { container, ready, render } = mount(client, header);
-    await ready;
-
-    // Hovering a link prefetches the page, and Void caches a copy of its data.
-    vi.setSystemTime(2000);
-    const prefetched = structuredClone(await prefetchPost('1'));
-
-    vi.setSystemTime(3000);
-    await act(async () =>
-      client.write('Post', { __typename: 'Post', id: '1', title: 'Liked' }, new Set(['title'])),
-    );
-    expect(container.textContent).toBe('Liked');
-
-    vi.setSystemTime(4000);
-    fetchById.mockClear();
-    await render(
-      <>
-        {header}
-        <FatePage {...pageProps} snapshot={structuredClone(prefetched)} status="found">
-          {renderPost('1')}
-        </FatePage>
-      </>,
-    );
-    expect(container.textContent).toBe('LikedLiked');
-    expect(fetchById).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-test('FatePage keeps newer data when navigating back to a cached page', async () => {
-  vi.useFakeTimers({ now: 1000, toFake: ['Date'] });
-  try {
-    const first = await prefetchPost('1');
-    const client = makeClient();
-    const hydrate = vi.spyOn(client, 'hydrate');
-    const page = (snapshot: FateDehydratedState) => (
-      <FatePage {...pageProps} snapshot={snapshot} status="found">
-        {renderPost('1')}
-      </FatePage>
-    );
-    const { container, ready, render } = mount(client, page(first));
-    await ready;
-    expect(container.textContent).toBe('First');
-
-    vi.setSystemTime(2000);
-    await act(async () =>
-      client.write('Post', { __typename: 'Post', id: '1', title: 'Liked' }, new Set(['title'])),
-    );
-    await render(
-      <FatePage {...pageProps} record="2" status="navigated">
-        {renderPost('2')}
-      </FatePage>,
-    );
-    expect(container.textContent).toBe('Second');
-
-    vi.setSystemTime(3000);
-    await render(page(structuredClone(first)));
-    expect(container.textContent).toBe('Liked');
-    expect(hydrate).toHaveBeenCalledOnce();
-  } finally {
-    vi.useRealTimers();
-  }
+  // Void hands the page a copy of the first page's data.
+  fetchById.mockImplementation(() => new Promise(() => {}));
+  await render(page(structuredClone(first)));
+  expect(container.textContent).toBe('Liked');
+  expect(hydrate).toHaveBeenCalledOnce();
 });
 
 test('FatePage renders missing and unavailable pages as given', async () => {
