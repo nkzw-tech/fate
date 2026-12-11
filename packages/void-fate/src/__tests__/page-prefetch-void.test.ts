@@ -5,6 +5,7 @@
 // Runs `FatePage`'s mode choice and `void-fate/prefetch-context` against
 // Void's real client router. Skipped until the installed `void` has
 // `router.isPrefetched()` (voidzero-dev/void#1169).
+// TODO: Bump the `void` devDependency to that release so this runs in CI.
 
 import { clientRoot, createClient, view } from '@nkzw/fate';
 import { afterEach, describe, expect, test, vi } from 'vite-plus/test';
