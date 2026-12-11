@@ -1,7 +1,9 @@
 import {
+  ConnectionTag,
   type Deferred,
   type EntityId,
   type FateClient,
+  type FateRecord,
   isDeferred,
   isRecord,
   resolveView,
@@ -414,7 +416,22 @@ export function useViewSnapshot<V extends View<any, any>>(
   return useSnapshot(client, getSnapshot, getServerSnapshot, false);
 }
 
-/** @internal Compares view data read from two clients holding the same records. */
+const isPlainObject = (value: unknown): value is FateRecord => {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+
+const connectionOf = (value: FateRecord) =>
+  (value as { readonly [ConnectionTag]?: unknown })[ConnectionTag];
+
+/**
+ * @internal Compares data read from two clients holding the same records.
+ * Only arrays and plain objects are traversed; opaque values such as dates are
+ * compared by identity.
+ */
 export const sameData = (a: unknown, b: unknown): boolean => {
   if (Object.is(a, b)) {
     return true;
@@ -427,7 +444,7 @@ export const sameData = (a: unknown, b: unknown): boolean => {
       a.every((value, index) => sameData(value, b[index]))
     );
   }
-  if (!isRecord(a) || !isRecord(b) || Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) {
+  if (!isPlainObject(a) || !isPlainObject(b) || !sameData(connectionOf(a), connectionOf(b))) {
     return false;
   }
   const keys = Object.keys(a);
