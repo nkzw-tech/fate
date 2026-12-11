@@ -423,8 +423,15 @@ const isPlainObject = (value: unknown): value is FateRecord => {
   return prototype === Object.prototype || prototype === null;
 };
 
-// View names on refs and connection metadata live under symbol keys.
-const sameTags = (a: FateRecord, b: FateRecord) => {
+const isSet = (value: unknown): value is ReadonlySet<unknown> =>
+  isRecord(value) && Object.getPrototypeOf(value) === Set.prototype;
+
+// View names on refs and connection metadata live under symbol keys, on
+// records as well as on lists returned as arrays.
+const sameTags = (
+  a: FateRecord | ReadonlyArray<unknown>,
+  b: FateRecord | ReadonlyArray<unknown>,
+) => {
   const tags = Object.getOwnPropertySymbols(a);
   return (
     tags.length === Object.getOwnPropertySymbols(b).length &&
@@ -441,8 +448,8 @@ const sameTags = (a: FateRecord, b: FateRecord) => {
 
 /**
  * @internal Compares data read from two clients holding the same records.
- * Only arrays and plain objects are traversed; opaque values such as dates are
- * compared by identity.
+ * Only arrays, plain objects and view-name sets are traversed; opaque values
+ * such as dates are compared by identity.
  */
 export const sameData = (a: unknown, b: unknown): boolean => {
   if (Object.is(a, b)) {
@@ -453,8 +460,13 @@ export const sameData = (a: unknown, b: unknown): boolean => {
       Array.isArray(a) &&
       Array.isArray(b) &&
       a.length === b.length &&
+      sameTags(a, b) &&
       a.every((value, index) => sameData(value, b[index]))
     );
+  }
+  if (isSet(a) || isSet(b)) {
+    // Views that spread another view build a new set of names on every read.
+    return isSet(a) && isSet(b) && a.size === b.size && [...a].every((value) => b.has(value));
   }
   if (!isPlainObject(a) || !isPlainObject(b) || !sameTags(a, b)) {
     return false;

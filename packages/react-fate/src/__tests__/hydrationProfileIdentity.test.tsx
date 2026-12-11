@@ -23,7 +23,15 @@ type Profile = {
 };
 
 const TeamView = view<Team>()({ id: true, name: true });
-const ProfileView = view<Profile>()({ id: true, manager: true, name: true, team: TeamView });
+const NameView = view<Profile>()({ name: true });
+// Spreading a view on the same entity gives every read its own set of view names.
+const ProfileView = view<Profile>()({
+  ...NameView,
+  id: true,
+  manager: true,
+  name: true,
+  team: TeamView,
+});
 const request = { profile: { id: 'profile', view: ProfileView } };
 const roots = { profile: clientRoot('Profile') };
 const types = [
