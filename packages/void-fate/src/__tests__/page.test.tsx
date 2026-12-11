@@ -2,14 +2,14 @@
  * @vitest-environment happy-dom
  */
 
-import { clientRoot, createClient, view } from '@nkzw/fate';
+import { clientRoot, createClient, type FateDehydratedState, view } from '@nkzw/fate';
 import { FateRequestError } from '@nkzw/fate/server';
-import { act, Component, type ReactNode, StrictMode } from 'react';
+import { act, Component, type ReactNode, StrictMode, Suspense, useEffect } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { FateClient, useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
-import { FateHydrate, FatePage, type FatePageMode, type FatePageProps } from '../react.tsx';
+import { FateHydrate, FatePage, type FatePageMode, type FatePageStatus } from '../react.tsx';
 
 // @ts-expect-error React test environment.
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -92,6 +92,7 @@ afterEach(() => {
     act(() => root.unmount());
   }
   modes.length = 0;
+  posts.set('1', { __typename: 'Post', id: '1', title: 'First' });
 });
 
 test('FateHydrate renders server data on the server and in the browser without fetching', async () => {
@@ -158,9 +159,25 @@ test('FateHydrate hydrates each snapshot once per client', async () => {
   expect(hydrate).toHaveBeenCalledTimes(2);
 });
 
-// Hydrating a client while a request is in flight throws "Cannot hydrate while
-// requests are pending" until fate core merges snapshots into pending requests.
-test.todo('FateHydrate hydrates while a request is pending');
+// Depends on nkzw-tech/fate#45: until it lands, `hydrate` throws "Cannot
+// hydrate while requests are pending" because the sibling's request started
+// first. Remove `.fails` once it merges.
+test.fails('FateHydrate renders after a sibling that is still fetching', async () => {
+  const snapshot = await prefetchPost('1');
+  const pending = new Promise<Array<Post>>(() => {});
+  const server = makeClient({ fetchById: vi.fn(() => pending) });
+  const html = renderToString(
+    <FateClient client={server}>
+      <Suspense fallback="Loading">
+        <PostTitle id="2" mode="cache-first" />
+      </Suspense>
+      <FateHydrate snapshot={snapshot}>
+        <PostTitle id="1" mode="cache-first" />
+      </FateHydrate>
+    </FateClient>,
+  );
+  expect(html).toContain('<h1>First</h1>');
+});
 
 test('FatePage renders found pages from the snapshot in cache-first mode', async () => {
   const snapshot = await prefetchPost('1');
@@ -186,6 +203,40 @@ test('FatePage renders found pages from the snapshot in cache-first mode', async
   expect(new Set(modes)).toEqual(new Set(['cache-first']));
 });
 
+test('FatePage shows newer snapshot values over cached ones', async () => {
+  const client = makeClient();
+  await client.request({ post: { id: '2', view: PostView } });
+  const page = (snapshot: FateDehydratedState) => (
+    <FatePage {...pageProps} snapshot={snapshot} status="found">
+      {renderPost('1')}
+    </FatePage>
+  );
+  const { container, ready, render } = mount(client, page(await prefetchPost('1')));
+  await ready;
+  expect(container.textContent).toBe('First');
+
+  await render(
+    <FatePage {...pageProps} record="2" status="navigated">
+      {renderPost('2')}
+    </FatePage>,
+  );
+  expect(container.textContent).toBe('Second');
+
+  posts.set('1', { __typename: 'Post', id: '1', title: 'Edited' });
+  const edited = await prefetchPost('1');
+  fetchById.mockClear();
+  await render(page(edited));
+  expect(container.textContent).toBe('Edited');
+  expect(fetchById).not.toHaveBeenCalled();
+  // Cached records the snapshot doesn't contain are kept.
+  await render(
+    <FatePage {...pageProps} record="2" status="navigated">
+      {renderPost('2')}
+    </FatePage>,
+  );
+  expect(container.textContent).toBe('Second');
+});
+
 test('FatePage renders missing and unavailable pages as given', async () => {
   const children = vi.fn(() => null);
   const { container, ready, render } = mount(
@@ -203,7 +254,7 @@ test('FatePage renders missing and unavailable pages as given', async () => {
   );
   expect(container.textContent).toBe('Unavailable');
   await render(
-    <FatePage {...pageProps} available={false} status="navigated">
+    <FatePage {...pageProps} available={false} record="1" status="navigated">
       {children}
     </FatePage>,
   );
@@ -216,7 +267,7 @@ test('FatePage shows the preview during a navigation and then the page', async (
   const client = makeClient({ fetchById: vi.fn(() => response.promise) });
   const { container, ready } = mount(
     client,
-    <FatePage {...pageProps} status="navigated">
+    <FatePage {...pageProps} record="1" status="navigated">
       {renderPost('1')}
     </FatePage>,
   );
@@ -235,7 +286,13 @@ test('FatePage draws `fallback` while the preview suspends', async () => {
   const client = makeClient({ fetchById: vi.fn(() => pending) });
   const { container, ready } = mount(
     client,
-    <FatePage {...pageProps} fallback="Loading" preview={<SuspendingPreview />} status="navigated">
+    <FatePage
+      {...pageProps}
+      fallback="Loading"
+      preview={<SuspendingPreview />}
+      record="1"
+      status="navigated"
+    >
       {renderPost('1')}
     </FatePage>,
   );
@@ -246,7 +303,7 @@ test('FatePage draws `fallback` while the preview suspends', async () => {
 test('FatePage shows `missing` when a navigation reads a missing record', async () => {
   const { container, ready } = mount(
     makeClient(),
-    <FatePage {...pageProps} status="navigated">
+    <FatePage {...pageProps} record="missing" status="navigated">
       {renderPost('missing')}
     </FatePage>,
   );
@@ -259,7 +316,7 @@ test('FatePage rethrows errors other than NOT_FOUND', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const { container, ready } = mount(
     makeClient({ fetchById: vi.fn(() => Promise.reject(error)) }),
-    <FatePage {...pageProps} status="navigated">
+    <FatePage {...pageProps} record="1" status="navigated">
       {renderPost('1')}
     </FatePage>,
   );
@@ -267,21 +324,51 @@ test('FatePage rethrows errors other than NOT_FOUND', async () => {
   expect(container.textContent).toBe('Caught: Forbidden');
 });
 
-test.each([
-  ['record', (id: string) => ({ record: id })],
-  ['URL', (id: string) => (window.history.pushState(null, '', `/post/${id}`), {})],
-] as const)(
-  'FatePage starts fresh when the %s changes',
-  async (_, key: (id: string) => Partial<FatePageProps>) => {
-    const page = (id: string) => (
-      <FatePage {...pageProps} {...key(id)} status="navigated">
-        {renderPost(id)}
-      </FatePage>
-    );
-    const { container, ready, render } = mount(makeClient(), page('missing'));
-    await ready;
-    expect(container.textContent).toBe('Missing');
-    await render(page('2'));
-    expect(container.textContent).toBe('Second');
-  },
+const mounts = vi.fn();
+
+function Mounted({ children }: { children: ReactNode }) {
+  useEffect(() => mounts(), []);
+  return children;
+}
+
+const navigatedPage = (id: string) => (
+  <FatePage {...pageProps} record={id} status="navigated">
+    {(mode) => <Mounted>{renderPost(id)(mode)}</Mounted>}
+  </FatePage>
 );
+
+test('FatePage starts fresh when the record changes, before the URL updates', async () => {
+  window.history.replaceState(null, '', '/post/missing');
+  const { container, ready, render } = mount(makeClient(), navigatedPage('missing'));
+  await ready;
+  expect(container.textContent).toBe('Missing');
+
+  // Void renders the next page first and writes history once the navigation
+  // commits, then renders again.
+  mounts.mockClear();
+  await render(navigatedPage('2'));
+  expect(container.textContent).toBe('Second');
+  window.history.pushState(null, '', '/post/2#comments');
+  await render(navigatedPage('2'));
+  expect(container.textContent).toBe('Second');
+  expect(mounts).toHaveBeenCalledOnce();
+});
+
+test('FatePage props require a snapshot for found pages and a record for navigations', () => {
+  const status = 'found' as FatePageStatus;
+  void (
+    <>
+      {/* @ts-expect-error A found page requires a snapshot. */}
+      <FatePage {...pageProps} status="found">
+        {renderPost('1')}
+      </FatePage>
+      {/* @ts-expect-error A navigation requires a record. */}
+      <FatePage {...pageProps} status="navigated">
+        {renderPost('1')}
+      </FatePage>
+      <FatePage {...pageProps} record="1" snapshot={{} as FateDehydratedState} status={status}>
+        {renderPost('1')}
+      </FatePage>
+    </>
+  );
+});
