@@ -30,6 +30,11 @@
       "@nkzw/source": "./src/persistence.ts",
       "default": "./lib/persistence.mjs"
     },
+    "./prefetch-context": {
+      "types": "./lib/prefetch-context.d.mts",
+      "@nkzw/source": "./src/prefetch-context.ts",
+      "default": "./lib/prefetch-context.mjs"
+    },
     "./react": {
       "types": "./lib/react.d.mts",
       "@nkzw/source": "./src/react.tsx",

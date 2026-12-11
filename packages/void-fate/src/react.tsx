@@ -17,6 +17,7 @@ import {
 } from 'react';
 import { FateClient, useFateClient } from 'react-fate';
 import { createFateClient as createGeneratedFateClient } from 'react-fate/client';
+import { setActiveVoidFateClient } from './active-client.ts';
 import {
   type FatePageMode,
   type FatePageStatus,
@@ -172,7 +173,10 @@ export function VoidFateClient({
 
   useLayoutEffect(() => {
     fate.persistence?.setConnected?.(true);
+    // Page prefetches from `void-fate/prefetch-context` request through this client.
+    const deactivate = setActiveVoidFateClient(fate);
     return () => {
+      deactivate();
       fate.closeLiveSubscriptions();
       fate.persistence?.setConnected?.(false);
     };
