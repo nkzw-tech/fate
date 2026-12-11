@@ -1,4 +1,4 @@
-import type { FateClient, FateDehydratedState } from '@nkzw/fate';
+import type { FateClient, FateDehydratedState, RegisteredClient } from '@nkzw/fate';
 import { createFateClient as createGeneratedFateClient } from '@nkzw/fate/client';
 
 export type VoidFatePrefetchOptions = Readonly<{
@@ -16,6 +16,13 @@ export type VoidFatePrefetchResult<T> = Readonly<{
   /** The value returned by `load`. */
   value: T;
 }>;
+
+type GeneratedClient = RegisteredClient<ReturnType<typeof createGeneratedFateClient>>;
+
+/** The generated fate client, or an untyped client when none is registered. */
+export type VoidFatePrefetchClient = [GeneratedClient] extends [never]
+  ? FateClient<any, any>
+  : GeneratedClient;
 
 // oxlint-disable-next-line quality/no-chained-type-assertions -- The Vite plugin replaces the uncallable placeholder with the generated client factory.
 const createVoidFateClient = createGeneratedFateClient as unknown as (
@@ -36,13 +43,13 @@ const createVoidFateClient = createGeneratedFateClient as unknown as (
  * });
  * ```
  */
-export async function prefetch<T>(
-  load: (client: FateClient<any, any>) => T | PromiseLike<T>,
+export async function prefetch<T, Client = VoidFatePrefetchClient>(
+  load: (client: Client) => T | PromiseLike<T>,
   options?: VoidFatePrefetchOptions,
 ): Promise<VoidFatePrefetchResult<Awaited<T>>> {
   const client = createVoidFateClient(options);
   try {
-    const value = await load(client);
+    const value = await load(client as Client);
     return { snapshot: client.dehydrate(), value };
   } finally {
     client.closeLiveSubscriptions();
