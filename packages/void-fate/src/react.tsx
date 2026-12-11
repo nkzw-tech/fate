@@ -37,6 +37,8 @@ export type VoidFateClientProps = {
   /**
    * Saves loaded data and queued mutations for the signed-in user in the browser.
    * Requires `userId`, and a server configured with `createVoidMutationIdempotency`.
+   * Pass stable values for `clientState`, `online` and `storage`: a new object or
+   * function on each render creates a new client.
    */
   persistence?: boolean | VoidFatePersistenceOptions;
   rpcPath?: string;
@@ -53,9 +55,10 @@ const createVoidFateClient = createGeneratedFateClient as unknown as (
   options?: CreateVoidFateClientOptions,
 ) => FateClientType<any, any>;
 
-// Strict Mode renders twice before committing. Reusing the last client created
-// with the same options keeps a discarded render from starting its own
-// persistence session.
+// Strict Mode renders twice before committing. In the browser, reusing the last
+// client created with the same options keeps a discarded render from starting
+// its own persistence session. Servers render many requests and never commit,
+// so each server render gets its own client.
 let lastClient:
   | Readonly<{ client: FateClientType<any, any>; dependencies: ReadonlyArray<unknown> }>
   | undefined;
@@ -64,6 +67,9 @@ const getClient = (
   dependencies: ReadonlyArray<unknown>,
   create: () => FateClientType<any, any>,
 ) => {
+  if (typeof window === 'undefined') {
+    return create();
+  }
   if (
     lastClient?.dependencies.length !== dependencies.length ||
     lastClient.dependencies.some((value, index) => !Object.is(value, dependencies[index]))
