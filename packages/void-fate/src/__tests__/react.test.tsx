@@ -19,7 +19,7 @@ type ClientOptions = Omit<VoidFateClientProps, 'children' | 'persistence'> &
 type FakeClient = {
   closeLiveSubscriptions: ReturnType<typeof vi.fn>;
   options: ClientOptions;
-  persistence?: { dispose: ReturnType<typeof vi.fn>; options: PersistenceOptions };
+  persistence?: { options: PersistenceOptions; setConnected: ReturnType<typeof vi.fn> };
 };
 
 const clients = vi.hoisted(() => [] as Array<FakeClient>);
@@ -30,7 +30,7 @@ vi.mock('react-fate/client', () => ({
     const client: FakeClient = {
       closeLiveSubscriptions: vi.fn(),
       options,
-      persistence: persistence && { dispose: vi.fn(), options: persistence.options },
+      persistence: persistence && { options: persistence.options, setConnected: vi.fn() },
     };
     clients.push(client);
     return client;
@@ -95,39 +95,37 @@ test('accepts a custom key and storage without recreating the client on render',
   expect(clients).toHaveLength(1);
 });
 
-test('keeps the session through a Strict Mode remount and disposes of it on unmount', async () => {
+test('only the committed Strict Mode client stays connected until unmount', () => {
   vi.stubGlobal('indexedDB', {});
   const { root } = render({ persistence: true, userId: 'u1' }, true);
-  await settle();
-  const active = clients.filter((client) => !client.persistence?.dispose.mock.calls.length);
+  const active = clients.filter(
+    (client) => client.persistence?.setConnected.mock.lastCall?.[0] === true,
+  );
   expect(active).toHaveLength(1);
   act(() => root.unmount());
-  await settle();
-  expect(active[0].persistence?.dispose).toHaveBeenCalledTimes(1);
+  expect(active[0].persistence?.setConnected).toHaveBeenLastCalledWith(false);
 });
 
-test('disposes of the previous session when the user changes', async () => {
+test('disconnects the previous session when the user changes', () => {
   vi.stubGlobal('indexedDB', {});
   const { update } = render({ persistence: true, userId: 'u1' });
   const first = clients.at(-1)!;
   update({ persistence: true, userId: 'u2' });
-  await settle();
   const second = clients.at(-1)!;
   expect(second.persistence?.options.key).toBe('void-fate:user:u2');
-  expect(first.persistence?.dispose).toHaveBeenCalledTimes(1);
-  expect(second.persistence?.dispose).not.toHaveBeenCalled();
+  expect(first.persistence?.setConnected).toHaveBeenLastCalledWith(false);
+  expect(second.persistence?.setConnected).toHaveBeenLastCalledWith(true);
 });
 
-test('remounting with the same options after unmount creates a new session', async () => {
+test('remounting with the same options after unmount creates a new session', () => {
   vi.stubGlobal('indexedDB', {});
   const first = render({ persistence: true, userId: 'u1' });
   act(() => first.root.unmount());
-  await settle();
-  const disposed = clients.at(-1)!;
-  expect(disposed.persistence?.dispose).toHaveBeenCalledTimes(1);
+  const disconnected = clients.at(-1)!;
+  expect(disconnected.persistence?.setConnected).toHaveBeenLastCalledWith(false);
   render({ persistence: true, userId: 'u1' });
-  expect(clients.at(-1)).not.toBe(disposed);
-  expect(clients.at(-1)?.persistence?.dispose).not.toHaveBeenCalled();
+  expect(clients.at(-1)).not.toBe(disconnected);
+  expect(clients.at(-1)?.persistence?.setConnected).toHaveBeenLastCalledWith(true);
 });
 
 test('unmounting one provider leaves an independently mounted provider subscribed', () => {
@@ -142,7 +140,7 @@ test('unmounting one provider leaves an independently mounted provider subscribe
   }
 });
 
-test('an abandoned Suspense render never starts a persistence session', async () => {
+test('an abandoned Suspense render never starts a persistence session', () => {
   vi.stubGlobal('indexedDB', {});
   const pending = new Promise<never>(() => {});
   const Suspend = () => {
@@ -160,8 +158,7 @@ test('an abandoned Suspense render never starts a persistence session', async ()
     ),
   );
   act(() => root.unmount());
-  await settle();
-  expect(clients.filter((client) => client.persistence)).toHaveLength(0);
+  expect(clients.some((client) => client.persistence?.setConnected.mock.calls.length)).toBe(false);
 });
 
 test('hydration keeps the server markup and commits children with a persistent client', async () => {
@@ -220,16 +217,17 @@ test('replacing client options keeps the signed-in user’s mounted form', () =>
   }
 });
 
-test('a revealed Activity reconnects its children to a usable persistence session', async () => {
+test('a revealed Activity reconnects its children to a usable persistence session', () => {
   vi.stubGlobal('indexedDB', {});
-  const root = createRoot(document.createElement('div'));
+  const container = document.createElement('div');
+  const root = createRoot(container);
   const committed = vi.fn();
   const Child = () => {
     const client = useFateClient();
     useLayoutEffect(() => {
       committed(client);
     }, [client]);
-    return null;
+    return <input />;
   };
   const show = (mode: 'visible' | 'hidden') =>
     act(() =>
@@ -243,16 +241,16 @@ test('a revealed Activity reconnects its children to a usable persistence sessio
     );
   try {
     show('visible');
+    const input = container.querySelector('input')!;
+    input.value = 'draft';
     show('hidden');
-    await settle();
     show('visible');
+    expect(container.querySelector('input')).toBe(input);
+    expect(container.querySelector('input')!.value).toBe('draft');
     expect(committed).toHaveBeenCalledTimes(2);
-    for (const [client] of committed.mock.calls) {
-      expect(client.persistence.dispose).not.toHaveBeenCalled();
-    }
+    expect(committed.mock.lastCall?.[0].persistence.setConnected).toHaveBeenLastCalledWith(true);
   } finally {
     act(() => root.unmount());
   }
-  await settle();
-  expect(clients.at(-1)?.persistence?.dispose).toHaveBeenCalledTimes(1);
+  expect(clients.at(-1)?.persistence?.setConnected).toHaveBeenLastCalledWith(false);
 });

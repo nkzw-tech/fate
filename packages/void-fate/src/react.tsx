@@ -5,23 +5,17 @@ import {
   type PersistenceOptions,
   type PersistenceStorage,
 } from '@nkzw/fate/persistence';
-import {
-  Activity,
-  type ReactNode,
-  use,
-  useInsertionEffect,
-  useLayoutEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { type ReactNode, useLayoutEffect, useMemo } from 'react';
 import { FateClient } from 'react-fate';
 import { createFateClient as createGeneratedFateClient } from 'react-fate/client';
 import { getVoidFatePersistenceKey } from './persistence.ts';
 
 export { getVoidFatePersistenceKey } from './persistence.ts';
 
-export type VoidFatePersistenceOptions = Omit<PersistenceOptions, 'key' | 'storage'> &
+export type VoidFatePersistenceOptions = Omit<
+  PersistenceOptions,
+  'autoConnect' | 'key' | 'storage'
+> &
   Readonly<{
     /**
      * Keeps each user's saved data and queued mutations apart. Defaults to
@@ -64,42 +58,6 @@ const createVoidFateClient = createGeneratedFateClient as unknown as (
   options?: CreateVoidFateClientOptions,
 ) => FateClientType<any, any>;
 
-type Client = FateClientType<any, any>;
-
-function createClientStore(create: () => Client, persist: boolean) {
-  let live: Client | undefined;
-  const ready = Promise.withResolvers<Client>();
-  const listeners = new Set<() => void>();
-  const getSnapshot = () => (persist ? live : (live ??= create()));
-  return {
-    dispose() {
-      // Disposal can notify subscribers. Run it after React's commit.
-      if (live?.persistence) {
-        const session = live.persistence;
-        queueMicrotask(() => session.dispose());
-      }
-    },
-    getServerSnapshot: () => (persist ? (live ?? ready.promise) : getSnapshot()),
-    getSnapshot,
-    mount() {
-      if (!persist || live) {
-        return;
-      }
-      live = create();
-      ready.resolve(live);
-      for (const notify of listeners) {
-        notify();
-      }
-    },
-    subscribe(notify: () => void) {
-      listeners.add(notify);
-      return () => {
-        listeners.delete(notify);
-      };
-    },
-  };
-}
-
 export function VoidFateClient({
   children,
   fetch,
@@ -133,36 +91,33 @@ export function VoidFateClient({
       ? (key ?? getVoidFatePersistenceKey(userId))
       : undefined;
 
-  const store = useMemo(
+  const fate = useMemo(
     () =>
-      createClientStore(
-        () =>
-          createVoidFateClient({
-            fetch,
-            headers,
-            livePath,
-            liveRetryMs,
-            liveUrl,
-            onLiveError,
-            origin,
-            persistence: persistenceKey
-              ? createPersistence({
-                  clientState,
-                  key: persistenceKey,
-                  maxAge,
-                  maxBytes,
-                  mutationMaxAge,
-                  online,
-                  retryDelay,
-                  storage: storage ?? createIndexedDBStorage({ name: name ?? 'void-fate' }),
-                })
-              : undefined,
-            rpcPath,
-            url,
-            userId,
-          }),
-        Boolean(persistenceKey),
-      ),
+      createVoidFateClient({
+        fetch,
+        headers,
+        livePath,
+        liveRetryMs,
+        liveUrl,
+        onLiveError,
+        origin,
+        persistence: persistenceKey
+          ? createPersistence({
+              autoConnect: false,
+              clientState,
+              key: persistenceKey,
+              maxAge,
+              maxBytes,
+              mutationMaxAge,
+              online,
+              retryDelay,
+              storage: storage ?? createIndexedDBStorage({ name: name ?? 'void-fate' }),
+            })
+          : undefined,
+        rpcPath,
+        url,
+        userId,
+      }),
     [
       clientState,
       fetch,
@@ -186,44 +141,17 @@ export function VoidFateClient({
     ],
   );
 
-  // Activity disconnects layout and passive effects while preserving the tree.
-  // Insertion cleanup follows removal of the provider or replacement of its store.
-  useInsertionEffect(() => () => store.dispose(), [store]);
-  useLayoutEffect(() => store.mount(), [store]);
-  const content = (
-    <ClientContent key={JSON.stringify([userId, persistenceKey])} store={store}>
-      {children}
-    </ClientContent>
-  );
-  // A visible Activity lets React leave the server HTML in place until the
-  // browser provider commits and its persistent client can hydrate the children.
-  return persistence && userId ? <Activity mode="visible">{content}</Activity> : content;
-}
+  useLayoutEffect(() => {
+    fate.persistence?.setConnected?.(true);
+    return () => {
+      fate.closeLiveSubscriptions();
+      fate.persistence?.setConnected?.(false);
+    };
+  }, [fate]);
 
-function ClientContent({
-  children,
-  store,
-}: {
-  children: ReactNode;
-  store: ReturnType<typeof createClientStore>;
-}) {
-  const snapshot = useSyncExternalStore<Client | Promise<Client> | undefined>(
-    store.subscribe,
-    store.getSnapshot,
-    store.getServerSnapshot,
+  return (
+    <FateClient client={fate} key={JSON.stringify([userId, persistenceKey])}>
+      {children}
+    </FateClient>
   );
-  const fate = snapshot && 'then' in snapshot ? use(snapshot) : snapshot;
-  // Close the old stream before its views release subscriptions using the new session cookie.
-  useLayoutEffect(() => () => fate?.closeLiveSubscriptions(), [fate]);
-  const content = useMemo(
-    () => (fate ? <FateClient client={fate}>{children}</FateClient> : null),
-    [children, fate],
-  );
-  // While replacement options commit, keep the last tree for this account
-  // and scope so a new client does not remount forms or discard local state.
-  const [previous, setPrevious] = useState(content);
-  if (content && previous !== content) {
-    setPrevious(content);
-  }
-  return content ?? previous;
 }
