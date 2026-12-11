@@ -1157,7 +1157,6 @@ export class PersistenceCache {
         ? selected.filter((path) => fieldAppliesTo(path.split('.')[0], type))
         : selected;
       const key = recordKey(id);
-      const seen = nodes.get(key);
       const contexts = visited.get(plan) ?? new Map<string, Set<string>>();
       visited.set(plan, contexts);
       const context = JSON.stringify([id, prefix]);
@@ -1186,27 +1185,23 @@ export class PersistenceCache {
         this.assertActive();
         keys.forEach((key, index) => prefetched.set(key, values[index]));
       }
-      const storagePaths = local
-        ? []
-        : [...this.client.getRemotePersistenceSelection(type, paths)].map((path) =>
-            getStoragePath(path, plan, prefix),
-          );
-      const record = local
-        ? undefined
-        : ((await readNode(key, storagePaths)) as RecordValue | undefined);
+      let record: RecordValue | undefined;
       if (!local) {
+        const claimed = new Set(nodes.get(key)?.paths);
+        for (const path of this.client.getRemotePersistenceSelection(type, paths)) {
+          claimed.add(getStoragePath(path, plan, prefix));
+        }
+        const storagePaths = [...claimed];
+        record = (await readNode(key, storagePaths)) as RecordValue | undefined;
+        const coverage = record?.paths;
         if (
-          !record ||
-          storagePaths.some(
-            (path) =>
-              !record.paths.some((covered) => path === covered || path.startsWith(`${covered}.`)),
-          )
+          !coverage ||
+          storagePaths.some((path) => !coverage.some((covered) => isWithinPath(path, covered)))
         ) {
           complete = false;
         }
         if (record) {
-          const all = new Set([...(seen?.paths ?? []), ...storagePaths]);
-          nodes.set(key, { paths: all, value: projectRecord(record, [...all]) });
+          nodes.set(key, { paths: claimed, value: projectRecord(record, storagePaths) });
         }
       }
       const groups = new Map<string, Array<string>>();

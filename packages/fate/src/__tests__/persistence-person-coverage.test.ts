@@ -208,3 +208,20 @@ test('a reload that saves narrower views of a record keeps the fields a wider sa
 
   await loadHomeOffline(storage);
 });
+
+test('a request restores both selections of a person reached through different roots', async () => {
+  const first = setup();
+  first.client.hydrate(await serverSnapshot());
+  await first.client.request(warm);
+  await first.session!.flush();
+
+  const request = { ...card, ...home };
+  await first.client.request(request, { mode: 'network-only' });
+  await first.session!.flush();
+  first.session!.dispose();
+
+  const offline = setup(first.storage, true);
+  await offline.client.request(request);
+  expect(offline.fetchById).not.toHaveBeenCalled();
+  expect(offline.fetchQuery).not.toHaveBeenCalled();
+});
