@@ -216,6 +216,181 @@ const fate = computed(() =>
 signed-in user changes. Browser requests include credentials when a `userId` is
 present.
 
+## Persistence
+
+[Persistence](/guide/persistence) keeps loaded data across page reloads and queues mutations while a user is offline. A Void app needs three pieces: the client setting, a table for mutation receipts, and the server's idempotency store.
+
+### Client
+
+Pass `persistence` to `VoidFateClient`:
+
+::: code-group
+
+```tsx [React]
+<VoidFateClient origin={origin} persistence userId={userId}>
+  {children}
+</VoidFateClient>
+```
+
+```vue [Vue]
+<script setup lang="ts">
+import { createIndexedDBStorage } from '@nkzw/fate-indexeddb';
+import { createPersistence } from '@nkzw/fate/persistence';
+import { useShared } from '@void/vue';
+import { getVoidFatePersistenceKey } from 'void-fate/persistence';
+import { computed, onUnmounted, watch } from 'vue';
+import { FateClient } from 'vue-fate';
+import { createFateClient } from 'vue-fate/client';
+import type { SharedData } from '../src/lib/shared.ts';
+
+const shared = useShared<SharedData>();
+
+const fate = computed(() => {
+  const userId = shared.auth.user?.id;
+  return createFateClient({
+    origin: typeof window === 'undefined' ? shared.origin : window.location.origin,
+    persistence:
+      userId && typeof indexedDB !== 'undefined'
+        ? createPersistence({
+            key: getVoidFatePersistenceKey(userId),
+            storage: createIndexedDBStorage({ name: 'void-fate' }),
+          })
+        : undefined,
+    userId,
+  });
+});
+
+watch(fate, (_, previous) => previous.persistence?.dispose());
+onUnmounted(() => fate.value.persistence?.dispose());
+</script>
+
+<template>
+  <FateClient :client="fate">
+    <slot />
+  </FateClient>
+</template>
+```
+
+:::
+
+The client saves data in IndexedDB for the signed-in user, under the key `void-fate:user:<userId>`. Nothing is saved without a `userId` or during server rendering. When the user changes, the client disposes of the previous user's session; their saved data and queued mutations stay on the device for their next sign-in.
+
+To change the defaults, pass options instead of `true`. They are the same as for [`createPersistence`](/guide/persistence#client-setup), plus `name` for the IndexedDB database and an optional `key`:
+
+```tsx
+<VoidFateClient
+  origin={origin}
+  persistence={{ key: `app:user:${userId}`, maxAge: 3 * 24 * 60 * 60 * 1000 }}
+  userId={userId}
+>
+  {children}
+</VoidFateClient>
+```
+
+### Receipts Table
+
+Durable mutations need a table for their receipts. Re-export it from your schema for your database:
+
+::: code-group
+
+```ts [D1]
+// db/schema.ts
+export { fateMutationReceipts } from 'void-fate/schema-d1';
+```
+
+```ts [PostgreSQL]
+// db/schema.ts
+export { fateMutationReceipts } from 'void-fate/schema-pg';
+```
+
+```ts [MySQL]
+// db/schema.ts
+export { fateMutationReceipts } from 'void-fate/schema-mysql';
+```
+
+:::
+
+Then run `vp exec void db generate`, and review and commit the migration.
+
+### Server
+
+Once persistence is on, the client sends mutations durably, and a server without an idempotency store rejects them. Add `createVoidMutationIdempotency` to your fate server:
+
+```ts
+// src/fate/server.ts
+import { createFateServer } from '@nkzw/fate/server';
+import { createVoidMutationIdempotency, getVoidFatePersistenceKey } from 'void-fate/server';
+import { db } from 'void/db';
+import { fateMutationReceipts } from '../../db/schema.ts';
+import type { AppContext } from './context.ts';
+
+export const fateServer = createFateServer({
+  idempotency: createVoidMutationIdempotency<AppContext>({
+    db,
+    scope: (ctx) => (ctx.sessionUser ? getVoidFatePersistenceKey(ctx.sessionUser.id) : ''),
+    table: fateMutationReceipts,
+  }),
+  // context, live, mutations, roots, sources...
+});
+```
+
+`scope` must return exactly the client's persistence key for the signed-in user. If you pass a custom `key` to `VoidFateClient`, return the same value here. The server rejects mutations from any other scope.
+
+### PostgreSQL and MySQL
+
+On PostgreSQL and MySQL, each durable mutation runs in a database transaction with its receipt. A retry waits for the first attempt to finish and then returns its saved result, and a mutation that throws leaves no changes behind.
+
+The resolver's `ctx.db` is that transaction. Resolvers must write through `ctx.db`, not the `db` imported from `void/db`. When you read results through the Drizzle source adapter, give it the context's database so it sees the mutation's writes:
+
+```ts
+const source = createDrizzleSourceAdapter<AppContext>({
+  db: (ctx) => ctx.db,
+  schema,
+  views: Root,
+});
+```
+
+To build the transaction context differently, pass `transactionContext: (ctx, transaction) => ...`.
+
+On MySQL, persistence keys can be up to 512 characters.
+
+### D1
+
+D1 cannot hold a transaction open while a resolver runs. Instead, the store claims the mutation, runs the resolver, and then saves its receipt. A retry that arrives while the first attempt is still running gets an error, and the client tries again later.
+
+If a request stops after the resolver ran but before the receipt was saved, a retry 30 seconds later runs the resolver again. On D1, a durable mutation must be safe to run twice. Setting a field, deleting a record, or inserting a record with a client-generated ID are safe. Adding to a count, appending without an ID, or sending a message are not. Adjust the delay with `claimTimeout`.
+
+### Skipping Persistence
+
+Writes outside your database aren't part of the receipt, so a retry can repeat them. Pass `persist: false` for mutations that upload to Void storage, write to KV or Durable Objects, call other services, or, on D1, aren't safe to repeat:
+
+```tsx
+await fate.mutations.post.like({
+  input: { id: post.id },
+  persist: false,
+});
+```
+
+The same option works with `fate.actions`. See [Skipping Persistence](/guide/persistence#skipping-persistence).
+
+### Cleaning Up Receipts
+
+Receipts stay until a day after their mutation expires. About one in 100 new mutations also deletes expired receipts. To clean up on a schedule instead, add a cron job and pass `pruneProbability: 0` to `createVoidMutationIdempotency`:
+
+```ts
+// crons/fate-mutation-receipts.ts
+import { defineScheduled } from 'void';
+import { deleteExpiredFateMutationReceipts } from 'void-fate/server';
+import { db } from 'void/db';
+import { fateMutationReceipts } from '../db/schema.ts';
+
+export const cron = '0 4 * * *';
+
+export default defineScheduled(() =>
+  deleteExpiredFateMutationReceipts({ db, table: fateMutationReceipts }),
+);
+```
+
 ## Custom Paths
 
 The default route pair is `/fate` and `/fate-live`. If your Void app uses

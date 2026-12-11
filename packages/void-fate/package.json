@@ -25,30 +25,35 @@
       "@nkzw/source": "./src/index.ts",
       "default": "./lib/index.mjs"
     },
+    "./persistence": {
+      "types": "./lib/persistence.d.mts",
+      "@nkzw/source": "./src/persistence.ts",
+      "default": "./lib/persistence.mjs"
+    },
     "./react": {
       "types": "./lib/react.d.mts",
       "@nkzw/source": "./src/react.tsx",
       "default": "./lib/react.mjs"
-    },
-    "./server": {
-      "types": "./lib/server.d.mts",
-      "@nkzw/source": "./src/server.ts",
-      "default": "./lib/server.mjs"
     },
     "./schema-d1": {
       "types": "./lib/schema-d1.d.mts",
       "@nkzw/source": "./src/schema-d1.ts",
       "default": "./lib/schema-d1.mjs"
     },
+    "./schema-mysql": {
+      "types": "./lib/schema-mysql.d.mts",
+      "@nkzw/source": "./src/schema-mysql.ts",
+      "default": "./lib/schema-mysql.mjs"
+    },
     "./schema-pg": {
       "types": "./lib/schema-pg.d.mts",
       "@nkzw/source": "./src/schema-pg.ts",
       "default": "./lib/schema-pg.mjs"
     },
-    "./schema-mysql": {
-      "types": "./lib/schema-mysql.d.mts",
-      "@nkzw/source": "./src/schema-mysql.ts",
-      "default": "./lib/schema-mysql.mjs"
+    "./server": {
+      "types": "./lib/server.d.mts",
+      "@nkzw/source": "./src/server.ts",
+      "default": "./lib/server.mjs"
     }
   },
   "dependencies": {
