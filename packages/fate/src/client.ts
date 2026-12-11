@@ -5836,13 +5836,9 @@ export class FateClient<
       return run();
     }
     // Afterwards, read whatever is still missing. If the full read failed, it
-    // failed for its own caller, so this read tries once on its own.
-    return pending.then(run, (error: unknown) => {
-      if (options.signal?.aborted) {
-        throw error;
-      }
-      return run();
-    });
+    // failed for its own caller, so this read tries once on its own. An aborted
+    // signal makes that attempt reject with the abort reason.
+    return pending.then(run, run);
   }
 
   private async executeRequestWork(

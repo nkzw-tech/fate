@@ -1,9 +1,11 @@
 import { expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
+import { createPersistence } from '../persistence.ts';
 import { toEntityId } from '../ref.ts';
 import { clientRoot } from '../root.ts';
 import type { Transport } from '../transport.ts';
 import { view } from '../view.ts';
+import { memoryStorage } from './persistenceStorage.ts';
 
 type Post = { __typename: 'Post'; content: string; id: string; likes: number };
 type ListResult = Awaited<ReturnType<NonNullable<Transport['fetchList']>>>;
@@ -22,7 +24,7 @@ const page = (first: number, content = 'Apple'): ListResult => ({
   pagination: { hasNext: true, hasPrevious: false },
 });
 
-const setup = () => {
+const setup = ({ persist = false } = {}) => {
   const pending: Array<{
     first: number;
     reject: (error: unknown) => void;
@@ -38,6 +40,9 @@ const setup = () => {
     pending[index]!.resolve(page(pending[index]!.first, content));
   const roots = { posts: clientRoot<{ items: Array<{ node: Post }> }, 'Post'>('Post') };
   const client = createClient<[typeof roots, Record<never, never>]>({
+    persistence: persist
+      ? createPersistence({ key: 'cache-first-join', storage: memoryStorage() })
+      : undefined,
     roots,
     transport: { fetchById: async () => [], fetchList },
     types: [{ type: 'Post' }],
@@ -151,8 +156,17 @@ test(`'cache-first' does not wait for an in-flight read when the store has the d
   await flush();
   expect(fetchList).toHaveBeenCalledTimes(2);
 
-  const render = client.prepareRequestForRender(posts(), undefined).promise;
-  expect(contents(await render)).toEqual(['Apple', 'Apple']);
+  // A signal skips the cached cache-first handle, so this reaches the read itself.
+  let settled = false;
+  const uncached = client
+    .request(posts(), { signal: new AbortController().signal })
+    .then((result) => {
+      settled = true;
+      return result;
+    });
+  await flush();
+  expect(settled).toBe(true);
+  expect(contents(await uncached)).toEqual(['Apple', 'Apple']);
   expect(fetchList).toHaveBeenCalledTimes(2);
 
   respond(1, 'Banana');
@@ -176,4 +190,46 @@ test(`'cache-first' aborted while waiting rejects without cancelling the shared 
   respond(0);
   expect(contents(await full)).toEqual(['Apple', 'Apple']);
   expect(fetchList).toHaveBeenCalledTimes(1);
+});
+
+test(`'cache-first' joins an in-flight full read with the same persist maxAge`, async () => {
+  const { client, contents, fetchList, respond } = setup({ persist: true });
+  try {
+    await client.persistence!.ready;
+    const full = client.request(posts(), { mode: 'network-only', persist: { maxAge: 60_000 } });
+    await vi.waitFor(() => expect(fetchList).toHaveBeenCalledTimes(1));
+
+    const cacheFirst = client.request(posts(), { persist: { maxAge: 60_000 } });
+    await flush();
+    await flush();
+    expect(fetchList).toHaveBeenCalledTimes(1);
+
+    respond(0);
+    for (const result of await Promise.all([full, cacheFirst])) {
+      expect(contents(result)).toEqual(['Apple', 'Apple']);
+    }
+    expect(fetchList).toHaveBeenCalledTimes(1);
+  } finally {
+    client.persistence!.dispose();
+  }
+});
+
+test(`'cache-first' does not join an in-flight full read with a different persist maxAge`, async () => {
+  const { client, contents, fetchList, respond } = setup({ persist: true });
+  try {
+    await client.persistence!.ready;
+    const full = client.request(posts(), { mode: 'network-only', persist: { maxAge: 60_000 } });
+    await vi.waitFor(() => expect(fetchList).toHaveBeenCalledTimes(1));
+
+    const cacheFirst = client.request(posts(), { persist: { maxAge: 30_000 } });
+    await vi.waitFor(() => expect(fetchList).toHaveBeenCalledTimes(2));
+
+    respond(0);
+    respond(1);
+    for (const result of await Promise.all([full, cacheFirst])) {
+      expect(contents(result)).toEqual(['Apple', 'Apple']);
+    }
+  } finally {
+    client.persistence!.dispose();
+  }
 });
