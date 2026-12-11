@@ -8,12 +8,7 @@ import {
 import { Component, type ReactNode, Suspense, useLayoutEffect, useMemo } from 'react';
 import { FateClient, useFateClient } from 'react-fate';
 import { createFateClient as createGeneratedFateClient } from 'react-fate/client';
-import {
-  type FatePageMode,
-  type FatePageStatus,
-  getFatePageMode,
-  isFateNotFoundError,
-} from './page.ts';
+import { type FatePageMode, getFatePageMode, hydrateOnce, isFateNotFoundError } from './page.ts';
 import { getVoidFatePersistenceKey } from './persistence.ts';
 
 export {
@@ -169,20 +164,6 @@ export function VoidFateClient({
   );
 }
 
-const hydratedSnapshots = new WeakMap<FateClientType<any, any>, WeakSet<FateDehydratedState>>();
-
-const hydrateOnce = (client: FateClientType<any, any>, snapshot: FateDehydratedState) => {
-  let snapshots = hydratedSnapshots.get(client);
-  if (!snapshots) {
-    snapshots = new WeakSet();
-    hydratedSnapshots.set(client, snapshots);
-  }
-  if (!snapshots.has(snapshot)) {
-    client.hydrate(snapshot);
-    snapshots.add(snapshot);
-  }
-};
-
 export type FateHydrateProps = Readonly<{
   children: ReactNode;
   /** A snapshot from `prefetch`. */
@@ -192,7 +173,8 @@ export type FateHydrateProps = Readonly<{
 /**
  * Hydrates the nearest fate client with a server snapshot before rendering
  * `children`, so `useRequest` reads the snapshot without fetching again. Each
- * snapshot is hydrated once per client.
+ * snapshot is hydrated once per client, and its values replace older cached
+ * ones.
  */
 export function FateHydrate({ children, snapshot }: FateHydrateProps) {
   const client = useFateClient();
@@ -227,9 +209,7 @@ class MissingBoundary extends Component<MissingBoundaryProps, MissingBoundarySta
   }
 }
 
-export type FatePageProps = Readonly<{
-  /** Whether the page can be shown on a client navigation. Defaults to `true`. */
-  available?: boolean;
+type FatePageBaseProps = Readonly<{
   /** Renders the page with the request mode to pass to `useRequest`. */
   children: (mode: FatePageMode) => ReactNode;
   /** Shown while `preview` suspends. Without it, the nearest `Suspense` boundary is used. */
@@ -238,42 +218,52 @@ export type FatePageProps = Readonly<{
   missing: ReactNode;
   /** Shown while a client navigation loads, usually drawn from cached data. */
   preview: ReactNode;
-  /**
-   * Identifies the record the page shows. When it changes, the page starts
-   * fresh. Defaults to the current URL.
-   */
-  record?: string | number | null;
-  /** A snapshot from `prefetch`, required when `status` is `found`. */
-  snapshot?: FateDehydratedState | null;
-  status: FatePageStatus;
   /** Shown when the page can't be shown, for example while signed out. */
   unavailable: ReactNode;
 }>;
+
+type FatePageRecord = string | number;
+
+export type FatePageProps = FatePageBaseProps &
+  (
+    | Readonly<{
+        available?: boolean;
+        record?: FatePageRecord | null;
+        /** A snapshot from `prefetch`. */
+        snapshot: FateDehydratedState;
+        status: 'found';
+      }>
+    | Readonly<{
+        /** Whether the page can be shown on a client navigation. Defaults to `true`. */
+        available?: boolean;
+        /**
+         * Identifies the record the page shows. When it changes, the page
+         * starts fresh, for example when moving between profiles.
+         */
+        record: FatePageRecord;
+        snapshot?: FateDehydratedState | null;
+        status: 'navigated';
+      }>
+    | Readonly<{
+        available?: boolean;
+        record?: FatePageRecord | null;
+        snapshot?: FateDehydratedState | null;
+        status: 'missing' | 'unavailable';
+      }>
+  );
 
 /**
  * Renders a page that is server-rendered from a snapshot on the first load and
  * fetches its own data on client navigations.
  */
-export function FatePage({
-  available = true,
-  children,
-  fallback,
-  missing,
-  preview,
-  record,
-  snapshot,
-  status,
-  unavailable,
-}: FatePageProps) {
+export function FatePage(props: FatePageProps) {
+  const { available = true, children, fallback, missing, preview, unavailable } = props;
   // A later page prefetch may let client navigations pick `cache-first` too.
-  const mode = getFatePageMode(status);
+  const mode = getFatePageMode(props.status);
 
-  switch (status) {
+  switch (props.status) {
     case 'found':
-      if (!snapshot) {
-        throw new Error(`void-fate: '<FatePage status="found">' requires a 'snapshot'.`);
-      }
-      return <FateHydrate snapshot={snapshot}>{children(mode)}</FateHydrate>;
+      return <FateHydrate snapshot={props.snapshot}>{children(mode)}</FateHydrate>;
     case 'missing':
       return missing;
     case 'unavailable':
@@ -285,7 +275,7 @@ export function FatePage({
       return (
         <MissingBoundary
           // Start fresh when moving to another record, for example between profiles.
-          key={record ?? (typeof window === 'undefined' ? '' : window.location.href)}
+          key={props.record}
           missing={missing}
         >
           <Suspense

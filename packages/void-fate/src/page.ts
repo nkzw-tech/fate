@@ -1,6 +1,8 @@
 // Framework-agnostic helpers for server-rendered fate pages. Keep React and
 // Vue specifics out of this module so each framework wrapper can share it.
 
+import type { FateClient, FateDehydratedState } from '@nkzw/fate';
+
 /**
  * How a page was reached:
  *
@@ -50,3 +52,21 @@ export async function orMissing<T>(read: () => T | PromiseLike<T>): Promise<Awai
     throw error;
   }
 }
+
+const hydratedSnapshots = new WeakMap<FateClient<any, any>, WeakSet<FateDehydratedState>>();
+
+/**
+ * Hydrates `client` with `snapshot` unless it already did. The snapshot's
+ * values win over older cached ones, and data it doesn't contain is kept.
+ */
+export const hydrateOnce = (client: FateClient<any, any>, snapshot: FateDehydratedState) => {
+  let snapshots = hydratedSnapshots.get(client);
+  if (!snapshots) {
+    snapshots = new WeakSet();
+    hydratedSnapshots.set(client, snapshots);
+  }
+  if (!snapshots.has(snapshot)) {
+    client.hydrate(snapshot, { merge: 'prefer-snapshot' });
+    snapshots.add(snapshot);
+  }
+};
