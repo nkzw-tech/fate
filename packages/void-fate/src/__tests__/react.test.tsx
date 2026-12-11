@@ -3,7 +3,7 @@
  */
 
 import type { PersistenceOptions } from '@nkzw/fate/persistence';
-import { StrictMode, Suspense, act, useLayoutEffect } from 'react';
+import { Activity, StrictMode, Suspense, act, useLayoutEffect } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { useFateClient } from 'react-fate';
@@ -218,4 +218,41 @@ test('replacing client options keeps the signed-in user’s mounted form', () =>
   } finally {
     act(() => root.unmount());
   }
+});
+
+test('a revealed Activity reconnects its children to a usable persistence session', async () => {
+  vi.stubGlobal('indexedDB', {});
+  const root = createRoot(document.createElement('div'));
+  const committed = vi.fn();
+  const Child = () => {
+    const client = useFateClient();
+    useLayoutEffect(() => {
+      committed(client);
+    }, [client]);
+    return null;
+  };
+  const show = (mode: 'visible' | 'hidden') =>
+    act(() =>
+      root.render(
+        <Activity mode={mode}>
+          <VoidFateClient persistence userId="activity">
+            <Child />
+          </VoidFateClient>
+        </Activity>,
+      ),
+    );
+  try {
+    show('visible');
+    show('hidden');
+    await settle();
+    show('visible');
+    expect(committed).toHaveBeenCalledTimes(2);
+    for (const [client] of committed.mock.calls) {
+      expect(client.persistence.dispose).not.toHaveBeenCalled();
+    }
+  } finally {
+    act(() => root.unmount());
+  }
+  await settle();
+  expect(clients.at(-1)?.persistence?.dispose).toHaveBeenCalledTimes(1);
 });

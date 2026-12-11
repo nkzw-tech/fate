@@ -9,6 +9,7 @@ import {
   Activity,
   type ReactNode,
   use,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useState,
@@ -68,26 +69,27 @@ type Client = FateClientType<any, any>;
 function createClientStore(create: () => Client, persist: boolean) {
   let live: Client | undefined;
   const ready = Promise.withResolvers<Client>();
-  let disposeTimer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
   const getSnapshot = () => (persist ? live : (live ??= create()));
   return {
+    dispose() {
+      // Disposal can notify subscribers. Run it after React's commit.
+      if (live?.persistence) {
+        const session = live.persistence;
+        queueMicrotask(() => session.dispose());
+      }
+    },
     getServerSnapshot: () => (persist ? (live ?? ready.promise) : getSnapshot()),
     getSnapshot,
     mount() {
-      if (!persist) {
-        return () => {};
+      if (!persist || live) {
+        return;
       }
-      clearTimeout(disposeTimer);
-      live ??= create();
+      live = create();
       ready.resolve(live);
       for (const notify of listeners) {
         notify();
       }
-      return () => {
-        // Strict Mode reconnects before the next task.
-        disposeTimer = setTimeout(() => live?.persistence?.dispose());
-      };
     },
     subscribe(notify: () => void) {
       listeners.add(notify);
@@ -184,6 +186,9 @@ export function VoidFateClient({
     ],
   );
 
+  // Activity disconnects layout and passive effects while preserving the tree.
+  // Insertion cleanup follows removal of the provider or replacement of its store.
+  useInsertionEffect(() => () => store.dispose(), [store]);
   useLayoutEffect(() => store.mount(), [store]);
   const content = (
     <ClientContent key={JSON.stringify([userId, persistenceKey])} store={store}>
