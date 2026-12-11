@@ -9,7 +9,7 @@ import { createNodeRef, getNodeRefId } from '../node-ref.ts';
 import { toEntityId } from '../ref.ts';
 import { clientRoot } from '../root.ts';
 import { getListKey } from '../store.ts';
-import type { AnyRecord, SelectionOf, ViewSnapshot } from '../types.ts';
+import { type AnyRecord, type SelectionOf, type ViewSnapshot, ViewsTag } from '../types.ts';
 import { view } from '../view.ts';
 
 type Post = {
@@ -1028,4 +1028,52 @@ test('hydration readers return the same refs as the hydrated client', () => {
   const browserData = read(browser);
   expect(readerData.author).toBeDefined();
   expect(readerData.author).toBe(browserData.author);
+});
+
+test('hydration readers share the view names of nested refs with the hydrated client', () => {
+  type User = { __typename: 'User'; id: string; name: string };
+  type Article = { __typename: 'Post'; author: User; id: string; title: string };
+  const UserView = view<User>()({ id: true, name: true });
+  const ArticleView = view<Article>()({ author: UserView, id: true, title: true });
+  const articleTypes = [
+    { fields: { author: { type: 'User' }, title: 'scalar' }, type: 'Post' },
+    { fields: { name: 'scalar' }, type: 'User' },
+  ] as const;
+  const create = () =>
+    createClient({
+      roots: { post: clientRoot('Post') },
+      transport: { fetchById: vi.fn() },
+      types: articleTypes,
+    });
+
+  const server = create();
+  server.write(
+    'Post',
+    {
+      __typename: 'Post',
+      author: { __typename: 'User', id: 'user-1', name: 'Ada' },
+      id: 'post-1',
+      title: 'Title',
+    },
+    new Set(['author.id', 'author.name', 'id', 'title']),
+  );
+  const state = jsonRoundTrip(server.dehydrate());
+  const browser = create();
+  browser.hydrate(state);
+  const reader = browser.createHydrationReader(state);
+
+  const request = { post: { id: 'post-1', view: ArticleView } };
+  const viewNames = (client: typeof browser) => {
+    const { post } = client.observeRequestResult(request).getSnapshot();
+    const { author } = unwrap(
+      client.readViewForRender<Article, SelectionOf<typeof ArticleView>, typeof ArticleView>(
+        ArticleView,
+        post!,
+      ),
+    );
+    return (author as AnyRecord & { [ViewsTag]?: ReadonlySet<string> })[ViewsTag];
+  };
+  const fromReader = viewNames(reader);
+  expect(fromReader?.size).toBeGreaterThan(0);
+  expect(fromReader).toBe(viewNames(browser));
 });
