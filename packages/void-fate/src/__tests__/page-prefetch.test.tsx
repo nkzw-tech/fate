@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { ssrProxy, type VoidRouter } from 'void/pages-client';
-import { getFatePageMode, getVoidFatePageMode } from '../page.ts';
+import { type FatePageRouter, getFatePageMode, getVoidFatePageMode } from '../page.ts';
 import voidFatePrefetchContext from '../prefetch-context.ts';
 import { FatePage, type FatePageMode, VoidFateClient } from '../react.tsx';
 
@@ -61,10 +61,14 @@ const lastClient = () => clients.at(-1) as Client;
 // The page and its `prefetch` share one request, so they share a key.
 const postRequest = (id: string) => ({ post: { id, view: PostView } }) as const;
 
-// Stands in for Void's client router (voidzero-dev/void#1169).
+// Stands in for Void's client router (voidzero-dev/void#1169). Void keys page
+// prefetches by destination, so a hash or an absolute URL doesn't matter.
 const prefetched = new Set<string>();
-const isPrefetched = vi.fn((href: string) => prefetched.has(href));
-const routerAt = (path: string): VoidRouter =>
+const isPrefetched = vi.fn((href: string) => {
+  const url = new URL(href, 'http://localhost');
+  return prefetched.has(url.pathname + url.search);
+});
+const routerAt = (path: string): VoidRouter & FatePageRouter =>
   Object.create(ssrProxy, {
     isPrefetched: { value: isPrefetched },
     url: { value: new URL(path, 'http://localhost') },
@@ -131,23 +135,29 @@ test('getFatePageMode reads the cache after a full load or a page prefetch', () 
   expect(getFatePageMode('missing', true)).toBe('stale-while-revalidate');
 });
 
-test('getVoidFatePageMode asks the router about the page URL without its hash', () => {
+test('getVoidFatePageMode passes the page URL to router.isPrefetched as is', () => {
   prefetched.add('/post/1?tab=comments');
   expect(getVoidFatePageMode('navigated', routerAt('/post/1?tab=comments#reply'))).toBe(
     'cache-first',
   );
-  expect(isPrefetched).toHaveBeenLastCalledWith('/post/1?tab=comments');
-  expect(getVoidFatePageMode('navigated', routerAt('/post/1'))).toBe('stale-while-revalidate');
+  expect(isPrefetched).toHaveBeenLastCalledWith('http://localhost/post/1?tab=comments#reply');
 
   isPrefetched.mockClear();
   expect(getVoidFatePageMode('found', routerAt('/post/2'))).toBe('cache-first');
   expect(isPrefetched).not.toHaveBeenCalled();
 });
 
-test('getVoidFatePageMode refreshes in the background with routers that predate isPrefetched', () => {
-  const router = { url: new URL('http://localhost/post/1') };
-  expect(getVoidFatePageMode('navigated', router)).toBe('stale-while-revalidate');
-  expect(getVoidFatePageMode('found', router)).toBe('cache-first');
+// Void's `isPrefetched` is false in each of these cases, so the page shows
+// cached data and refreshes it in the background.
+test.each([
+  'after router.refresh()',
+  'after the page prefetch rejected',
+  'after the prefetch expired',
+  'for a page without a prefetch export',
+  'before the visit started the page prefetch',
+])('getVoidFatePageMode refreshes a navigation in the background %s', () => {
+  expect(getVoidFatePageMode('navigated', routerAt('/post/1'))).toBe('stale-while-revalidate');
+  expect(isPrefetched).toHaveBeenCalledWith('http://localhost/post/1');
 });
 
 test('context.fate.request fetches from the network through the mounted client', async () => {
@@ -214,7 +224,7 @@ test('FatePage reads a prefetched navigation cache-first', async () => {
 
   expect(container.textContent).toBe('First');
   expect(new Set(modes)).toEqual(new Set(['cache-first']));
-  expect(isPrefetched).toHaveBeenCalledWith('/post/1');
+  expect(isPrefetched).toHaveBeenCalledWith('http://localhost/post/1#comments');
 });
 
 test('FatePage refreshes an unprefetched navigation in the background', async () => {

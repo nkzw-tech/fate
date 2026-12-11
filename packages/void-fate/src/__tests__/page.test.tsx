@@ -4,18 +4,14 @@
 
 import { clientRoot, createClient, view } from '@nkzw/fate';
 import { FateRequestError } from '@nkzw/fate/server';
+import { RouterContext } from '@void/react';
 import { act, Component, type ReactNode, StrictMode, Suspense, useEffect } from 'react';
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { FateClient, useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
-import {
-  FateHydrate,
-  FatePage,
-  type FatePageMode,
-  type FatePageStatus,
-  type VoidFateSnapshot,
-} from '../react.tsx';
+import { ssrProxy, type VoidRouter } from 'void/pages-client';
+import { FateHydrate, FatePage, type FatePageMode, type FatePageStatus } from '../react.tsx';
 
 // @ts-expect-error React test environment.
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -76,6 +72,9 @@ const pageProps = {
   unavailable: 'Unavailable',
 } as const;
 
+// Void's client router, where no page prefetch ran.
+const router: VoidRouter = Object.create(ssrProxy, { isPrefetched: { value: () => false } });
+
 const roots_: Array<ReturnType<typeof createRoot>> = [];
 
 const mount = (client: ReturnType<typeof makeClient>, element: ReactNode) => {
@@ -86,7 +85,9 @@ const mount = (client: ReturnType<typeof makeClient>, element: ReactNode) => {
     act(async () => {
       root.render(
         <Catch>
-          <FateClient client={client}>{next}</FateClient>
+          <RouterContext.Provider value={router}>
+            <FateClient client={client}>{next}</FateClient>
+          </RouterContext.Provider>
         </Catch>,
       );
     });

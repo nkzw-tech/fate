@@ -36,19 +36,13 @@ export const getFatePageMode = (status: FatePageStatus, prefetched = false): Fat
 
 /** The part of Void's client router that `FatePage` reads. */
 export type FatePageRouter = Readonly<{
+  /**
+   * Whether the page `prefetch` for `href`'s destination is running or ran
+   * within its `cacheFor` (voidzero-dev/void#1169).
+   */
+  isPrefetched: (href: string) => boolean;
   url: URL;
 }>;
-
-// TODO(void): `router.isPrefetched()` ships in voidzero-dev/void#1169. Older
-// routers don't have it, and their pages refresh in the background instead.
-type PrefetchAwareRouter = FatePageRouter & Readonly<{ isPrefetched?: (href: string) => boolean }>;
-
-/**
- * Whether Void ran the page `prefetch` for `href` recently, or is still running
- * it. This is the only place that names Void's router API.
- */
-const isPagePrefetched = (router: FatePageRouter, href: string): boolean =>
-  (router as PrefetchAwareRouter).isPrefetched?.(href) === true;
 
 /** The page's URL without its hash, so following an anchor keeps the page as it is. */
 export const getFatePageHref = (router: FatePageRouter): string =>
@@ -60,10 +54,8 @@ export const getFatePageHref = (router: FatePageRouter): string =>
  * shown starts its request again.
  */
 export const getVoidFatePageMode = (status: FatePageStatus, router: FatePageRouter): FatePageMode =>
-  getFatePageMode(
-    status,
-    status === 'navigated' && isPagePrefetched(router, getFatePageHref(router)),
-  );
+  // Void matches `href` to its destination, so pass it as is.
+  getFatePageMode(status, status === 'navigated' && router.isPrefetched(router.url.href));
 
 /** Returns whether `error` is a fate `NOT_FOUND` error. */
 export const isFateNotFoundError = (error: unknown): boolean =>
