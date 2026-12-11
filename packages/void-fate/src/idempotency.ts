@@ -5,7 +5,8 @@ import {
   type MutationReceipt,
 } from '@nkzw/fate/persistence/server';
 import { FateRequestError } from '@nkzw/fate/server';
-import { and, entityKind, eq, lt, or, sql, type SQL } from 'drizzle-orm';
+// Void serves its Drizzle operators from void/db, so apps need not install drizzle-orm.
+import { and, eq, lt, or, sql } from 'void/db';
 import type { fateMutationReceipts as D1ReceiptTable } from './schema-d1.ts';
 import type { fateMutationReceipts as MySQLReceiptTable } from './schema-mysql.ts';
 import type { fateMutationReceipts as PgReceiptTable } from './schema-pg.ts';
@@ -74,6 +75,7 @@ type ReceiptRow = Readonly<{
 type Database = any;
 
 const day = 24 * 60 * 60 * 1000;
+const entityKind = Symbol.for('drizzle:entityKind');
 
 const getDialect = (table: object): Dialect => {
   for (
@@ -155,8 +157,7 @@ export function createVoidIdempotencyStore<Context, TransactionContext extends C
 > {
   const db = database as Database;
   const dialect = getDialect(table);
-  const receipt = (scope: string, id: string): SQL =>
-    and(eq(table.scope, scope), eq(table.id, id))!;
+  const receipt = (scope: string, id: string) => and(eq(table.scope, scope), eq(table.id, id));
   const prune = async () => {
     if (Math.random() < pruneProbability) {
       await deleteExpiredFateMutationReceipts({ db, table }).catch(() => {});

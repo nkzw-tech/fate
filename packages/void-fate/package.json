@@ -71,14 +71,8 @@
   },
   "peerDependencies": {
     "@nkzw/fate": "^2.0.0",
-    "drizzle-orm": "^0.45.0",
     "react": "^19.2.0",
     "react-fate": "^2.0.0",
     "void": ">=1.0.0"
-  },
-  "peerDependenciesMeta": {
-    "drizzle-orm": {
-      "optional": true
-    }
   }
 }
