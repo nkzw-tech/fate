@@ -10,6 +10,7 @@ import {
 import { use, useDeferredValue, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useFateClient, useHydrationReader } from './context.tsx';
 import { fulfilledThenable, isFulfilledThenable } from './thenable.ts';
+import { sameData } from './useViewSnapshots.ts';
 
 type GeneratedFateClient = RegisteredClient<
   ReturnType<typeof import('react-fate/client').createFateClient>
@@ -30,21 +31,14 @@ const getHydrationRender = () => true;
 
 type PreviousResult = { current: FateRecord | undefined };
 
-const sameRoots = (result: FateRecord, previous: FateRecord) => {
-  const keys = Object.keys(result);
-  return (
-    keys.length === Object.keys(previous).length &&
-    keys.every((key) => Object.hasOwn(previous, key) && result[key] === previous[key])
-  );
-};
-
-// The hydration reader and the live client build separate result objects for
-// the same roots. Keep the previous one so the result is stable across both.
+// The hydration reader and the live client build separate result objects,
+// lists and values for the same roots. Keep the previous result while it holds
+// the same data so it is stable across both.
 const reusePrevious =
   <T extends FateRecord | undefined>(previous: PreviousResult, getSnapshot: () => T) =>
   (): T => {
     const result = getSnapshot();
-    if (result && previous.current && sameRoots(result, previous.current)) {
+    if (result && previous.current && sameData(result, previous.current)) {
       return previous.current as T;
     }
     previous.current = result;
