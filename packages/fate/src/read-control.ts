@@ -124,6 +124,10 @@ export class SharedReads<T, Key = string> {
     return this.wait(key, entry, signal);
   }
 
+  has(key: Key): boolean {
+    return this.pending.has(key);
+  }
+
   join(key: Key, signal?: AbortSignal): Promise<T> | undefined {
     const entry = this.pending.get(key);
     if (entry) {
