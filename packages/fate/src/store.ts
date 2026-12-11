@@ -1053,7 +1053,8 @@ export class Store {
       previousCoverage = new Map(visibleCoverage);
       previousLists = new Map(visibleLists);
       previousRecords = new Map(visibleRecords);
-      for (const [id, { mask, record }] of this.optimisticBase.records) {
+      for (const [id, { deleted, mask, record }] of this.optimisticBase.records) {
+        this.restoreRecordDeletion(id, deleted);
         if (record === undefined) {
           previousRecords.delete(id);
         } else {
@@ -1181,12 +1182,50 @@ export class Store {
       }
     }
 
+    // Optimistic layers can hide changes to the confirmed base. Readers see
+    // nothing new, but persistence and request tracking still need them.
+    const hiddenRecordChanges = new Map<EntityId, boolean>();
+    const hiddenListChanges = new Map<string, List | undefined>();
+    if (layered) {
+      for (const id of new Set([...previousRecords.keys(), ...this.records.keys()])) {
+        if (changedRecordIds.has(id)) {
+          continue;
+        }
+        const snapshot = this.optimisticBase.records.get(id);
+        const record = snapshot ? snapshot.record : this.records.get(id);
+        const mask = snapshot ? snapshot.mask : this.coverage.get(id);
+        if (
+          !areHydrationValuesEqual(previousRecords.get(id), record) ||
+          !areMasksEqual(previousCoverage.get(id), mask)
+        ) {
+          hiddenRecordChanges.set(
+            id,
+            this.recordReferencesChanged(previousRecords.get(id), record),
+          );
+        }
+      }
+      for (const key of new Set([...previousLists.keys(), ...this.lists.keys()])) {
+        if (
+          !changedListKeys.has(key) &&
+          !areHydrationValuesEqual(previousLists.get(key), this.readConfirmedList(key))
+        ) {
+          hiddenListChanges.set(key, previousLists.get(key));
+        }
+      }
+    }
+
     const notify = () => {
       for (const id of changedRecordIds) {
         this.notify(id, undefined, true, changedRecordReferences.has(id));
       }
       for (const key of changedListKeys) {
         this.notifyListSubscribers(key);
+      }
+      for (const [key, referencesChanged] of hiddenRecordChanges) {
+        this.publishChange({ key, kind: 'record', referencesChanged });
+      }
+      for (const [key, previousList] of hiddenListChanges) {
+        this.publishChange({ key, kind: 'list', previousList }, parseListKey(key));
       }
     };
 
