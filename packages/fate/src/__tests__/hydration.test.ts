@@ -1425,6 +1425,69 @@ test('rejects hydration during a store update', () => {
   settle();
 });
 
+for (const merge of ['preserve-existing', 'replace'] as const) {
+  test(`replays pending optimistic inserts into hydrated root lists (merge: ${merge})`, async () => {
+    type ListPost = { __typename: 'Post'; id: string; title: string };
+    const ListPostView = view<ListPost>()({ id: true, title: true });
+    const roots = { posts: clientRoot<Array<ListPost>, 'Post'>('Post') };
+    const mutations = { createPost: mutation<ListPost, { title: string }, ListPost>('Post') };
+    const response = Promise.withResolvers<ListPost>();
+    const createListClient = () =>
+      createClient<[typeof roots, typeof mutations]>({
+        hydrationScope: 'list-posts',
+        mutations,
+        roots,
+        transport: {
+          fetchById: vi.fn(),
+          fetchList: async () => ({
+            items: [{ cursor: 'post-1', node: { id: 'post-1', title: 'First' } }],
+            pagination: { hasNext: false, hasPrevious: false },
+          }),
+          mutate: vi.fn(() => response.promise) as never,
+        },
+        types: [{ fields: { title: 'scalar' }, type: 'Post' }],
+      });
+    const server = createListClient();
+    await server.request({ posts: { list: { items: { node: ListPostView } } } });
+    const [[listKey]] = server.store.dehydrate().lists;
+
+    const browser = createListClient();
+    let settle: (commit?: () => void) => void;
+    let pending: Promise<unknown> | undefined;
+    if (merge === 'preserve-existing') {
+      pending = browser.mutations
+        .createPost({
+          input: { title: 'Second' },
+          insert: 'after',
+          optimistic: { id: 'optimistic:p2', title: 'Second' },
+        })
+        .catch(() => undefined);
+      settle = () => response.reject(new Error('failed'));
+    } else {
+      // Replacement cannot run while the mutation request is pending.
+      settle = browser.store.optimisticUpdate(() =>
+        browser.write(
+          'Post',
+          { __typename: 'Post', id: 'optimistic:p2', title: 'Second' },
+          new Set(['id', 'title']),
+          undefined,
+          'after',
+        ),
+      );
+    }
+
+    browser.hydrate(jsonRoundTrip(server.dehydrate()), { merge });
+    expect(browser.store.getList(listKey)).toEqual([
+      toEntityId('Post', 'post-1'),
+      toEntityId('Post', 'optimistic:p2'),
+    ]);
+
+    settle();
+    await pending;
+    expect(browser.store.getList(listKey)).toEqual([toEntityId('Post', 'post-1')]);
+  });
+}
+
 test('rejects malformed snapshots atomically', () => {
   const browser = createClient({ roots: {}, transport: { fetchById: vi.fn() }, types });
   const postId = toEntityId('Post', 'post-1');

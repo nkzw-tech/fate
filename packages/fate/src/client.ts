@@ -1407,11 +1407,8 @@ export class FateClient<
       ([, record]) => latestOptimisticRevision(record) !== undefined,
     );
 
-    const notify = this.store.hydrate(decoded.store, mode, {
-      deferNotifications: true,
-      initialRecords: this.clientState.initialRecords,
-    });
-
+    // Register root state first: replaying optimistic layers inserts into the
+    // root lists that arrive with the snapshot.
     if (mode === 'replace') {
       this.boundDeferredPlans.clear();
       this.evaluatedDeferredPlans.clear();
@@ -1443,6 +1440,11 @@ export class FateClient<
         this.rootValues.set(key, value);
       }
     }
+
+    const notify = this.store.hydrate(decoded.store, mode, {
+      deferNotifications: true,
+      initialRecords: this.clientState.initialRecords,
+    });
 
     this.stalledRequests.clear();
     this.viewDataCache.clear();
