@@ -10,7 +10,7 @@ import {
   type ResolvedConnection,
   type LoadMoreFn,
 } from './listView.ts';
-import { useDeferredValueSnapshot } from './useViewSnapshots.ts';
+import { reuseHydratedSnapshot, sameData, useDeferredValueSnapshot } from './useViewSnapshots.ts';
 
 /**
  * Subscribes to a connection field, returning the current items and pagination
@@ -41,14 +41,18 @@ export function useListView<
     (listener: () => void) => reader?.subscribe(listener) ?? (() => {}),
     [reader],
   );
-  const getSnapshot = useCallback(() => reader?.getSnapshot(), [reader]);
-  const getServerSnapshot = useMemo(
+  const readSnapshot = useCallback(() => reader?.getSnapshot(), [reader]);
+  const { getServerSnapshot, getSnapshot } = useMemo(
     () =>
-      hydrationReader && metadata
-        ? createConnectionReader(hydrationReader, metadata).getSnapshot
-        : getSnapshot,
+      reuseHydratedSnapshot(
+        readSnapshot,
+        hydrationReader && metadata
+          ? createConnectionReader(hydrationReader, metadata).getSnapshot
+          : readSnapshot,
+        sameData,
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getSnapshot, hydrationReader, identity],
+    [readSnapshot, hydrationReader, identity],
   );
 
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);

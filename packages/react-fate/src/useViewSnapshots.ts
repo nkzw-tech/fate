@@ -3,6 +3,7 @@ import {
   type EntityId,
   type FateClient,
   isDeferred,
+  isRecord,
   resolveView,
   type View,
   type ViewEntityName,
@@ -413,15 +414,83 @@ export function useViewSnapshot<V extends View<any, any>>(
   return useSnapshot(client, getSnapshot, getServerSnapshot, false);
 }
 
+/** @internal Compares view data read from two clients holding the same records. */
+export const sameData = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) {
+    return true;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => sameData(value, b[index]))
+    );
+  }
+  if (!isRecord(a) || !isRecord(b) || Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) {
+    return false;
+  }
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && sameData(a[key], b[key]))
+  );
+};
+
+// Once hydration ends, React compares the live snapshot with the one it
+// hydrated. Keep the hydrated snapshot while the live data is the same, so
+// components below don't re-render and lose dehydrated Suspense boundaries.
+export const reuseHydratedSnapshot = <T>(
+  getSnapshot: () => T,
+  getServerSnapshot: () => T,
+  same: (live: T, hydrated: T) => boolean,
+) => {
+  if (getSnapshot === getServerSnapshot) {
+    return { getServerSnapshot, getSnapshot };
+  }
+  let hydrated: { value: T } | undefined;
+  let live: { value: T } | undefined;
+  return {
+    getServerSnapshot: () => {
+      const snapshot = getServerSnapshot();
+      hydrated = { value: snapshot };
+      return snapshot;
+    },
+    getSnapshot: () => {
+      const snapshot = getSnapshot();
+      if (!hydrated) {
+        return snapshot;
+      }
+      if (!live || live.value !== snapshot) {
+        live = { value: snapshot };
+        if (!same(snapshot, hydrated.value)) {
+          hydrated = undefined;
+          return snapshot;
+        }
+      }
+      return hydrated.value;
+    },
+  };
+};
+
+const sameSnapshot = (live: PromiseLike<Snapshot>, hydrated: PromiseLike<Snapshot>) =>
+  isFulfilledThenable(live) &&
+  isFulfilledThenable(hydrated) &&
+  sameData(live.value.data, hydrated.value.data);
+
 function useSnapshot(
   client: FateClient<any, any>,
-  getSnapshot: ReadSnapshot,
-  getServerSnapshot: ReadSnapshot,
+  readSnapshot: ReadSnapshot,
+  readServerSnapshot: ReadSnapshot,
   batch: boolean,
 ): unknown {
   const subscribe = useMemo(
-    () => createSubscribe(client, getSnapshot, batch),
-    [client, getSnapshot, batch],
+    () => createSubscribe(client, readSnapshot, batch),
+    [client, readSnapshot, batch],
+  );
+  const { getServerSnapshot, getSnapshot } = useMemo(
+    () => reuseHydratedSnapshot(readSnapshot, readServerSnapshot, sameSnapshot),
+    [readSnapshot, readServerSnapshot],
   );
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const input = useMemo(() => ({ reader: getSnapshot, snapshot: current }), [getSnapshot, current]);
