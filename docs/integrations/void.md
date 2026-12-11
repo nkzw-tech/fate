@@ -596,7 +596,7 @@ import type {} from 'void-fate/prefetch-context';
 | A client navigation while the page's `prefetch` is running or within its `cacheFor`                                                           | `cache-first`            |
 | A client navigation after the `prefetch` rejected or expired, to a page without a `prefetch` export, or that renders before `prefetch` starts | `stale-while-revalidate` |
 
-`router.refresh()` runs the loader again, which `prefetchPage` treats as a client navigation, but it doesn't call `prefetch`. After a full page load, the page turns from `found` into `navigated` and picks again: `cache-first` if a `prefetch` for this URL is still within its `cacheFor`, and `stale-while-revalidate` otherwise. A page that was already `navigated` keeps its mode, and its fate data isn't fetched again.
+`router.refresh()` runs the loader again, which `prefetchPage` treats as a client navigation, but it doesn't call `prefetch`. After a full page load, the page turns from `found` into `navigated` and picks again: `cache-first` if a `prefetch` for this URL is still within its `cacheFor`, and `stale-while-revalidate` otherwise. A page that was already `navigated` keeps its mode, and its fate data isn't fetched again. Keep fate data current with mutations, live updates or `useRefetch`, not `router.refresh()`.
 
 ::: warning TODO: minimum fate version
 Until a `cache-first` read can join an in-flight `network-only` read of the same request ([nkzw-tech/fate#49](https://github.com/nkzw-tech/fate/pull/49)), a page that renders while its prefetch is still loading sends a second request. With **TODO: the fate release that includes #49**, `cache-first` reads the prefetch's request instead of starting another one, and shows its data as soon as it arrives.
