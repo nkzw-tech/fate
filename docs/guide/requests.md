@@ -95,6 +95,8 @@ const { posts } = useRequest(
 
 When another component mounts with the same `network-only` or `stale-while-revalidate` request, it shares a request that's still in flight or starts a fresh one.
 
+A `cache-first` request that's missing data also waits for a `network-only` or `stale-while-revalidate` request that's in flight, if it has the same selection, args and persist `maxAge`. If that request fails, the `cache-first` request fetches once on its own.
+
 For screens that also work offline, switch the same hook to `cache-only`:
 
 ```tsx
