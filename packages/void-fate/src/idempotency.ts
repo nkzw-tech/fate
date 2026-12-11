@@ -77,7 +77,7 @@ type Database = any;
 const day = 24 * 60 * 60 * 1000;
 const entityKind = Symbol.for('drizzle:entityKind');
 
-const getDialect = (table: object): Dialect => {
+const getDialect = (table: VoidFateReceiptTable): Dialect => {
   for (
     let type: unknown = table.constructor;
     typeof type === 'function';
@@ -150,6 +150,7 @@ export function createVoidIdempotencyStore<Context, TransactionContext extends C
   pruneProbability = 0.01,
   table,
   transactionContext = (context, transaction) =>
+    // oxlint-disable-next-line quality/no-chained-type-assertions -- By default the transaction replaces the context's `db`; apps with another shape pass `transactionContext`.
     ({ ...context, db: transaction }) as unknown as TransactionContext,
 }: VoidIdempotencyStoreOptions<Context, TransactionContext>): IdempotencyStore<
   Context,

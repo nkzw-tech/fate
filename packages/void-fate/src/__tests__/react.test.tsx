@@ -2,6 +2,7 @@
  * @vitest-environment happy-dom
  */
 
+import type { PersistenceOptions } from '@nkzw/fate/persistence';
 import { StrictMode, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
@@ -10,17 +11,20 @@ import { VoidFateClient, type VoidFateClientProps } from '../react.tsx';
 // @ts-expect-error React test environment.
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
+type FakePersistence = Readonly<{ options: PersistenceOptions }>;
+type ClientOptions = Omit<VoidFateClientProps, 'children' | 'persistence'> &
+  Readonly<{ persistence?: FakePersistence }>;
 type FakeClient = {
   closeLiveSubscriptions: ReturnType<typeof vi.fn>;
-  options: Record<string, unknown>;
-  persistence?: { dispose: ReturnType<typeof vi.fn>; options: Record<string, unknown> };
+  options: ClientOptions;
+  persistence?: { dispose: ReturnType<typeof vi.fn>; options: PersistenceOptions };
 };
 
 const clients = vi.hoisted(() => [] as Array<FakeClient>);
 
 vi.mock('react-fate/client', () => ({
-  createFateClient: (options: Record<string, unknown>) => {
-    const persistence = options.persistence as { options: Record<string, unknown> } | undefined;
+  createFateClient: (options: ClientOptions) => {
+    const { persistence } = options;
     const client: FakeClient = {
       closeLiveSubscriptions: vi.fn(),
       options,
@@ -31,7 +35,7 @@ vi.mock('react-fate/client', () => ({
   },
 }));
 vi.mock('@nkzw/fate/persistence', () => ({
-  createPersistence: (options: Record<string, unknown>) => ({ options }),
+  createPersistence: (options: PersistenceOptions): FakePersistence => ({ options }),
 }));
 vi.mock('@nkzw/fate-indexeddb', () => ({
   createIndexedDBStorage: (options: unknown) => ({ indexedDB: options }),

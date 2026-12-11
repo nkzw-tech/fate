@@ -27,6 +27,7 @@ import {
 
 type Context = { db: VoidFateDatabase; user: { id: string } | null };
 type Database = any;
+type Result = Readonly<{ run?: number | string; value?: number }>;
 type Harness = Readonly<{
   db: Database;
   table: VoidFateReceiptTable;
@@ -109,7 +110,7 @@ describe.each(['D1', 'PostgreSQL'] as const)('%s', (dialect) => {
   const execute = (
     identity: Partial<MutationIdentity> & { id: string },
     input: unknown = { value: 1 },
-    resolve: (ctx: Context) => Promise<unknown> = async () => ({ run: ++runs }),
+    resolve: (ctx: Context) => Promise<Result> = async () => ({ run: ++runs }),
     ctx: Context = { ...context, db: harness.db },
   ) =>
     idempotency().execute({
