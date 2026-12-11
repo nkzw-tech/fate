@@ -59,14 +59,10 @@ export async function prefetch<T, Client = VoidFatePrefetchClient>(
 }
 
 /** The part of a Void page loader's context that `prefetchPage` reads. */
-export type VoidFatePageRequest = object &
-  Readonly<{
-    /**
-     * From voidzero-dev/void#1168. Older versions of Void don't have it, and
-     * `prefetchPage` then prefetches every request.
-     */
-    isClientNavigation?: () => boolean;
-  }>;
+export type VoidFatePageRequest = Readonly<{
+  /** From voidzero-dev/void#1168. */
+  isClientNavigation: () => boolean;
+}>;
 
 /**
  * Prefetches a page's data for a full page load, and returns `null` without
@@ -93,7 +89,7 @@ export async function prefetchPage<T, Client = VoidFatePrefetchClient>(
   // Only ask whether this is a client navigation, which is also true for a
   // `Link` prefetch. Don't call `c.isPrefetch()`: it makes the response vary on
   // `Purpose`, so the click after a prefetch can't reuse it and runs the loader again.
-  if (c.isClientNavigation?.() ?? false) {
+  if (c.isClientNavigation()) {
     return null;
   }
   return prefetch(load, options);

@@ -38,10 +38,9 @@ export const getFatePageMode = (status: FatePageStatus, prefetched = false): Fat
 export type FatePageRouter = Readonly<{
   /**
    * Whether the page `prefetch` for `href`'s destination is running or ran
-   * within its `cacheFor` (voidzero-dev/void#1169). Older routers don't have
-   * it, and their client navigations refresh in the background.
+   * within its `cacheFor` (voidzero-dev/void#1169).
    */
-  isPrefetched?: (href: string) => boolean;
+  isPrefetched: (href: string) => boolean;
   url: URL;
 }>;
 
@@ -56,10 +55,7 @@ export const getFatePageHref = (router: FatePageRouter): string =>
  */
 export const getVoidFatePageMode = (status: FatePageStatus, router: FatePageRouter): FatePageMode =>
   // Void matches `href` to its destination, so pass it as is.
-  getFatePageMode(
-    status,
-    status === 'navigated' && (router.isPrefetched?.(router.url.href) ?? false),
-  );
+  getFatePageMode(status, status === 'navigated' && router.isPrefetched(router.url.href));
 
 /** Returns whether `error` is a fate `NOT_FOUND` error. */
 export const isFateNotFoundError = (error: unknown): boolean =>

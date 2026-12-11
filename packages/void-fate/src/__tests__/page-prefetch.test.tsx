@@ -148,30 +148,6 @@ test('getVoidFatePageMode passes the page URL to router.isPrefetched as is', () 
   expect(isPrefetched).not.toHaveBeenCalled();
 });
 
-test('FatePage refreshes navigations in the background with routers that predate isPrefetched', async () => {
-  // `useRouter()` from a Void release before voidzero-dev/void#1169.
-  const router = { url: new URL('http://localhost/post/1') };
-  expect(getVoidFatePageMode('navigated', router)).toBe('stale-while-revalidate');
-  expect(getVoidFatePageMode('found', router)).toBe('cache-first');
-
-  const container = document.createElement('div');
-  const root = createRoot(container);
-  roots_.push(root);
-  await act(async () => {
-    root.render(
-      <VoidFateClient>
-        <RouterContext.Provider
-          value={Object.create(ssrProxy, { isPrefetched: { value: undefined } })}
-        >
-          {navigatedPost('1')}
-        </RouterContext.Provider>
-      </VoidFateClient>,
-    );
-  });
-  expect(container.textContent).toBe('First');
-  expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
-});
-
 test('context.fate.request fetches from the network through the mounted client', async () => {
   await mount('/', null);
   const client = lastClient();

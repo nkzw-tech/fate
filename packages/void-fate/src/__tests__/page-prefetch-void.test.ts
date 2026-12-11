@@ -11,7 +11,7 @@ import { clientRoot, createClient, view } from '@nkzw/fate';
 import { afterEach, describe, expect, test, vi } from 'vite-plus/test';
 import { createRouterFacade, createVoidRouter, ssrProxy, type VoidRouter } from 'void/pages-client';
 import { setActiveVoidFateClient } from '../active-client.ts';
-import { getVoidFatePageMode } from '../page.ts';
+import { type FatePageRouter, getVoidFatePageMode } from '../page.ts';
 import voidFatePrefetchContext, { type VoidFatePrefetchContext } from '../prefetch-context.ts';
 
 type Post = { __typename: 'Post'; id: string; title: string };
@@ -104,7 +104,9 @@ async function createRouter(page: { prefetch?: typeof prefetch }) {
 }
 
 // What `useRouter()` returns inside the page at `path`.
-const pageRouter = (router: VoidRouter, path: string) => createRouterFacade(router, () => path);
+// TODO: Drop the assertion once the `void` devDependency ships `isPrefetched()`.
+const pageRouter = (router: VoidRouter, path: string) =>
+  createRouterFacade(router, () => path) as VoidRouter & FatePageRouter;
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
 

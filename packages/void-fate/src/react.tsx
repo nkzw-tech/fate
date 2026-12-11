@@ -312,7 +312,9 @@ type FatePageRecord = string | number;
  * an action turns a `found` page into a `navigated` one, and keeps its mode.
  */
 function useFatePageMode(status: FatePageStatus, record: FatePageRecord | null | undefined) {
-  const router: FatePageRouter = useRouter();
+  // TODO: Drop the assertion once the `void` devDependency ships
+  // `router.isPrefetched()` (voidzero-dev/void#1169).
+  const router = useRouter() as ReturnType<typeof useRouter> & FatePageRouter;
   const shown = status === 'found' || status === 'navigated' ? 'page' : status;
   const key = JSON.stringify([shown, record ?? null, getFatePageHref(router)]);
   const [page, setPage] = useState(() => ({ key, mode: getVoidFatePageMode(status, router) }));

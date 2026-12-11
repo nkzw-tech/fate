@@ -87,5 +87,5 @@
     "react-fate": "^2.0.0",
     "void": ">=1.0.0"
   },
-  "//": "TODO: Before release, raise the void and @void/react peer ranges to the first releases with voidzero-dev/void#1168 and voidzero-dev/void#1169, and bump the void and @void/react devDependencies to them so src/__tests__/page-prefetch-void.test.ts runs instead of skipping."
+  "//": "TODO (release blocker): Before release, raise the void and @void/react peer ranges to the first releases with voidzero-dev/void#1168 and voidzero-dev/void#1169, and bump the void and @void/react devDependencies to them so src/__tests__/page-prefetch-void.test.ts runs instead of skipping."
 }
