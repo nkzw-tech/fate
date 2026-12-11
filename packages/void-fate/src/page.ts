@@ -17,12 +17,12 @@ export type FatePageStatus = 'found' | 'missing' | 'navigated' | 'unavailable';
 export type FatePageMode = 'cache-first' | 'stale-while-revalidate';
 
 /**
- * Picks the request mode for a page's children. Server-rendered pages read
- * the hydrated snapshot without fetching again. Client navigations draw cached
+ * Picks the request mode for a page's children. A full page load reads the
+ * hydrated snapshot without fetching again. Client navigations draw cached
  * data right away and refresh it in the background.
  */
-export const getFatePageMode = (status: FatePageStatus): FatePageMode =>
-  status === 'found' ? 'cache-first' : 'stale-while-revalidate';
+export const getFatePageMode = (status: FatePageStatus, fullLoad: boolean): FatePageMode =>
+  status === 'found' && fullLoad ? 'cache-first' : 'stale-while-revalidate';
 
 /** Returns whether `error` is a fate `NOT_FOUND` error. */
 export const isFateNotFoundError = (error: unknown): boolean =>
@@ -57,17 +57,9 @@ const hydratedSnapshots = new WeakMap<FateClient<any, any>, Set<FateDehydratedSt
 
 /**
  * Hydrates `client` with `snapshot` unless it already hydrated the same
- * snapshot, including a copy of it. Snapshot fields replace cached ones unless
- * the browser wrote them after the snapshot was created.
- *
- * Pass `scheduleNotifications` to notify subscribers later, for example
- * outside of a render.
+ * snapshot, including a copy of it. Data already in the client is kept.
  */
-export const hydrateOnce = (
-  client: FateClient<any, any>,
-  snapshot: FateDehydratedState,
-  scheduleNotifications?: (notify: () => void) => void,
-) => {
+export const hydrateOnce = (client: FateClient<any, any>, snapshot: FateDehydratedState) => {
   let snapshots = hydratedSnapshots.get(client);
   if (!snapshots) {
     snapshots = new Set();
@@ -76,7 +68,7 @@ export const hydrateOnce = (
   // Page data caches hand out copies, so match snapshots by ID when they have one.
   const key = snapshot.id ?? snapshot;
   if (!snapshots.has(key)) {
-    client.hydrate(snapshot, { merge: 'prefer-snapshot', scheduleNotifications });
+    client.hydrate(snapshot);
     snapshots.add(key);
   }
 };

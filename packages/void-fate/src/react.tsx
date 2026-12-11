@@ -11,6 +11,7 @@ import {
   Suspense,
   useLayoutEffect,
   useMemo,
+  useState,
   useSyncExternalStore,
 } from 'react';
 import { FateClient, useFateClient } from 'react-fate';
@@ -182,33 +183,44 @@ const getClientRender = () => false;
 const getHydrationRender = () => true;
 
 /**
- * Hydrates the nearest fate client with a server snapshot and renders
- * `children`, so `useRequest` reads the snapshot without fetching again. Each
- * snapshot is hydrated once per client, and its fields replace cached ones
- * unless the browser wrote them after the snapshot was created.
+ * Whether this component first rendered on the server or while React hydrated
+ * server-rendered HTML, as opposed to during a client navigation.
+ */
+function useFullLoad() {
+  const hydrating = useSyncExternalStore(subscribeNever, getClientRender, getHydrationRender);
+  const [fullLoad] = useState(hydrating);
+  return fullLoad;
+}
+
+/**
+ * Hydrates the nearest fate client with a server snapshot on the server and on
+ * a full page load, so `useRequest` reads it without fetching again. Each
+ * snapshot is hydrated once per client, and data already in the client is
+ * kept. On client navigations, the client is left as it is.
  */
 export function FateHydrate({ children, snapshot }: FateHydrateProps) {
   const client = useFateClient();
-  // True on the server and while React hydrates server-rendered HTML.
-  const hydrating = useSyncExternalStore(subscribeNever, getClientRender, getHydrationRender);
+  const fullLoad = useFullLoad();
+  // On the server and while React hydrates, children read the original
+  // snapshot, including boundaries that hydrate later. Client navigations
+  // read the client.
+  const [hydrationState] = useState(() => (fullLoad ? snapshot : undefined));
 
   if (typeof window === 'undefined') {
     // Each server render has its own client and no subscribers yet.
     hydrateOnce(client, snapshot);
-  } else if (!hydrating) {
-    // On client navigations, children need the data in this render to avoid
-    // fetching it again. Subscribers hear about it after the render.
-    hydrateOnce(client, snapshot, queueMicrotask);
   }
 
   useLayoutEffect(() => {
-    // While React hydrates, children read the snapshot through `hydrationState`.
-    // Merge it into the client once the tree commits.
-    hydrateOnce(client, snapshot);
-  }, [client, snapshot]);
+    // The client is still empty here: `VoidFateClient` restores saved data
+    // after its children commit, and keeps hydrated data over it.
+    if (hydrationState) {
+      hydrateOnce(client, hydrationState);
+    }
+  }, [client, hydrationState]);
 
   return (
-    <FateClient client={client} hydrationState={snapshot}>
+    <FateClient client={client} hydrationState={hydrationState}>
       {children}
     </FateClient>
   );
@@ -281,40 +293,67 @@ export type FatePageProps = FatePageBaseProps &
       }>
   );
 
+function NavigatedPage({
+  children,
+  fallback,
+  missing,
+  preview,
+  record,
+}: Pick<FatePageBaseProps, 'children' | 'fallback' | 'missing' | 'preview'> &
+  Readonly<{ record: FatePageRecord }>) {
+  return (
+    <MissingBoundary
+      // Start fresh when moving to another record, for example between profiles.
+      key={record}
+      missing={missing}
+    >
+      <Suspense
+        fallback={
+          fallback === undefined ? preview : <Suspense fallback={fallback}>{preview}</Suspense>
+        }
+      >
+        {children(getFatePageMode('navigated', false))}
+      </Suspense>
+    </MissingBoundary>
+  );
+}
+
+function FoundPage(
+  props: FatePageBaseProps &
+    Readonly<{ record?: FatePageRecord | null; snapshot: FateDehydratedState }>,
+) {
+  const fullLoad = useFullLoad();
+  if (!fullLoad) {
+    // A snapshot that arrives with a client navigation may be older than the
+    // client's data, so the page reads and refreshes the client's data instead.
+    return <NavigatedPage {...props} record={props.record ?? props.snapshot.id ?? ''} />;
+  }
+  return (
+    <FateHydrate snapshot={props.snapshot}>
+      {props.children(getFatePageMode('found', true))}
+    </FateHydrate>
+  );
+}
+
 /**
- * Renders a page that is server-rendered from a snapshot on the first load and
- * fetches its own data on client navigations.
+ * Renders a page from a server snapshot on a full page load, and from the
+ * client's own data on client navigations.
  */
 export function FatePage(props: FatePageProps) {
-  const { available = true, children, fallback, missing, preview, unavailable } = props;
-  // A later page prefetch may let client navigations pick `cache-first` too.
-  const mode = getFatePageMode(props.status);
+  const { available = true, missing, unavailable } = props;
   if (!available) {
     return unavailable;
   }
 
   switch (props.status) {
     case 'found':
-      return <FateHydrate snapshot={props.snapshot}>{children(mode)}</FateHydrate>;
+      // A new snapshot means a new visit, which may be a client navigation.
+      return <FoundPage {...props} key={props.snapshot.id} />;
     case 'missing':
       return missing;
     case 'unavailable':
       return unavailable;
     case 'navigated':
-      return (
-        <MissingBoundary
-          // Start fresh when moving to another record, for example between profiles.
-          key={props.record}
-          missing={missing}
-        >
-          <Suspense
-            fallback={
-              fallback === undefined ? preview : <Suspense fallback={fallback}>{preview}</Suspense>
-            }
-          >
-            {children(mode)}
-          </Suspense>
-        </MissingBoundary>
-      );
+      return <NavigatedPage {...props} />;
   }
 }
