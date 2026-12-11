@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@nkzw/fate": "workspace:*",
-    "fake-indexeddb": "^6.2.8",
+    "fake-indexeddb": "^6.2.9",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },

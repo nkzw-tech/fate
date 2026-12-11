@@ -152,24 +152,19 @@ describe('create-fate templates', () => {
       );
 
       const frontend = existsSync(join(target, 'client')) ? join(target, 'client') : target;
-      if (existsSync(join(frontend, 'void.config.ts'))) {
-        expect(readFileSync(join(frontend, 'void.config.ts'), 'utf8')).toContain(
-          'typedRoutes: true',
-        );
-        expect(existsSync(join(frontend, 'void.json'))).toBe(false);
-      } else {
-        expect(
-          JSON.parse(readFileSync(join(frontend, 'void.json'), 'utf8')).routing.typedRoutes,
-        ).toBe(true);
-      }
+      expect(readFileSync(join(frontend, 'void.config.ts'), 'utf8')).toContain('typedRoutes: true');
+      expect(existsSync(join(frontend, 'void.json'))).toBe(false);
       const tsconfig = JSON.parse(readFileSync(join(frontend, 'tsconfig.json'), 'utf8'));
       expect([tsconfig.extends].flat()).toContain('./.void/tsconfig.json');
       const { dependencies, scripts } = JSON.parse(
         readFileSync(join(frontend, 'package.json'), 'utf8'),
       );
       expect(scripts['dev:setup']).toContain('prepare:void');
-      expect(dependencies.void).toBe('^1.11.0');
-      expect(dependencies[`@void/${framework}`]).toBe('^1.11.0');
+      expect(dependencies.void).toBe(
+        JSON.parse(readFileSync(join(packageRoot, '../../example/void/package.json'), 'utf8'))
+          .dependencies.void,
+      );
+      expect(dependencies[`@void/${framework}`]).toBe(dependencies.void);
       if (existsSync(join(frontend, 'pages/post'))) {
         const page = readFileSync(
           join(frontend, `pages/post/[id].${framework === 'react' ? 'tsx' : 'vue'}`),

@@ -30,14 +30,11 @@ const configFile = path.join(process.cwd(), 'vite.config.ts');
 const config = await resolveConfig({ configFile }, 'serve');
 const plugin = config.plugins.find((candidate) => candidate.name === '@nkzw/fate');
 
-const load = plugin?.load;
-const loadContext = {};
-const result =
-  typeof load === 'function'
-    ? await load.call(loadContext as never, clientModuleId)
-    : typeof load?.handler === 'function'
-      ? await load.handler.call(loadContext as never, clientModuleId)
-      : null;
+const load = typeof plugin?.load === 'function' ? plugin.load : plugin?.load?.handler;
+const result = await load?.call({} as never, clientModuleId, {
+  attributes: {},
+  rawId: clientModuleId,
+});
 
 if (!plugin || result == null) {
   usage(`No fate plugin found in '${path.relative(process.cwd(), configFile)}'.`);

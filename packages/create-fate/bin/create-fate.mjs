@@ -825,7 +825,10 @@ const configureVueTemplate = (targetPath, selectedVariant) => {
 
   removeReactFrontend(frontendRoot, selectedVariant);
   fs.mkdirSync(frontendRoot, { recursive: true });
-  fs.cpSync(vueTemplatePackage(), frontendRoot, { recursive: true });
+  fs.cpSync(vueTemplatePackage(), frontendRoot, {
+    filter: (source) => selectedVariant !== 'void' || path.basename(source) !== 'void.config.ts',
+    recursive: true,
+  });
 
   if (selectedVariant === 'graphql') {
     fs.cpSync(
@@ -836,7 +839,6 @@ const configureVueTemplate = (targetPath, selectedVariant) => {
   }
 
   if (selectedVariant === 'void') {
-    removeIfExists(path.join(frontendRoot, 'void.json'));
     configureVueVoidServerFiles(frontendRoot);
   }
 

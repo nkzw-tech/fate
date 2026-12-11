@@ -1,5 +1,5 @@
 /* __PATH_IMPORT__ */
-import nkzw from '@nkzw/oxlint-config/with-sorting';
+import nkzw from '@nkzw/oxlint-config/vite-plus/with-sorting';
 import tailwindcss from '@tailwindcss/vite';
 import vue from '@vitejs/plugin-vue';
 import { voidVue } from '@void/vue/plugin';

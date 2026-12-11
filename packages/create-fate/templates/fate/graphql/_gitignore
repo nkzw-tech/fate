@@ -3,6 +3,7 @@
 .fate/
 **/.fate/
 .void/
+.void-wrangler.jsonc
 .wrangler/
 **/.void/
 .eslintcache

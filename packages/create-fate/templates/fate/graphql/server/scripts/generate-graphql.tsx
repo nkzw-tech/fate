@@ -6,7 +6,7 @@ import { styleText } from 'node:util';
 import { printSchemaWithDirectives } from '@graphql-tools/utils';
 import dotenv from 'dotenv';
 import { globSync } from 'glob';
-import { format } from 'oxfmt';
+import { format } from 'vite-plus/fmt';
 
 console.log(styleText('bold', '› Generating GraphQL schema import map...'));
 

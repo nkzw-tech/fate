@@ -21,15 +21,16 @@
   },
   "devDependencies": {
     "@app/server": "workspace:*",
-    "@nkzw/eslint-plugin": "^2.0.0",
-    "@nkzw/oxlint-config": "^3.0.0",
-    "@oxc-node/core": "^1.0.2",
-    "@swc/core": "^1.16.22",
-    "@types/node": "^26.6.6",
+    "@nkzw/eslint-plugin": "^3.0.0",
+    "@nkzw/oxlint-config": "^4.1.2",
+    "@oxc-node/core": "^1.0.4",
+    "@swc/core": "^1.16.30",
+    "@types/node": "^26.6.11",
     "dotenv": "^18.0.10",
-    "npm-run-all2": "^9.0.4",
-    "oxlint": "^1.94.0",
-    "tsrs": "0.25.0-ts7.1.0-beta",
+    "eslint-plugin-perfectionist": "^5.14.0",
+    "npm-run-all2": "^9.1.0",
+    "oxlint": "^1.97.0",
+    "tsrs": "7.1.0-rc.2",
     "typescript": "^7.0.2",
     "vite": "catalog:",
     "vite-plus": "catalog:",
@@ -39,5 +40,5 @@
     "node": ">=24.0.0",
     "pnpm": ">=11.0.0"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.29.0"
 }
