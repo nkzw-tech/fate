@@ -53,20 +53,30 @@ export async function orMissing<T>(read: () => T | PromiseLike<T>): Promise<Awai
   }
 }
 
-const hydratedSnapshots = new WeakMap<FateClient<any, any>, WeakSet<FateDehydratedState>>();
+const hydratedSnapshots = new WeakMap<FateClient<any, any>, Set<FateDehydratedState | string>>();
 
 /**
- * Hydrates `client` with `snapshot` unless it already did. The snapshot's
- * values win over older cached ones, and data it doesn't contain is kept.
+ * Hydrates `client` with `snapshot` unless it already hydrated the same
+ * snapshot, including a copy of it. Snapshot fields replace cached ones unless
+ * the browser wrote them after the snapshot was created.
+ *
+ * Pass `scheduleNotifications` to notify subscribers later, for example
+ * outside of a render.
  */
-export const hydrateOnce = (client: FateClient<any, any>, snapshot: FateDehydratedState) => {
+export const hydrateOnce = (
+  client: FateClient<any, any>,
+  snapshot: FateDehydratedState,
+  scheduleNotifications?: (notify: () => void) => void,
+) => {
   let snapshots = hydratedSnapshots.get(client);
   if (!snapshots) {
-    snapshots = new WeakSet();
+    snapshots = new Set();
     hydratedSnapshots.set(client, snapshots);
   }
-  if (!snapshots.has(snapshot)) {
-    client.hydrate(snapshot, { merge: 'prefer-snapshot' });
-    snapshots.add(snapshot);
+  // Page data caches hand out copies, so match snapshots by ID when they have one.
+  const key = snapshot.id ?? snapshot;
+  if (!snapshots.has(key)) {
+    client.hydrate(snapshot, { merge: 'prefer-snapshot', scheduleNotifications });
+    snapshots.add(key);
   }
 };
