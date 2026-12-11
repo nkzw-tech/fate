@@ -251,10 +251,21 @@ const applyRecordUpdate = (
     };
   }
   if (!fields) {
+    // Without a field mask, the update is this tab's view of the record, which
+    // may cover less than other saved requests. Merge it into the saved coverage
+    // so fields that only those requests selected stay complete on disk.
+    const isUpdated = (path: string) => after.paths.some((field) => isWithinPath(path, field));
+    const stale = [
+      ...(before.stale ?? []).filter((path) => !isUpdated(path)),
+      ...(after.stale ?? []),
+    ];
     return {
-      paths: after.paths,
-      record: preserveNewerOptimisticFields(before.record, { ...before.record, ...after.record }),
-      ...(after.stale && { stale: after.stale }),
+      ...(stale.length && { stale: [...new Set(stale)] }),
+      paths: [...new Set([...before.paths.filter((path) => !isUpdated(path)), ...after.paths])],
+      record: preserveNewerOptimisticFields(
+        before.record,
+        patchRecord(before.record, after.record, new Set(['__typename', 'id', ...after.paths])),
+      ),
     };
   }
   const changed = [...fields];

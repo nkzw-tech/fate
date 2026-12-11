@@ -456,3 +456,30 @@ test('promoting a buffered item in a stale tab cannot resurrect a remote deletio
   expect(next.client.store.getListState(key)?.ids).toEqual(['Post:2']);
   expect(next.client.store.read('Post:1')).toBeUndefined();
 });
+
+test.each([
+  ['a relationship', 'a scalar'],
+  ['a scalar', 'a relationship'],
+] as const)(
+  'saving %s view after reload keeps the saved coverage of %s view',
+  async (later, earlier) => {
+    const views = {
+      'a relationship': view<Post>()({ author: AuthorView, id: true }),
+      'a scalar': view<Post>()({ id: true, title: true }),
+    };
+    const request = (name: keyof typeof views) => ({ post: { id: '1', view: views[name] } });
+    const first = setup();
+    await first.client.request(request(earlier));
+    await first.session.flush();
+    first.session.dispose();
+    const second = setup(first.storage);
+    await second.client.request(request(later), { mode: 'network-only' });
+    await second.session.flush();
+    second.session.dispose();
+    const third = setup(first.storage);
+    third.fetchById.mockRejectedValue(new TypeError('Offline'));
+    await expect(third.client.request(request(earlier))).resolves.toBeDefined();
+    await expect(third.client.request(request(later))).resolves.toBeDefined();
+    expect(third.fetchById).not.toHaveBeenCalled();
+  },
+);
