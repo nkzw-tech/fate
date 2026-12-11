@@ -264,7 +264,7 @@ describe.each(['D1', 'PostgreSQL'] as const)('%s', (dialect) => {
         .where(eq(d1Receipts.id, id));
       await expect(execute({ id })).resolves.toEqual({ run: 1 });
       resolve();
-      await expect(first).resolves.toEqual({ run: 'late' });
+      await expect(first).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
       await expect(execute({ id })).resolves.toEqual({ run: 1 });
     });
   }

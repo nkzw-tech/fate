@@ -258,10 +258,17 @@ export function createVoidIdempotencyStore<Context, TransactionContext extends C
           context: context as TransactionContext,
           read: async () => undefined,
           write: async (value) => {
-            await db
+            const completed = await db
               .update(table)
               .set(toCompleted(value))
-              .where(claimed(scope, id, claimedAt));
+              .where(claimed(scope, id, claimedAt))
+              .returning({ id: table.id });
+            if (!completed.length) {
+              throw new FateRequestError(
+                'INTERNAL_ERROR',
+                'Another request took over this mutation.',
+              );
+            }
           },
         });
       } catch (error) {
