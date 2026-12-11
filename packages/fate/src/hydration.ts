@@ -32,7 +32,8 @@ export type FateDehydratedState<Scope extends string = string> = Readonly<{
 export type HydrateOptions = Readonly<{
   /**
    * `preserve-existing` keeps browser values and list windows when conflicts
-   * occur. `replace` treats the snapshot as authoritative.
+   * occur and can run while requests are in flight. `replace` treats the
+   * snapshot as authoritative and throws while requests are pending.
    *
    * @defaultValue 'preserve-existing'
    */
