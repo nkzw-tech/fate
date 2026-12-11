@@ -1,0 +1,309 @@
+/**
+ * @vitest-environment happy-dom
+ */
+
+import { clientRoot, createClient, type FateDehydratedState, view, type ViewRef } from '@nkzw/fate';
+import { RouterContext } from '@void/react';
+import { act, type ReactNode, Suspense } from 'react';
+import { createRoot } from 'react-dom/client';
+import { useRequest, useView } from 'react-fate';
+import { afterEach, expect, test, vi } from 'vite-plus/test';
+import { ssrProxy, type VoidRouter } from 'void/pages-client';
+import { getFatePageMode, getVoidFatePageMode } from '../page.ts';
+import voidFatePrefetchContext from '../prefetch-context.ts';
+import { FatePage, type FatePageMode, VoidFateClient } from '../react.tsx';
+
+// @ts-expect-error React test environment.
+global.IS_REACT_ACT_ENVIRONMENT = true;
+
+type Post = { __typename: 'Post'; id: string; title: string };
+
+const PostView = view<Post>()({ id: true, title: true });
+const roots = {
+  post: clientRoot('Post'),
+  posts: clientRoot<{ items: Array<{ node: Post }> }, 'Post'>('Post'),
+};
+const types = [{ fields: { title: 'scalar' }, type: 'Post' }] as const;
+const posts = new Map<string, Post>([
+  ['1', { __typename: 'Post', id: '1', title: 'First' }],
+  ['2', { __typename: 'Post', id: '2', title: 'Second' }],
+]);
+
+const fetchById = vi.fn(async (_type: string, ids: ReadonlyArray<string | number>) =>
+  ids.flatMap((id) => posts.get(String(id)) ?? []),
+);
+
+const fetchList = vi.fn(async () => ({
+  items: [...posts.values()].map((node) => ({ cursor: node.id, node })),
+  pagination: { hasNext: false, hasPrevious: false },
+}));
+
+const makeClient = () =>
+  createClient<[typeof roots, Record<never, never>]>({
+    roots,
+    transport: { fetchById, fetchList },
+    types,
+  });
+type Client = ReturnType<typeof makeClient>;
+
+const clients = vi.hoisted(() => [] as Array<unknown>);
+
+vi.mock('react-fate/client', () => ({
+  createFateClient: () => {
+    const client = makeClient();
+    clients.push(client);
+    return client;
+  },
+}));
+
+const lastClient = () => clients.at(-1) as Client;
+
+// The page and its `prefetch` share one request, so they share a key.
+const postRequest = (id: string) => ({ post: { id, view: PostView } }) as const;
+
+// Stands in for Void's client router (voidzero-dev/void#1169).
+const prefetched = new Set<string>();
+const isPrefetched = vi.fn((href: string) => prefetched.has(href));
+const routerAt = (path: string): VoidRouter =>
+  Object.create(ssrProxy, {
+    isPrefetched: { value: isPrefetched },
+    url: { value: new URL(path, 'http://localhost') },
+  });
+
+const modes: Array<FatePageMode> = [];
+
+function PostTitle({ id, mode }: { id: string; mode: FatePageMode }) {
+  const { post } = useRequest(postRequest(id), { mode });
+  return <h1>{useView(PostView, post).title}</h1>;
+}
+
+const pageProps = {
+  missing: 'Missing',
+  preview: 'Preview',
+  unavailable: 'Unavailable',
+} as const;
+
+const navigatedPost = (id: string) => (
+  <FatePage {...pageProps} record={id} status="navigated">
+    {(mode) => {
+      modes.push(mode);
+      return <PostTitle id={id} mode={mode} />;
+    }}
+  </FatePage>
+);
+
+const roots_: Array<ReturnType<typeof createRoot>> = [];
+
+const mount = async (path: string, page: ReactNode) => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  roots_.push(root);
+  const render = (nextPath: string, next: ReactNode) =>
+    act(async () => {
+      root.render(
+        <VoidFateClient>
+          <RouterContext.Provider value={routerAt(nextPath)}>{next}</RouterContext.Provider>
+        </VoidFateClient>,
+      );
+    });
+  await render(path, page);
+  return { container, render };
+};
+
+afterEach(() => {
+  for (const root of roots_.splice(0)) {
+    act(() => root.unmount());
+  }
+  clients.length = 0;
+  modes.length = 0;
+  prefetched.clear();
+  fetchById.mockClear();
+  fetchList.mockClear();
+  isPrefetched.mockClear();
+  posts.set('1', { __typename: 'Post', id: '1', title: 'First' });
+});
+
+test('getFatePageMode reads the cache after a full load or a page prefetch', () => {
+  expect(getFatePageMode('found')).toBe('cache-first');
+  expect(getFatePageMode('found', false)).toBe('cache-first');
+  expect(getFatePageMode('navigated', true)).toBe('cache-first');
+  expect(getFatePageMode('navigated')).toBe('stale-while-revalidate');
+  expect(getFatePageMode('missing', true)).toBe('stale-while-revalidate');
+});
+
+test('getVoidFatePageMode asks the router about the page URL without its hash', () => {
+  prefetched.add('/post/1?tab=comments');
+  expect(getVoidFatePageMode('navigated', routerAt('/post/1?tab=comments#reply'))).toBe(
+    'cache-first',
+  );
+  expect(isPrefetched).toHaveBeenLastCalledWith('/post/1?tab=comments');
+  expect(getVoidFatePageMode('navigated', routerAt('/post/1'))).toBe('stale-while-revalidate');
+
+  isPrefetched.mockClear();
+  expect(getVoidFatePageMode('found', routerAt('/post/2'))).toBe('cache-first');
+  expect(isPrefetched).not.toHaveBeenCalled();
+});
+
+test('getVoidFatePageMode refreshes in the background with routers that predate isPrefetched', () => {
+  const router = { url: new URL('http://localhost/post/1') };
+  expect(getVoidFatePageMode('navigated', router)).toBe('stale-while-revalidate');
+  expect(getVoidFatePageMode('found', router)).toBe('cache-first');
+});
+
+test('context.fate.request fetches from the network through the mounted client', async () => {
+  await mount('/', null);
+  const client = lastClient();
+  await client.request(postRequest('1'));
+  posts.set('1', { __typename: 'Post', id: '1', title: 'Edited' });
+  fetchById.mockClear();
+  const request = vi.spyOn(client, 'request');
+
+  const { fate } = voidFatePrefetchContext();
+  const persist = { maxAge: 60_000 };
+  await act(() => fate.request(postRequest('1'), { persist }));
+
+  expect(request).toHaveBeenCalledWith(postRequest('1'), { mode: 'network-only', persist });
+  expect(fetchById).toHaveBeenCalledOnce();
+  const { post } = await client.request(postRequest('1'));
+  expect((await client.readView(PostView, post)).data.title).toBe('Edited');
+});
+
+test('context.fate.request rejects when the request fails or no client is mounted', async () => {
+  const { fate } = voidFatePrefetchContext();
+  await expect(fate.request(postRequest('1'))).rejects.toThrow('<VoidFateClient>');
+
+  await mount('/', null);
+  const error = new Error('Offline');
+  fetchById.mockRejectedValueOnce(error);
+  // A rejection reaches Void, which calls `prefetch` again on the next intent.
+  await expect(fate.request(postRequest('1'))).rejects.toBe(error);
+
+  for (const root of roots_.splice(0)) {
+    act(() => root.unmount());
+  }
+  await expect(fate.request(postRequest('1'))).rejects.toThrow('<VoidFateClient>');
+});
+
+test('FatePage reads a full page load from the snapshot without asking the router', async () => {
+  const server = makeClient();
+  await server.request(postRequest('1'));
+  const snapshot: FateDehydratedState = server.dehydrate();
+  fetchById.mockClear();
+
+  const { container } = await mount(
+    '/post/1',
+    <Suspense>
+      <FatePage {...pageProps} record="1" snapshot={snapshot} status="found">
+        {(mode) => {
+          modes.push(mode);
+          return <PostTitle id="1" mode={mode} />;
+        }}
+      </FatePage>
+    </Suspense>,
+  );
+
+  expect(container.textContent).toBe('First');
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+  expect(isPrefetched).not.toHaveBeenCalled();
+  expect(fetchById).not.toHaveBeenCalled();
+});
+
+test('FatePage reads a prefetched navigation cache-first', async () => {
+  prefetched.add('/post/1');
+  const { container } = await mount('/post/1#comments', navigatedPost('1'));
+
+  expect(container.textContent).toBe('First');
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+  expect(isPrefetched).toHaveBeenCalledWith('/post/1');
+});
+
+test('FatePage refreshes an unprefetched navigation in the background', async () => {
+  await mount('/', null);
+  await lastClient().request(postRequest('1'));
+  posts.set('1', { __typename: 'Post', id: '1', title: 'Edited' });
+  fetchById.mockClear();
+
+  const { container } = await mount('/post/1', navigatedPost('1'));
+
+  expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
+  expect(fetchById).toHaveBeenCalledOnce();
+  expect(container.textContent).toBe('Edited');
+});
+
+test('FatePage keeps its mode across store updates and picks again for another record', async () => {
+  prefetched.add('/post/1');
+  const { container, render } = await mount('/post/1', navigatedPost('1'));
+  expect(container.textContent).toBe('First');
+
+  // The prefetch entry expires and the store changes while the page is shown.
+  prefetched.clear();
+  posts.set('1', { __typename: 'Post', id: '1', title: 'Edited' });
+  await act(() => lastClient().request(postRequest('1'), { mode: 'network-only' }));
+  await render('/post/1', navigatedPost('1'));
+  await render('/post/1#comments', navigatedPost('1'));
+  expect(container.textContent).toBe('Edited');
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+
+  modes.length = 0;
+  await render('/post/2', navigatedPost('2'));
+  expect(container.textContent).toBe('Second');
+  expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
+});
+
+test('FatePage picks again when the URL changes for the same record', async () => {
+  const { render } = await mount('/post/1', navigatedPost('1'));
+  expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
+
+  modes.length = 0;
+  prefetched.add('/post/1?tab=comments');
+  await render('/post/1?tab=comments', navigatedPost('1'));
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+});
+
+// Depends on nkzw-tech/fate#49, which lets a `cache-first` read join an
+// in-flight `network-only` read of the same request. Until it lands, the page
+// sends a second request. Remove `.fails` once it merges.
+test.fails('a prefetched navigation fetches its data once', async () => {
+  const response = Promise.withResolvers<void>();
+  fetchList.mockImplementationOnce(async () => {
+    await response.promise;
+    return {
+      items: [...posts.values()].map((node) => ({ cursor: node.id, node })),
+      pagination: { hasNext: false, hasPrevious: false },
+    };
+  });
+  const postsRequest = { posts: { args: { first: 2 }, list: PostView } } as const;
+  function Posts({ mode }: { mode: FatePageMode }) {
+    const { posts } = useRequest(postsRequest, { mode });
+    return posts.map((post) => <PostItem key={post.id} post={post} />);
+  }
+  function PostItem({ post }: { post: ViewRef<'Post'> }) {
+    return <span>{useView(PostView, post).title}</span>;
+  }
+  const { container, render } = await mount('/', null);
+
+  // Void calls the page's `prefetch` as the visit starts, then renders the page
+  // while that request is still in flight.
+  const { fate } = voidFatePrefetchContext();
+  const prefetch = fate.request(postsRequest);
+  await vi.waitFor(() => expect(fetchList).toHaveBeenCalledOnce());
+  prefetched.add('/posts');
+  await render(
+    '/posts',
+    <FatePage {...pageProps} record="posts" status="navigated">
+      {(mode) => {
+        modes.push(mode);
+        return <Posts mode={mode} />;
+      }}
+    </FatePage>,
+  );
+  expect(container.textContent).toBe('Preview');
+  await act(async () => {
+    response.resolve();
+    await prefetch;
+  });
+
+  expect(container.textContent).toBe('FirstSecond');
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+  expect(fetchList).toHaveBeenCalledOnce();
+});
