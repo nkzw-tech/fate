@@ -673,7 +673,11 @@ class Session implements PersistenceRuntime {
     // Failed admission must not prevent the next invocation from being saved.
     this.mutationAdmission = admission.catch(() => {});
     const base = await admission;
-    this.assertConnected();
+    if (!this.connected) {
+      // Disconnect can end delivery while the journal write is committing.
+      onPersisted();
+      this.assertConnected();
+    }
     this.cache.restoreBase(decodeClientHydrationState(base.data, undefined, true));
     const result = new Promise((resolve, reject) => this.waiters.set(id, { reject, resolve }));
     try {

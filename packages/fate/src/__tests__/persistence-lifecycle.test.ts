@@ -517,3 +517,30 @@ test('a managed session restores on demand and delivers queued work only while c
   await client.mutations.edit({ input: { id: '1', title: 'Reconnected' } });
   expect(mutate).toHaveBeenCalledTimes(2);
 });
+
+test('disconnecting during a journal write preserves the local admission milestone', async () => {
+  const first = setup();
+  await first.session.ready;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const write = first.storage.writeBatch;
+  first.storage.writeBatch = async (entries) => {
+    if (entries.some(([key]) => key.includes('journal'))) {
+      entered.resolve();
+      await resume.promise;
+    }
+    await write(entries);
+  };
+  const input = { id: '1', title: 'Saved' };
+  const pending = first.client.mutations.edit({ input });
+  const disconnected = expect(pending).rejects.toThrow('disconnected');
+  await entered.promise;
+  first.session.setConnected!(false);
+  resume.resolve();
+  await disconnected;
+  await expect(pending.locallyPersisted).resolves.toBeUndefined();
+
+  const next = setup(first.storage, true);
+  await vi.waitFor(() => expect(next.mutate).toHaveBeenCalledOnce());
+  expect(next.session.getSnapshot().mutations).toEqual([]);
+});
