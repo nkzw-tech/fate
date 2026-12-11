@@ -56,6 +56,94 @@ test('keeps the generated client runtime inside Vite during SSR', () => {
   expect(getSsrNoExternal('react-fate')).toEqual(['@nkzw/fate', 'react-fate']);
 });
 
+test('pre-bundles the fate modules void-fate imports alongside fate', () => {
+  type ConfigEnvironment = (
+    name: string,
+    environment: { consumer?: 'client' | 'server'; optimizeDeps?: { exclude?: Array<string> } },
+  ) => { optimizeDeps?: { include?: Array<string> } } | undefined;
+  const configEnvironment = (transport?: 'trpc' | 'void') =>
+    fate({ clientModule: 'react-fate', module: './server.ts', transport })
+      .configEnvironment as ConfigEnvironment;
+
+  expect(configEnvironment('void')('client', {})?.optimizeDeps?.include).toEqual([
+    'void-fate > @nkzw/fate/persistence',
+    'void-fate > @nkzw/fate-indexeddb',
+  ]);
+  expect(configEnvironment('void')('void_worker', {})?.optimizeDeps?.include).toEqual([
+    'void-fate > @nkzw/fate/persistence/server',
+  ]);
+  expect(
+    configEnvironment('void')('void_worker', { optimizeDeps: { exclude: ['@nkzw/fate/server'] } }),
+  ).toBeUndefined();
+  expect(configEnvironment('trpc')('client', {})).toBeUndefined();
+});
+
+test('shares one copy of fate with void-fate in pre-bundled dependencies', async () => {
+  setExampleEnv();
+
+  const root = path.resolve(import.meta.dirname, '../../../../example/void');
+  const cacheDir = await mkdtemp(path.join(tmpdir(), 'fate-vite-deps-'));
+  const server = await createServer({
+    cacheDir,
+    configFile: false,
+    environments: {
+      void_worker: { consumer: 'server', optimizeDeps: { include: ['@nkzw/fate/server'] } },
+    },
+    logLevel: 'silent',
+    optimizeDeps: {
+      exclude: ['@nkzw/fate/client', 'react-fate/client', 'void-fate/react'],
+      include: ['react-fate'],
+    },
+    plugins: [
+      fate({
+        clientModule: 'react-fate',
+        generatedFile: false,
+        module: './src/fate/server.ts',
+        transport: 'void',
+        tsconfigFile: false,
+      }),
+    ],
+    root,
+    server: { middlewareMode: true },
+    ssr: { noExternal: ['void-fate'] },
+  });
+
+  const getChunkImports = async (directory: string, file: string) =>
+    [
+      ...(await readFile(path.join(cacheDir, directory, file), 'utf8')).matchAll(
+        /from "\.\/([^"]+)"/g,
+      ),
+    ]
+      .map(([, chunk]) => chunk)
+      .sort();
+
+  try {
+    const importer = path.resolve(root, '../../packages/void-fate/src/react.tsx');
+    const persistence = await server.environments.client.pluginContainer.resolveId(
+      '@nkzw/fate/persistence',
+      importer,
+    );
+    expect(persistence?.id).toContain(path.join(cacheDir, 'deps'));
+
+    const worker = server.environments.void_worker!.depsOptimizer!;
+    await worker.init();
+    await worker.scanProcessing;
+    await vi.waitFor(() => expect(Object.keys(worker.metadata.optimized)).toHaveLength(2), {
+      timeout: 10_000,
+    });
+
+    // The server runtime and void-fate's receipts share fate's error classes.
+    const serverChunks = await getChunkImports('deps_void_worker', '@nkzw_fate_server.js');
+    expect(serverChunks.length).toBeGreaterThan(0);
+    expect(
+      await getChunkImports('deps_void_worker', 'void-fate_n_@nkzw_fate_persistence_server.js'),
+    ).toEqual(expect.arrayContaining(serverChunks));
+  } finally {
+    await server.close();
+    await rm(cacheDir, { force: true, recursive: true });
+  }
+});
+
 test('serves the generated client as JavaScript', async () => {
   setExampleEnv();
 
