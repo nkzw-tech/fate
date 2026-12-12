@@ -16,15 +16,8 @@ type User = { __typename: 'User'; id: string; name: string };
 
 const UserView = view<User>()({ id: true, name: true });
 
-const wait = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-
-// A missing by-ID root should be fetched once, then read as settled across Suspense retries and remounts.
-test.fails('a missing by-ID root is fetched once across Suspense retries and remounts', async () => {
-  // Like fate's server, `byId` omits IDs that have no record. After a few calls it
-  // hangs so a refetch loop cannot keep the test busy.
-  const fetchById = vi.fn(() =>
-    fetchById.mock.calls.length <= 10 ? Promise.resolve([]) : new Promise<Array<unknown>>(() => {}),
-  );
+test('a missing by-ID root is fetched once across Suspense retries and remounts', async () => {
+  const fetchById = vi.fn(async () => []);
   const roots = { user: clientRoot<User, 'User'>('User') };
   const client = createClient<[typeof roots, Record<never, never>]>({
     roots,
@@ -34,32 +27,27 @@ test.fails('a missing by-ID root is fetched once across Suspense retries and rem
   const request = { user: { id: 'unknown', view: UserView } };
 
   const Component = () => {
-    useRequest<typeof request, typeof roots>(request);
-    return <span>rendered</span>;
+    const { user } = useRequest<typeof request, typeof roots>(request);
+    return <span>{user.id}</span>;
   };
-  const render = (reactRoot: ReturnType<typeof createRoot>) =>
-    act(async () => {
-      reactRoot.render(
-        <FateClient client={client}>
-          <Suspense fallback={null}>
-            <Component />
-          </Suspense>
-        </FateClient>,
-      );
-    });
 
   const container = document.createElement('div');
-  let reactRoot = createRoot(container);
-  await render(reactRoot);
-  await wait();
-  expect(container.textContent).toBe('rendered');
-  expect(fetchById).toHaveBeenCalledTimes(1);
-
-  act(() => reactRoot.unmount());
-  reactRoot = createRoot(container);
-  await render(reactRoot);
-  await wait();
-  expect(fetchById).toHaveBeenCalledTimes(1);
-
-  act(() => reactRoot.unmount());
+  for (let mount = 0; mount < 2; mount++) {
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <FateClient client={client}>
+            <Suspense fallback={null}>
+              <Component />
+            </Suspense>
+          </FateClient>,
+        );
+      });
+      expect(container.textContent).toBe('unknown');
+      expect(fetchById).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
+    }
+  }
 });

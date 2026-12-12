@@ -344,3 +344,20 @@ test('saving a record invalidation preserves its normalized links', async () => 
     next.client.persistence!.dispose();
   }
 });
+
+test('invalidation clears a missing ID and supersedes any earlier empty response', async () => {
+  const { client, fetchById } = setup();
+  fetchById.mockResolvedValueOnce([]);
+  const { post: ref } = await client.request(title);
+  await client.request(title);
+  expect(fetchById).toHaveBeenCalledTimes(1);
+
+  const older = Promise.withResolvers<[]>();
+  fetchById.mockReturnValueOnce(older.promise);
+  const pending = client.request(title, { mode: 'network-only' });
+  await client.mutations.addComment({ input: { postId: '1' }, invalidate: [ref] });
+  older.resolve([]);
+  await pending;
+  await client.request(title);
+  expect(client.peekView(Title, ref)?.data.title).toBe('Title');
+});

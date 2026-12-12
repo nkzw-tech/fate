@@ -46,6 +46,8 @@ const { posts } = useRequest({
 });
 ```
 
+If the server omits an ID, fate still returns its ref in the requested order. Reading the missing ref throws `NOT_FOUND`. The client remembers the miss in memory, so `cache-first` skips that ID until the record is written, [invalidated](/guide/actions#invalidating-records), or garbage-collected. Use `network-only` to check again immediately.
+
 ## Other Types of Requests
 
 For queries such as the current user, use the root name and a view:

@@ -972,6 +972,7 @@ export class FateClient<
     QueryRequestDescriptor,
     { dependencies: Set<string>; error?: { value: unknown }; id: EntityId | null; revision: number }
   >();
+  private missingIds?: Set<EntityId>;
   private readonly stalledRequests = new Set<string>();
   private readonly renderReadErrors = new RenderReadErrors();
   private collectionRootRevision = 0;
@@ -1029,6 +1030,7 @@ export class FateClient<
         }
       }
       if (change.kind === 'record') {
+        this.missingIds?.delete(change.key);
         this.viewDataCache.invalidate(change.key, change.paths);
       } else {
         const owner = listOwner === undefined ? parseListKey(change.key) : listOwner;
@@ -1444,6 +1446,7 @@ export class FateClient<
     if (mode === 'replace') {
       this.boundDeferredPlans.clear();
       this.evaluatedDeferredPlans.clear();
+      this.missingIds = undefined;
       this.rootLists.clear();
       this.rootRequests.clear();
       this.rootValues.clear();
@@ -2139,6 +2142,10 @@ export class FateClient<
             continue;
           }
           const generation = this.recordInvalidation(`entity:${entityId}`);
+          // An absent record has no paths for the store to invalidate.
+          if (this.missingIds?.delete(entityId)) {
+            this.requestRevision++;
+          }
           this.acceptWrite(`record:${entityId}`, generation);
           this.withWriteGeneration(generation, () =>
             this.store.invalidateRecord(
@@ -3093,7 +3100,7 @@ export class FateClient<
             () => this.readView<T, S, V>(view, ref),
           );
         }
-        if (this.stalledRequests.has(stalledKey)) {
+        if (this.isMissingById(entityId) || this.stalledRequests.has(stalledKey)) {
           return resolveSnapshot();
         }
 
@@ -3138,7 +3145,9 @@ export class FateClient<
             }),
           (joined) => {
             if (!joined && this.missingForSelection(entityId, selectedPaths, plan).size > 0) {
-              this.stalledRequests.add(stalledKey);
+              if (this.store.read(entityId)) {
+                this.stalledRequests.add(stalledKey);
+              }
               return resolveSnapshot().value;
             }
             return this.readViewInternal<T, S, V>(view, ref, renderScope);
@@ -5532,6 +5541,16 @@ export class FateClient<
     });
     this.requestRevision++;
 
+    if (this.missingIds) {
+      for (const id of this.missingIds) {
+        if (!markedRecords.has(id)) {
+          this.missingIds.delete(id);
+        }
+      }
+      if (!this.missingIds.size) {
+        this.missingIds = undefined;
+      }
+    }
     for (const id of this.stableRefs.keys()) {
       if (!markedRecords.has(id)) {
         this.stableRefs.delete(id);
@@ -6079,7 +6098,8 @@ export class FateClient<
           const entityId = toEntityId(item.type, raw);
           if (
             fetchAll ||
-            this.missingForSelection(entityId, fields, item.plan, undefined, true).size > 0
+            (this.missingForSelection(entityId, fields, item.plan, undefined, true).size > 0 &&
+              !this.isMissingById(entityId))
           ) {
             group.ids.push(raw);
             fetchedIds.push(raw);
@@ -6197,6 +6217,10 @@ export class FateClient<
     return complete;
   }
 
+  private isMissingById(id: EntityId) {
+    return this.missingIds?.has(id) && !this.store.read(id);
+  }
+
   private checkRequestData(request: RequestDescriptor, revalidate: boolean): boolean {
     for (const item of request.items) {
       if (item.kind === 'node' || item.kind === 'nodes') {
@@ -6210,7 +6234,8 @@ export class FateClient<
             undefined,
             revalidate,
           );
-          if (missing.size > 0) {
+          // An omitted ID settles a fetch, but never supplies data to observers or hydration.
+          if (missing.size > 0 && !(revalidate && this.isMissingById(entityId))) {
             return false;
           }
         }
@@ -6643,6 +6668,18 @@ export class FateClient<
           ),
         );
         await this.loadClientEdges(entityIds, select, plan, sharedSignal, fetchAll);
+        if (entityIds.length < ids.length) {
+          throwIfAborted(sharedSignal);
+          // Check the normalized base only for short responses. An optimistic
+          // deletion must not turn a partially loaded record into a miss.
+          for (const raw of ids) {
+            const id = toEntityId(type, raw);
+            if (!this.store.confirmedRecord(id) && this.acceptWrite(`record:${id}`, generation)) {
+              (this.missingIds ??= new Set()).add(id);
+            }
+          }
+          this.requestRevision++;
+        }
       });
     };
     const read = plan && !prefix ? this.getScalarRead(type, ids, select, plan) : undefined;
@@ -6676,10 +6713,14 @@ export class FateClient<
           throwIfAborted(signal);
           if (
             completed &&
-            [...read.ids].every(
-              (id) =>
-                !this.missingForSelection(toEntityId(type, id), select, plan, undefined, true).size,
-            )
+            [...read.ids].every((raw) => {
+              const id = toEntityId(type, raw);
+              // A narrower selection still gets its own attempt after joining a wider read.
+              return (
+                !this.missingForSelection(id, select, plan, undefined, true).size ||
+                (read.fields.size === candidate.fields.size && this.isMissingById(id))
+              );
+            })
           ) {
             return;
           }
