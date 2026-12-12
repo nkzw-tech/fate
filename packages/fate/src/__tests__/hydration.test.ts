@@ -1430,6 +1430,28 @@ test('publishes confirmed list changes that an optimistic update hides', () => {
   expect(browser.getList(listKey)).toEqual([c1, c2]);
 });
 
+test('publishes a new confirmed list hidden by an optimistic removal', () => {
+  const listKey = getListKey(toEntityId('Post', 'post-1'), 'comments');
+  const comment = toEntityId('Comment', 'c1');
+  const server = new Store();
+  server.setList(listKey, { ids: [comment] });
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+  const settle = browser.optimisticUpdate(() => browser.restoreList(listKey, undefined));
+  onChange.mockClear();
+
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+
+  expect(browser.getList(listKey)).toBeUndefined();
+  expect(browser.readConfirmedList(listKey)?.ids).toEqual([comment]);
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: listKey, kind: 'list' }),
+    parseListKey(listKey),
+  );
+  settle();
+  expect(browser.getList(listKey)).toEqual([comment]);
+});
+
 test('replacement hydration reports the previous confirmed list for hidden list changes', () => {
   const postId = toEntityId('Post', 'post-1');
   const listKey = getListKey(postId, 'comments');

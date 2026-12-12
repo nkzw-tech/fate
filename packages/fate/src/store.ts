@@ -1294,7 +1294,11 @@ export class Store {
           hiddenRecordChanges.set(id, referencesChanged);
         }
       }
-      for (const key of new Set([...previousLists.keys(), ...this.lists.keys()])) {
+      for (const key of new Set([
+        ...previousLists.keys(),
+        ...this.lists.keys(),
+        ...this.optimisticBase.lists.keys(),
+      ])) {
         if (
           !changedListKeys.has(key) &&
           !areHydrationValuesEqual(previousLists.get(key), this.readConfirmedList(key))
