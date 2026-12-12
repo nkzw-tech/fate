@@ -514,42 +514,39 @@ describe('live reads that change before nested boundaries hydrate', () => {
     return server;
   };
 
-  // Each warm request selects only fields that HomeView does not read.
-  const warmups = {
-    'a nested ref': {
+  test.each([
+    {
       data: {
         __typename: 'Viewer',
         id: 'viewer',
         profile: { __typename: 'Profile', id: 'profile', owner: 'Grace' },
       },
+      target: 'a nested ref',
       view: view<Viewer>()({ id: true, profile: view<Profile>()({ id: true, owner: true }) }),
     },
-    'list items': {
+    {
       data: {
         __typename: 'Viewer',
         id: 'viewer',
         projects: [{ __typename: 'Project', id: 'project', owner: 'Grace' }],
       },
+      target: 'list items',
       view: view<Viewer>()({
         id: true,
         projects: { items: { node: view<Project>()({ id: true, owner: true }) } },
       }),
     },
-  } as const;
-
-  // Should hold: writes outside HomeView's selection don't replace the hydrated view data.
-  test.fails.each(Object.keys(warmups) as Array<keyof typeof warmups>)(
-    'keeps nested HTML when another view writes unselected fields of %s',
-    async (name) => {
-      const warmup = warmups[name];
+  ] as const)(
+    'keeps nested HTML when another view writes unselected fields of $target',
+    async ({ data, view }) => {
       const server = await createServer();
-      const fetchQuery = vi.fn(async () => warmup.data);
+      const fetchQuery = vi.fn(async () => data);
       const browser = createClient({ roots, transport: { fetchById: vi.fn(), fetchQuery }, types });
 
       const { finish, serverText } = await hydrateBoundaries(server, browser, <Page />);
       expect(serverText).toEqual(['Ada']);
       await act(async () => {
-        await browser.request({ viewer: { view: warmup.view } });
+        await browser.request({ viewer: { view } });
       });
       expect(fetchQuery).toHaveBeenCalledOnce();
       await finish();
