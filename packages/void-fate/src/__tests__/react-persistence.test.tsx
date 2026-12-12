@@ -175,6 +175,7 @@ const loadPage = async (
   const page = Promise.withResolvers<void>();
   const headerGate: Gate = { open: false, promise: header.promise };
   const pageGate: Gate = { open: false, promise: page.promise };
+  const onRecoverableError = vi.fn();
   let root: ReturnType<typeof hydrateRoot> | undefined;
   await act(async () => {
     root = hydrateRoot(
@@ -182,17 +183,23 @@ const loadPage = async (
       <VoidFateClient persistence={{ key, online, storage }} userId="1">
         {layout(snapshot, headerGate, pageGate)}
       </VoidFateClient>,
+      { onRecoverableError },
     );
   });
   const browser = created.at(-1)!;
   await act(() => browser.persistence!.ready);
   headerGate.open = true;
   await act(async () => header.resolve());
+  // The header suspended during renderToString. Only that boundary should
+  // recover on the client. The page must hydrate its server HTML cleanly.
+  expect(onRecoverableError).toHaveBeenCalledTimes(1);
+  expect(onRecoverableError.mock.calls[0][0].message).toContain('renderToString');
   return {
     browser,
-    hydratePage: () => {
+    hydratePage: async () => {
       pageGate.open = true;
-      return act(async () => page.resolve());
+      await act(async () => page.resolve());
+      expect(onRecoverableError).toHaveBeenCalledTimes(1);
     },
     unmount: () => act(async () => root?.unmount()),
   };
@@ -217,10 +224,7 @@ test('a full page load shows the server snapshot over older saved data', async (
   }
 });
 
-// Depends on nkzw-tech/fate#46: until it lands, `hydrate` throws "Cannot
-// hydrate while optimistic updates are active" when saved data includes a
-// queued mutation. Remove `.fails` once it merges.
-test.fails('a full page load keeps a queued mutation over the server snapshot', async () => {
+test('a full page load keeps a queued mutation over the server snapshot', async () => {
   const container = document.createElement('div');
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
   const { hydratePage, unmount } = await loadPage(container, async (writer) => {

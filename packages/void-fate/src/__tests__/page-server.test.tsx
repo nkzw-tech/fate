@@ -41,10 +41,7 @@ test('FateHydrate hydrates the server client while rendering', async () => {
   expect(fetchById).not.toHaveBeenCalled();
 });
 
-// Depends on nkzw-tech/fate#45: until it lands, `hydrate` throws "Cannot
-// hydrate while requests are pending" because the sibling's request started
-// first. Remove `.fails` once it merges.
-test.fails('FateHydrate renders on the server after a sibling that is still fetching', async () => {
+test('FateHydrate renders on the server after a sibling that is still fetching', async () => {
   const server = makeClient(async () => [{ __typename: 'Post', id: '1', title: 'First' }]);
   await server.request({ post: { id: '1', view: PostView } });
   const snapshot = server.dehydrate();

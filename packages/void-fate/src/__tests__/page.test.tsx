@@ -204,10 +204,7 @@ test('FateHydrate leaves the client alone on client navigations', async () => {
   expect(error).not.toHaveBeenCalled();
 });
 
-// Depends on nkzw-tech/fate#45: until it lands, `hydrate` throws "Cannot
-// hydrate while requests are pending" because a boundary that hydrated first
-// started a request. Remove `.fails` once it merges.
-test.fails('FateHydrate hydrates beside a request that is still fetching', async () => {
+test('FateHydrate hydrates beside a request that is still fetching', async () => {
   const snapshot = await prefetchPost('1');
   const pending = new Promise<Array<Post>>(() => {});
   const page = (sibling: ReactNode) => (
