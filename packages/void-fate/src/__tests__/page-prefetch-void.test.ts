@@ -54,12 +54,7 @@ function stubBrowser() {
   });
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (url: string) =>
-      Response.json(
-        { component: 'post/[id]', props: {}, query: {}, url },
-        { headers: { 'X-VoidPages': 'true' } },
-      ),
-    ),
+    vi.fn(async (url: string) => pageData(url)),
   );
 }
 
@@ -67,6 +62,13 @@ const postMatch = (path: string) => {
   const match = /^\/post\/([^/]+)$/.exec(new URL(path, 'http://localhost').pathname);
   return match ? { id: 'post/[id]', params: { id: match[1] } } : null;
 };
+
+// Page data for the page the URL matches, as Void's server sends it.
+const pageData = async (url: string, rendered = postMatch(url) ?? { id: 'home', params: {} }) =>
+  Response.json(
+    { component: rendered.id, params: rendered.params, props: {}, query: {}, url },
+    { headers: { 'X-VoidPages': 'true' } },
+  );
 
 // The page's `prefetch` export, as the docs write it.
 const prefetch = ({
@@ -207,6 +209,23 @@ describe.skipIf(!hasIsPrefetched)("FatePage with Void's client router", () => {
     await router.prefetch('/post/1');
     await settle();
 
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1'))).toBe(
+      'stale-while-revalidate',
+    );
+  });
+
+  test('reads stale-while-revalidate after middleware renders another page', async () => {
+    activate();
+    const router = await createRouter({ prefetch });
+    // Middleware rewrites `/post/1` to another post.
+    vi.mocked(fetch).mockImplementation((url) =>
+      pageData(String(url), { id: 'post/[id]', params: { id: '2' } }),
+    );
+
+    await router.visit('/post/1');
+    await settle();
+
+    expect(fetchById).toHaveBeenCalledOnce();
     expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1'))).toBe(
       'stale-while-revalidate',
     );
