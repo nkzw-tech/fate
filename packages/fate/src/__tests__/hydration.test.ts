@@ -1609,6 +1609,23 @@ test('applies snapshot tombstones to the confirmed base beneath optimistic updat
   expect(browser.store.read(postId)?.title).toBe('Initial');
 });
 
+test.each(['preserve-existing', 'replace'] as const)(
+  'keeps client roots intact when the store rejects %s hydration',
+  (merge) => {
+    const browser = createHydrationClient();
+    browser.restorePersistenceData({ ...emptyHydrationState(), rootValues: [['value', 'Saved']] });
+    const incoming = hydrationState({
+      ...emptyHydrationState(),
+      rootValues: [['value', 'Server']],
+    });
+
+    expect(() => browser.store.transaction(() => browser.hydrate(incoming, { merge }))).toThrow(
+      /Cannot hydrate during a store update/,
+    );
+    expect(browser.getPersistenceValue('value')).toBe('Saved');
+  },
+);
+
 test('rejects hydration during a store update', () => {
   const { browser } = createPostClients();
   const state = browser.store.dehydrate();

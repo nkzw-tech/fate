@@ -1401,6 +1401,7 @@ export class FateClient<
     if (mode === 'replace' && this.hasPendingRequests()) {
       throw new Error(`fate: Cannot hydrate with 'replace' while requests are pending.`);
     }
+    this.store.assertCanHydrate();
     const decoded = decodeClientHydrationState(state.data, this.hydrationLimits, true);
     this.hasOptimisticSnapshots ||= decoded.store.records.some(
       ([, record]) => latestOptimisticRevision(record) !== undefined,

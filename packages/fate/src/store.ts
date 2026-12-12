@@ -1064,6 +1064,13 @@ export class Store {
     };
   }
 
+  /** @internal Check before registering client roots for optimistic replay. */
+  assertCanHydrate() {
+    if (this.transactionChanges || this.rebase) {
+      throw new Error('fate: Cannot hydrate during a store update.');
+    }
+  }
+
   hydrate(
     state: StoreHydrationState,
     mode: 'preserve-existing' | 'replace',
@@ -1079,9 +1086,7 @@ export class Store {
       }>;
     } = {},
   ) {
-    if (this.transactionChanges || this.rebase) {
-      throw new Error('fate: Cannot hydrate during a store update.');
-    }
+    this.assertCanHydrate();
     this.collectionRevision++;
     const visibleCoverage = this.coverage;
     const visibleLists = this.lists;
