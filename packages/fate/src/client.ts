@@ -1056,6 +1056,8 @@ export class FateClient<
   private readonly hydrationLimits: HydrationLimits;
   private hydrationScope: HydrationScope;
   private isHydrationReader = false;
+  // The live client owns ref identity, optimistic resolutions and GC tracking.
+  private refSource?: FateClient<Roots, Mutations, HydrationScope>;
   private readonly persistenceScope: string;
   private readonly types: Map<string, TypeConfig>;
   private readonly viewDataCache = new ViewDataCache(() => !this.store.isRebasing);
@@ -1501,6 +1503,7 @@ export class FateClient<
     reader.clientState.copyReadDefinitionsFrom(this.clientState);
     reader.hydrate(state, { merge: 'replace' });
     reader.isHydrationReader = true;
+    reader.refSource = this;
 
     // References can cross from hydrated parents to pending children. Preserve
     // their metadata in either reader without sharing records or subscriptions.
@@ -2799,6 +2802,9 @@ export class FateClient<
     id: string | number,
     viewNames: ReadonlySet<string>,
   ): ViewRef<TName> {
+    if (this.refSource) {
+      return this.refSource.stableRefWithViewNames(type, id, viewNames);
+    }
     const entityId = toEntityId(type, id);
     const names = viewNamesForType(viewNames, type);
     const key = `${typeof id}:${String(id)}:${getViewNamesKey(names)}`;
