@@ -145,10 +145,13 @@ import {
 } from './selection.ts';
 import {
   compileListKey,
+  coversPath,
+  expandStalePaths,
   getListKey,
   List,
   mergePreservingExisting,
   parseListKey,
+  readRecordPath,
   Store,
   type StorePreview,
 } from './store.ts';
@@ -1744,15 +1747,41 @@ export class FateClient<
     return this.rootValues.get(key);
   }
 
-  /**
-   * Values that so far came only from disk, which a hydrated snapshot replaces.
-   * An entry stops counting once the value changes. A later fetch that returns
-   * the same primitive as disk still counts as restored, which is harmless: the
-   * snapshot is at least as new.
-   */
+  /** Values supplied only by disk, still eligible for replacement by hydration. */
   private readonly restoredFields = new Map<EntityId, Map<string, unknown>>();
   private readonly restoredLists = new Map<string, List | undefined>();
   private readonly restoredRoots = new Map<string, unknown>();
+
+  // A confirmed write can match disk exactly and produce no store change.
+  private confirmRestoredFields(id: EntityId, paths: ReadonlySet<string>) {
+    const restored = this.restoredFields.get(id);
+    if (!restored || this.store.isRecordingOptimistic || this.store.isPreviewing) {
+      return;
+    }
+    this.store.afterCommit(() => {
+      for (const path of paths) {
+        const field = path.split('.', 1)[0];
+        if (field !== path && restored.has(field)) {
+          // Split the disk value only on the first partial embedded write.
+          const disk = { [field]: restored.get(field) };
+          restored.delete(field);
+          for (const leaf of expandStalePaths(disk, [field])) {
+            if (leaf !== field) {
+              restored.set(leaf, readRecordPath(disk, leaf));
+            }
+          }
+        }
+      }
+      for (const path of restored.keys()) {
+        if (coversPath(paths, path)) {
+          restored.delete(path);
+        }
+      }
+      if (!restored.size) {
+        this.restoredFields.delete(id);
+      }
+    });
+  }
 
   private rememberRestoredFields(id: EntityId, fields: ReadonlyArray<string>) {
     const record = this.store.read(id);
@@ -1769,18 +1798,18 @@ export class FateClient<
     }
   }
 
-  /** Fields of `record` that still hold the value restored from disk. */
+  /** Paths in `record` that still hold the value restored from disk. */
   private getRestoredFields(id: EntityId, record: AnyRecord) {
     const restored = this.restoredFields.get(id);
     if (!restored) {
       return undefined;
     }
     const fields = new Set<string>();
-    for (const [field, value] of restored) {
-      if (Object.is(record[field], value)) {
-        fields.add(field);
+    for (const [path, value] of restored) {
+      if (Object.is(readRecordPath(record, path), value)) {
+        fields.add(path);
       } else {
-        restored.delete(field);
+        restored.delete(path);
       }
     }
     if (!restored.size) {
@@ -2595,6 +2624,9 @@ export class FateClient<
           )
         ) {
           const generation = this.applyingGeneration ?? ++this.writeGeneration;
+          if (this.restoredFields.has(entityId)) {
+            this.confirmRestoredFields(entityId, new Set(keys));
+          }
           for (const key of keys) {
             this.acceptFieldWrite(entityId, key, generation);
           }
@@ -4383,6 +4415,7 @@ export class FateClient<
       if (connectionResult === null) {
         if (replacing && acceptsList()) {
           this.rootValues.set(listVersionKey, null);
+          this.restoredRoots.delete(`value:${listVersionKey}`);
           applyResponse(() => this.store.restoreList(connection.key));
         }
         return { list: this.store.getListState(connection.key), page: receivedPage };
@@ -6655,6 +6688,7 @@ export class FateClient<
         return;
       }
       this.rootRequests.set(item.queryKey, toEntityId(localRoot.type, localRoot.id));
+      this.restoredRoots.delete(`request:${item.queryKey}`);
       await this.fetchByIdAndNormalize(
         item.type,
         [localRoot.id],
@@ -6703,6 +6737,7 @@ export class FateClient<
       if (!record || typeof record !== 'object') {
         if (acceptRoot()) {
           this.rootRequests.set(item.queryKey, null);
+          this.restoredRoots.delete(`request:${item.queryKey}`);
         }
         return;
       }
@@ -6712,6 +6747,7 @@ export class FateClient<
       );
       if (acceptRoot()) {
         this.rootRequests.set(item.queryKey, entityId);
+        this.restoredRoots.delete(`request:${item.queryKey}`);
       }
       await this.loadClientEdges([entityId], item.plan.paths, item.plan, signal, fetchAll);
     });
@@ -6741,6 +6777,7 @@ export class FateClient<
       this.assertPersistenceActive();
       if (this.acceptWrite(`root:${item.queryKey}`, generation)) {
         this.rootValues.set(item.queryKey, value);
+        this.restoredRoots.delete(`value:${item.queryKey}`);
       }
     });
   }
@@ -6780,6 +6817,7 @@ export class FateClient<
         const stale = this.store.getListState(item.listKey)?.stale;
         if (acceptList && !(stale && getPaginationArgsInfo(item.argsPayload).hasCursorArg)) {
           this.rootValues.set(`list:${item.listKey}`, null);
+          this.restoredRoots.delete(`value:list:${item.listKey}`);
           if (stale) {
             this.withWriteGeneration(generation, () =>
               this.store.restoreList(item.listKey, undefined),
@@ -7045,11 +7083,15 @@ export class FateClient<
         ? (path: string) =>
             readOptimisticField(confirmed, path)?.appliedMutationIds?.includes(optimisticMutationId)
         : undefined;
-    const snapshotPaths = snapshot && new Set<string>();
-    const embeddedFields = snapshot && new Set<string>();
+    const trackRestored =
+      this.restoredFields.has(entityId) &&
+      !this.store.isRecordingOptimistic &&
+      !this.store.isPreviewing;
+    const writtenPaths = snapshot || trackRestored ? new Set<string>() : undefined;
+    const embeddedFields = writtenPaths && new Set<string>();
     let writtenEmbeddedPaths = 0;
-    const embeddedSnapshotPath =
-      Boolean(snapshot || optimisticMutationId) &&
+    const acceptEmbeddedPath =
+      Boolean(writtenPaths || optimisticMutationId) &&
       ((path: string, replace: boolean, stamp = true) => {
         if (isAcknowledged?.(path)) {
           return false;
@@ -7066,7 +7108,7 @@ export class FateClient<
         }
         if (stamp) {
           writtenEmbeddedPaths++;
-          snapshotPaths?.add(path);
+          writtenPaths?.add(path);
         }
         return true;
       });
@@ -7472,9 +7514,9 @@ export class FateClient<
             (replacedPaths ??= new Set()),
             true,
             childInput,
-            embeddedSnapshotPath || undefined,
+            acceptEmbeddedPath || undefined,
           );
-          if (!embeddedSnapshotPath || writtenEmbeddedPaths !== previousSize) {
+          if (!acceptEmbeddedPath || writtenEmbeddedPaths !== previousSize) {
             embeddedFields?.add(storageKey);
             setRecordValue(result, storageKey, embeddedValue);
           }
@@ -7537,7 +7579,7 @@ export class FateClient<
         (acceptReconciled
           ? acceptReconciled(storageKey)
           : this.acceptFieldWrite(entityId, storageKey, generation)) &&
-        (!embeddedSnapshotPath || embeddedSnapshotPath(storageKey, true))
+        (!acceptEmbeddedPath || acceptEmbeddedPath(storageKey, true))
       ) {
         // JSON omits selected undefined fields. Clear any previous value.
         const previous = this.store.read(entityId);
@@ -7552,13 +7594,18 @@ export class FateClient<
       }
     }
 
-    if (snapshot && snapshotPaths) {
+    if (writtenPaths) {
       for (const field of Object.keys(result)) {
         if (!embeddedFields?.has(field)) {
-          snapshotPaths.add(field);
+          writtenPaths.add(field);
         }
       }
-      for (const path of snapshotPaths) {
+      if (trackRestored) {
+        this.confirmRestoredFields(entityId, writtenPaths);
+      }
+    }
+    if (snapshot && writtenPaths) {
+      for (const path of writtenPaths) {
         const key = optimisticFieldKey(path);
         const previous = beforeSnapshot?.[key] as typeof snapshot | undefined;
         const next = mergeOptimisticAcknowledgements(previous, snapshot);

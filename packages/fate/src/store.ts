@@ -161,6 +161,14 @@ const isPlainRecord = (value: unknown): value is AnyRecord => {
   return prototype === Object.prototype || prototype === null;
 };
 
+export const readRecordPath = (record: AnyRecord, path: string): unknown => {
+  let value: unknown = record;
+  for (const key of path.split('.')) {
+    value = isPlainRecord(value) && Object.hasOwn(value, key) ? value[key] : undefined;
+  }
+  return value;
+};
+
 /** Expand cached objects so a partial refresh can clear just the returned leaves. */
 export const expandStalePaths = (record: AnyRecord, paths: Iterable<string>) => {
   const stale = new Set<string>();
@@ -180,11 +188,7 @@ export const expandStalePaths = (record: AnyRecord, paths: Iterable<string>) => 
     stale.add(path);
   };
   for (const path of paths) {
-    let value: unknown = record;
-    for (const key of path.split('.')) {
-      value = isPlainRecord(value) && Object.hasOwn(value, key) ? value[key] : undefined;
-    }
-    visit(path, value);
+    visit(path, readRecordPath(record, path));
   }
   return [...stale];
 };
@@ -280,14 +284,11 @@ const mergeHydrationRecords = (
   return result;
 };
 
-/**
- * Lets `incoming` win for `fields` of `previous`. Nested records are merged with
- * `incoming` winning, so paths that only `previous` has keep their values.
- */
-const preferIncomingFields = (
+// Only paths still supplied by disk can take their values from the page.
+const mergeRestoredPaths = (
   previous: AnyRecord,
   incoming: AnyRecord,
-  fields: ReadonlyArray<string>,
+  replaced: ReadonlySet<string>,
 ): AnyRecord => {
   // Merge in the opposite direction for disk fields, then put back any
   // newer persisted paths together with their mutation acknowledgements.
@@ -296,25 +297,20 @@ const preferIncomingFields = (
     mergePreservingExisting(previous, incoming),
     { preferVersioned: true },
   );
-  const result: AnyRecord = Object.create(null);
-  const replaced = new Set(fields);
-  const isReplaced = (key: string) =>
-    replaced.has(isOptimisticFieldKey(key) ? optimisticFieldPath(key).split('.', 1)[0] : key);
-  for (const key of Object.keys(previous)) {
-    if (!isReplaced(key)) {
-      result[key] = previous[key];
+  const retained = { ...previous };
+  for (const path of replaced) {
+    omitRestoredPath(retained, path);
+  }
+  for (const key of Object.keys(retained)) {
+    if (isOptimisticFieldKey(key) && coversPath(replaced, optimisticFieldPath(key))) {
+      delete retained[key];
     }
   }
-  for (const key of Object.keys(preferred)) {
-    if (isReplaced(key)) {
-      result[key] = preferred[key];
-    }
-  }
-  return result;
+  return mergePreservingExisting(preferred, retained);
 };
 
 /** Whether `path` or one of its ancestors is in `paths`. */
-const coversPath = (paths: ReadonlySet<string>, path: string) => {
+export const coversPath = (paths: ReadonlySet<string>, path: string) => {
   for (let end = path.length; end > 0; end = path.lastIndexOf('.', end - 1)) {
     if (paths.has(path.slice(0, end))) {
       return true;
@@ -618,12 +614,17 @@ export class Store {
     }
   }
 
-  private publishChange(change: StoreChange, owner?: ListKeyParts | null) {
+  /** @internal Defer bookkeeping until the surrounding transaction commits. */
+  afterCommit(apply: () => void) {
     if (this.transactionChanges) {
-      this.transactionChanges.push(() => this.onChange?.(change, owner));
+      this.transactionChanges.push(apply);
     } else {
-      this.onChange?.(change, owner);
+      apply();
     }
+  }
+
+  private publishChange(change: StoreChange, owner?: ListKeyParts | null) {
+    this.afterCommit(() => this.onChange?.(change, owner));
   }
 
   get hasOptimisticUpdates(): boolean {
@@ -1091,7 +1092,7 @@ export class Store {
       initialRecords?: WeakSet<AnyRecord>;
       /** Data restored from disk, which `preserve-existing` lets the snapshot replace. */
       restored?: Readonly<{
-        /** Fields of `record`, the record the snapshot merges into, that came from disk. */
+        /** Paths in the confirmed record still supplied by disk. */
         fields: (id: EntityId, record: AnyRecord) => ReadonlySet<string> | undefined;
         /** Whether `list`, the list the snapshot would replace, came from disk. */
         list: (key: string, list: List) => boolean;
@@ -1151,14 +1152,15 @@ export class Store {
         previous && mode === 'preserve-existing'
           ? options.restored?.fields(id, previous)
           : undefined;
-      const replaced = restored ? Object.keys(incoming).filter((field) => restored.has(field)) : [];
-      if (replaced.length) {
+      const replaced =
+        restored && new Set([...restored].filter((path) => retainsExistingPath(incoming, path)));
+      if (replaced?.size) {
         // Paths the snapshot now provides are no longer stale.
         const fresh = new Set(incomingCoverage.get(id));
         const stale = this.stalePaths.get(id)?.filter((path) => {
           const field = path.split('.', 1)[0];
           return (
-            !replaced.includes(field) ||
+            !coversPath(replaced, path) ||
             (readOptimisticField(previous, path)?.revision ?? -1) >
               (readOptimisticField(incoming, path)?.revision ?? -1) ||
             (isPlainRecord(previous![field]) &&
@@ -1175,10 +1177,9 @@ export class Store {
       const next =
         previous && mode === 'preserve-existing' && !options.initialRecords?.has(previous)
           ? (reconcileOptimisticDeletion(previous, incoming) ??
-            mergePreservingExisting(
-              incoming,
-              replaced.length ? preferIncomingFields(previous, incoming, replaced) : previous,
-            ))
+            (replaced?.size
+              ? mergeRestoredPaths(previous, incoming, replaced)
+              : mergePreservingExisting(incoming, previous)))
           : incoming;
       records.set(id, previous && areHydrationValuesEqual(previous, next) ? previous : next);
       if (optimisticDeletionRevision(next) !== undefined) {

@@ -1,6 +1,7 @@
 import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import {
+  decodeClientHydrationState,
   decodeHydrationValue,
   encodeHydrationValue,
   type FateDehydratedState,
@@ -8,7 +9,7 @@ import {
 import { mutation } from '../mutation.ts';
 import { createNodeRef, getNodeRefId } from '../node-ref.ts';
 import { toEntityId } from '../ref.ts';
-import { clientRoot } from '../root.ts';
+import { clientRoot, clientValueRoot } from '../root.ts';
 import { getListKey, parseListKey, Store } from '../store.ts';
 import type { AnyRecord, FateRoots, SelectionOf, ViewSnapshot } from '../types.ts';
 import { view } from '../view.ts';
@@ -416,6 +417,84 @@ test('clears staleness of restored fields a snapshot replaces', () => {
 
   expect(browser.store.read(postId)).toMatchObject({ title: 'Server' });
   expect(browser.store.hasStaleRecord(postId)).toBe(false);
+});
+
+test.each(['refetch', 'rewrite', 'rollback', 'optimistic'])(
+  'tracks which restored fields have confirmed writes after a %s',
+  async (action) => {
+    const postId = toEntityId('Post', 'post-1');
+    const roots = { post: clientRoot('Post') };
+    const saved = { __typename: 'Post', id: 'post-1', title: 'Saved' };
+    const makeClient = () =>
+      createClient({ roots, transport: { fetchById: async () => [saved] }, types });
+    const snapshot = (title: string) => {
+      const source = makeClient();
+      source.write(
+        'Post',
+        { ...saved, content: title, title },
+        new Set(['id', 'title', 'content']),
+      );
+      return source.dehydrate();
+    };
+    const browser = makeClient();
+    browser.restorePersistenceData(
+      decodeClientHydrationState(snapshot('Saved').data, undefined, true),
+    );
+    const write = (title: string) =>
+      browser.write('Post', { ...saved, title }, new Set(['id', 'title']));
+    let settle: (() => void) | undefined;
+    if (action === 'refetch') {
+      await browser.request(
+        { post: { id: 'post-1', view: view<Post>()({ title: true }) } },
+        { mode: 'network-only' },
+      );
+    } else if (action === 'rewrite') {
+      write('Changed');
+      write('Saved');
+    } else if (action === 'rollback') {
+      expect(() =>
+        browser.store.transaction(() => {
+          write('Changed');
+          throw new Error('rollback');
+        }),
+      ).toThrow('rollback');
+    } else {
+      settle = browser.store.optimisticUpdate(() => write('Pending'));
+    }
+    browser.hydrate(snapshot('Server'));
+    settle?.();
+
+    expect(browser.store.read(postId)).toMatchObject({
+      content: 'Server',
+      title: action === 'refetch' || action === 'rewrite' ? 'Saved' : 'Server',
+    });
+  },
+);
+
+test('a fresh query can confirm the same restored root ID and scalar value', async () => {
+  const roots = { flag: clientValueRoot<boolean>(), viewer: clientRoot<Post, 'Post'>('Post') };
+  const makeClient = (id: string, flag: boolean) =>
+    createClient({
+      roots,
+      transport: {
+        fetchById: vi.fn(),
+        fetchQuery: async (name) => (name === 'flag' ? flag : { __typename: 'Post', id }),
+      },
+      types,
+    });
+  const request = { flag: { value: true }, viewer: { view: view<Post>()({ id: true }) } } as const;
+  const disk = makeClient('post-1', false);
+  const server = makeClient('post-2', true);
+  await disk.request(request);
+  await server.request(request);
+  const browser = makeClient('post-1', false);
+  const saved = decodeClientHydrationState(disk.dehydrate().data, undefined, true);
+  browser.restorePersistenceData(saved);
+  await browser.request(request, { mode: 'network-only' });
+  browser.hydrate(server.dehydrate());
+
+  expect(browser.getPersistenceQuery(saved.rootRequests[0][0])).toBe(toEntityId('Post', 'post-1'));
+  expect(browser.getPersistenceValue(saved.rootValues![0][0])).toBe(false);
 });
 
 test('lets a snapshot replace a restored root value', () => {

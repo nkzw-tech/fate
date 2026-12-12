@@ -205,6 +205,43 @@ test.each([1, 3])(
   },
 );
 
+test.each([
+  { likes: 1, versioned: false },
+  { likes: 3, versioned: false },
+  { likes: 1, versioned: true },
+  { likes: 3, versioned: true },
+])(
+  'a partial write to stats.likes keeps stats.comments eligible for hydration ($likes, versioned $versioned)',
+  ({ likes, versioned }) => {
+    const browser = makeSnapshotClient();
+    const source = (revision: number) => {
+      const client = makeSnapshotClient();
+      const data = { id, stats: stats(revision, revision) };
+      client.write(
+        'Post',
+        versioned ? withOptimisticSnapshot(data, { revision }) : data,
+        new Set(['id', 'stats.comments', 'stats.likes']),
+      );
+      return client.dehydrate();
+    };
+    browser.restorePersistenceData(decodeClientHydrationState(source(1).data, undefined, true));
+    const update = { id, stats: { likes } };
+    browser.write(
+      'Post',
+      versioned ? withOptimisticSnapshot(update, { revision: 3 }) : update,
+      new Set(['id', 'stats.likes']),
+    );
+    browser.hydrate(source(2));
+
+    const cached = browser.store.read('Post:1');
+    expect(cached?.stats).toEqual(stats(2, likes));
+    if (versioned) {
+      expect(readOptimisticField(cached, 'stats.likes')?.revision).toBe(3);
+      expect(readOptimisticField(cached, 'stats.comments')?.revision).toBe(2);
+    }
+  },
+);
+
 const revisionMetadata = (revision: number) => ({
   appliedMutationIds: [String(revision)],
   revision,
