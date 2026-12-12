@@ -246,18 +246,14 @@ test('context.fate.request lets go of prefetched data after a while or when it f
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     await fate.request(postRequest('1'));
-    // A later prefetch of the same request replaces the earlier hold.
-    await fate.request(postRequest('1'));
-    expect(disposals.map((dispose) => dispose.mock.calls.length)).toEqual([1, 0]);
-
     vi.advanceTimersByTime(VOID_FATE_PREFETCH_RETAIN_MS - 1);
-    expect(disposals[1]).not.toHaveBeenCalled();
+    expect(disposals[0]).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
-    expect(disposals[1]).toHaveBeenCalledOnce();
+    expect(disposals[0]).toHaveBeenCalledOnce();
 
     fetchById.mockRejectedValueOnce(new Error('Offline'));
     await expect(fate.request(postRequest('2'))).rejects.toThrow('Offline');
-    expect(disposals[2]).toHaveBeenCalledOnce();
+    expect(disposals[1]).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   } finally {
     vi.useRealTimers();

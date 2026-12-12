@@ -53,36 +53,17 @@ declare module 'void/routes' {
  */
 export const VOID_FATE_PREFETCH_RETAIN_MS = 60_000;
 
-const retained = new WeakMap<FateClient<any, any>, Map<string, () => void>>();
-
-/** Keeps `request`'s data for a while, replacing an earlier prefetch's hold on it. */
+/**
+ * Keeps `request`'s data for a while. Holds are counted, so a repeated prefetch
+ * of the same request doesn't release it into fate's release buffer early.
+ */
 function retainPrefetch(client: FateClient<any, any>, request: Request): () => void {
-  const key = client.getRequestKey(request);
-  let holds = retained.get(client);
-  if (!holds) {
-    holds = new Map();
-    retained.set(client, holds);
-  }
-  // Retain before releasing an earlier hold on the same request. Releasing it
-  // first would drop the request into fate's release buffer, pushing out
-  // another released request.
-  const previous = holds.get(key);
   const handle = client.retain(request);
-  let released = false;
   const release = () => {
-    if (released) {
-      return;
-    }
-    released = true;
     clearTimeout(timer);
-    if (holds.get(key) === release) {
-      holds.delete(key);
-    }
     handle.dispose();
   };
   const timer = setTimeout(release, VOID_FATE_PREFETCH_RETAIN_MS);
-  holds.set(key, release);
-  previous?.();
   return release;
 }
 
