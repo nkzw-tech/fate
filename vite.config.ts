@@ -210,5 +210,6 @@ export default defineConfig({
       '.template-tests/**',
       'packages/create-fate/templates/fate/{drizzle,graphql,graphql-client,http,prisma,void}/**',
     ],
+    maxConcurrency: 2,
   },
 });

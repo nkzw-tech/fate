@@ -40,7 +40,7 @@ const getViteConfigImports = (source: string): Array<string> =>
     getPackageName(specifier!),
   ).filter((specifier) => !specifier.startsWith('.') && !builtinModules.has(specifier));
 
-describe('create-fate templates', () => {
+describe.concurrent('create-fate templates', () => {
   const registryVersions = new Map([
     ['@nkzw/fate', '1.2.3'],
     ['@nkzw/fate-indexeddb', '1.2.4'],
@@ -86,7 +86,7 @@ describe('create-fate templates', () => {
     }
   });
 
-  test('declare packages imported by root vite configs', () => {
+  test('declare packages imported by root vite configs', ({ expect }) => {
     for (const templateName of templateNames()) {
       const templateRoot = join(packageRoot, 'templates/fate', templateName);
       const packageJson = JSON.parse(readFileSync(join(templateRoot, 'package.json'), 'utf8')) as {
@@ -331,7 +331,7 @@ describe('create-fate templates', () => {
     }
   });
 
-  test('generates Vue projects for every backend template', async () => {
+  test('generates Vue projects for every backend template', async ({ expect }) => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'create-fate-vue-'));
     try {
       for (const templateName of templateNames().filter((name) => name !== 'client-only')) {
