@@ -25,7 +25,6 @@ export type UseRequestOptions = Omit<RequestOptions, 'mode'> & {
 const cacheOnlyGate = fulfilledThenable(undefined);
 const noopSubscribe = () => () => {};
 const getClientRender = () => false;
-const getHydrationRender = () => true;
 
 /**
  * Declares the data a screen needs and kicks off fetching, suspending while the
@@ -48,34 +47,91 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
 ): RequestResult<O, R> | undefined {
   const client = useFateClient();
   const hydrationReader = useHydrationReader(client);
-  // React switches this consumer to the live request path after it hydrates.
-  const hydrating = useSyncExternalStore(
-    noopSubscribe,
-    getClientRender,
-    hydrationReader ? getHydrationRender : getClientRender,
-  );
   const mode = options?.mode ?? 'cache-first';
   const cacheOnly = mode === 'cache-only';
   const key = client.getRequestKey(request);
   const timeout = options?.timeout;
   const signal = options?.signal;
   const maxAge = options?.persist?.maxAge;
-  const { promise, requestKey } = useMemo(
-    () =>
-      cacheOnly || hydrating
-        ? { promise: cacheOnlyGate, requestKey: key }
-        : client.prepareRequestForRender(request, options as RequestOptions),
-    // A mounted consumer keeps its preparation even if another consumer releases it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cacheOnly, client, hydrating, key, mode, timeout, signal, maxAge],
-  );
-
   const observer = useMemo(
     () => client.observeRequestForRender(request, hydrationReader, cacheOnly),
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [cacheOnly, client, hydrationReader, key, mode],
   );
+  const preparation = useMemo(() => {
+    const prepare = () => client.prepareRequestForRender(request, options as RequestOptions);
+    if (!hydrationReader || cacheOnly) {
+      return {
+        getServerSnapshot: getClientRender,
+        getSnapshot: getClientRender,
+        prepare,
+        subscribe: noopSubscribe,
+      };
+    }
+
+    // Only a consumer that read server HTML starts with an open Suspense gate.
+    // A later mount under this provider must prepare its own request.
+    let hydrated = false;
+    let failure: { error: unknown } | undefined;
+    return {
+      getServerSnapshot: () => {
+        hydrated = true;
+        return true;
+      },
+      getSnapshot: () => {
+        if (failure) {
+          throw failure.error;
+        }
+        return hydrated;
+      },
+      prepare,
+      subscribe(notify: () => void) {
+        if (!hydrated) {
+          return () => {};
+        }
+        if (!observer.isComplete()) {
+          hydrated = false;
+          notify();
+          return () => {};
+        }
+        // Start after commit without rendering through a still-hydrating boundary.
+        // The live observer publishes data changes. Only errors need a separate render.
+        let active = true;
+        void Promise.resolve()
+          .then(() => {
+            if (!active) {
+              return;
+            }
+            const { promise, requestKey } = prepare();
+            return mode === 'cache-first'
+              ? promise
+              : promise.finally(() => client.releaseRequestKey(requestKey, mode, promise));
+          })
+          .catch((error: unknown) => {
+            if (active) {
+              failure = { error };
+              notify();
+            }
+          });
+        return () => {
+          active = false;
+        };
+      },
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cacheOnly, client, hydrationReader, mode, observer, timeout, signal, maxAge]);
+  const hydrating = useSyncExternalStore(
+    preparation.subscribe,
+    preparation.getSnapshot,
+    preparation.getServerSnapshot,
+  );
+  const { promise, requestKey } = useMemo(
+    () =>
+      cacheOnly || hydrating ? { promise: cacheOnlyGate, requestKey: key } : preparation.prepare(),
+    [cacheOnly, hydrating, key, preparation],
+  );
+
   const observed = useMemo(
     () => {
       return {

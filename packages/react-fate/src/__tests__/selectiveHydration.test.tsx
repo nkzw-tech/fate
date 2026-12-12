@@ -209,61 +209,71 @@ test('uses the snapshot of an explicit client under a different provider', async
   }
 });
 
-test('keeps the server result visible during a network-only refresh after hydration', async () => {
-  const roots = { title: clientValueRoot<string>() };
-  const request = { title: { value: true } } as const;
-  const fetchById = vi.fn();
-  const server = createClient({
-    roots,
-    transport: { fetchById, fetchQuery: async () => 'Original' },
-  });
-  await server.request(request);
-  const snapshot = server.dehydrate();
-  const pending = Promise.withResolvers<string>();
-  const fetchQuery = vi.fn(() => pending.promise);
-  const browser = createClient({ roots, transport: { fetchById, fetchQuery } });
-  browser.hydrate(snapshot);
-  const onCommit = vi.fn();
-  function Title() {
-    const { title } = useRequest(request, { mode: 'network-only' });
-    useEffect(onCommit, []);
-    return <p>{title}</p>;
-  }
-  const app = (
-    <Suspense fallback="Refreshing">
-      <Title />
-    </Suspense>
-  );
-  const container = document.createElement('div');
-  container.innerHTML = renderToString(
-    <FateClient client={server} hydrationState={snapshot}>
-      {app}
-    </FateClient>,
-  );
-  const original = container.querySelector('p');
-  const onRecoverableError = vi.fn();
-  fetchQuery.mockImplementation(() => {
-    expect(onCommit).toHaveBeenCalledOnce();
-    return pending.promise;
-  });
-  let root: ReturnType<typeof hydrateRoot> | undefined;
-  try {
-    await act(async () => {
-      root = hydrateRoot(
-        container,
-        <FateClient client={browser} hydrationState={snapshot}>
-          {app}
-        </FateClient>,
-        { onRecoverableError },
-      );
+test.each(['success', 'failure'])(
+  'keeps the server result visible during a network-only refresh after hydration (%s)',
+  async (outcome) => {
+    const roots = { title: clientValueRoot<string>() };
+    const request = { title: { value: true } } as const;
+    const fetchById = vi.fn();
+    const server = createClient({
+      roots,
+      transport: { fetchById, fetchQuery: async () => 'Original' },
     });
-    expect(fetchQuery).toHaveBeenCalledOnce();
-    expect(container.textContent).toBe('Original');
-    await act(async () => pending.resolve('Updated'));
-    expect(container.querySelector('p')).toBe(original);
-    expect(container.textContent).toBe('Updated');
-    expect(onRecoverableError).not.toHaveBeenCalled();
-  } finally {
-    await act(async () => root?.unmount());
-  }
-});
+    await server.request(request);
+    const snapshot = server.dehydrate();
+    const pending = Promise.withResolvers<string>();
+    const fetchQuery = vi.fn(() => pending.promise);
+    const browser = createClient({ roots, transport: { fetchById, fetchQuery } });
+    browser.hydrate(snapshot);
+    const onCommit = vi.fn();
+    function Title() {
+      const { title } = useRequest(request, { mode: 'network-only' });
+      useEffect(onCommit, []);
+      return <p>{title}</p>;
+    }
+    const app = (
+      <Suspense fallback="Refreshing">
+        <Title />
+      </Suspense>
+    );
+    const container = document.createElement('div');
+    container.innerHTML = renderToString(
+      <FateClient client={server} hydrationState={snapshot}>
+        {app}
+      </FateClient>,
+    );
+    const original = container.querySelector('p');
+    const onRecoverableError = vi.fn();
+    fetchQuery.mockImplementation(() => {
+      expect(onCommit).toHaveBeenCalledOnce();
+      return pending.promise;
+    });
+    let root: ReturnType<typeof hydrateRoot> | undefined;
+    try {
+      await act(async () => {
+        root = hydrateRoot(
+          container,
+          <FateClient client={browser} hydrationState={snapshot}>
+            {app}
+          </FateClient>,
+          { onRecoverableError },
+        );
+      });
+      expect(fetchQuery).toHaveBeenCalledOnce();
+      expect(container.textContent).toBe('Original');
+      if (outcome === 'failure') {
+        await expect(async () => {
+          await act(async () => pending.reject(new Error('Refresh failed')));
+        }).rejects.toThrow('Refresh failed');
+        expect(fetchQuery).toHaveBeenCalledOnce();
+        return;
+      }
+      await act(async () => pending.resolve('Updated'));
+      expect(container.querySelector('p')).toBe(original);
+      expect(container.textContent).toBe('Updated');
+      expect(onRecoverableError).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root?.unmount());
+    }
+  },
+);

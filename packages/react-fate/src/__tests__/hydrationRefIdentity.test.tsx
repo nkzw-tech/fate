@@ -59,7 +59,7 @@ function Leaf({
   );
 }
 
-const Child = memo(function Child({ post }: { post: ViewRef<'Post'> }) {
+function Child({ post }: { post: ViewRef<'Post'> }) {
   const { author, comments, title } = useView(PostView, post);
   const [items] = useListView(commentsView, comments);
   return (
@@ -70,29 +70,49 @@ const Child = memo(function Child({ post }: { post: ViewRef<'Post'> }) {
       </Suspense>
     </article>
   );
-});
+}
+
+const Memoized = memo(Child);
 
 const results = new Set<object>();
 
-function Parent() {
-  const result = useRequest(request);
+function Parent({
+  memoized,
+  mode,
+}: {
+  memoized: boolean;
+  mode: 'cache-first' | 'network-only' | 'stale-while-revalidate';
+}) {
+  const Panel = memoized ? Memoized : Child;
+  const result = useRequest(request, { mode });
   results.add(result);
-  return <Child post={result.post} />;
+  return <Panel post={result.post} />;
 }
 
-test.each(['empty', 'records', 'lists', 'both'])(
-  'keeps server HTML of nested boundaries below a request when hydration ends (disk %s)',
-  async (disk) => {
+test.each([
+  ...[true, false].flatMap((memoized) =>
+    ['empty', 'records', 'lists', 'both'].map((disk) => ({
+      disk,
+      memoized,
+      mode: 'cache-first' as const,
+    })),
+  ),
+  { disk: 'empty', memoized: false, mode: 'network-only' as const },
+  { disk: 'empty', memoized: false, mode: 'stale-while-revalidate' as const },
+])(
+  'keeps server HTML of nested boundaries below a request when hydration ends (memoized $memoized, disk $disk, $mode)',
+  async ({ disk, memoized, mode }) => {
     const server = createClient({ roots, types });
+    const data: Post = {
+      __typename: 'Post',
+      author: { __typename: 'User', id: 'user', name: 'Ada' },
+      comments: [{ __typename: 'Comment', id: 'comment', text: 'Hello' }],
+      id: 'post',
+      title: 'Title',
+    };
     server.write(
       'Post',
-      {
-        __typename: 'Post',
-        author: { __typename: 'User', id: 'user', name: 'Ada' },
-        comments: [{ __typename: 'Comment', id: 'comment', text: 'Hello' }],
-        id: 'post',
-        title: 'Title',
-      },
+      data,
       new Set(['author.id', 'author.name', 'comments.id', 'comments.text', 'id', 'title']),
     );
     await server.request(request);
@@ -100,14 +120,15 @@ test.each(['empty', 'records', 'lists', 'both'])(
 
     const container = document.createElement('div');
     container.innerHTML = renderToString(
-      <FateClient client={server}>
-        <Parent />
+      <FateClient client={server} hydrationState={snapshot}>
+        <Parent memoized={memoized} mode={mode} />
       </FateClient>,
     );
     const leaf = container.querySelector('span');
     expect(leaf?.textContent).toBe('Ada: Hello');
 
-    const fetchById = vi.fn();
+    const refresh = Promise.withResolvers<Array<Post>>();
+    const fetchById = vi.fn(() => refresh.promise);
     const browser = createClient({ roots, transport: { fetchById }, types });
     if (disk !== 'empty') {
       const saved = server.store.dehydrate();
@@ -132,18 +153,20 @@ test.each(['empty', 'records', 'lists', 'both'])(
         root = hydrateRoot(
           container,
           <FateClient client={browser} hydrationState={snapshot}>
-            <Parent />
+            <Parent memoized={memoized} mode={mode} />
           </FateClient>,
           { onRecoverableError },
         );
       });
       expect(container.querySelector('span')).toBe(leaf);
 
+      expect(fetchById).toHaveBeenCalledTimes(mode === 'cache-first' ? 0 : 1);
+      await act(async () => refresh.resolve([data]));
+      expect(container.querySelector('span')).toBe(leaf);
       await act(async () => ready.resolve());
       expect(onRecoverableError).not.toHaveBeenCalled();
       expect(container.querySelector('span')).toBe(leaf);
       expect(results.size).toBe(1);
-      expect(fetchById).not.toHaveBeenCalled();
 
       await act(async () => {
         browser.write(

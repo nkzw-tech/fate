@@ -67,7 +67,7 @@ type Result = Readonly<{
   settings: Settings;
 }>;
 
-const Page = memo(function Page({ result }: { result: Result }) {
+function Page({ result }: { result: Result }) {
   return (
     <main>
       <Suspense fallback={null}>
@@ -81,17 +81,20 @@ const Page = memo(function Page({ result }: { result: Result }) {
       </Suspense>
     </main>
   );
-});
+}
+
+const Memoized = memo(Page);
 
 const results = new Set<object>();
 
-function Parent() {
+function Parent({ memoized }: { memoized: boolean }) {
+  const Panel = memoized ? Memoized : Page;
   const result: Result = useRequest(request);
   results.add(result);
-  return <Page result={result} />;
+  return <Panel result={result} />;
 }
 
-const setup = async () => {
+const setup = async (memoized = false) => {
   const server = createClient({
     roots,
     transport: {
@@ -109,7 +112,7 @@ const setup = async () => {
   const container = document.createElement('div');
   container.innerHTML = renderToString(
     <FateClient client={server}>
-      <Parent />
+      <Parent memoized={memoized} />
     </FateClient>,
   );
   const nodes = [...container.querySelectorAll('span')];
@@ -129,7 +132,7 @@ const setup = async () => {
     root = hydrateRoot(
       container,
       <FateClient client={browser} hydrationState={snapshot}>
-        <Parent />
+        <Parent memoized={memoized} />
       </FateClient>,
       { onRecoverableError },
     );
@@ -148,24 +151,27 @@ const setup = async () => {
   };
 };
 
-test('keeps nodes, list and value roots stable when hydration ends', async () => {
-  const { container, dispose, fetch, nodes, onRecoverableError } = await setup();
-  try {
-    expect(nodes.map((node) => node.textContent)).toEqual([
-      'Title 1970-01-01T00:00:00.000Z',
-      'Title 1970-01-01T00:00:00.000Z',
-      'dark a,b',
-    ]);
-    expect(onRecoverableError).not.toHaveBeenCalled();
-    [...container.querySelectorAll('span')].forEach((node, index) =>
-      expect(node).toBe(nodes[index]),
-    );
-    expect(results.size).toBe(1);
-    expect(fetch).not.toHaveBeenCalled();
-  } finally {
-    await dispose();
-  }
-});
+test.each([true, false])(
+  'keeps nodes, list and value roots stable when hydration ends (memoized %s)',
+  async (memoized) => {
+    const { container, dispose, fetch, nodes, onRecoverableError } = await setup(memoized);
+    try {
+      expect(nodes.map((node) => node.textContent)).toEqual([
+        'Title 1970-01-01T00:00:00.000Z',
+        'Title 1970-01-01T00:00:00.000Z',
+        'dark a,b',
+      ]);
+      expect(onRecoverableError).not.toHaveBeenCalled();
+      [...container.querySelectorAll('span')].forEach((node, index) =>
+        expect(node).toBe(nodes[index]),
+      );
+      expect(results.size).toBe(1);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      await dispose();
+    }
+  },
+);
 
 test('shows a changed date written right after hydration', async () => {
   const { browser, container, dispose, onRecoverableError } = await setup();

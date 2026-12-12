@@ -4940,6 +4940,7 @@ export class FateClient<
     return {
       getServerSnapshot: reader ? () => read(reader) : getSnapshot,
       getSnapshot,
+      isComplete: () => this.hasRequestData(descriptor),
       subscribe: cacheOnly
         ? this.observeRequest(request, { mode: 'cache-only' }).subscribe
         : (listener: () => void) => this.subscribeRequestDescriptor(descriptor, listener),
@@ -7536,7 +7537,18 @@ export class FateClient<
             ),
           );
 
-          this.store.setList(listKey, nextListState, {
+          // An identical refresh can keep live list readers stable. A confirmed
+          // disk list still needs a new identity to win over a later page snapshot.
+          const list =
+            previousList &&
+            !listChanged &&
+            previousList !== this.restoredLists.get(listKey) &&
+            previousList.windows === nextListState.windows &&
+            previousList.afterCursor === nextListState.afterCursor &&
+            previousList.beforeCursor === nextListState.beforeCursor
+              ? previousList
+              : nextListState;
+          this.store.setList(listKey, list, {
             field: field.name,
             hash: fieldArgs?.hash === 'default' ? undefined : fieldArgs?.hash,
             ownerId: entityId,

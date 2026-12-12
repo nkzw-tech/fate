@@ -73,7 +73,7 @@ function ManagerName({ manager }: { manager: Manager }) {
 
 const profiles = new Set<object>();
 
-const ProfilePage = memo(function ProfilePage({ profile }: { profile: ViewRef<'Profile'> }) {
+function ProfilePage({ profile }: { profile: ViewRef<'Profile'> }) {
   const data = useView(ProfileView, profile);
   profiles.add(data);
   return (
@@ -89,16 +89,21 @@ const ProfilePage = memo(function ProfilePage({ profile }: { profile: ViewRef<'P
       </Suspense>
     </main>
   );
-});
-
-function Parent() {
-  const { profile } = useRequest(request);
-  return <ProfilePage profile={profile} />;
 }
 
-test.each(['empty', 'records'])(
-  'keeps server HTML of boundaries that receive view data when hydration ends (disk %s)',
-  async (disk) => {
+const Memoized = memo(ProfilePage);
+
+function Parent({ memoized }: { memoized: boolean }) {
+  const Panel = memoized ? Memoized : ProfilePage;
+  const { profile } = useRequest(request);
+  return <Panel profile={profile} />;
+}
+
+test.each(
+  [true, false].flatMap((memoized) => ['empty', 'records'].map((disk) => ({ disk, memoized }))),
+)(
+  'keeps server HTML of boundaries that receive view data when hydration ends (memoized $memoized, disk $disk)',
+  async ({ disk, memoized }) => {
     const server = createClient({ roots, types });
     server.write(
       'Profile',
@@ -117,7 +122,7 @@ test.each(['empty', 'records'])(
     const container = document.createElement('div');
     container.innerHTML = renderToString(
       <FateClient client={server}>
-        <Parent />
+        <Parent memoized={memoized} />
       </FateClient>,
     );
     const nodes = ['h1', 'h2', 'h3'].map((selector) => container.querySelector(selector));
@@ -147,7 +152,7 @@ test.each(['empty', 'records'])(
         root = hydrateRoot(
           container,
           <FateClient client={browser} hydrationState={snapshot}>
-            <Parent />
+            <Parent memoized={memoized} />
           </FateClient>,
           { onRecoverableError },
         );
