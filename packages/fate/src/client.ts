@@ -1055,6 +1055,12 @@ export class FateClient<
   private readonly operationLifetime: OperationLifetime;
   private readonly hydrationLimits: HydrationLimits;
   private hydrationScope: HydrationScope;
+  // Readers and the live store start with the same immutable records, lists
+  // and value roots. Each store replaces its own entries on write.
+  private readonly hydrationData = new WeakMap<
+    FateDehydratedState<HydrationScope>,
+    ClientHydrationState
+  >();
   private isHydrationReader = false;
   // The live client owns ref identity, optimistic resolutions and GC tracking.
   private refSource?: FateClient<Roots, Mutations, HydrationScope>;
@@ -1423,7 +1429,12 @@ export class FateClient<
       throw new Error(`fate: Cannot hydrate with 'replace' while requests are pending.`);
     }
     this.store.assertCanHydrate();
-    const decoded = decodeClientHydrationState(state.data, this.hydrationLimits, true);
+    const snapshots = (this.refSource ?? this).hydrationData;
+    let decoded = snapshots.get(state);
+    if (!decoded) {
+      decoded = decodeClientHydrationState(state.data, this.hydrationLimits, true);
+      snapshots.set(state, decoded);
+    }
     this.hasOptimisticSnapshots ||= decoded.store.records.some(
       ([, record]) => latestOptimisticRevision(record) !== undefined,
     );
@@ -1501,9 +1512,9 @@ export class FateClient<
       types: [...this.types.values()],
     });
     reader.clientState.copyReadDefinitionsFrom(this.clientState);
+    reader.refSource = this;
     reader.hydrate(state, { merge: 'replace' });
     reader.isHydrationReader = true;
-    reader.refSource = this;
 
     // References can cross from hydrated parents to pending children. Preserve
     // their metadata in either reader without sharing records or subscriptions.
@@ -4907,6 +4918,33 @@ export class FateClient<
     };
   }
 
+  /** @internal One descriptor owns both snapshots for the lifetime of a render observer. */
+  observeRequestForRender<R extends Request>(
+    request: R,
+    reader: FateClient<Roots, Mutations> | null,
+    cacheOnly: boolean,
+  ) {
+    const descriptor = this.createRequestDescriptor(request);
+    const read = (source: FateClient<Roots, Mutations>) => {
+      if ((cacheOnly || source.isHydrationReader) && !source.hasRequestData(descriptor)) {
+        if (cacheOnly) {
+          return undefined;
+        }
+        throw new Error('fate: The server hydration snapshot is missing data for this request.');
+      }
+      const data = source.getRequestResultFromDescriptor(descriptor, this);
+      return cacheOnly ? this.cacheOnlyRequestResult(descriptor, data) : data;
+    };
+    const getSnapshot = () => read(this);
+    return {
+      getServerSnapshot: reader ? () => read(reader) : getSnapshot,
+      getSnapshot,
+      subscribe: cacheOnly
+        ? this.observeRequest(request, { mode: 'cache-only' }).subscribe
+        : (listener: () => void) => this.subscribeRequestDescriptor(descriptor, listener),
+    };
+  }
+
   /** @internal Observes result identities without starting work or restricting view refs. */
   observeRequestResult<R extends Request>(request: R) {
     const descriptor = this.createRequestDescriptor(request);
@@ -6221,11 +6259,12 @@ export class FateClient<
 
   private getRequestResultFromDescriptor(
     request: RequestDescriptor,
+    cache: FateClient<Roots, Mutations> = this,
   ): RequestResult<Roots, Request> {
-    const previous = this.requestResults.get(request);
+    const previous = cache.requestResults.get(request);
     let result: AnyRecord = previous ?? {};
     for (const item of request.items) {
-      const value = this.getRequestItemResult(item);
+      const value = this.getRequestItemResult(item, cache);
       if (!previous || !Object.is(previous[item.name], value)) {
         if (result === previous) {
           result = { ...previous };
@@ -6234,12 +6273,12 @@ export class FateClient<
       }
     }
     if (result !== previous) {
-      this.requestResults.set(request, result);
+      cache.requestResults.set(request, result);
     }
     return result as RequestResult<Roots, Request>;
   }
 
-  private getRequestItemResult(item: RequestItemDescriptor) {
+  private getRequestItemResult(item: RequestItemDescriptor, cache: FateClient<Roots, Mutations>) {
     if (item.kind === 'node') {
       return this.stableRefWithViewNames(item.type, item.ids[0], item.refViewNames);
     }
@@ -6276,7 +6315,7 @@ export class FateClient<
     // These containers depend only on immutable descriptor IDs or normalized list
     // state. Entity field changes are observed by views through their stable refs.
     const source = item.kind === 'nodes' ? item.ids : listState;
-    const cached = this.requestItemResults.get(item);
+    const cached = cache.requestItemResults.get(item);
     if (cached && Object.is(cached.source, source)) {
       return cached.value;
     }
@@ -6320,7 +6359,7 @@ export class FateClient<
         });
       }
     }
-    this.requestItemResults.set(item, { source, value });
+    cache.requestItemResults.set(item, { source, value });
     return value;
   }
 

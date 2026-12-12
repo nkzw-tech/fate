@@ -70,22 +70,17 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     [cacheOnly, client, hydrating, key, mode, timeout, signal, maxAge],
   );
 
+  const observer = useMemo(
+    () => client.observeRequestForRender(request, hydrationReader, cacheOnly),
+    // Equivalent inline selections share the same request identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cacheOnly, client, hydrationReader, key, mode],
+  );
   const observed = useMemo(
     () => {
-      const observe = (source: typeof client) => {
-        if (!cacheOnly) {
-          return source.observeRequestResult(request);
-        }
-        const observer = source.observeRequest(request, { mode: 'cache-only' });
-        return { getSnapshot: () => observer.getSnapshot().data, subscribe: observer.subscribe };
-      };
-      const live = observe(client);
       return {
-        ...live,
+        ...observer,
         client,
-        getServerSnapshot: hydrationReader
-          ? observe(hydrationReader).getSnapshot
-          : live.getSnapshot,
         mode,
         requestPromise: promise,
         retain: () => client.retain(request),
@@ -98,7 +93,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     },
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cacheOnly, client, hydrationReader, mode, promise, requestKey],
+    [client, mode, observer, promise, requestKey],
   );
   const deferred = useDeferredValue(observed);
   const active = cacheOnly ? observed : deferred;
