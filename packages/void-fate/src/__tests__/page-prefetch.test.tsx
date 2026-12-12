@@ -575,10 +575,7 @@ test('FatePage renders a navigated page on the server without asking the router'
   expect(isPrefetched).not.toHaveBeenCalled();
 });
 
-// Depends on nkzw-tech/fate#49, which lets a `cache-first` read join an
-// in-flight `network-only` read of the same request. Until it lands, the page
-// sends a second request. Remove `.fails` once it merges.
-test.fails('a prefetched navigation fetches its data once', async () => {
+test('a prefetched navigation fetches its data once', async () => {
   const response = Promise.withResolvers<void>();
   fetchList.mockImplementationOnce(async () => {
     await response.promise;
