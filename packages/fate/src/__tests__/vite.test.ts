@@ -140,7 +140,8 @@ test('shares one copy of fate with void-fate in pre-bundled dependencies', async
     ).toEqual(expect.arrayContaining(serverChunks));
   } finally {
     await server.close();
-    await rm(cacheDir, { force: true, recursive: true });
+    // The optimizer may still be finishing a write to deps_temp after close.
+    await rm(cacheDir, { force: true, maxRetries: 3, recursive: true });
   }
 });
 
