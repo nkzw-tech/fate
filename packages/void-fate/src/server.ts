@@ -257,8 +257,8 @@ export type {
   VoidMutationIdempotencyOptions,
 } from './idempotency.ts';
 export { getVoidFatePersistenceKey } from './persistence.ts';
-export { isFateNotFoundError, orMissing } from './page.ts';
-export type { FatePageMode, FatePageStatus } from './page.ts';
+export { orMissing } from './page.ts';
+export type { FatePageMode, FatePageStatus, VoidFateSnapshot } from './page.ts';
 export { prefetch, prefetchPage } from './prefetch.ts';
 export type {
   VoidFatePageRequest,

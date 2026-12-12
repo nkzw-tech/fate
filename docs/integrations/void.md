@@ -465,13 +465,13 @@ Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
 | `missing`     | `missing`.                                                                                                                                 |
 | `unavailable` | `unavailable`.                                                                                                                             |
 
-A snapshot that arrives with a client navigation may be older than the browser's data, for example after a mutation, so `FatePage` doesn't use it. To skip the server round trip on client navigations, have your loader return `status: 'navigated'` without prefetching, along with the IDs the page needs, as [`prefetchPage`](#client-navigations) does. The page then fetches its own data in the browser. If it reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
+A snapshot that arrives with a client navigation may be older than the browser's data, for example after a mutation, so `FatePage` doesn't use it: client navigations fetch in the browser, and the loader's `prefetch` is wasted work there. To skip it, have your loader return `status: 'navigated'` without prefetching, along with the IDs the page needs, as [`prefetchPage`](#client-navigations) does. If the page reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
 
 Pass `available={false}` to show `unavailable` for any status, for example while signed out.
 
 `preview` is usually drawn from data already in the cache, such as the post's card from a list. If it suspends, `FatePage` shows `fallback`, or the nearest `Suspense` boundary when you don't pass one. `FatePage` never draws its own loading UI.
 
-`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. Pass the same `record` to `found` pages, so a refresh or an action that turns a `found` page into a `navigated` one, or back, keeps the page's state. Without it, a `found` page starts fresh for each snapshot.
+`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. While `record` stays the same, the page keeps its state, and at the same URL its request mode, even when a refresh or an action brings a new snapshot or changes the status between `found` and `navigated`. The new snapshot isn't used, and the page keeps showing the browser's data. Pass `record` on `found` pages too: without it, `FatePage` identifies the page by its snapshot, so each new snapshot starts the page fresh.
 
 ### Client Navigations
 

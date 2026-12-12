@@ -2,7 +2,7 @@
  * @vitest-environment happy-dom
  */
 
-import { clientRoot, createClient, type FateDehydratedState, view, type ViewRef } from '@nkzw/fate';
+import { clientRoot, createClient, view, type ViewRef } from '@nkzw/fate';
 import { RouterContext } from '@void/react';
 import { act, type ReactNode, useEffect } from 'react';
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
@@ -11,7 +11,7 @@ import { useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { ssrProxy, type VoidRouter } from 'void/pages-client';
 import { setActiveVoidFateClient } from '../active-client.ts';
-import { type FatePageRouter, getVoidFatePageMode } from '../page.ts';
+import { type FatePageRouter, getVoidFatePageMode, type VoidFateSnapshot } from '../page.ts';
 import voidFatePrefetchContext, { VOID_FATE_PREFETCH_RETAIN_MS } from '../prefetch-context.ts';
 import { FatePage, type FatePageMode, VoidFateClient } from '../react.tsx';
 
@@ -137,7 +137,8 @@ const mountFullLoad = async (path: string, page: ReactNode) => {
 const dehydratePost = async (id: string) => {
   const server = makeClient();
   await server.request(postRequest(id));
-  const snapshot: FateDehydratedState = server.dehydrate();
+  // `prefetch` gives each snapshot an id.
+  const snapshot: VoidFateSnapshot = { ...server.dehydrate(), id: crypto.randomUUID() };
   fetchById.mockClear();
   return snapshot;
 };
@@ -325,7 +326,7 @@ test('context.fate.request uses the newest mounted VoidFateClient', async () => 
   await expect(fate.request(postRequest('1'))).rejects.toThrow('<VoidFateClient>');
 });
 
-const foundPost = (snapshot: FateDehydratedState) => (
+const foundPost = (snapshot: VoidFateSnapshot) => (
   <FatePage {...pageProps} record="1" snapshot={snapshot} status="found">
     {(mode) => {
       modes.push(mode);
@@ -414,7 +415,7 @@ function Lifecycle({ children }: { children: ReactNode }) {
 
 const trackedPost = (
   status: 'found' | 'navigated',
-  snapshot: FateDehydratedState,
+  snapshot: VoidFateSnapshot,
   record: string | null = '1',
 ) =>
   status === 'found' ? (

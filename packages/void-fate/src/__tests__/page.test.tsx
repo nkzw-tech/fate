@@ -11,7 +11,13 @@ import { renderToString } from 'react-dom/server';
 import { FateClient, useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { ssrProxy, type VoidRouter } from 'void/pages-client';
-import { FateHydrate, FatePage, type FatePageMode, type FatePageStatus } from '../react.tsx';
+import {
+  FateHydrate,
+  FatePage,
+  type FatePageMode,
+  type FatePageStatus,
+  type VoidFateSnapshot,
+} from '../react.tsx';
 
 // @ts-expect-error React test environment.
 global.IS_REACT_ACT_ENVIRONMENT = true;

@@ -26,16 +26,6 @@ import {
   getVoidFatePageMode,
   hydrateOnce,
   isFateNotFoundError,
-} from './page.ts';
-import { getVoidFatePersistenceKey } from './persistence.ts';
-
-export {
-  type FatePageMode,
-  type FatePageRouter,
-  type FatePageStatus,
-  getFatePageMode,
-  getVoidFatePageMode,
-  isFateNotFoundError,
   type VoidFateSnapshot,
 } from './page.ts';
 import { getVoidFatePersistenceKey } from './persistence.ts';
@@ -205,16 +195,6 @@ const useHydrating = () =>
   useSyncExternalStore(subscribeNever, getClientRender, getHydrationRender);
 
 /**
- * Whether this component first rendered on the server or while React hydrated
- * server-rendered HTML, as opposed to during a client navigation.
- */
-function useFullLoad() {
-  const hydrating = useHydrating();
-  const [fullLoad] = useState(hydrating);
-  return fullLoad;
-}
-
-/**
  * `FateHydrate` with an optional snapshot, so a page renders the same tree
  * whether or not the server sent one.
  */
@@ -223,11 +203,12 @@ function HydrateSnapshot({
   snapshot,
 }: Readonly<{ children: ReactNode; snapshot: FateDehydratedState | null }>) {
   const client = useFateClient();
-  const fullLoad = useFullLoad();
-  // On the server and while React hydrates, children read the original
-  // snapshot, including boundaries that hydrate later. Client navigations
-  // read the client.
-  const [hydrationState] = useState(() => (fullLoad ? (snapshot ?? undefined) : undefined));
+  const hydrating = useHydrating();
+  // On the server and while React hydrates, children read the snapshot the
+  // component first rendered with, including boundaries that hydrate later. A
+  // snapshot that arrives later, with a client navigation or a refresh, may be
+  // older than the client's data, so children read the client.
+  const [hydrationState] = useState(() => (hydrating ? (snapshot ?? undefined) : undefined));
 
   if (snapshot && typeof window === 'undefined') {
     // Each server render has its own client and no subscribers yet.
@@ -235,8 +216,8 @@ function HydrateSnapshot({
   }
 
   useLayoutEffect(() => {
-    // The client is still empty here: `VoidFateClient` restores saved data
-    // after its children commit, and keeps hydrated data over it.
+    // Snapshot data replaces data `VoidFateClient` restored from disk, and
+    // keeps anything fetched or written since.
     if (hydrationState) {
       hydrateOnce(client, hydrationState);
     }
@@ -302,31 +283,33 @@ type FatePageBaseProps = Readonly<{
 type FatePageRecord = string | number;
 
 /**
- * Picks the page's request mode once and keeps it while the page shows the
- * same record at the same URL. Changing the mode would start the page's
- * request again, for example when Void's prefetch entry expires. A refresh or
- * an action that turns a `found` page into a `navigated` one, or back, keeps
- * its mode.
+ * Picks the page's request mode when the page mounts, and again when its URL
+ * changes. Changing the mode otherwise would start the page's request again,
+ * so an expiring prefetch entry, a refresh or an action that brings a new
+ * snapshot, or turns a `found` page into a `navigated` one, keeps it.
  */
-function useFatePageMode(status: FatePageStatus, record: FatePageRecord | null | undefined) {
+function PageContent({
+  children,
+  status,
+}: Readonly<{ children: (mode: FatePageMode) => ReactNode; status: FatePageStatus }>) {
   // TODO: Drop the assertion once the `void` devDependency ships
   // `router.isPrefetched()` (voidzero-dev/void#1169).
   const router = useRouter() as ReturnType<typeof useRouter> & FatePageRouter;
-  // Read when the mode is picked: a page that moves to another record on a
-  // client navigation is no longer on a full page load.
+  // This sits inside the page's Suspense boundary: if it sat above, the
+  // re-render once React hydrates would reach the boundary before it hydrates,
+  // and React would replace the server HTML with the preview.
   const hydrating = useHydrating();
-  const shown = status === 'found' || status === 'navigated' ? 'page' : status;
-  const key = JSON.stringify([shown, record ?? null, getFatePageHref(router)]);
+  const href = getFatePageHref(router);
   const [page, setPage] = useState(() => ({
-    key,
+    href,
     mode: getVoidFatePageMode(status, hydrating, router),
   }));
-  if (page.key === key) {
-    return page.mode;
+  if (page.href === href) {
+    return children(page.mode);
   }
-  const next = { key, mode: getVoidFatePageMode(status, hydrating, router) };
+  const next = { href, mode: getVoidFatePageMode(status, hydrating, router) };
   setPage(next);
-  return next.mode;
+  return children(next.mode);
 }
 
 export type FatePageProps = FatePageBaseProps &
@@ -334,8 +317,8 @@ export type FatePageProps = FatePageBaseProps &
     | Readonly<{
         /**
          * Identifies the record the page shows. Pass the same `record` as on
-         * `navigated`, so a refresh or an action that changes the status keeps
-         * the page's state. Without it, each new snapshot starts fresh.
+         * `navigated`, so a refresh or an action keeps the page's state.
+         * Without it, each new snapshot starts fresh.
          */
         record?: FatePageRecord | null;
         /** A snapshot from `prefetch`. */
@@ -369,7 +352,6 @@ export function FatePage(props: FatePageProps) {
   // Identifies what the page shows. Without a `record`, each new snapshot is a
   // new visit.
   const record = props.record ?? (props.status === 'found' ? props.snapshot.id : undefined);
-  const mode = useFatePageMode(props.status, record);
   if (!available) {
     return unavailable;
   }
@@ -394,10 +376,8 @@ export function FatePage(props: FatePageProps) {
               fallback === undefined ? preview : <Suspense fallback={fallback}>{preview}</Suspense>
             }
           >
-            {/* A snapshot that arrives with a client navigation may be older
-                than the client's data, so only a full page load hydrates it. */}
             <HydrateSnapshot snapshot={props.status === 'found' ? props.snapshot : null}>
-              {children(mode)}
+              <PageContent status={props.status}>{children}</PageContent>
             </HydrateSnapshot>
           </Suspense>
         </MissingBoundary>
