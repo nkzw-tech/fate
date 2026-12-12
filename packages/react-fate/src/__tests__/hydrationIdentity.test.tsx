@@ -445,3 +445,113 @@ describe('request roots', () => {
     expect(container.querySelector('span')?.textContent).toBe('Title 1970-01-01T00:00:01.000Z');
   });
 });
+
+describe('live reads that change before nested boundaries hydrate', () => {
+  type Project = { __typename: 'Project'; id: string; name: string; owner: string };
+  type Profile = { __typename: 'Profile'; id: string; name: string; owner: string };
+  type Viewer = {
+    __typename: 'Viewer';
+    id: string;
+    name: string;
+    profile: Profile;
+    projects: Array<Project>;
+  };
+
+  const HomeView = view<Viewer>()({
+    id: true,
+    name: true,
+    profile: view<Profile>()({ id: true, name: true }),
+    projects: { items: { node: view<Project>()({ id: true, name: true }) } },
+  });
+  const request = { viewer: { view: HomeView } };
+  const roots = { viewer: clientRoot<Viewer, 'Viewer'>('Viewer') };
+  const types = [
+    {
+      fields: { name: 'scalar', profile: { type: 'Profile' }, projects: { listOf: 'Project' } },
+      type: 'Viewer',
+    },
+    { fields: { name: 'scalar', owner: 'scalar' }, type: 'Profile' },
+    { fields: { name: 'scalar', owner: 'scalar' }, type: 'Project' },
+  ] as const;
+
+  function Name({ name }: Pick<Viewer, 'name'>) {
+    useGate();
+    return <span>{name}</span>;
+  }
+
+  function Board({ viewer }: { viewer: ViewRef<'Viewer'> }) {
+    const data = useView(HomeView, viewer);
+    use(Hydration)?.identities.add(data);
+    return (
+      <Suspense fallback={null}>
+        <Name name={data.name} />
+      </Suspense>
+    );
+  }
+
+  function Page() {
+    const { viewer } = useRequest<typeof request, typeof roots>(request);
+    return <Board viewer={viewer} />;
+  }
+
+  const createServer = async () => {
+    const server = createClient({
+      roots,
+      transport: {
+        fetchById: vi.fn(),
+        fetchQuery: vi.fn(async () => ({
+          __typename: 'Viewer',
+          id: 'viewer',
+          name: 'Ada',
+          profile: { __typename: 'Profile', id: 'profile', name: 'Profile' },
+          projects: [{ __typename: 'Project', id: 'project', name: 'Project' }],
+        })),
+      },
+      types,
+    });
+    await server.request(request);
+    return server;
+  };
+
+  // Each warm request selects only fields that HomeView does not read.
+  const warmups = {
+    'a nested ref': {
+      data: {
+        __typename: 'Viewer',
+        id: 'viewer',
+        profile: { __typename: 'Profile', id: 'profile', owner: 'Grace' },
+      },
+      view: view<Viewer>()({ id: true, profile: view<Profile>()({ id: true, owner: true }) }),
+    },
+    'list items': {
+      data: {
+        __typename: 'Viewer',
+        id: 'viewer',
+        projects: [{ __typename: 'Project', id: 'project', owner: 'Grace' }],
+      },
+      view: view<Viewer>()({
+        id: true,
+        projects: { items: { node: view<Project>()({ id: true, owner: true }) } },
+      }),
+    },
+  } as const;
+
+  // Should hold: writes outside HomeView's selection don't replace the hydrated view data.
+  test.fails.each(Object.keys(warmups) as Array<keyof typeof warmups>)(
+    'keeps nested HTML when another view writes unselected fields of %s',
+    async (name) => {
+      const warmup = warmups[name];
+      const server = await createServer();
+      const fetchQuery = vi.fn(async () => warmup.data);
+      const browser = createClient({ roots, transport: { fetchById: vi.fn(), fetchQuery }, types });
+
+      const { finish, serverText } = await hydrateBoundaries(server, browser, <Page />);
+      expect(serverText).toEqual(['Ada']);
+      await act(async () => {
+        await browser.request({ viewer: { view: warmup.view } });
+      });
+      expect(fetchQuery).toHaveBeenCalledOnce();
+      await finish();
+    },
+  );
+});
