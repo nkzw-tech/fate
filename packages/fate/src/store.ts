@@ -278,12 +278,36 @@ const mergeHydrationRecords = (
   return result;
 };
 
-const omitFields = (record: AnyRecord, fields: ReadonlyArray<string>): AnyRecord => {
-  const result = { ...record };
+/**
+ * Lets `incoming` win for `fields` of `previous`. Nested records are merged with
+ * `incoming` winning, so paths that only `previous` has keep their values.
+ */
+const preferIncomingFields = (
+  previous: AnyRecord,
+  incoming: AnyRecord,
+  fields: ReadonlyArray<string>,
+): AnyRecord => {
+  const result = { ...previous };
   for (const field of fields) {
-    delete result[field];
+    const value = previous[field];
+    const next = incoming[field];
+    if (isPlainRecord(value) && isPlainRecord(next)) {
+      result[field] = mergePreservingExisting(value, next);
+    } else {
+      delete result[field];
+    }
   }
   return result;
+};
+
+/** Whether `path` or one of its ancestors is in `paths`. */
+const coversPath = (paths: ReadonlySet<string>, path: string) => {
+  for (let end = path.length; end > 0; end = path.lastIndexOf('.', end - 1)) {
+    if (paths.has(path.slice(0, end))) {
+      return true;
+    }
+  }
+  return false;
 };
 
 /** Keep each field's snapshot metadata with the value selected by the merge. */
@@ -1047,8 +1071,10 @@ export class Store {
       initialRecords?: WeakSet<AnyRecord>;
       /** Data restored from disk, which `preserve-existing` lets the snapshot replace. */
       restored?: Readonly<{
-        fields: (id: EntityId) => ReadonlySet<string> | undefined;
-        list: (key: string) => boolean;
+        /** Fields of `record`, the record the snapshot merges into, that came from disk. */
+        fields: (id: EntityId, record: AnyRecord) => ReadonlySet<string> | undefined;
+        /** Whether `list`, the list the snapshot would replace, came from disk. */
+        list: (key: string, list: List) => boolean;
       }>;
     } = {},
   ) {
@@ -1099,16 +1125,27 @@ export class Store {
     const lists = mode === 'replace' ? new Map<string, List>() : new Map(previousLists);
     const records = mode === 'replace' ? new Map<EntityId, AnyRecord>() : new Map(previousRecords);
 
+    const incomingCoverage = new Map(state.coverage);
     for (const [id, incoming] of state.records) {
       this.deletedRecords.delete(id);
       const previous = records.get(id);
       const restored =
-        previous && mode === 'preserve-existing' ? options.restored?.fields(id) : undefined;
+        previous && mode === 'preserve-existing'
+          ? options.restored?.fields(id, previous)
+          : undefined;
       const replaced = restored ? Object.keys(incoming).filter((field) => restored.has(field)) : [];
       if (replaced.length) {
-        const stale = this.stalePaths
-          .get(id)
-          ?.filter((path) => !replaced.includes(path.split('.', 1)[0]));
+        // Paths the snapshot now provides are no longer stale.
+        const fresh = new Set(incomingCoverage.get(id));
+        const stale = this.stalePaths.get(id)?.filter((path) => {
+          const field = path.split('.', 1)[0];
+          return (
+            !replaced.includes(field) ||
+            (isPlainRecord(previous![field]) &&
+              isPlainRecord(incoming[field]) &&
+              !coversPath(fresh, path))
+          );
+        });
         if (stale?.length) {
           this.stalePaths.set(id, stale);
         } else {
@@ -1120,7 +1157,7 @@ export class Store {
           ? (reconcileOptimisticDeletion(previous, incoming) ??
             mergePreservingExisting(
               incoming,
-              replaced.length ? omitFields(previous, replaced) : previous,
+              replaced.length ? preferIncomingFields(previous, incoming, replaced) : previous,
             ))
           : incoming;
       records.set(id, previous && areHydrationValuesEqual(previous, next) ? previous : next);
@@ -1153,7 +1190,12 @@ export class Store {
       // Replacing an untouched initializer also replaces its relationship membership.
       const initialOwner =
         owner && options.initialRecords?.has(previousRecords.get(owner.ownerId)!);
-      if (mode === 'replace' || !previous || initialOwner || options.restored?.list(key)) {
+      if (
+        mode === 'replace' ||
+        !previous ||
+        initialOwner ||
+        options.restored?.list(key, previous)
+      ) {
         lists.set(key, previous && areHydrationValuesEqual(previous, list) ? previous : list);
       }
     }

@@ -1416,6 +1416,9 @@ export class FateClient<
       this.rootRequests.clear();
       this.rootValues.clear();
       this.stableRefs.clear();
+      this.restoredFields.clear();
+      this.restoredLists.clear();
+      this.restoredRoots.clear();
     }
 
     for (const [type, incomingKeys] of decoded.rootLists) {
@@ -1433,9 +1436,10 @@ export class FateClient<
       if (
         mode === 'replace' ||
         !this.rootRequests.has(key) ||
-        this.isRestoredRoot('request', key, this.rootRequests.get(key))
+        this.isRestored(this.restoredRoots, `request:${key}`, this.rootRequests.get(key))
       ) {
         this.rootRequests.set(key, entityId);
+        this.restoredRoots.delete(`request:${key}`);
       }
     }
 
@@ -1443,9 +1447,10 @@ export class FateClient<
       if (
         mode === 'replace' ||
         !this.rootValues.has(key) ||
-        this.isRestoredRoot('value', key, this.rootValues.get(key))
+        this.isRestored(this.restoredRoots, `value:${key}`, this.rootValues.get(key))
       ) {
         this.rootValues.set(key, value);
+        this.restoredRoots.delete(`value:${key}`);
       }
     }
 
@@ -1454,10 +1459,8 @@ export class FateClient<
       initialRecords: this.clientState.initialRecords,
       // Data restored from disk is older than a snapshot from this page load.
       restored: {
-        fields: (id) => this.getRestoredFields(id),
-        list: (key) =>
-          this.restoredLists.has(key) &&
-          this.store.getListState(key) === this.restoredLists.get(key),
+        fields: (id, record) => this.getRestoredFields(id, record),
+        list: (key, list) => this.isRestored(this.restoredLists, key, list),
       },
     });
 
@@ -1730,7 +1733,12 @@ export class FateClient<
     return this.rootValues.get(key);
   }
 
-  /** Values that so far came only from disk. A hydrated snapshot replaces them. */
+  /**
+   * Values that so far came only from disk, which a hydrated snapshot replaces.
+   * An entry stops counting once the value changes. A later fetch that returns
+   * the same primitive as disk still counts as restored, which is harmless: the
+   * snapshot is at least as new.
+   */
   private readonly restoredFields = new Map<EntityId, Map<string, unknown>>();
   private readonly restoredLists = new Map<string, List | undefined>();
   private readonly restoredRoots = new Map<string, unknown>();
@@ -1750,27 +1758,36 @@ export class FateClient<
     }
   }
 
-  /** Fields of `id` that still hold the value restored from disk. */
-  private getRestoredFields(id: EntityId) {
+  /** Fields of `record` that still hold the value restored from disk. */
+  private getRestoredFields(id: EntityId, record: AnyRecord) {
     const restored = this.restoredFields.get(id);
-    const record = this.store.read(id);
-    if (!restored || !record) {
+    if (!restored) {
       return undefined;
     }
     const fields = new Set<string>();
     for (const [field, value] of restored) {
       if (Object.is(record[field], value)) {
         fields.add(field);
+      } else {
+        restored.delete(field);
       }
+    }
+    if (!restored.size) {
+      this.restoredFields.delete(id);
     }
     return fields;
   }
 
-  private isRestoredRoot(kind: 'request' | 'value', key: string, value: unknown) {
-    const restoredKey = `${kind}:${key}`;
-    return (
-      this.restoredRoots.has(restoredKey) && Object.is(this.restoredRoots.get(restoredKey), value)
-    );
+  /** Whether `key` still holds the value restored from disk. */
+  private isRestored<T>(restored: Map<string, T>, key: string, value: T) {
+    if (!restored.has(key)) {
+      return false;
+    }
+    if (Object.is(restored.get(key), value)) {
+      return true;
+    }
+    restored.delete(key);
+    return false;
   }
 
   /** @internal Merge a small disk read beneath optimistic layers. */
@@ -1818,6 +1835,8 @@ export class FateClient<
         const merged = existing ? mergePreservingExisting(record, existing) : record;
         const restoredFields = Object.keys(record).filter(
           (field) =>
+            field !== 'id' &&
+            field !== '__typename' &&
             !isOptimisticFieldKey(field) &&
             !readOptimisticField(record, field) &&
             !(existing && Object.hasOwn(existing, field)),
@@ -5454,12 +5473,14 @@ export class FateClient<
     for (const key of this.rootRequests.keys()) {
       if (!markedQueries.has(key)) {
         this.rootRequests.delete(key);
+        this.restoredRoots.delete(`request:${key}`);
       }
     }
 
     for (const key of this.rootValues.keys()) {
       if (!retainedValueKeys.has(key)) {
         this.rootValues.delete(key);
+        this.restoredRoots.delete(`value:${key}`);
       }
     }
 
