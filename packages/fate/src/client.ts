@@ -5808,17 +5808,37 @@ export class FateClient<
   private executeRequest(
     request: RequestDescriptor,
     options: { fetchAll?: boolean; persist?: { maxAge: number }; signal?: AbortSignal } = {},
-  ) {
-    return this.readRequests.run(
+  ): Promise<void> {
+    const key = (fetchAll: boolean) =>
       JSON.stringify([
         request.key,
-        !!options.fetchAll,
+        fetchAll,
         options.persist?.maxAge,
         this.requestInvalidation(request),
-      ]),
-      (signal) => this.executeRequestWork(request, options, signal),
-      options.signal,
-    );
+      ]);
+    const run = () =>
+      this.readRequests.run(
+        key(!!options.fetchAll),
+        (signal) => this.executeRequestWork(request, options, signal),
+        options.signal,
+      );
+    if (options.fetchAll) {
+      return run();
+    }
+    // A cache-first read that is missing data waits for a full read of the same
+    // request that is already in flight instead of sending its own.
+    const fullKey = key(true);
+    const pending =
+      this.readRequests.has(fullKey) && !this.hasRequestData(request, true)
+        ? this.readRequests.join(fullKey, options.signal)
+        : undefined;
+    if (!pending) {
+      return run();
+    }
+    // Afterwards, read whatever is still missing. If the full read failed, it
+    // failed for its own caller, so this read tries once on its own. An aborted
+    // signal makes that attempt reject with the abort reason.
+    return pending.then(run, run);
   }
 
   private async executeRequestWork(

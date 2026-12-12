@@ -243,3 +243,47 @@ test('invalidation still fences a request whose transport has settled before its
   expect((await client.request(active)).posts.items[0].node.id).toBe('newest');
   await pending;
 });
+
+// Let reads started in the same tick reach the transport first.
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('a cache-first read of a stale list joins an in-flight full read', async () => {
+  const { client, fetchList } = setup();
+  const { posts } = await client.request(active);
+  await client.mutations.add({ input: { title: 'New' }, invalidate: [posts] });
+
+  const shared = Promise.withResolvers<ReturnType<typeof page>>();
+  fetchList.mockReturnValueOnce(shared.promise);
+  const full = client.request(active, { mode: 'network-only' });
+  await flush();
+  // A signal skips the cached cache-first handle, so this reaches the read itself.
+  const joined = client.request(active, { signal: new AbortController().signal });
+  await flush();
+  expect(fetchList).toHaveBeenCalledTimes(2);
+
+  shared.resolve(page('fresh'));
+  await full;
+  expect((await joined).posts.items[0].node.id).toBe('fresh');
+  expect(fetchList).toHaveBeenCalledTimes(2);
+});
+
+test('a cache-first read that joined a full read refetches a list invalidated meanwhile', async () => {
+  const { client, fetchList } = setup();
+  const { posts } = await client.request(active);
+  await client.mutations.add({ input: { title: 'New' }, invalidate: [posts] });
+
+  const shared = Promise.withResolvers<ReturnType<typeof page>>();
+  fetchList.mockReturnValueOnce(shared.promise);
+  const full = client.request(active, { mode: 'network-only' });
+  await flush();
+  const joined = client.request(active, { signal: new AbortController().signal });
+  await flush();
+  expect(fetchList).toHaveBeenCalledTimes(2);
+
+  await client.mutations.add({ input: { title: 'Newer' }, invalidate: [posts] });
+  fetchList.mockResolvedValueOnce(page('newest'));
+  shared.resolve(page('older'));
+  await full;
+  expect((await joined).posts.items[0].node.id).toBe('newest');
+  expect(fetchList).toHaveBeenCalledTimes(3);
+});
