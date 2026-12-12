@@ -1446,7 +1446,7 @@ test('replacement hydration reports the previous confirmed list for hidden list 
 
   expect(browser.getList(listKey)).toEqual([c9]);
   expect(onChange).toHaveBeenCalledWith(
-    { key: listKey, kind: 'list', previousList: { ids: [c0] } },
+    { hydrated: true, key: listKey, kind: 'list', previousList: { ids: [c0] } },
     parseListKey(listKey),
   );
   settle();
@@ -1770,4 +1770,46 @@ test('rejects malformed snapshots atomically', () => {
     ),
   ).toThrow(/Invalid hydration payload/);
   expect(browser.store.read(postId)?.title).toBe('Existing');
+});
+
+test('reentrant hydration keeps pending reads from overwriting later subscriber edits', async () => {
+  const server = createHydrationClient();
+  server.write('Post', { id: '1', title: 'From SSR' }, new Set(['id', 'title']));
+  const deferred = Promise.withResolvers<Array<AnyRecord>>();
+  const browser = createClient({
+    roots: {},
+    transport: { fetchById: () => deferred.promise },
+    types,
+  });
+  const PostView = view<Post>()({ id: true, title: true });
+  const pending = browser.readView(PostView, browser.ref('Post', '1', PostView));
+  const stop = browser.store.subscribe(toEntityId('Post', '1'), () => {
+    stop();
+    browser.deleteRecord('Post', '1');
+  });
+  browser.hydrate(server.dehydrate());
+  expect(browser.store.read(toEntityId('Post', '1'))).toBeUndefined();
+  deferred.resolve([{ __typename: 'Post', id: '1', title: 'Old response' }]);
+  await expect(pending).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(browser.store.read(toEntityId('Post', '1'))).toBeUndefined();
+});
+
+test('a nested hydration leaves outer notifications unable to obsolete a pending response', async () => {
+  const server = createHydrationClient();
+  server.write('Post', { id: '1', title: 'First' }, new Set(['id', 'title']));
+  server.write('Post', { id: '2', title: 'From SSR' }, new Set(['id', 'title']));
+  const nested = createHydrationClient().dehydrate();
+  const deferred = Promise.withResolvers<Array<AnyRecord>>();
+  const browser = createClient({
+    roots: {},
+    transport: { fetchById: () => deferred.promise },
+    types,
+  });
+  const PostView = view<Post>()({ id: true, title: true });
+  const pending = browser.readView(PostView, browser.ref('Post', '2', PostView));
+  browser.store.subscribe(toEntityId('Post', '1'), () => browser.hydrate(nested));
+  browser.hydrate(server.dehydrate());
+  deferred.resolve([{ __typename: 'Post', id: '2', title: 'From network' }]);
+  await pending;
+  expect(browser.store.read(toEntityId('Post', '2'))?.title).toBe('From network');
 });

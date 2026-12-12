@@ -760,9 +760,6 @@ export class FateClient<
   private applyingGeneration: number | undefined;
   private applyingPaginationList: string | undefined;
   private uncontendedWriteGeneration: number | undefined;
-  // Hydration fills gaps without claiming write versions, so any in-flight
-  // response still overwrites snapshot data when it arrives.
-  private publishingHydration = false;
   private readonly writeVersions = new Map<string, number>();
   private readonly fieldWriteVersions = new Map<EntityId, Map<string, number>>();
   private undoPreviewResolution?: () => void;
@@ -996,7 +993,9 @@ export class FateClient<
       ]);
     },
     (change, listOwner) => {
-      if (!this.store.isRecordingOptimistic && !this.publishingHydration) {
+      // Only the snapshot itself yields to pending responses. Writes made
+      // synchronously by subscribers still claim their own write versions.
+      if (!this.store.isRecordingOptimistic && !change.hydrated) {
         const generation = this.applyingGeneration ?? ++this.writeGeneration;
         if (change.kind === 'record') {
           if (change.paths) {
@@ -1467,12 +1466,7 @@ export class FateClient<
     this.stalledRequests.clear();
     this.viewDataCache.clear();
     this.requestRevision++;
-    this.publishingHydration = true;
-    try {
-      notify();
-    } finally {
-      this.publishingHydration = false;
-    }
+    notify();
   }
 
   /** @internal Creates an isolated read source for React's initial hydration renders. */

@@ -97,8 +97,9 @@ export type StoreHydrationState = Readonly<{
 }>;
 
 export type StoreChange =
-  | Readonly<{ key: string; kind: 'list'; previousList?: List }>
+  | Readonly<{ hydrated?: true; key: string; kind: 'list'; previousList?: List }>
   | Readonly<{
+      hydrated?: true;
       invalidated?: true;
       key: EntityId;
       kind: 'record';
@@ -1300,16 +1301,23 @@ export class Store {
 
     const notify = () => {
       for (const id of changedRecordIds) {
-        this.notify(id, undefined, true, changedRecordReferences.has(id));
+        this.publishChange({
+          hydrated: true,
+          key: id,
+          kind: 'record',
+          referencesChanged: changedRecordReferences.has(id),
+        });
+        this.notify(id, undefined, false);
       }
       for (const key of changedListKeys) {
-        this.notifyListSubscribers(key);
+        this.publishChange({ hydrated: true, key, kind: 'list' }, parseListKey(key));
+        this.notifyListSubscribers(key, false);
       }
       for (const [key, referencesChanged] of hiddenRecordChanges) {
-        this.publishChange({ key, kind: 'record', referencesChanged });
+        this.publishChange({ hydrated: true, key, kind: 'record', referencesChanged });
       }
       for (const [key, previousList] of hiddenListChanges) {
-        this.publishChange({ key, kind: 'list', previousList }, parseListKey(key));
+        this.publishChange({ hydrated: true, key, kind: 'list', previousList }, parseListKey(key));
       }
     };
 
