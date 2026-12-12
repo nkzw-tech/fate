@@ -2,14 +2,20 @@
  * @vitest-environment happy-dom
  */
 
-import { clientRoot, createClient, type FateDehydratedState, view } from '@nkzw/fate';
+import { clientRoot, createClient, view } from '@nkzw/fate';
 import { FateRequestError } from '@nkzw/fate/server';
 import { act, Component, type ReactNode, StrictMode, Suspense, useEffect } from 'react';
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { FateClient, useRequest, useView } from 'react-fate';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
-import { FateHydrate, FatePage, type FatePageMode, type FatePageStatus } from '../react.tsx';
+import {
+  FateHydrate,
+  FatePage,
+  type FatePageMode,
+  type FatePageStatus,
+  type VoidFateSnapshot,
+} from '../react.tsx';
 
 // @ts-expect-error React test environment.
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,7 +40,7 @@ const makeClient = (transport: { fetchById: typeof fetchById } = { fetchById }) 
 const prefetchPost = async (id: string) => {
   const server = makeClient();
   await server.request({ post: { id, view: PostView } });
-  return server.dehydrate();
+  return { ...server.dehydrate(), id: crypto.randomUUID() };
 };
 
 const modes: Array<FatePageMode> = [];
@@ -150,27 +156,27 @@ test('FateHydrate renders server data on the server and in the browser without f
   await act(async () => root?.unmount());
 });
 
-test('FateHydrate hydrates each snapshot once per client, including copies', async () => {
+test('FateHydrate hydrates each snapshot once per client', async () => {
   const snapshot = await prefetchPost('1');
   const client = makeClient();
   const hydrate = vi.spyOn(client, 'hydrate');
-  const tree = (copy: FateDehydratedState) => (
+  const tree = (
     <StrictMode>
       <FateHydrate snapshot={snapshot}>
         <PostTitle id="1" mode="cache-first" />
       </FateHydrate>
-      <FateHydrate snapshot={copy}>
+      <FateHydrate snapshot={snapshot}>
         <PostTitle id="1" mode="cache-first" />
       </FateHydrate>
     </StrictMode>
   );
-  const { container } = await mountFullLoad(client, tree(structuredClone(snapshot)));
+  const { container } = await mountFullLoad(client, tree);
   expect(container.textContent).toBe('FirstFirst');
   expect(hydrate).toHaveBeenCalledOnce();
 
   const other = makeClient();
   const otherHydrate = vi.spyOn(other, 'hydrate');
-  await mountFullLoad(other, tree(snapshot));
+  await mountFullLoad(other, tree);
   expect(otherHydrate).toHaveBeenCalledOnce();
 });
 
@@ -281,6 +287,23 @@ test('FatePage reads and refreshes client data for found pages on client navigat
   expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
 });
 
+test('FatePage refreshes data the client already has on client navigations', async () => {
+  const client = makeClient();
+  await client.request({ post: { id: '1', view: PostView } });
+  posts.set('1', { __typename: 'Post', id: '1', title: 'Edited' });
+  const snapshot = await prefetchPost('1');
+  const hydrate = vi.spyOn(client, 'hydrate');
+  const { container, ready } = mount(
+    client,
+    <FatePage {...pageProps} snapshot={snapshot} status="found">
+      {renderPost('1')}
+    </FatePage>,
+  );
+  await ready;
+  expect(container.textContent).toBe('Edited');
+  expect(hydrate).not.toHaveBeenCalled();
+});
+
 // Like a mutation that the server saved: the server and the client both have it.
 const like = (client: ReturnType<typeof makeClient>) => {
   posts.set('1', { __typename: 'Post', id: '1', title: 'Liked' });
@@ -289,55 +312,45 @@ const like = (client: ReturnType<typeof makeClient>) => {
   );
 };
 
-test('FatePage keeps a mutation made after a link prefetch', async () => {
-  const pending = new Promise<Array<Post>>(() => {});
-  const client = makeClient({ fetchById: vi.fn(() => pending) });
-  client.write('Post', posts.get('1')!, new Set(['id', 'title']));
-  const header = <PostTitle id="1" mode="cache-first" />;
-  const { container, ready, render } = mount(client, header);
-  await ready;
+const mounts = vi.fn();
 
-  // Hovering a link prefetches the page, and Void caches a copy of its data.
-  const prefetched = structuredClone(await prefetchPost('1'));
-  await like(client);
-  expect(container.textContent).toBe('Liked');
+function Mounted({ children }: { children: ReactNode }) {
+  useEffect(() => mounts(), []);
+  return children;
+}
 
-  await render(
-    <>
-      {header}
-      <FatePage {...pageProps} snapshot={structuredClone(prefetched)} status="found">
-        {renderPost('1')}
-      </FatePage>
-    </>,
-  );
-  // The page reads the client's data while it refreshes it.
-  expect(container.textContent).toBe('LikedLiked');
-});
+const foundPage = (snapshot: VoidFateSnapshot, record?: string) => (
+  <FatePage {...pageProps} record={record} snapshot={snapshot} status="found">
+    {(mode) => <Mounted>{renderPost('1')(mode)}</Mounted>}
+  </FatePage>
+);
 
-test('FatePage keeps newer data when navigating back to the first page', async () => {
-  const first = await prefetchPost('1');
+test('FatePage keeps the page and the client when a refresh brings a new snapshot', async () => {
   const client = makeClient();
   const hydrate = vi.spyOn(client, 'hydrate');
-  const page = (snapshot: FateDehydratedState) => (
-    <FatePage {...pageProps} snapshot={snapshot} status="found">
-      {renderPost('1')}
-    </FatePage>
+  const { container, render } = await mountFullLoad(
+    client,
+    foundPage(await prefetchPost('1'), '1'),
   );
-  const { container, render } = await mountFullLoad(client, page(first));
   expect(container.textContent).toBe('First');
 
+  // A refresh or an action loads the page again on the server, while the
+  // client already has newer data.
+  const refreshed = await prefetchPost('1');
   await like(client);
-  await render(
-    <FatePage {...pageProps} record="2" status="navigated">
-      {renderPost('2')}
-    </FatePage>,
-  );
-  expect(container.textContent).toBe('Second');
-
-  // Void hands the page a copy of the first page's data.
-  fetchById.mockImplementation(() => new Promise(() => {}));
-  await render(page(structuredClone(first)));
+  mounts.mockClear();
+  fetchById.mockClear();
+  await render(foundPage(refreshed, '1'));
   expect(container.textContent).toBe('Liked');
+  expect(mounts).not.toHaveBeenCalled();
+  expect(hydrate).toHaveBeenCalledOnce();
+  expect(fetchById).not.toHaveBeenCalled();
+
+  // Without a `record`, each snapshot is a new visit.
+  await render(foundPage(refreshed));
+  await render(foundPage(await prefetchPost('1')));
+  expect(container.textContent).toBe('Liked');
+  expect(mounts).toHaveBeenCalledTimes(2);
   expect(hydrate).toHaveBeenCalledOnce();
 });
 
@@ -434,13 +447,6 @@ test('FatePage rethrows errors other than NOT_FOUND', async () => {
   expect(container.textContent).toBe('Caught: Forbidden');
 });
 
-const mounts = vi.fn();
-
-function Mounted({ children }: { children: ReactNode }) {
-  useEffect(() => mounts(), []);
-  return children;
-}
-
 const navigatedPage = (id: string) => (
   <FatePage {...pageProps} record={id} status="navigated">
     {(mode) => <Mounted>{renderPost(id)(mode)}</Mounted>}
@@ -476,7 +482,7 @@ test('FatePage props require a snapshot for found pages and a record for navigat
       <FatePage {...pageProps} status="navigated">
         {renderPost('1')}
       </FatePage>
-      <FatePage {...pageProps} record="1" snapshot={{} as FateDehydratedState} status={status}>
+      <FatePage {...pageProps} record="1" snapshot={{} as VoidFateSnapshot} status={status}>
         {renderPost('1')}
       </FatePage>
     </>
