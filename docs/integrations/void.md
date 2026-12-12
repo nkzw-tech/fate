@@ -465,27 +465,25 @@ Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
 | `missing`     | `missing`.                                                                                                                                 |
 | `unavailable` | `unavailable`.                                                                                                                             |
 
-A snapshot that arrives with a client navigation may be older than the browser's data, for example after a mutation, so `FatePage` doesn't use it. To skip the server round trip on client navigations, have your loader return `status: 'navigated'` without calling `prefetch`, along with the IDs the page needs. If the page reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
+A snapshot that arrives with a client navigation may be older than the browser's data, for example after a mutation, so `FatePage` doesn't use it: client navigations fetch in the browser, and the loader's `prefetch` is wasted work there. If the page reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
 
 Pass `available={false}` to show `unavailable` for any status, for example while signed out.
 
 `preview` is usually drawn from data already in the cache, such as the post's card from a list. If it suspends, `FatePage` shows `fallback`, or the nearest `Suspense` boundary when you don't pass one. `FatePage` never draws its own loading UI.
 
-`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. `found` pages use `record` the same way on client navigations, and otherwise start fresh for each snapshot.
+`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. While `record` stays the same, the page keeps its state and its request mode, even when a refresh or an action brings a new snapshot or changes the status between `found` and `navigated`. The new snapshot isn't used, and the page keeps showing the browser's data. Pass `record` on `found` pages too: without it, `FatePage` identifies the page by its snapshot, so each new snapshot starts the page fresh.
 
 ### Hydration
 
-To hydrate a snapshot without `FatePage`, wrap the part of your tree that reads it in `FateHydrate`:
+On a full page load, the page's snapshot takes precedence over data `VoidFateClient` restored from disk, which is older. The snapshot replaces restored fields, lists and requests, and keeps anything the browser fetched, wrote or mutated since the page loaded.
 
-```tsx
-import { FateHydrate } from 'void-fate/react';
+`FatePage` hydrates the snapshot with `FateHydrate`, which you can also use on its own for a part of your tree that reads a snapshot. `FateHydrate` doesn't pick a request mode: requests inside it read the snapshot on a full page load, and on client navigations it leaves the client as it is. Prefer `FatePage`, which passes its children the right mode for each case.
 
-<FateHydrate snapshot={snapshot}>
-  <Post id={id} mode="cache-first" />
-</FateHydrate>;
-```
+### Security
 
-On the server and on a full page load, `FateHydrate` hydrates the nearest fate client with each snapshot once, including copies of it that Void caches, and requests inside it read the snapshot without fetching again. While React hydrates server-rendered HTML, children read the snapshot directly, and the client takes its data once the tree commits, before `VoidFateClient` restores saved data. On client navigations, `FateHydrate` leaves the client as it is, so read with `stale-while-revalidate` there.
+- Render through `VoidFateClient`, which gives each server render its own fate client. A client shared between requests would mix data between users.
+- The snapshot contains everything `load` fetched with the request's session and the `headers` you pass `prefetch`, and is sent to the browser. Only forward the requesting user's own credentials.
+- Don't prerender or cache pages that call `prefetch` with a session, for example with ISR. The cached HTML and snapshot would show one user's data to others.
 
 ## Custom Paths
 
