@@ -3,6 +3,7 @@
  */
 
 import { clientRoot, clientValueRoot, createClient, view, type ViewRef } from '@nkzw/fate';
+import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
 import { act, createContext, memo, type ReactNode, Suspense, use } from 'react';
 import { describe, expect, test, vi } from 'vite-plus/test';
 import { FateClient, useListView, useRequest, useView, useViews } from '../index.tsx';
@@ -554,4 +555,26 @@ describe('live reads that change before nested boundaries hydrate', () => {
       await finish();
     },
   );
+
+  // Should hold: a persistence restore that is still pending doesn't replace the hydrated view data.
+  test.fails('keeps nested HTML while persistence restores', async () => {
+    const server = await createServer();
+    const restore = Promise.withResolvers<void>();
+    const storage: PersistenceStorage = {
+      exclusive: (_key, run) => run(),
+      read: () => restore.promise.then(() => undefined),
+      scan: () => restore.promise.then(() => []),
+      writeBatch: async () => {},
+    };
+    const browser = createClient({
+      persistence: createPersistence({ key: 'viewer', storage }),
+      roots,
+      transport: { fetchById: vi.fn(), fetchQuery: vi.fn() },
+      types,
+    });
+
+    const { finish } = await hydrateBoundaries(server, browser, <Page />);
+    await act(async () => restore.resolve());
+    await finish();
+  });
 });
