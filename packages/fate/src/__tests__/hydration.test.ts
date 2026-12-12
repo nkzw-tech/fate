@@ -714,11 +714,13 @@ test('rejects mismatched scopes, pending requests, and snapshots over configured
   const pendingView = view<Post>()({ id: true, title: true });
   const read = pending.readView(pendingView, pending.ref('Post', 'post-1', pendingView));
   const hydrateDuringNormalization = deferred.promise.then(() => {
-    expect(() => pending.hydrate(snapshot)).toThrow(/requests are pending/);
+    expect(() => pending.hydrate(snapshot, { merge: 'replace' })).toThrow(/requests are pending/);
+    expect(() => pending.hydrate(snapshot)).not.toThrow();
   });
 
   expect(() => pending.dehydrate()).toThrow(/requests are pending/);
-  expect(() => pending.hydrate(snapshot)).toThrow(/requests are pending/);
+  expect(() => pending.hydrate(snapshot, { merge: 'replace' })).toThrow(/requests are pending/);
+  expect(() => pending.hydrate(snapshot)).not.toThrow();
   deferred.resolve([{ __typename: 'Post', id: 'post-1', title: 'Resolved' }]);
   await Promise.all([read, hydrateDuringNormalization]);
 
@@ -779,7 +781,7 @@ test('rejects mismatched scopes, pending requests, and snapshots over configured
   ).toThrow(/non-empty string/);
 });
 
-test('rejects hydration while paginated connection loading is pending', async () => {
+test('rejects replacing hydration while paginated connection loading is pending', async () => {
   const deferred = Promise.withResolvers<{
     items: Array<never>;
     pagination: { hasNext: boolean; hasPrevious: boolean };
@@ -804,12 +806,13 @@ test('rejects hydration while paginated connection loading is pending', async ()
     {},
   );
 
-  expect(() => client.hydrate(snapshot)).toThrow(/requests are pending/);
+  expect(() => client.hydrate(snapshot, { merge: 'replace' })).toThrow(/requests are pending/);
+  expect(() => client.hydrate(snapshot)).not.toThrow();
   deferred.resolve({ items: [], pagination: { hasNext: false, hasPrevious: false } });
   await loading;
 });
 
-test('rejects hydration while root queries, root lists, and mutations are pending', async () => {
+test('rejects replacing hydration while root queries, root lists, and mutations are pending', async () => {
   type User = { __typename: 'User'; id: string; name: string };
 
   const UserView = view<User>()({ id: true, name: true });
@@ -839,7 +842,8 @@ test('rejects hydration while root queries, root lists, and mutations are pendin
   const list = client.request({ posts: { list: PostConnectionView } });
   const mutation = client.executeMutation('updatePost', {}, new Set());
 
-  expect(() => client.hydrate(snapshot)).toThrow(/requests are pending/);
+  expect(() => client.hydrate(snapshot, { merge: 'replace' })).toThrow(/requests are pending/);
+  expect(() => client.hydrate(snapshot)).not.toThrow();
   expect(() => client.dehydrate()).toThrow(/requests are pending/);
 
   queryDeferred.resolve({ __typename: 'User', id: 'user-1', name: 'User' });
@@ -855,7 +859,7 @@ test('rejects hydration while root queries, root lists, and mutations are pendin
   mutationDeferred.resolve({});
   await Promise.all([query, list, mutation]);
 
-  expect(() => client.hydrate(snapshot)).not.toThrow();
+  expect(() => client.hydrate(snapshot, { merge: 'replace' })).not.toThrow();
 });
 
 test('releases pending hydration guards after rejected and synchronous mutation failures', async () => {
@@ -868,10 +872,12 @@ test('releases pending hydration guards after rejected and synchronous mutation 
   const rejectedSnapshot = rejected.dehydrate();
   const rejection = rejected.executeMutation('updatePost', {}, new Set());
 
-  expect(() => rejected.hydrate(rejectedSnapshot)).toThrow(/requests are pending/);
+  expect(() => rejected.hydrate(rejectedSnapshot, { merge: 'replace' })).toThrow(
+    /requests are pending/,
+  );
   deferred.reject(new Error('failure'));
   await expect(rejection).rejects.toThrow('failure');
-  expect(() => rejected.hydrate(rejectedSnapshot)).not.toThrow();
+  expect(() => rejected.hydrate(rejectedSnapshot, { merge: 'replace' })).not.toThrow();
 
   const synchronous = createClient({
     roots: {},
@@ -888,7 +894,112 @@ test('releases pending hydration guards after rejected and synchronous mutation 
   await expect(synchronous.executeMutation('updatePost', {}, new Set())).rejects.toThrow(
     'synchronous failure',
   );
-  expect(() => synchronous.hydrate(synchronousSnapshot)).not.toThrow();
+  expect(() => synchronous.hydrate(synchronousSnapshot, { merge: 'replace' })).not.toThrow();
+});
+
+test('hydrates missing data while requests are pending and lets in-flight responses win', async () => {
+  const PostView = view<Post>()({ id: true, title: true });
+  const server = createHydrationClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Snapshot' },
+    new Set(['id', 'title']),
+  );
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-2', title: 'Only in snapshot' },
+    new Set(['id', 'title']),
+  );
+  const snapshot = jsonRoundTrip(server.dehydrate());
+
+  const deferred = Promise.withResolvers<Array<AnyRecord>>();
+  const fetchById = vi.fn(() => deferred.promise);
+  const browser = createClient({ roots: {}, transport: { fetchById }, types });
+  const pending = browser.readView(PostView, browser.ref('Post', 'post-1', PostView));
+
+  expect(() => browser.hydrate(snapshot)).not.toThrow();
+  expect(unwrap(browser.readView(PostView, browser.ref('Post', 'post-2', PostView)))).toMatchObject(
+    { title: 'Only in snapshot' },
+  );
+
+  deferred.resolve([{ __typename: 'Post', id: 'post-1', title: 'Response' }]);
+  await pending;
+
+  expect(unwrap(browser.readView(PostView, browser.ref('Post', 'post-1', PostView)))).toMatchObject(
+    { title: 'Response' },
+  );
+  expect(unwrap(browser.readView(PostView, browser.ref('Post', 'post-2', PostView)))).toMatchObject(
+    { title: 'Only in snapshot' },
+  );
+  expect(fetchById).toHaveBeenCalledTimes(1);
+});
+
+test('keeps responses that already landed when hydrating while other requests are pending', async () => {
+  const PostView = view<Post>()({ id: true, title: true });
+  const server = createHydrationClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Snapshot' },
+    new Set(['id', 'title']),
+  );
+  const snapshot = jsonRoundTrip(server.dehydrate());
+
+  const other = Promise.withResolvers<Array<AnyRecord>>();
+  const fetchById = vi
+    .fn()
+    .mockResolvedValueOnce([{ __typename: 'Post', id: 'post-1', title: 'Response' }])
+    .mockReturnValueOnce(other.promise);
+  const browser = createClient({ roots: {}, transport: { fetchById }, types });
+
+  await browser.readView(PostView, browser.ref('Post', 'post-1', PostView));
+  const pending = browser.readView(PostView, browser.ref('Post', 'post-3', PostView));
+
+  browser.hydrate(snapshot);
+  expect(unwrap(browser.readView(PostView, browser.ref('Post', 'post-1', PostView)))).toMatchObject(
+    { title: 'Response' },
+  );
+
+  other.resolve([{ __typename: 'Post', id: 'post-3', title: 'Other' }]);
+  await pending;
+  expect(unwrap(browser.readView(PostView, browser.ref('Post', 'post-1', PostView)))).toMatchObject(
+    { title: 'Response' },
+  );
+});
+
+test('lets an in-flight root query override a hydrated root request', async () => {
+  type User = { __typename: 'User'; id: string; name: string };
+
+  const UserView = view<User>()({ id: true, name: true });
+  const roots = { viewer: clientRoot<User, 'User'>('User') };
+  const userTypes = [{ fields: { name: 'scalar' }, type: 'User' }] as const;
+  const server = createClient({
+    hydrationScope: 'users',
+    roots,
+    transport: {
+      fetchById: vi.fn(),
+      fetchQuery: vi.fn().mockResolvedValue({ __typename: 'User', id: 'user-1', name: 'Snapshot' }),
+    },
+    types: userTypes,
+  });
+  await server.request({ viewer: { view: UserView } });
+  const snapshot = jsonRoundTrip(server.dehydrate());
+
+  const deferred = Promise.withResolvers<User>();
+  const browser = createClient({
+    hydrationScope: 'users',
+    roots,
+    transport: { fetchById: vi.fn(), fetchQuery: vi.fn(() => deferred.promise) },
+    types: userTypes,
+  });
+  const request = browser.request({ viewer: { view: UserView } });
+
+  browser.hydrate(snapshot);
+  deferred.resolve({ __typename: 'User', id: 'user-2', name: 'Response' });
+  const { viewer } = await request;
+
+  expect(
+    unwrap(browser.readView<User, SelectionOf<typeof UserView>, typeof UserView>(UserView, viewer)),
+  ).toMatchObject({ id: 'user-2', name: 'Response' });
 });
 
 test('rejects malformed snapshots atomically', () => {

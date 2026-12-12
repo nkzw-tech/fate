@@ -760,6 +760,9 @@ export class FateClient<
   private applyingGeneration: number | undefined;
   private applyingPaginationList: string | undefined;
   private uncontendedWriteGeneration: number | undefined;
+  // Hydration fills gaps without claiming write versions, so any in-flight
+  // response still overwrites snapshot data when it arrives.
+  private publishingHydration = false;
   private readonly writeVersions = new Map<string, number>();
   private readonly fieldWriteVersions = new Map<EntityId, Map<string, number>>();
   private undoPreviewResolution?: () => void;
@@ -993,7 +996,7 @@ export class FateClient<
       ]);
     },
     (change, listOwner) => {
-      if (!this.store.isRecordingOptimistic) {
+      if (!this.store.isRecordingOptimistic && !this.publishingHydration) {
         const generation = this.applyingGeneration ?? ++this.writeGeneration;
         if (change.kind === 'record') {
           if (change.paths) {
@@ -1375,6 +1378,10 @@ export class FateClient<
    * Restores a durable normalized cache snapshot without restoring runtime
    * request handles, retainers, subscriptions, or optimistic update state.
    * Hydrate before rendering SSR content. Replaying the same snapshot is safe.
+   *
+   * The default `preserve-existing` mode may run while requests are in flight:
+   * the snapshot only fills data the client does not have yet, and in-flight
+   * responses still overwrite it when they arrive.
    */
   hydrate(state: FateDehydratedState<HydrationScope>, options: HydrateOptions = {}): void {
     if (!state || typeof state !== 'object' || state.version !== 1) {
@@ -1384,16 +1391,18 @@ export class FateClient<
       throw new Error(`fate: Hydration state scope does not match this client.`);
     }
 
-    if (this.hasActiveOptimisticUpdates()) {
-      throw new Error(`fate: Cannot hydrate while optimistic updates are active.`);
-    }
-    if (this.hasPendingRequests()) {
-      throw new Error(`fate: Cannot hydrate while requests are pending.`);
-    }
-
     const mode = options.merge ?? 'preserve-existing';
     if (mode !== 'preserve-existing' && mode !== 'replace') {
       throw new Error(`fate: Unsupported hydration merge mode.`);
+    }
+
+    if (this.hasActiveOptimisticUpdates()) {
+      throw new Error(`fate: Cannot hydrate while optimistic updates are active.`);
+    }
+    // Replacing would discard data that in-flight responses already wrote, and
+    // their write-version bookkeeping would no longer match the store.
+    if (mode === 'replace' && this.hasPendingRequests()) {
+      throw new Error(`fate: Cannot hydrate with 'replace' while requests are pending.`);
     }
     const decoded = decodeClientHydrationState(state.data, this.hydrationLimits, true);
     this.hasOptimisticSnapshots ||= decoded.store.records.some(
@@ -1440,7 +1449,12 @@ export class FateClient<
     this.stalledRequests.clear();
     this.viewDataCache.clear();
     this.requestRevision++;
-    notify();
+    this.publishingHydration = true;
+    try {
+      notify();
+    } finally {
+      this.publishingHydration = false;
+    }
   }
 
   /** @internal Creates an isolated read source for React's initial hydration renders. */

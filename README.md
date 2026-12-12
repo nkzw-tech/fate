@@ -740,7 +740,7 @@ hydrateRoot(
 );
 ```
 
-`cache-first` requests can now use the server's data without refetching. Await preloading before calling `dehydrate`, and hydrate before starting browser requests.
+`cache-first` requests can now use the server's data without refetching. Await preloading before calling `dehydrate`.
 
 Generated clients set a hydration scope automatically. When creating a client manually, set `hydrationScope` and change it when deploying incompatible data models:
 
@@ -756,6 +756,8 @@ By default, hydration adds missing data and preserves values already in the brow
 ```tsx
 fate.hydrate(loaderData.fate, { merge: 'replace' });
 ```
+
+With client-side routing, a long-lived browser client can hydrate each route's snapshot while other requests are still in flight. The snapshot only fills data the client doesn't have yet, and in-flight responses overwrite it when they arrive. `merge: 'replace'` throws while requests are pending.
 
 Snapshots from different hydration scopes cannot be combined. Keep each user's server client and snapshot separate.
 
