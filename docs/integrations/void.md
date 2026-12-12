@@ -458,20 +458,20 @@ export default function PostPage({ id, snapshot, status }: Props) {
 
 Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
 
-| Status        | Renders                                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------------------------- |
-| `found`       | The page from `snapshot` with `cache-first`, without fetching again.                                    |
-| `navigated`   | The page, showing `preview` while it loads. See [Client Navigations](#client-navigations) for its mode. |
-| `missing`     | `missing`.                                                                                              |
-| `unavailable` | `unavailable`.                                                                                          |
+| Status        | Renders                                                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `found`       | On a full page load, the page from `snapshot` with `cache-first`, without fetching again. On a client navigation, the same as `navigated`. |
+| `navigated`   | The page, showing `preview` while it loads. See [Client Navigations](#client-navigations) for its mode.                                    |
+| `missing`     | `missing`.                                                                                                                                 |
+| `unavailable` | `unavailable`.                                                                                                                             |
 
-To skip the server round trip on client navigations, have your loader return `status: 'navigated'` without prefetching, along with the IDs the page needs, as [`prefetchPage`](#client-navigations) does. The page then fetches its own data in the browser. If it reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
+A snapshot that arrives with a client navigation may be older than the browser's data, for example after a mutation, so `FatePage` doesn't use it. To skip the server round trip on client navigations, have your loader return `status: 'navigated'` without prefetching, along with the IDs the page needs, as [`prefetchPage`](#client-navigations) does. The page then fetches its own data in the browser. If it reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
 
 Pass `available={false}` to show `unavailable` for any status, for example while signed out.
 
 `preview` is usually drawn from data already in the cache, such as the post's card from a list. If it suspends, `FatePage` shows `fallback`, or the nearest `Suspense` boundary when you don't pass one. `FatePage` never draws its own loading UI.
 
-`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. While `record` stays the same, the page keeps its state and its request mode, even when a refresh or an action brings a new snapshot or changes the status between `found` and `navigated`. The new snapshot isn't used, and the page keeps showing the browser's data. Pass `record` on `found` pages too: without it, `FatePage` identifies the page by its snapshot, so each new snapshot starts the page fresh.
+`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. Pass the same `record` to `found` pages, so a refresh or an action that turns a `found` page into a `navigated` one, or back, keeps the page's state. Without it, a `found` page starts fresh for each snapshot.
 
 ### Client Navigations
 
@@ -588,15 +588,16 @@ import type {} from 'void-fate/prefetch-context';
 
 `context.fate.request` sends the request through your app's `<VoidFateClient>` with `network-only`, so each prefetch refreshes data that an earlier visit cached. It keeps the data from garbage collection for a minute, until the page that reads it mounts. Void doesn't call `prefetch` again for the same page within its [`cacheFor`](https://void.cloud/reference/api/pages#prefetching), and calls it again on the next hover or visit if the request fails. Prefetches use the most recently mounted `<VoidFateClient>`, so render one for the whole app rather than nesting them.
 
-`FatePage` picks the request mode once when the page renders, and keeps it until `record` or the URL changes. On a client navigation, it asks Void's `router.isPrefetched()` whether the page's `prefetch` is running or ran within its `cacheFor`. That includes the call a visit starts by itself, so most client navigations to a page that exports `prefetch` read `cache-first`:
+`FatePage` picks the request mode once when the page renders, and keeps it until `record` or the URL changes. When the loader returns `navigated`, it asks Void's `router.isPrefetched()` whether the page's `prefetch` is running or ran within its `cacheFor`. That includes the call a visit starts by itself, so most client navigations to a page that exports `prefetch` read `cache-first`:
 
 | How the page was reached                                                                                                                      | Mode                     |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
 | A full page load (`found`)                                                                                                                    | `cache-first`            |
 | A client navigation while the page's `prefetch` is running or within its `cacheFor`                                                           | `cache-first`            |
 | A client navigation after the `prefetch` rejected or expired, to a page without a `prefetch` export, or that renders before `prefetch` starts | `stale-while-revalidate` |
+| A client navigation whose loader still returns `found`                                                                                        | `stale-while-revalidate` |
 
-`router.refresh()` and form actions run the loader again, which `prefetchPage` treats as a client navigation, so a `found` page comes back `navigated`. `FatePage` renders both the same way at the same record and URL: the page keeps its state and its mode, and its fate data isn't fetched again. Refreshes don't call `prefetch` yet; Void plans to have `router.refresh()` call it, which will refresh the page's fate data too. Until then, keep fate data current with mutations, live updates or `useRefetch`.
+`router.refresh()` and form actions run the loader again, which `prefetchPage` treats as a client navigation, so a `found` page comes back `navigated`. `FatePage` renders both the same way at the same `record` and URL: the page keeps its state and its mode, and its fate data isn't fetched again. Refreshes don't call `prefetch` yet; Void plans to have `router.refresh()` call it, which will refresh the page's fate data too. Until then, keep fate data current with mutations, live updates or `useRefetch`.
 
 ::: warning TODO: minimum fate version
 Until a `cache-first` read can join an in-flight `network-only` read of the same request ([nkzw-tech/fate#49](https://github.com/nkzw-tech/fate/pull/49)), a page that renders while its prefetch is still loading sends a second request. With **TODO: the fate release that includes #49**, `cache-first` reads the prefetch's request instead of starting another one, and shows its data as soon as it arrives.
