@@ -1381,7 +1381,8 @@ export class FateClient<
    *
    * The default `preserve-existing` mode may run while requests are in flight:
    * the snapshot only fills data the client does not have yet, and in-flight
-   * responses still overwrite it when they arrive.
+   * responses still overwrite it when they arrive. Active optimistic updates
+   * stay applied on top of the hydrated data until they commit or roll back.
    */
   hydrate(state: FateDehydratedState<HydrationScope>, options: HydrateOptions = {}): void {
     if (!state || typeof state !== 'object' || state.version !== 1) {
@@ -1396,9 +1397,6 @@ export class FateClient<
       throw new Error(`fate: Unsupported hydration merge mode.`);
     }
 
-    if (this.hasActiveOptimisticUpdates()) {
-      throw new Error(`fate: Cannot hydrate while optimistic updates are active.`);
-    }
     // Replacing would discard data that in-flight responses already wrote, and
     // their write-version bookkeeping would no longer match the store.
     if (mode === 'replace' && this.hasPendingRequests()) {
@@ -1409,11 +1407,8 @@ export class FateClient<
       ([, record]) => latestOptimisticRevision(record) !== undefined,
     );
 
-    const notify = this.store.hydrate(decoded.store, mode, {
-      deferNotifications: true,
-      initialRecords: this.clientState.initialRecords,
-    });
-
+    // Register root state first: replaying optimistic layers inserts into the
+    // root lists that arrive with the snapshot.
     if (mode === 'replace') {
       this.boundDeferredPlans.clear();
       this.evaluatedDeferredPlans.clear();
@@ -1445,6 +1440,11 @@ export class FateClient<
         this.rootValues.set(key, value);
       }
     }
+
+    const notify = this.store.hydrate(decoded.store, mode, {
+      deferNotifications: true,
+      initialRecords: this.clientState.initialRecords,
+    });
 
     this.stalledRequests.clear();
     this.viewDataCache.clear();

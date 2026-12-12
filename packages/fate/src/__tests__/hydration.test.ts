@@ -5,11 +5,12 @@ import {
   encodeHydrationValue,
   type FateDehydratedState,
 } from '../hydration.ts';
+import { mutation } from '../mutation.ts';
 import { createNodeRef, getNodeRefId } from '../node-ref.ts';
 import { toEntityId } from '../ref.ts';
 import { clientRoot } from '../root.ts';
-import { getListKey } from '../store.ts';
-import type { AnyRecord, SelectionOf, ViewSnapshot } from '../types.ts';
+import { getListKey, parseListKey, Store } from '../store.ts';
+import type { AnyRecord, FateRoots, SelectionOf, ViewSnapshot } from '../types.ts';
 import { view } from '../view.ts';
 
 type Post = {
@@ -673,9 +674,7 @@ test('rejects unsafe hydration values, unknown versions, and optimistic state', 
 
   const settle = client.store.optimisticUpdate(() => {});
   expect(() => client.dehydrate()).toThrow(/optimistic updates are active/);
-  expect(() => client.hydrate(hydrationState(emptyHydrationState()))).toThrow(
-    /optimistic updates are active/,
-  );
+  expect(() => client.hydrate(hydrationState(emptyHydrationState()))).not.toThrow();
   settle();
 
   expect(() => decodeHydrationValue(['null', 'unexpected'])).toThrow(/Invalid hydration payload/);
@@ -1001,6 +1000,493 @@ test('lets an in-flight root query override a hydrated root request', async () =
     unwrap(browser.readView<User, SelectionOf<typeof UserView>, typeof UserView>(UserView, viewer)),
   ).toMatchObject({ id: 'user-2', name: 'Response' });
 });
+
+for (const outcome of ['commit', 'rollback'] as const) {
+  test(`hydrates beneath an active optimistic update until it ${outcome === 'commit' ? 'commits' : 'rolls back'}`, async () => {
+    type User = { __typename: 'User'; id: string; name: string; score: number };
+    const userId = toEntityId('User', '1');
+    const response = Promise.withResolvers<Partial<User>>();
+    const mutations = { edit: mutation<User, { id: string }, Partial<User>>('User') };
+    const userTypes = [{ fields: { name: 'scalar', score: 'scalar' }, type: 'User' }] as const;
+    const browser = createClient<[FateRoots, typeof mutations]>({
+      hydrationScope: 'users',
+      mutations,
+      roots: {},
+      transport: { fetchById: vi.fn(), mutate: vi.fn(() => response.promise) as never },
+      types: userTypes,
+    });
+    const server = createClient({
+      hydrationScope: 'users',
+      roots: {},
+      transport: { fetchById: vi.fn() },
+      types: userTypes,
+    });
+    browser.write(
+      'User',
+      { __typename: 'User', id: '1', name: 'Initial' },
+      new Set(['id', 'name']),
+    );
+    server.write(
+      'User',
+      { __typename: 'User', id: '1', name: 'Server', score: 5 },
+      new Set(['id', 'name', 'score']),
+    );
+
+    const edit = browser.mutations.edit({ input: { id: '1' }, optimistic: { name: 'Pending' } });
+    const result = outcome === 'rollback' ? edit.catch(() => undefined) : edit;
+    expect(browser.store.read(userId)?.name).toBe('Pending');
+
+    const listener = vi.fn();
+    browser.store.subscribe(userId, listener);
+    browser.hydrate(jsonRoundTrip(server.dehydrate()));
+
+    expect(listener).toHaveBeenCalled();
+    expect(browser.store.read(userId)).toMatchObject({ name: 'Pending', score: 5 });
+    // The browser's confirmed name is preserved; the snapshot fills the gap.
+    expect(browser.store.readConfirmed(userId)?.record).toMatchObject({
+      name: 'Initial',
+      score: 5,
+    });
+
+    if (outcome === 'commit') {
+      response.resolve({ id: '1', name: 'Saved' });
+    } else {
+      response.reject(new Error('failed'));
+    }
+    await result;
+
+    expect(browser.store.hasOptimisticUpdates).toBe(false);
+    expect(browser.store.read(userId)).toMatchObject({
+      name: outcome === 'commit' ? 'Saved' : 'Initial',
+      score: 5,
+    });
+  });
+}
+
+test('replacement hydration beneath an optimistic update rolls back to the snapshot', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const browser = createClient({
+    hydrationScope: 'posts',
+    roots: {},
+    transport: { fetchById: vi.fn() },
+    types,
+  });
+  const server = createClient({
+    hydrationScope: 'posts',
+    roots: {},
+    transport: { fetchById: vi.fn() },
+    types,
+  });
+  browser.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Initial' },
+    new Set(['id', 'title']),
+  );
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Server' },
+    new Set(['id', 'title']),
+  );
+
+  const settle = browser.store.optimisticUpdate(() =>
+    browser.write('Post', { id: 'post-1', title: 'Pending' }, new Set(['id', 'title'])),
+  );
+  const listener = vi.fn();
+  browser.store.subscribe(postId, listener);
+  browser.hydrate(server.dehydrate(), { merge: 'replace' });
+  expect(browser.store.read(postId)?.title).toBe('Pending');
+  // Nothing visible changed, so readers are not woken up.
+  expect(listener).not.toHaveBeenCalled();
+
+  settle();
+  expect(browser.store.read(postId)?.title).toBe('Server');
+  expect(listener).toHaveBeenCalled();
+});
+
+const createPostClients = () => {
+  const options = {
+    hydrationScope: 'posts',
+    roots: {},
+    transport: { fetchById: vi.fn() },
+    types,
+  } as const;
+  return { browser: createClient(options), server: createClient(options) };
+};
+
+test('rolling back an optimistic deletion after hydration restores the record', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const { browser, server } = createPostClients();
+  browser.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Initial' },
+    new Set(['id', 'title']),
+  );
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-2', title: 'Other' },
+    new Set(['id', 'title']),
+  );
+  browser.store.subscribe(postId, () => {});
+
+  const settle = browser.store.optimisticUpdate(() => browser.deleteRecord('Post', 'post-1'));
+  expect(browser.store.isRecordDeleted(postId)).toBe(true);
+  browser.hydrate(server.dehydrate());
+  expect(browser.store.read(postId)).toBeUndefined();
+
+  settle();
+  expect(browser.store.read(postId)?.title).toBe('Initial');
+  expect(browser.store.isRecordDeleted(postId)).toBe(false);
+});
+
+test('publishes confirmed changes that an optimistic update hides', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const server = new Store();
+  server.merge(postId, { __typename: 'Post', id: 'post-1', title: 'Server' }, ['id', 'title']);
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+  browser.merge(postId, { __typename: 'Post', id: 'post-1' }, ['id']);
+
+  const settle = browser.optimisticUpdate(() =>
+    browser.merge(postId, { title: 'Pending' }, ['title']),
+  );
+  onChange.mockClear();
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+
+  expect(browser.read(postId)?.title).toBe('Pending');
+  expect(browser.confirmedRecord(postId)?.title).toBe('Server');
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: postId, kind: 'record' }),
+    undefined,
+  );
+  settle();
+  expect(browser.read(postId)?.title).toBe('Server');
+});
+
+test('publishes a confirmed record that an optimistic deletion hides', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const server = new Store();
+  server.merge(postId, { __typename: 'Post', id: 'post-1', title: 'Server' }, ['id', 'title']);
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+
+  const settle = browser.optimisticUpdate(() => browser.deleteRecord(postId));
+  onChange.mockClear();
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+
+  expect(browser.read(postId)).toBeUndefined();
+  expect(browser.confirmedRecord(postId)?.title).toBe('Server');
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: postId, kind: 'record' }),
+    undefined,
+  );
+  settle();
+  expect(browser.read(postId)?.title).toBe('Server');
+});
+
+test('reports confirmed reference changes that an optimistic update hides', () => {
+  const postId = toEntityId('Post', 'p1');
+  const server = new Store();
+  server.merge(
+    postId,
+    { __typename: 'Post', author: createNodeRef(toEntityId('User', 'u3')), id: 'p1', likes: 5 },
+    ['author', 'id', 'likes'],
+  );
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+  browser.merge(postId, { __typename: 'Post', id: 'p1', title: 'Title' }, ['id', 'title']);
+
+  const settle = browser.optimisticUpdate(() =>
+    browser.merge(postId, { author: createNodeRef(toEntityId('User', 'u2')) }, ['author']),
+  );
+  onChange.mockClear();
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+
+  // `likes` is visible, so this goes through the visible change path.
+  expect(browser.read(postId)?.likes).toBe(5);
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: postId, kind: 'record', referencesChanged: true }),
+    undefined,
+  );
+  settle();
+});
+
+test('publishes confirmed list changes that an optimistic update hides', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const listKey = getListKey(postId, 'comments');
+  const [c1, c2, c9] = ['c1', 'c2', 'c9'].map((id) => toEntityId('Comment', id));
+  const server = new Store();
+  server.setList(listKey, { ids: [c1, c2] });
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+
+  const settle = browser.optimisticUpdate(() => browser.setList(listKey, { ids: [c9] }));
+  onChange.mockClear();
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+
+  expect(browser.getList(listKey)).toEqual([c9]);
+  expect(browser.readConfirmedList(listKey)?.ids).toEqual([c1, c2]);
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: listKey, kind: 'list' }),
+    parseListKey(listKey),
+  );
+  settle();
+  expect(browser.getList(listKey)).toEqual([c1, c2]);
+});
+
+test('replacement hydration reports the previous confirmed list for hidden list changes', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const listKey = getListKey(postId, 'comments');
+  const [c0, c1, c2, c9] = ['c0', 'c1', 'c2', 'c9'].map((id) => toEntityId('Comment', id));
+  const server = new Store();
+  server.setList(listKey, { ids: [c1, c2] });
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+  browser.setList(listKey, { ids: [c0] });
+
+  const settle = browser.optimisticUpdate(() => browser.setList(listKey, { ids: [c9] }));
+  onChange.mockClear();
+  browser.hydrate(server.dehydrate(), 'replace');
+
+  expect(browser.getList(listKey)).toEqual([c9]);
+  expect(onChange).toHaveBeenCalledWith(
+    { key: listKey, kind: 'list', previousList: { ids: [c0] } },
+    parseListKey(listKey),
+  );
+  settle();
+  expect(browser.getList(listKey)).toEqual([c1, c2]);
+});
+
+const createStaleSnapshot = () => {
+  const postId = toEntityId('Post', 'p1');
+  const server = new Store();
+  server.merge(postId, { __typename: 'Post', id: 'p1', title: 'Server' }, ['id', 'title']);
+  server.invalidateRecord(postId);
+  return { postId, snapshot: server.dehydrate() };
+};
+
+for (const layered of [false, true]) {
+  test(`restores snapshot staleness for fields the confirmed base lacks (layered: ${layered})`, () => {
+    const { postId, snapshot } = createStaleSnapshot();
+    const browser = new Store();
+    browser.merge(postId, { __typename: 'Post', id: 'p1' }, ['id']);
+    const settle = layered
+      ? browser.optimisticUpdate(() => browser.merge(postId, { title: 'Pending' }, ['title']))
+      : () => {};
+
+    browser.hydrate(snapshot, 'preserve-existing');
+    settle();
+
+    expect(browser.read(postId)?.title).toBe('Server');
+    expect(browser.hasStalePath(postId, 'title')).toBe(true);
+  });
+
+  test(`keeps fresh confirmed fields fresh when hydrating stale snapshots (layered: ${layered})`, () => {
+    const { postId, snapshot } = createStaleSnapshot();
+    const browser = new Store();
+    browser.merge(postId, { __typename: 'Post', id: 'p1', title: 'Fresh' }, ['id', 'title']);
+    const settle = layered
+      ? browser.optimisticUpdate(() => browser.deleteRecord(postId))
+      : () => {};
+
+    browser.hydrate(snapshot, 'preserve-existing');
+    settle();
+
+    expect(browser.read(postId)?.title).toBe('Fresh');
+    expect(browser.hasStalePath(postId, 'title')).toBeFalsy();
+  });
+}
+
+test('hydration replays optimistic layers with fresh write tracking', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const server = new Store();
+  server.merge(postId, { __typename: 'Post', id: 'post-1', locked: true }, ['id', 'locked']);
+  const browser = new Store();
+  browser.merge(postId, { __typename: 'Post', id: 'post-1', title: 'Initial' }, ['id', 'title']);
+
+  browser.optimisticUpdate(() => browser.merge(postId, { title: 'A' }, ['title']));
+  // The newer update stops writing the title once the record is locked.
+  const settleB = browser.optimisticUpdate(() => {
+    if (!browser.read(postId)?.locked) {
+      browser.merge(postId, { title: 'B' }, ['title']);
+    }
+  });
+  expect(browser.read(postId)?.title).toBe('B');
+
+  browser.hydrate(server.dehydrate(), 'preserve-existing');
+  expect(browser.read(postId)?.title).toBe('A');
+
+  // Stale writes from before hydration would keep 'B' over the pending 'A'.
+  settleB(() => {});
+  expect(browser.read(postId)?.title).toBe('A');
+});
+
+for (const outcome of ['commit', 'rollback'] as const) {
+  test(`hydrates a list beneath an optimistic insertion (${outcome})`, () => {
+    const postId = toEntityId('Post', 'post-1');
+    const listKey = getListKey(postId, 'comments');
+    const [c1, c2, c3] = ['c1', 'c2', 'c3'].map((id) => toEntityId('Comment', id));
+    const { browser, server } = createPostClients();
+    browser.write('Post', { __typename: 'Post', id: 'post-1' }, new Set(['id']));
+    server.write('Post', { __typename: 'Post', id: 'post-1' }, new Set(['id']));
+    server.store.setList(listKey, { ids: [c1, c2] });
+
+    const insert = () =>
+      browser.store.setList(listKey, {
+        ids: [...(browser.store.getList(listKey) ?? []), c3],
+      });
+    const settle = browser.store.optimisticUpdate(insert);
+    expect(browser.store.getList(listKey)).toEqual([c3]);
+
+    const listener = vi.fn();
+    browser.store.subscribeList(listKey, listener);
+    browser.hydrate(server.dehydrate());
+    expect(browser.store.getList(listKey)).toEqual([c1, c2, c3]);
+    expect(listener).toHaveBeenCalled();
+
+    if (outcome === 'commit') {
+      settle(insert);
+      expect(browser.store.getList(listKey)).toEqual([c1, c2, c3]);
+    } else {
+      settle();
+      expect(browser.store.getList(listKey)).toEqual([c1, c2]);
+    }
+  });
+
+  test(`replaces a list beneath an optimistic removal (${outcome})`, () => {
+    const postId = toEntityId('Post', 'post-1');
+    const listKey = getListKey(postId, 'comments');
+    const [c1, c2] = ['c1', 'c2'].map((id) => toEntityId('Comment', id));
+    const { browser, server } = createPostClients();
+    for (const client of [browser, server]) {
+      client.write('Post', { __typename: 'Post', id: 'post-1' }, new Set(['id']));
+    }
+    browser.store.setList(listKey, { ids: [c1] });
+    server.store.setList(listKey, { ids: [c1, c2] });
+
+    const remove = () =>
+      browser.store.setList(listKey, {
+        ids: (browser.store.getList(listKey) ?? []).filter((id) => id !== c1),
+      });
+    const settle = browser.store.optimisticUpdate(remove);
+    expect(browser.store.getList(listKey)).toEqual([]);
+
+    browser.hydrate(server.dehydrate(), { merge: 'replace' });
+    expect(browser.store.getList(listKey)).toEqual([c2]);
+
+    if (outcome === 'commit') {
+      settle(remove);
+      expect(browser.store.getList(listKey)).toEqual([c2]);
+    } else {
+      settle();
+      expect(browser.store.getList(listKey)).toEqual([c1, c2]);
+    }
+  });
+}
+
+test('applies snapshot tombstones to the confirmed base beneath optimistic updates', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const listKey = getListKey(postId, 'comments');
+  const [c1, c2] = ['c1', 'c2'].map((id) => toEntityId('Comment', id));
+  const { browser, server } = createPostClients();
+  for (const client of [browser, server]) {
+    client.write('Comment', { __typename: 'Comment', id: 'c2' }, new Set(['id']));
+  }
+  browser.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Initial' },
+    new Set(['id', 'title']),
+  );
+  browser.store.setList(listKey, { ids: [c1, c2] });
+  server.deleteRecord('Comment', 'c2', 1);
+
+  const settle = browser.store.optimisticUpdate(() =>
+    browser.write('Post', { id: 'post-1', title: 'Pending' }, new Set(['id', 'title'])),
+  );
+  browser.hydrate(server.dehydrate());
+  expect(browser.store.getList(listKey)).toEqual([c1]);
+  expect(browser.store.read(postId)?.title).toBe('Pending');
+
+  settle();
+  expect(browser.store.getList(listKey)).toEqual([c1]);
+  expect(browser.store.isRecordDeleted(c2)).toBe(true);
+  expect(browser.store.read(postId)?.title).toBe('Initial');
+});
+
+test('rejects hydration during a store update', () => {
+  const { browser } = createPostClients();
+  const state = browser.store.dehydrate();
+  expect(() => browser.store.transaction(() => browser.store.hydrate(state, 'replace'))).toThrow(
+    /Cannot hydrate during a store update/,
+  );
+  const settle = browser.store.optimisticUpdate(() => {});
+  expect(() => browser.store.update(() => browser.store.hydrate(state, 'replace'))).toThrow(
+    /Cannot hydrate during a store update/,
+  );
+  settle();
+});
+
+for (const merge of ['preserve-existing', 'replace'] as const) {
+  test(`replays pending optimistic inserts into hydrated root lists (merge: ${merge})`, async () => {
+    type ListPost = { __typename: 'Post'; id: string; title: string };
+    const ListPostView = view<ListPost>()({ id: true, title: true });
+    const roots = { posts: clientRoot<Array<ListPost>, 'Post'>('Post') };
+    const mutations = { createPost: mutation<ListPost, { title: string }, ListPost>('Post') };
+    const response = Promise.withResolvers<ListPost>();
+    const createListClient = () =>
+      createClient<[typeof roots, typeof mutations]>({
+        hydrationScope: 'list-posts',
+        mutations,
+        roots,
+        transport: {
+          fetchById: vi.fn(),
+          fetchList: async () => ({
+            items: [{ cursor: 'post-1', node: { id: 'post-1', title: 'First' } }],
+            pagination: { hasNext: false, hasPrevious: false },
+          }),
+          mutate: vi.fn(() => response.promise) as never,
+        },
+        types: [{ fields: { title: 'scalar' }, type: 'Post' }],
+      });
+    const server = createListClient();
+    await server.request({ posts: { list: { items: { node: ListPostView } } } });
+    const [[listKey]] = server.store.dehydrate().lists;
+
+    const browser = createListClient();
+    let settle: (commit?: () => void) => void;
+    let pending: Promise<unknown> | undefined;
+    if (merge === 'preserve-existing') {
+      pending = browser.mutations
+        .createPost({
+          input: { title: 'Second' },
+          insert: 'after',
+          optimistic: { id: 'optimistic:p2', title: 'Second' },
+        })
+        .catch(() => undefined);
+      settle = () => response.reject(new Error('failed'));
+    } else {
+      // Replacement cannot run while the mutation request is pending.
+      settle = browser.store.optimisticUpdate(() =>
+        browser.write(
+          'Post',
+          { __typename: 'Post', id: 'optimistic:p2', title: 'Second' },
+          new Set(['id', 'title']),
+          undefined,
+          'after',
+        ),
+      );
+    }
+
+    browser.hydrate(jsonRoundTrip(server.dehydrate()), { merge });
+    expect(browser.store.getList(listKey)).toEqual([
+      toEntityId('Post', 'post-1'),
+      toEntityId('Post', 'optimistic:p2'),
+    ]);
+
+    settle();
+    await pending;
+    expect(browser.store.getList(listKey)).toEqual([toEntityId('Post', 'post-1')]);
+  });
+}
 
 test('rejects malformed snapshots atomically', () => {
   const browser = createClient({ roots: {}, transport: { fetchById: vi.fn() }, types });

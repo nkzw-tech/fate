@@ -1036,10 +1036,46 @@ export class Store {
     mode: 'preserve-existing' | 'replace',
     options: { deferNotifications?: boolean; initialRecords?: WeakSet<AnyRecord> } = {},
   ) {
+    if (this.transactionChanges || this.rebase) {
+      throw new Error('fate: Cannot hydrate during a store update.');
+    }
     this.collectionRevision++;
-    const previousCoverage = this.coverage;
-    const previousLists = this.lists;
-    const previousRecords = this.records;
+    const visibleCoverage = this.coverage;
+    const visibleLists = this.lists;
+    const visibleRecords = this.records;
+    let previousCoverage = visibleCoverage;
+    let previousLists = visibleLists;
+    let previousRecords = visibleRecords;
+    const layered = this.optimisticLayers.size > 0;
+    if (layered) {
+      // Merge the snapshot into the confirmed base, then replay optimistic
+      // layers on top so settling them reveals the hydrated data.
+      previousCoverage = new Map(visibleCoverage);
+      previousLists = new Map(visibleLists);
+      previousRecords = new Map(visibleRecords);
+      for (const [id, { deleted, mask, record }] of this.optimisticBase.records) {
+        this.restoreRecordDeletion(id, deleted);
+        if (record === undefined) {
+          previousRecords.delete(id);
+        } else {
+          previousRecords.set(id, record);
+        }
+        if (mask === undefined) {
+          previousCoverage.delete(id);
+        } else {
+          previousCoverage.set(id, mask);
+        }
+      }
+      for (const [key, list] of this.optimisticBase.lists) {
+        if (list === undefined) {
+          previousLists.delete(key);
+        } else {
+          previousLists.set(key, list);
+        }
+      }
+      this.optimisticBase.records.clear();
+      this.optimisticBase.lists.clear();
+    }
     const coverage =
       mode === 'replace'
         ? new Map<EntityId, FieldMask>()
@@ -1094,6 +1130,10 @@ export class Store {
       this.stalePaths.clear();
       this.deletedRecords.clear();
     }
+    // Judge staleness against the confirmed base rather than optimistic values,
+    // because stale paths are not layered and outlive the optimistic updates.
+    this.coverage = previousCoverage;
+    this.records = previousRecords;
     for (const [id, paths] of state.stale ?? []) {
       this.restoreRecordStaleness(id, paths, mode === 'replace');
     }
@@ -1101,31 +1141,86 @@ export class Store {
     this.lists = lists;
     this.records = records;
     this.rebuildIndexes();
-    const deleted = new Set<EntityId>();
-    for (const [id, record] of records) {
-      if (optimisticDeletionRevision(record) !== undefined) {
-        deleted.add(id);
-      }
+    if (layered) {
+      // Write directly to the confirmed base until the layers are replayed.
+      this.rebase = { lists: new Map(), records: new Map() };
     }
-    this.removeReferencesToMany(deleted);
+    try {
+      const deleted = new Set<EntityId>();
+      for (const [id, record] of records) {
+        if (optimisticDeletionRevision(record) !== undefined) {
+          deleted.add(id);
+        }
+      }
+      this.removeReferencesToMany(deleted);
+      if (layered) {
+        for (const layer of this.optimisticLayers) {
+          layer.writes.clear();
+          this.recordingLayer = layer;
+          layer.apply();
+        }
+      }
+    } finally {
+      this.recordingLayer = undefined;
+      this.rebase = undefined;
+    }
 
+    // Compare with what readers saw before, including optimistic values.
     const changedRecordIds = new Set<EntityId>();
     const changedRecordReferences = new Set<EntityId>();
-    for (const id of new Set([...previousRecords.keys(), ...records.keys()])) {
+    for (const id of new Set([...visibleRecords.keys(), ...this.records.keys()])) {
       if (
-        !areHydrationValuesEqual(previousRecords.get(id), records.get(id)) ||
-        !areMasksEqual(previousCoverage.get(id), coverage.get(id))
+        !areHydrationValuesEqual(visibleRecords.get(id), this.records.get(id)) ||
+        !areMasksEqual(visibleCoverage.get(id), this.coverage.get(id))
       ) {
         changedRecordIds.add(id);
-        if (this.recordReferencesChanged(previousRecords.get(id), records.get(id))) {
+        if (this.recordReferencesChanged(visibleRecords.get(id), this.records.get(id))) {
           changedRecordReferences.add(id);
         }
       }
     }
     const changedListKeys = new Set<string>();
-    for (const key of new Set([...previousLists.keys(), ...lists.keys()])) {
-      if (!areHydrationValuesEqual(previousLists.get(key), lists.get(key))) {
+    for (const key of new Set([...visibleLists.keys(), ...this.lists.keys()])) {
+      if (!areHydrationValuesEqual(visibleLists.get(key), this.lists.get(key))) {
         changedListKeys.add(key);
+      }
+    }
+
+    // Optimistic layers can hide changes to the confirmed base. Readers see
+    // nothing new, but persistence and request tracking still need them.
+    const hiddenRecordChanges = new Map<EntityId, boolean>();
+    const hiddenListChanges = new Map<string, List | undefined>();
+    if (layered) {
+      for (const id of new Set([
+        ...previousRecords.keys(),
+        ...this.records.keys(),
+        ...this.optimisticBase.records.keys(),
+      ])) {
+        const snapshot = this.optimisticBase.records.get(id);
+        const record = snapshot ? snapshot.record : this.records.get(id);
+        const mask = snapshot ? snapshot.mask : this.coverage.get(id);
+        if (
+          areHydrationValuesEqual(previousRecords.get(id), record) &&
+          areMasksEqual(previousCoverage.get(id), mask)
+        ) {
+          continue;
+        }
+        const referencesChanged = this.recordReferencesChanged(previousRecords.get(id), record);
+        if (changedRecordIds.has(id)) {
+          if (referencesChanged) {
+            changedRecordReferences.add(id);
+          }
+        } else {
+          hiddenRecordChanges.set(id, referencesChanged);
+        }
+      }
+      for (const key of new Set([...previousLists.keys(), ...this.lists.keys()])) {
+        if (
+          !changedListKeys.has(key) &&
+          !areHydrationValuesEqual(previousLists.get(key), this.readConfirmedList(key))
+        ) {
+          hiddenListChanges.set(key, previousLists.get(key));
+        }
       }
     }
 
@@ -1135,6 +1230,12 @@ export class Store {
       }
       for (const key of changedListKeys) {
         this.notifyListSubscribers(key);
+      }
+      for (const [key, referencesChanged] of hiddenRecordChanges) {
+        this.publishChange({ key, kind: 'record', referencesChanged });
+      }
+      for (const [key, previousList] of hiddenListChanges) {
+        this.publishChange({ key, kind: 'list', previousList }, parseListKey(key));
       }
     };
 

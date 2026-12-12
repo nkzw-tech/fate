@@ -232,6 +232,8 @@ fate.hydrate(loaderData.fate, { merge: 'replace' });
 
 With client-side routing, a long-lived browser client can hydrate each route's snapshot while other requests are still in flight. The snapshot only fills data the client doesn't have yet, and in-flight responses overwrite it when they arrive. `merge: 'replace'` throws while requests are pending.
 
+Hydration can also run while optimistic updates are active. The snapshot merges into the confirmed data beneath them, and they still commit or roll back as usual.
+
 Snapshots from different hydration scopes cannot be combined. Keep each user's server client and snapshot separate.
 
 ### Selective Hydration in React
