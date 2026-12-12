@@ -1369,7 +1369,6 @@ export class FateClient<
         this.hydrationLimits,
         this.hasOptimisticSnapshots,
       ),
-      id: crypto.randomUUID(),
       scope: this.hydrationScope,
       version: 1,
     };

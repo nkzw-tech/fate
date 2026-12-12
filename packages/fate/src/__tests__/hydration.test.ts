@@ -216,14 +216,6 @@ test('hydrates root queries, nullable queries, and paginated root lists', async 
   expect(fetchQuery).not.toHaveBeenCalled();
 });
 
-test('gives each snapshot an ID that survives copies', () => {
-  const server = createHydrationClient();
-  const snapshot = server.dehydrate();
-  expect(snapshot.id).toEqual(expect.any(String));
-  expect(server.dehydrate().id).not.toBe(snapshot.id);
-  expect(jsonRoundTrip(snapshot).id).toBe(snapshot.id);
-});
-
 test('preserves existing browser fields by default and supports authoritative replacement', () => {
   const PostView = view<Post>()({ content: true, id: true, title: true });
   const server = createHydrationClient();
