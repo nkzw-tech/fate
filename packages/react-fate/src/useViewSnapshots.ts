@@ -419,8 +419,8 @@ export function useViewSnapshot<V extends View<any, any>>(
   return useSnapshot(client, hydrationReader, getSnapshot, getServerSnapshot, false);
 }
 
-// A live reader has its own thenables. Map only its initial, unchanged
-// snapshot to React's server snapshot, then follow the live reader directly.
+// Writes to unselected fields can give the live reader a new thenable.
+// Keep the server snapshot until the selected inputs actually change.
 function hydrationSnapshots(
   client: FateClient<any, any>,
   reader: FateClient<any, any> | null,
@@ -431,7 +431,7 @@ function hydrationSnapshots(
     return { getServerSnapshot: readServer, getSnapshot: read };
   }
   let server: PromiseLike<Snapshot> | undefined;
-  let initial: PromiseLike<Snapshot> | undefined;
+  let matched: PromiseLike<Snapshot> | undefined;
   return {
     getServerSnapshot() {
       server = readServer();
@@ -439,9 +439,20 @@ function hydrationSnapshots(
     },
     getSnapshot() {
       const live = read();
+      if (server && live === matched) {
+        return server;
+      }
       if (
         server &&
-        !initial &&
+        !matched &&
+        isFulfilledThenable(server) &&
+        !isFulfilledThenable(live) &&
+        client.persistence?.getSnapshot().status === 'restoring'
+      ) {
+        return server;
+      }
+      if (
+        server &&
         isFulfilledThenable(server) &&
         isFulfilledThenable(live) &&
         sameCoverage(live.value.coverage, server.value.coverage) &&
@@ -449,12 +460,10 @@ function hydrationSnapshots(
           client.store.matchesViewInputs(reader.store, id, paths),
         )
       ) {
-        initial = live;
-      }
-      if (initial === live && server) {
+        matched = live;
         return server;
       }
-      server = initial = undefined;
+      server = matched = undefined;
       return live;
     },
   };
@@ -471,10 +480,9 @@ function useSnapshot(
     () => hydrationSnapshots(client, hydrationReader, read, readServer),
     [client, hydrationReader, read, readServer],
   );
-  const subscribe = useMemo(
-    () => createSubscribe(client, getSnapshot, batch),
-    [client, getSnapshot, batch],
-  );
+  // Follow the live read even while React displays the server snapshot.
+  // When restoration settles, recheck any writes made while it was pending.
+  const subscribe = useMemo(() => createSubscribe(client, read, batch), [client, read, batch]);
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const input = useMemo(() => ({ reader: getSnapshot, snapshot: current }), [getSnapshot, current]);
   const deferred = useDeferredValue(input);

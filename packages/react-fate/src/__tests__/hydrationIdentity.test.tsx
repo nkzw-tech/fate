@@ -3,8 +3,9 @@
  */
 
 import { clientRoot, clientValueRoot, createClient, view, type ViewRef } from '@nkzw/fate';
+import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
 import { act, createContext, memo, type ReactNode, Suspense, use } from 'react';
-import { describe, expect, test, vi } from 'vite-plus/test';
+import { describe, expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { FateClient, useListView, useRequest, useView, useViews } from '../index.tsx';
 import renderHydrated from './renderHydrated.tsx';
 
@@ -443,5 +444,161 @@ describe('request roots', () => {
       );
     });
     expect(container.querySelector('span')?.textContent).toBe('Title 1970-01-01T00:00:01.000Z');
+  });
+});
+
+describe('live reads that change before nested boundaries hydrate', () => {
+  type Project = { __typename: 'Project'; id: string; name: string; owner: string };
+  type Profile = { __typename: 'Profile'; id: string; name: string; owner: string };
+  type Viewer = {
+    __typename: 'Viewer';
+    id: string;
+    name: string;
+    profile: Profile;
+    projects: Array<Project>;
+  };
+
+  const HomeView = view<Viewer>()({
+    id: true,
+    name: true,
+    profile: view<Profile>()({ id: true, name: true }),
+    projects: { items: { node: view<Project>()({ id: true, name: true }) } },
+  });
+  const request = { viewer: { view: HomeView } };
+  const roots = { viewer: clientRoot<Viewer, 'Viewer'>('Viewer') };
+  const types = [
+    {
+      fields: { name: 'scalar', profile: { type: 'Profile' }, projects: { listOf: 'Project' } },
+      type: 'Viewer',
+    },
+    { fields: { name: 'scalar', owner: 'scalar' }, type: 'Profile' },
+    { fields: { name: 'scalar', owner: 'scalar' }, type: 'Project' },
+  ] as const;
+
+  function Name({ name }: Pick<Viewer, 'name'>) {
+    useGate();
+    return <span>{name}</span>;
+  }
+
+  function Board({ viewer }: { viewer: ViewRef<'Viewer'> }) {
+    const data = useView(HomeView, viewer);
+    use(Hydration)?.identities.add(data);
+    return (
+      <Suspense fallback={null}>
+        <Name name={data.name} />
+      </Suspense>
+    );
+  }
+
+  function Page() {
+    const { viewer } = useRequest<typeof request, typeof roots>(request);
+    return <Board viewer={viewer} />;
+  }
+
+  const createServer = async () => {
+    const server = createClient({
+      roots,
+      transport: {
+        fetchById: vi.fn(),
+        fetchQuery: vi.fn(async () => ({
+          __typename: 'Viewer',
+          id: 'viewer',
+          name: 'Ada',
+          profile: { __typename: 'Profile', id: 'profile', name: 'Profile' },
+          projects: [{ __typename: 'Project', id: 'project', name: 'Project' }],
+        })),
+      },
+      types,
+    });
+    await server.request(request);
+    return server;
+  };
+
+  test.each([
+    {
+      data: {
+        __typename: 'Viewer',
+        id: 'viewer',
+        profile: { __typename: 'Profile', id: 'profile', owner: 'Grace' },
+      },
+      target: 'a nested ref',
+      view: view<Viewer>()({ id: true, profile: view<Profile>()({ id: true, owner: true }) }),
+    },
+    {
+      data: {
+        __typename: 'Viewer',
+        id: 'viewer',
+        projects: [{ __typename: 'Project', id: 'project', owner: 'Grace' }],
+      },
+      target: 'list items',
+      view: view<Viewer>()({
+        id: true,
+        projects: { items: { node: view<Project>()({ id: true, owner: true }) } },
+      }),
+    },
+  ] as const)(
+    'keeps nested HTML when another view writes unselected fields of $target',
+    async ({ data, view }) => {
+      const server = await createServer();
+      const fetchQuery = vi.fn(async () => data);
+      const browser = createClient({ roots, transport: { fetchById: vi.fn(), fetchQuery }, types });
+
+      const { finish, serverText } = await hydrateBoundaries(server, browser, <Page />);
+      expect(serverText).toEqual(['Ada']);
+      await act(async () => {
+        await browser.request({ viewer: { view } });
+      });
+      expect(fetchQuery).toHaveBeenCalledOnce();
+      await finish();
+    },
+  );
+
+  const hydrateWhileRestoring = async () => {
+    const server = await createServer();
+    const restore = Promise.withResolvers<void>();
+    const storage: PersistenceStorage = {
+      exclusive: (_key, run) => run(),
+      read: () => restore.promise.then(() => undefined),
+      scan: () => restore.promise.then(() => []),
+      writeBatch: async () => {},
+    };
+    const browser = createClient({
+      persistence: createPersistence({ key: 'viewer', storage }),
+      roots,
+      transport: { fetchById: vi.fn(), fetchQuery: vi.fn() },
+      types,
+    });
+
+    onTestFinished(() => {
+      restore.resolve();
+      browser.persistence?.dispose();
+    });
+    const page = await hydrateBoundaries(server, browser, <Page />);
+    const finishRestore = () =>
+      act(async () => {
+        restore.resolve();
+        await browser.persistence!.ready;
+      });
+    return { ...page, browser, finishRestore };
+  };
+
+  test('keeps nested HTML while persistence restores', async () => {
+    const { finish, finishRestore } = await hydrateWhileRestoring();
+    await finishRestore();
+    await finish();
+  });
+
+  test('shows a write to selected data when persistence finishes restoring', async () => {
+    const { browser, container, finish, finishRestore } = await hydrateWhileRestoring();
+    await finish();
+    await act(async () => {
+      browser.write(
+        'Viewer',
+        { __typename: 'Viewer', id: 'viewer', name: 'Grace' },
+        new Set(['name']),
+      );
+    });
+    await finishRestore();
+    expect(container.querySelector('span')?.textContent).toBe('Grace');
   });
 });
