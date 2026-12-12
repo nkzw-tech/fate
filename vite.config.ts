@@ -3,6 +3,7 @@ import nkzw from '@nkzw/oxlint-config/vite-plus/with-sorting';
 import dotenv from 'dotenv';
 import { defineConfig } from 'vite-plus';
 import { configDefaults } from 'vite-plus';
+import { fastForks } from 'vitest-pool-fastforks';
 
 const root = process.cwd();
 
@@ -211,5 +212,6 @@ export default defineConfig({
       'packages/create-fate/templates/fate/{drizzle,graphql,graphql-client,http,prisma,void}/**',
     ],
     maxConcurrency: 2,
+    pool: process.versions.node.startsWith('26.') ? fastForks() : 'forks',
   },
 });

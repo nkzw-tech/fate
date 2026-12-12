@@ -58,7 +58,8 @@
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitepress": "2.0.0-alpha.21",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "vitest-pool-fastforks": "0.1.6"
   },
   "engines": {
     "node": "^24.22.0 || >=26.12.0",
