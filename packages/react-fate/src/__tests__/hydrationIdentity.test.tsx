@@ -5,7 +5,7 @@
 import { clientRoot, clientValueRoot, createClient, view, type ViewRef } from '@nkzw/fate';
 import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
 import { act, createContext, memo, type ReactNode, Suspense, use } from 'react';
-import { describe, expect, test, vi } from 'vite-plus/test';
+import { describe, expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { FateClient, useListView, useRequest, useView, useViews } from '../index.tsx';
 import renderHydrated from './renderHydrated.tsx';
 
@@ -553,8 +553,7 @@ describe('live reads that change before nested boundaries hydrate', () => {
     },
   );
 
-  // Should hold: a persistence restore that is still pending doesn't replace the hydrated view data.
-  test.fails('keeps nested HTML while persistence restores', async () => {
+  const hydrateWhileRestoring = async () => {
     const server = await createServer();
     const restore = Promise.withResolvers<void>();
     const storage: PersistenceStorage = {
@@ -570,8 +569,36 @@ describe('live reads that change before nested boundaries hydrate', () => {
       types,
     });
 
-    const { finish } = await hydrateBoundaries(server, browser, <Page />);
-    await act(async () => restore.resolve());
+    onTestFinished(() => {
+      restore.resolve();
+      browser.persistence?.dispose();
+    });
+    const page = await hydrateBoundaries(server, browser, <Page />);
+    const finishRestore = () =>
+      act(async () => {
+        restore.resolve();
+        await browser.persistence!.ready;
+      });
+    return { ...page, browser, finishRestore };
+  };
+
+  test('keeps nested HTML while persistence restores', async () => {
+    const { finish, finishRestore } = await hydrateWhileRestoring();
+    await finishRestore();
     await finish();
+  });
+
+  test('shows a write to selected data when persistence finishes restoring', async () => {
+    const { browser, container, finish, finishRestore } = await hydrateWhileRestoring();
+    await finish();
+    await act(async () => {
+      browser.write(
+        'Viewer',
+        { __typename: 'Viewer', id: 'viewer', name: 'Grace' },
+        new Set(['name']),
+      );
+    });
+    await finishRestore();
+    expect(container.querySelector('span')?.textContent).toBe('Grace');
   });
 });

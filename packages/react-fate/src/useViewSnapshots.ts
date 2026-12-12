@@ -444,6 +444,15 @@ function hydrationSnapshots(
       }
       if (
         server &&
+        !matched &&
+        isFulfilledThenable(server) &&
+        !isFulfilledThenable(live) &&
+        client.persistence?.getSnapshot().status === 'restoring'
+      ) {
+        return server;
+      }
+      if (
+        server &&
         isFulfilledThenable(server) &&
         isFulfilledThenable(live) &&
         sameCoverage(live.value.coverage, server.value.coverage) &&
@@ -471,10 +480,9 @@ function useSnapshot(
     () => hydrationSnapshots(client, hydrationReader, read, readServer),
     [client, hydrationReader, read, readServer],
   );
-  const subscribe = useMemo(
-    () => createSubscribe(client, getSnapshot, batch),
-    [client, getSnapshot, batch],
-  );
+  // Follow the live read even while React displays the server snapshot.
+  // When restoration settles, recheck any writes made while it was pending.
+  const subscribe = useMemo(() => createSubscribe(client, read, batch), [client, read, batch]);
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const input = useMemo(() => ({ reader: getSnapshot, snapshot: current }), [getSnapshot, current]);
   const deferred = useDeferredValue(input);
