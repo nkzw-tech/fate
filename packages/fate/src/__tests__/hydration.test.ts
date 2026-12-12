@@ -356,6 +356,41 @@ test('lets a snapshot win inside a restored nested field and keeps paths only di
   expect(browser.store.hasStalePath(postId, 'metadata.published')).toBe(true);
 });
 
+test('keeps fields invalidated after disk restore stale until a fresh read', async () => {
+  const postId = toEntityId('Post', 'post-1');
+  const fetchById = vi
+    .fn()
+    .mockResolvedValue([{ __typename: 'Post', id: 'post-1', title: 'Fresh' }]);
+  const roots = { post: clientRoot('Post') };
+  const browser = createClient({ roots, transport: { fetchById }, types });
+  const server = createClient({ roots, transport: { fetchById: vi.fn() }, types });
+  const paths = ['content', 'id', 'title'];
+  server.write(
+    'Post',
+    { content: 'Server content', id: 'post-1', title: 'Server' },
+    new Set(paths),
+  );
+  browser.restorePersistenceData({
+    ...emptyHydrationState(),
+    store: {
+      coverage: [[postId, paths]],
+      lists: [],
+      records: [
+        [postId, { __typename: 'Post', content: 'Saved content', id: 'post-1', title: 'Saved' }],
+      ],
+    },
+  });
+  browser.store.invalidateRecord(postId, (path) => path === 'title');
+  browser.hydrate(server.dehydrate());
+
+  expect(browser.store.read(postId)?.content).toBe('Server content');
+  expect(browser.store.hasStalePath(postId, 'title')).toBe(true);
+  const PostView = view<Post>()({ title: true });
+  await browser.request({ post: { id: 'post-1', view: PostView } });
+  expect(fetchById).toHaveBeenCalledOnce();
+  expect(browser.store.read(postId)?.title).toBe('Fresh');
+});
+
 test('clears staleness of restored fields a snapshot replaces', () => {
   const postId = toEntityId('Post', 'post-1');
   const server = createHydrationClient();

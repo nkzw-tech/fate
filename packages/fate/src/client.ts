@@ -998,6 +998,21 @@ export class FateClient<
       if (!this.store.isRecordingOptimistic && !change.hydrated) {
         const generation = this.applyingGeneration ?? ++this.writeGeneration;
         if (change.kind === 'record') {
+          if (change.invalidated) {
+            // Only staleness restored with the disk data can be cleared by
+            // the initial snapshot. A later invalidation requires a fresh read.
+            const restored = this.restoredFields.get(change.key);
+            if (restored) {
+              for (const field of restored.keys()) {
+                if (this.store.hasStalePath(change.key, field)) {
+                  restored.delete(field);
+                }
+              }
+              if (!restored.size) {
+                this.restoredFields.delete(change.key);
+              }
+            }
+          }
           if (change.paths) {
             for (const path of change.paths) {
               this.acceptFieldWrite(change.key, path.split('.')[0], generation);
