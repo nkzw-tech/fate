@@ -22,6 +22,7 @@ import {
   optimisticFieldPath,
   optimisticIncarnationFloor,
   optimisticTombstone,
+  preserveNewerOptimisticFields,
   readOptimisticField,
   reconcileOptimisticDeletion,
   rememberOptimisticDeletion,
@@ -288,14 +289,25 @@ const preferIncomingFields = (
   incoming: AnyRecord,
   fields: ReadonlyArray<string>,
 ): AnyRecord => {
-  const result = { ...previous };
-  for (const field of fields) {
-    const value = previous[field];
-    const next = incoming[field];
-    if (isPlainRecord(value) && isPlainRecord(next)) {
-      result[field] = mergePreservingExisting(value, next);
-    } else {
-      delete result[field];
+  // Merge in the opposite direction for disk fields, then put back any
+  // newer persisted paths together with their mutation acknowledgements.
+  const preferred = preserveNewerOptimisticFields(
+    previous,
+    mergePreservingExisting(previous, incoming),
+    { preferVersioned: true },
+  );
+  const result: AnyRecord = Object.create(null);
+  const replaced = new Set(fields);
+  const isReplaced = (key: string) =>
+    replaced.has(isOptimisticFieldKey(key) ? optimisticFieldPath(key).split('.', 1)[0] : key);
+  for (const key of Object.keys(previous)) {
+    if (!isReplaced(key)) {
+      result[key] = previous[key];
+    }
+  }
+  for (const key of Object.keys(preferred)) {
+    if (isReplaced(key)) {
+      result[key] = preferred[key];
     }
   }
   return result;
@@ -1147,6 +1159,8 @@ export class Store {
           const field = path.split('.', 1)[0];
           return (
             !replaced.includes(field) ||
+            (readOptimisticField(previous, path)?.revision ?? -1) >
+              (readOptimisticField(incoming, path)?.revision ?? -1) ||
             (isPlainRecord(previous![field]) &&
               isPlainRecord(incoming[field]) &&
               !coversPath(fresh, path))
@@ -1190,9 +1204,10 @@ export class Store {
       }
     }
 
+    let incomingRecords: Map<EntityId, AnyRecord> | undefined;
     for (const [key, list] of state.lists) {
       const previous = lists.get(key);
-      const owner = options.initialRecords && parseListKey(key);
+      const owner = parseListKey(key);
       // Replacing an untouched initializer also replaces its relationship membership.
       const initialOwner =
         owner && options.initialRecords?.has(previousRecords.get(owner.ownerId)!);
@@ -1202,6 +1217,18 @@ export class Store {
         initialOwner ||
         options.restored?.list(key, previous)
       ) {
+        // Keep list membership in sync with the winning relationship field.
+        if (owner && previous && mode === 'preserve-existing' && !initialOwner) {
+          const field = argumentFieldKey(owner.field, owner.hash);
+          const selected = readOptimisticField(records.get(owner.ownerId), field);
+          if (selected) {
+            incomingRecords ??= new Map(state.records);
+            const incoming = readOptimisticField(incomingRecords.get(owner.ownerId), field);
+            if (!incoming || selected.revision > incoming.revision) {
+              continue;
+            }
+          }
+        }
         lists.set(key, previous && areHydrationValuesEqual(previous, list) ? previous : list);
       }
     }

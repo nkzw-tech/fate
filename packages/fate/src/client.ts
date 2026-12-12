@@ -80,6 +80,7 @@ import {
   isOptimisticFieldKey,
   isSnapshotRevision,
   latestOptimisticRevision,
+  mergeOptimisticAcknowledgements,
   optimisticDeletionRevision,
   optimisticFieldKey,
   optimisticIncarnationFloor,
@@ -1848,7 +1849,6 @@ export class FateClient<
             field !== 'id' &&
             field !== '__typename' &&
             !isOptimisticFieldKey(field) &&
-            !readOptimisticField(record, field) &&
             !(existing && Object.hasOwn(existing, field)),
         );
         this.store.merge(
@@ -7561,18 +7561,7 @@ export class FateClient<
       for (const path of snapshotPaths) {
         const key = optimisticFieldKey(path);
         const previous = beforeSnapshot?.[key] as typeof snapshot | undefined;
-        const next =
-          previous?.revision === snapshot.revision && previous.appliedMutationIds?.length
-            ? {
-                ...snapshot,
-                appliedMutationIds: [
-                  ...new Set([
-                    ...previous.appliedMutationIds,
-                    ...(snapshot.appliedMutationIds ?? []),
-                  ]),
-                ],
-              }
-            : snapshot;
+        const next = mergeOptimisticAcknowledgements(previous, snapshot);
         setRecordValue(result, key, reuseNormalizedField(next, previous));
       }
     }

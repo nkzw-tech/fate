@@ -3,6 +3,7 @@ import { createClient } from '../client.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
 import { decodeClientHydrationState } from '../hydration.ts';
 import { mutation, valueMutation } from '../mutation.ts';
+import { getNodeRefId, type NodeRef } from '../node-ref.ts';
 import { readOptimisticField, withOptimisticSnapshot } from '../optimistic-snapshot.ts';
 import { createPersistence } from '../persistence.ts';
 import { clientRoot } from '../root.ts';
@@ -11,6 +12,7 @@ import { createSourceRegistry } from '../server/executor.ts';
 import { createFateServer } from '../server/http.ts';
 import { createLiveEventBus } from '../server/live.ts';
 import type { SourceDefinition } from '../server/source.ts';
+import { getListKey } from '../store.ts';
 import type { MutationContext, Transport } from '../transport.ts';
 import type { Entity, MutationDefinition } from '../types.ts';
 import { view } from '../view.ts';
@@ -136,12 +138,114 @@ test('versioned hydration stores a shared acknowledgement once and restores each
   expect(restored.store.read('Post:1')).toMatchObject({ likes: 5, pinned: false });
 });
 
+test('equal-revision hydration keeps both acknowledgements without replaying an applied increment', async () => {
+  const reply = Promise.withResolvers<Post>();
+  const mutationId = Promise.withResolvers<string>();
+  const client = makeClient({
+    fetchById: async () => [],
+    mutate: (_name, _input, _select, _args, context) => {
+      mutationId.resolve(context!.mutationId);
+      return reply.promise;
+    },
+  });
+  client.write('Post', { id }, new Set(['id']));
+  const pending = client.mutations.edit({ input: { by: 1, id }, optimistic: true });
+  const applied = await mutationId.promise;
+  const source = (receipt: string) => {
+    const server = makeClient({ fetchById: async () => [] });
+    server.write('Post', snapshot(5, 2, [receipt]), new Set(['id', 'likes', 'pinned']));
+    return server.dehydrate();
+  };
+  client.restorePersistenceData(decodeClientHydrationState(source(applied).data, undefined, true));
+  expect(client.store.read('Post:1')?.likes).toBe(5);
+  client.hydrate(source('server'));
+  const cached = client.store.read('Post:1');
+  reply.resolve(snapshot(5, 2, [applied]));
+  await pending;
+  expect(cached?.likes).toBe(5);
+  expect(readOptimisticField(cached, 'likes')?.appliedMutationIds).toEqual([applied, 'server']);
+});
+
 const makeSnapshotClient = () =>
   createClient({
     roots,
     transport: { fetchById: async () => [] },
-    types: [{ fields: { stats: { embedded: 'Stats' } }, type: 'Post' }],
+    types: [
+      { fields: { comments: { listOf: 'Comment' }, stats: { embedded: 'Stats' } }, type: 'Post' },
+      { type: 'Comment' },
+    ],
   });
+
+test.each([1, 3])(
+  'a restored relationship at revision %i and its list keep the same members',
+  (revision) => {
+    const source = (revision: number) => {
+      const client = makeSnapshotClient();
+      client.write(
+        'Post',
+        withOptimisticSnapshot(
+          { comments: [{ __typename: 'Comment', id: String(revision) }], id },
+          { revision },
+        ),
+        new Set(['id', 'comments.id']),
+      );
+      return client.dehydrate();
+    };
+    const browser = makeSnapshotClient();
+    browser.restorePersistenceData(
+      decodeClientHydrationState(source(revision).data, undefined, true),
+    );
+    browser.hydrate(source(2));
+    const newest = Math.max(revision, 2);
+    const expected = [`Comment:${newest}`];
+    const cached = browser.store.read('Post:1');
+    expect(readOptimisticField(cached, 'comments')?.revision).toBe(newest);
+    expect((cached!.comments as Array<NodeRef>).map(getNodeRefId)).toEqual(expected);
+    expect(browser.store.getList(getListKey('Post:1', 'comments'))).toEqual(expected);
+  },
+);
+
+const revisionMetadata = (revision: number) => ({
+  appliedMutationIds: [String(revision)],
+  revision,
+});
+
+test.each([1, 3])(
+  'hydration reconciles restored fields at revision %i with the page snapshot',
+  (revision) => {
+    const paths = new Set(['id', 'likes', 'stats.comments', 'stats.likes']);
+    const source = (revision: number) => {
+      const client = makeSnapshotClient();
+      client.write(
+        'Post',
+        withOptimisticSnapshot(
+          { id, likes: revision, stats: stats(revision, revision) },
+          revisionMetadata(revision),
+        ),
+        paths,
+      );
+      return client;
+    };
+    const disk = source(revision);
+    disk.write(
+      'Post',
+      withOptimisticSnapshot({ id, stats: { comments: 4 } }, revisionMetadata(4)),
+      new Set(['id', 'stats.comments']),
+    );
+    const browser = makeSnapshotClient();
+    browser.restorePersistenceData(
+      decodeClientHydrationState(disk.dehydrate().data, undefined, true),
+    );
+    browser.hydrate(source(2).dehydrate());
+
+    const cached = browser.store.read('Post:1');
+    const newest = Math.max(revision, 2);
+    expect(cached).toMatchObject({ likes: newest, stats: stats(4, newest) });
+    expect(readOptimisticField(cached, 'likes')).toEqual(revisionMetadata(newest));
+    expect(readOptimisticField(cached, 'stats.likes')).toEqual(revisionMetadata(newest));
+    expect(readOptimisticField(cached, 'stats.comments')).toEqual(revisionMetadata(4));
+  },
+);
 
 describe.each(['hydrate', 'persistence'] as const)('%s snapshot merging', (mode) => {
   const restore = (

@@ -152,16 +152,38 @@ const restoreField = (merged: AnyRecord, previous: AnyRecord, path: string) => {
   }
 };
 
+/** Two snapshots of the same revision can acknowledge different pending operations. */
+export const mergeOptimisticAcknowledgements = (
+  previous: OptimisticSnapshot | undefined,
+  next: OptimisticSnapshot,
+): OptimisticSnapshot =>
+  previous !== next && previous?.revision === next.revision && previous.appliedMutationIds?.length
+    ? {
+        ...next,
+        appliedMutationIds: [
+          ...new Set([...previous.appliedMutationIds, ...(next.appliedMutationIds ?? [])]),
+        ],
+      }
+    : next;
+
 /** Keep persisted field values paired with their revisions when combining cache records. */
-export const preserveNewerOptimisticFields = (previous: AnyRecord, merged: AnyRecord) => {
+export const preserveNewerOptimisticFields = (
+  previous: AnyRecord,
+  merged: AnyRecord,
+  options?: { preferVersioned?: boolean },
+) => {
   for (const key of Object.keys(previous)) {
     if (isOptimisticFieldKey(key)) {
       const path = optimisticFieldPath(key);
       const previousVersion = previous[key] as OptimisticSnapshot;
       const mergedVersion = readOptimisticField(merged, path);
-      if (mergedVersion && previousVersion.revision > mergedVersion.revision) {
+      if (
+        mergedVersion ? previousVersion.revision > mergedVersion.revision : options?.preferVersioned
+      ) {
         restoreField(merged, previous, path);
         merged[key] = previousVersion;
+      } else if (mergedVersion && mergedVersion === merged[key]) {
+        merged[key] = mergeOptimisticAcknowledgements(previousVersion, mergedVersion);
       }
     }
   }
