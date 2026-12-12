@@ -12,6 +12,7 @@ import { toEntityId } from '../ref.ts';
 import { clientRoot } from '../root.ts';
 import { view } from '../view.ts';
 import { memoryStorage } from './persistenceStorage.ts';
+import waitFor from './waitFor.ts';
 
 type Note = { __typename: 'Note'; id: string; title: string };
 const NoteView = view<Note>()({ id: true, title: true });
@@ -68,7 +69,7 @@ const setup = (
   return { client, fetchById, mutate, session: client.persistence!, storage };
 };
 const queued = async (session: PersistenceSession, count = 1) => {
-  await vi.waitFor(() => expect(session.getSnapshot().mutations).toHaveLength(count));
+  await waitFor(() => expect(session.getSnapshot().mutations).toHaveLength(count));
 };
 
 test.each(['mutation', 'action'] as const)(
@@ -113,7 +114,7 @@ test.each(['mutation', 'action'] as const)(
 
     const reopened = setup({ online: () => true, storage: first.storage });
     await reopened.session.ready;
-    await vi.waitFor(() => expect(reopened.mutate).toHaveBeenCalledOnce());
+    await waitFor(() => expect(reopened.mutate).toHaveBeenCalledOnce());
     await queued(reopened.session, 0);
     expect(reopened.mutate.mock.calls[0][1]).toEqual(options.input);
     expect(reopened.client.store.read(noteId)?.title).toBe('Saved offline');
@@ -199,7 +200,7 @@ test.each(['current', 'legacy'] as const)(
     });
     online = true;
     reopened.persistence!.retry();
-    await vi.waitFor(() => expect(deliver).toHaveBeenCalledOnce());
+    await waitFor(() => expect(deliver).toHaveBeenCalledOnce());
     await queued(reopened.persistence!, 0);
     expect(deliver.mock.calls[0][1]).toEqual({ id: '1', title: 'Offline' });
     expect(reopened.store.read(noteId)?.title).toBe('Offline');
@@ -233,7 +234,7 @@ test.each(['scope', 'mutation'] as const)(
     });
     sessions.push(reopened.persistence!);
     await reopened.persistence!.ready;
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(reopened.persistence!.getSnapshot().mutations[0]?.status).toBe('failed'),
     );
     expect(reopened.persistence!.getSnapshot().mutations[0]?.input).toEqual({
@@ -376,7 +377,7 @@ test('draining queued confirmations checkpoints the cache once', async () => {
   online = true;
   current.session.retry();
   await Promise.all(submissions);
-  await vi.waitFor(() => {
+  await waitFor(() => {
     const nodeBatches = writeBatch.mock.calls.filter(([entries]) =>
       entries.some(([key]) => key.includes(':node:r:')),
     );
@@ -620,7 +621,7 @@ test('terminal rejection rolls back after a restart and preserves its input for 
     online: () => true,
     storage: first.storage,
   });
-  await vi.waitFor(() => expect(next.session.getSnapshot().mutations[0]?.status).toBe('failed'));
+  await waitFor(() => expect(next.session.getSnapshot().mutations[0]?.status).toBe('failed'));
   expect(next.client.store.read(noteId)?.title).toBe('Original');
   await next.session.discard(next.session.getSnapshot().mutations[0].id);
   await queued(next.session, 0);
@@ -675,7 +676,7 @@ test('explicit GraphQL client errors fail durable delivery once and roll back op
     optimistic: { title: 'Optimistic' },
   });
   void result.catch(() => {});
-  await vi.waitFor(() => expect(session.getSnapshot().mutations[0]?.status).toBe('failed'));
+  await waitFor(() => expect(session.getSnapshot().mutations[0]?.status).toBe('failed'));
   await expect(result).resolves.toMatchObject({
     error: { message: 'ongoing-invasion' },
     result: undefined,
@@ -731,7 +732,7 @@ test('a local commit failure is terminal and is not accepted by a receipt retry'
   });
 
   await expect(submission).rejects.toThrow("Missing 'id'");
-  await vi.waitFor(() => expect(session.getSnapshot().mutations[0]?.status).toBe('failed'));
+  await waitFor(() => expect(session.getSnapshot().mutations[0]?.status).toBe('failed'));
   session.retry();
   await new Promise<void>((resolve) => setTimeout(resolve, 30));
 
@@ -785,7 +786,7 @@ test('an attempted command cannot be discarded while its remote outcome is unkno
   const response = Promise.withResolvers<unknown>();
   const { client, session } = setup({ mutate: () => response.promise, online: () => true });
   const pending = client.mutations.edit({ input: { id: '1', title: 'A' } });
-  await vi.waitFor(() => expect(session.getSnapshot().mutations[0]?.status).toBe('sending'));
+  await waitFor(() => expect(session.getSnapshot().mutations[0]?.status).toBe('sending'));
   const id = session.getSnapshot().mutations[0].id;
   await expect(session.discard(id)).rejects.toThrow(/may have committed remotely/);
   response.resolve({ id: '1', title: 'A' });
@@ -801,7 +802,7 @@ test('publishes sending while delivery is in flight without storage subscription
     storage,
   });
   const pending = client.mutations.edit({ input: { id: '1', title: 'Pending' } });
-  await vi.waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
   expect(session.getSnapshot().mutations[0]?.status).toBe('sending');
   response.resolve({ __typename: 'Note', id: '1', title: 'Saved' });
   expect((await pending).result?.title).toBe('Saved');
@@ -1017,7 +1018,7 @@ test('missing durable adapter preserves restored commands and still restores the
   expect(await first.storage.read('account:1')).toEqual(stored);
   next.session.dispose();
   const repaired = setup({ online: () => true, storage: first.storage });
-  await vi.waitFor(() => expect(repaired.mutate).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(repaired.mutate).toHaveBeenCalledTimes(1));
   await queued(repaired.session, 0);
 });
 
@@ -1171,7 +1172,7 @@ test('confirmed writes hidden beneath optimism automatically refresh durable rec
   await first.session.flush();
   first.client.write('Note', { id: '1', title: 'Live underneath' }, new Set(['id', 'title']));
   expect(first.client.store.read(noteId)?.title).toBe('Pending');
-  await vi.waitFor(async () =>
+  await waitFor(async () =>
     expect(
       JSON.stringify(await first.storage.scan(`${JSON.stringify(['account:1', 'journal'])}:`)),
     ).toContain('Live underneath'),
@@ -1544,7 +1545,7 @@ test('a failed local acknowledgement cannot overwrite a newer checkpoint after a
   await first.session.flush();
   unavailable = true;
   const submission = first.client.mutations.edit({ input: { id: '1', title: 'Confirmed' } });
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(first.session.getSnapshot().mutations[0]?.error).toBe('Suspended storage'),
   );
   const second = setup({
@@ -1631,7 +1632,7 @@ test('keeps previously queued mutations when the adapter stops supporting them',
   await pending;
   const restored = setup({ durableMutations: [], online: () => true, storage: original.storage });
   await restored.session.ready;
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(restored.session.getSnapshot().error?.message).toMatch(/idempotency/i),
   );
   expect(restored.mutate).not.toHaveBeenCalled();
@@ -1647,13 +1648,13 @@ test('cache-only observers restore saved requests without fetching on a miss', a
   const restored = setup({ storage: original.storage });
   const observer = restored.client.observeRequest(request, { mode: 'cache-only' });
   const unsubscribe = observer.subscribe(() => {});
-  await vi.waitFor(() => expect(observer.getSnapshot().data?.note.id).toBe('1'));
+  await waitFor(() => expect(observer.getSnapshot().data?.note.id).toBe('1'));
   expect(restored.fetchById).not.toHaveBeenCalled();
   unsubscribe();
   const empty = setup();
   const missing = empty.client.observeRequest(request, { mode: 'cache-only' });
   const stop = missing.subscribe(() => {});
-  await vi.waitFor(() => expect(missing.getSnapshot().status).toBe('missing'));
+  await waitFor(() => expect(missing.getSnapshot().status).toBe('missing'));
   expect(empty.fetchById).not.toHaveBeenCalled();
   stop();
 });
@@ -1722,7 +1723,7 @@ test.each(['code', 'http'] as const)(
       expect(client.store.read(noteId)?.title).toBe('Expired edit');
       online = true;
       session.retry();
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(session.getSnapshot().mutations).toMatchObject([
           { failureReason: 'expired', id: expired.id, status: 'failed' },
         ]),
@@ -1756,7 +1757,7 @@ test('expired mutations survive reload as inspectable failures without getting a
     online: () => true,
     storage: original.storage,
   });
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(next.session.getSnapshot().mutations[0]).toMatchObject({
       failureReason: 'expired',
       id: saved.id,

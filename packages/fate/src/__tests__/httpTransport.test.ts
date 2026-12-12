@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vite-plus/test';
 import { createHTTPTransport } from '../httpTransport.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
+import waitFor from './waitFor.ts';
 
 const jsonResponse = (data: unknown) =>
   new Response(JSON.stringify(data), {
@@ -170,7 +171,7 @@ const liveConnector = () =>
   }) satisfies TestLiveConnector;
 
 const openLiveStream = async () => {
-  await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+  await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
   const source = MockEventSource.instances[0]!;
   source.emit('open');
   return source;
@@ -296,7 +297,7 @@ test('handles named native SSE live entity events emitted by the server', async 
   });
 
   const source = await openLiveStream();
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   const postCall = fetch.mock.calls[0];
   expect(postCall[0]).toBe('http://local/fate/live');
   expect(JSON.parse(String(postCall[1]?.body ?? '{}'))).toEqual({
@@ -352,7 +353,7 @@ test('subscribes after the native SSE stream recovers from an initial error', as
     expect(fetch).not.toHaveBeenCalled();
 
     source.emit('open');
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     const [, init] = fetch.mock.calls[0]!;
     expect(JSON.parse(String(init?.body)).operations).toEqual([
       { entityId: '1', id: '1', kind: 'subscribe', select: ['id'], type: 'Post' },
@@ -382,13 +383,13 @@ test('closes the native SSE stream without unsubscribing from a closed connectio
   const disposeA = transport.subscribeById?.('Post', '1', new Set(['id']), undefined, handlers);
   const disposeB = transport.subscribeById?.('Post', '2', new Set(['id']), undefined, handlers);
   const source = await openLiveStream();
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
 
   const operations = () =>
     fetch.mock.calls.flatMap(([, init]) => JSON.parse(String(init?.body)).operations);
 
   disposeA?.();
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
   expect(operations()[2]).toMatchObject({ kind: 'unsubscribe' });
   expect(source.closed).toBe(false);
 
@@ -403,9 +404,9 @@ test('closes the native SSE stream without unsubscribing from a closed connectio
   // Disposing two subscriptions in the same tick closes the stream too.
   const disposeC = transport.subscribeById?.('Post', '3', new Set(['id']), undefined, handlers);
   const disposeD = transport.subscribeById?.('Post', '4', new Set(['id']), undefined, handlers);
-  await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(2));
+  await waitFor(() => expect(MockEventSource.instances).toHaveLength(2));
   MockEventSource.instances[1]!.emit('open');
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
   disposeC?.();
   disposeD?.();
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -430,7 +431,7 @@ test.each(['subscribe', 'unsubscribe', 'reconnect'] as const)(
     const disposeA = transport.subscribeById?.('Post', '1', new Set(['id']), undefined, handlers);
     const disposeB = transport.subscribeById?.('Post', '2', new Set(['id']), undefined, handlers);
     const source = await openLiveStream();
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
 
     headers.mockImplementationOnce(() => pendingHeaders.promise);
     let disposeC: (() => void) | undefined;
@@ -441,7 +442,7 @@ test.each(['subscribe', 'unsubscribe', 'reconnect'] as const)(
     } else {
       source.emit('open');
     }
-    await vi.waitFor(() => expect(headers).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(headers).toHaveBeenCalledTimes(3));
 
     disposeA?.();
     disposeB?.();
@@ -460,7 +461,7 @@ test.each(['subscribe', 'unsubscribe', 'reconnect'] as const)(
       handlers,
     );
     MockEventSource.instances[1]!.emit('open');
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
     expect(MockEventSource.instances[1]!.closed).toBe(false);
     disposeNext?.();
   },
@@ -485,11 +486,11 @@ test.each([
     const disposeA = transport.subscribeById?.('Post', '1', new Set(['id']), undefined, handlers);
     const disposeB = transport.subscribeById?.('Post', '2', new Set(['id']), undefined, handlers);
     const source = await openLiveStream();
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
 
     fetch.mockImplementationOnce(() => pendingResponse.promise);
     disposeA?.();
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
     if (closed) {
       disposeB?.();
     }
@@ -506,7 +507,7 @@ test.each([
     if (closed) {
       MockEventSource.instances[1]!.emit('open');
     }
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
 
     const message = 'Live connection not found.';
     if (failure === 'response') {
@@ -520,7 +521,7 @@ test.each([
       expect(handlers.onError).not.toHaveBeenCalled();
       expect(nextHandlers.onError).not.toHaveBeenCalled();
     } else {
-      await vi.waitFor(() => expect(nextHandlers.onError).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(nextHandlers.onError).toHaveBeenCalledTimes(1));
       expect(handlers.onError).toHaveBeenCalledTimes(1);
       expect(nextHandlers.onError).toHaveBeenCalledWith(expect.objectContaining({ message }));
     }
@@ -554,7 +555,7 @@ test('handles named native SSE live connection events emitted by the server', as
   );
 
   const source = await openLiveStream();
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   const postCall = fetch.mock.calls[0];
   expect(JSON.parse(String(postCall[1]?.body ?? '{}')).operations).toEqual([
     {
@@ -614,7 +615,7 @@ test('handles named native SSE protocol errors emitted by the server', async () 
   });
 
   const source = await openLiveStream();
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
 
   source.message(
     {
@@ -655,7 +656,7 @@ test('subscribes to live connector entity topics', async () => {
   });
 
   const source = await openLiveStream();
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   const calls = fetch.mock.calls;
   expect(JSON.parse(String(calls[0]?.[1]?.body ?? '{}')).operations).toEqual([
     { id: '1', kind: 'subscribe', topic },
@@ -701,7 +702,7 @@ test('subscribes to live connector connection topics', async () => {
   );
 
   const source = await openLiveStream();
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   const postCall = fetch.mock.calls[0];
   expect(JSON.parse(String(postCall[1]?.body ?? '{}')).operations).toEqual([
     { id: '1', kind: 'subscribe', topic: specificTopic },
@@ -760,14 +761,14 @@ test.each(['delete', 'dispose'] as const)(
       { onEvent },
     );
     const source = await openLiveStream();
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     const topic = liveConnectionTopic('posts');
     const event = { data: { id: 'post-1', nodeType: 'Post' }, subscriptionId: '1', topic };
 
     try {
       fetch.mockReturnValueOnce(pending.promise);
       source.message({ ...event, type: 'appendNode' });
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
       if (action === 'delete') {
         source.message({ ...event, type: 'deleteEdge' });
       } else {
@@ -846,7 +847,7 @@ test('uses the live event node type to fetch connection records without data', a
     type: 'appendNode',
   });
 
-  await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(onEvent).toHaveBeenCalledTimes(1));
   const calls = fetch.mock.calls;
   const byIdCall = calls.find(([input]) => input === 'http://local/fate');
   const operation = JSON.parse(String(byIdCall?.[1]?.body ?? '{}')).operations[0];
@@ -882,7 +883,7 @@ test('reports live connector connection errors once per subscription', async () 
   );
 
   const source = await openLiveStream();
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   source.emit('error');
 
   expect(onError).toHaveBeenCalledTimes(1);
@@ -930,7 +931,7 @@ test('fetches entity records for live connector events without data', async () =
     type: 'update',
   });
 
-  await vi.waitFor(() => expect(onData).toHaveBeenCalledWith({ id: '1', title: 'Fetched' }));
+  await waitFor(() => expect(onData).toHaveBeenCalledWith({ id: '1', title: 'Fetched' }));
   dispose?.();
 });
 
@@ -959,14 +960,14 @@ test('delivers live entity updates in event order when a read is delayed', async
     });
 
   try {
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     fetch.mockReturnValueOnce(older.promise).mockResolvedValueOnce(reply('2', 'Newer'));
     source.message(event);
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     source.message(event);
     await new Promise((resolve) => setTimeout(resolve, 0));
     older.resolve(reply('1', 'Older'));
-    await vi.waitFor(() => expect(onData).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(onData).toHaveBeenCalledTimes(2));
     expect(onData.mock.calls).toEqual([
       [{ id: '1', title: 'Older' }, ['title', 'id']],
       [{ id: '1', title: 'Newer' }, ['title', 'id']],
@@ -997,10 +998,10 @@ test.each(['delete', 'dispose'] as const)(
     const event = { data: { id: '1' }, subscriptionId: '1', topic: liveEntityTopic('Post', '1') };
 
     try {
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+      await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
       fetch.mockReturnValueOnce(pending.promise);
       source.message({ ...event, type: 'update' });
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
       if (action === 'delete') {
         source.message({ ...event, type: 'delete' });
         expect(onDelete).toHaveBeenCalledExactlyOnceWith('1');
@@ -1077,7 +1078,7 @@ test('fetches only changed selected paths for live connector events', async () =
     type: 'update',
   });
 
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(onData).toHaveBeenCalledWith({ id: '1', likes: 5, title: 'Fetched' }, ['likes', 'id']),
   );
   const calls = fetch.mock.calls;
@@ -1131,7 +1132,7 @@ test('invalidates mixed lists on live connector membership events', async () => 
   );
   try {
     const source = await openLiveStream();
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     source.message({
       data: { id: 'post', nodeType: 'Post' },
       subscriptionId: '1:global',
@@ -1167,7 +1168,7 @@ test.each(['scoped', 'global'])(
       onError,
       onEvent: vi.fn(),
     });
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(error));
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(error));
     pending.resolve(stop);
     dispose();
     await Promise.resolve();
@@ -1187,7 +1188,7 @@ test('reports a rejected entity unsubscribe through the live error handler', asy
   });
 
   transport.subscribeById!('Post', '1', ['id'], undefined, { onData: vi.fn(), onError })();
-  await vi.waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(error));
+  await waitFor(() => expect(onError).toHaveBeenCalledExactlyOnceWith(error));
 });
 
 test('closes the old connector without using its pending subscription cleanup', async () => {
@@ -1222,7 +1223,7 @@ test('closes the old connector without using its pending subscription cleanup', 
   expect(onError).not.toHaveBeenCalled();
   subscribe()();
   expect(connect).toHaveBeenCalledTimes(2);
-  await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
+  await waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce());
 });
 
 test('unsubscribes after an in-flight native registration reaches the server', async () => {
@@ -1257,12 +1258,12 @@ test('unsubscribes after an in-flight native registration reaches the server', a
   const source = await openLiveStream();
   const dispose = transport.subscribeById!('Post', 'temporary', ['id'], undefined, handlers);
   try {
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     dispose();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fetch).toHaveBeenCalledTimes(2);
     registration.resolve();
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
     expect(active).toEqual(new Set(['1']));
     expect(source.closed).toBe(false);
   } finally {
@@ -1304,10 +1305,10 @@ test.each(['entity', 'connection'] as const)(
       });
 
     try {
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+      await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
       fetch.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(reply('2', 'Current'));
       source.message({ ...event, data: { id: '1', nodeType: 'Post' } });
-      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
       for (let index = 0; index < 1001; index++) {
         source.message({
           ...event,
@@ -1315,12 +1316,12 @@ test.each(['entity', 'connection'] as const)(
         });
       }
       if (entity) {
-        await vi.waitFor(() =>
+        await waitFor(() =>
           expect(onData).toHaveBeenCalledWith({ id: '1', title: 'Current' }, ['title']),
         );
         expect(onData).toHaveBeenCalledTimes(1);
       } else {
-        await vi.waitFor(() => expect(onEvent).toHaveBeenLastCalledWith({ type: 'invalidate' }));
+        await waitFor(() => expect(onEvent).toHaveBeenLastCalledWith({ type: 'invalidate' }));
         expect(onEvent).toHaveBeenCalledTimes(1);
       }
       expect(fetch.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
@@ -1342,14 +1343,14 @@ test('reopens the native live stream if a disposed registration never settles', 
   const handlers = { onData: vi.fn() };
   const keep = transport.subscribeById!('Post', 'keep', ['id'], undefined, handlers);
   const source = await openLiveStream();
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   source.emit('message', {
     data: JSON.stringify({ event: { data: { id: 'keep' } }, id: '1', kind: 'next' }),
     lastEventId: 'last-seen',
   } as MessageEvent);
   fetch.mockReturnValueOnce(pending.promise);
   const dispose = transport.subscribeById!('Post', 'temporary', ['id'], undefined, handlers);
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
 
   vi.useFakeTimers();
   try {
