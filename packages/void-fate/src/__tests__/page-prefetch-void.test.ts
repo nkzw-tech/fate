@@ -139,10 +139,10 @@ describe.skipIf(!hasIsPrefetched)("FatePage with Void's client router", () => {
     await settle();
 
     expect(request).toHaveBeenCalledWith(postRequest('1'), { mode: 'network-only' });
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/post/1#comments'))).toBe(
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1#comments'))).toBe(
       'cache-first',
     );
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/post/2'))).toBe(
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/2'))).toBe(
       'stale-while-revalidate',
     );
   });
@@ -155,7 +155,9 @@ describe.skipIf(!hasIsPrefetched)("FatePage with Void's client router", () => {
     await settle();
 
     expect(fetchById).toHaveBeenCalledOnce();
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/post/1'))).toBe('cache-first');
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1'))).toBe(
+      'cache-first',
+    );
   });
 
   test('refreshes in the background for a page without a prefetch export', async () => {
@@ -165,7 +167,7 @@ describe.skipIf(!hasIsPrefetched)("FatePage with Void's client router", () => {
     await router.prefetch('/post/1');
     await settle();
 
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/post/1'))).toBe(
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1'))).toBe(
       'stale-while-revalidate',
     );
   });
@@ -178,7 +180,7 @@ describe.skipIf(!hasIsPrefetched)("FatePage with Void's client router", () => {
     await router.prefetch('/post/1');
     await settle();
 
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/post/1'))).toBe(
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1'))).toBe(
       'stale-while-revalidate',
     );
   });
@@ -189,10 +191,12 @@ describe.skipIf(!hasIsPrefetched)("FatePage with Void's client router", () => {
 
     await router.prefetch('/post/1', { cacheFor: 20 });
     await settle();
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/post/1'))).toBe('cache-first');
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1'))).toBe(
+      'cache-first',
+    );
     await new Promise((resolve) => setTimeout(resolve, 30));
 
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/post/1'))).toBe(
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1'))).toBe(
       'stale-while-revalidate',
     );
   });
@@ -203,7 +207,7 @@ describe.skipIf(!hasIsPrefetched)("FatePage with Void's client router", () => {
     await router.prefetch('/post/1');
     await settle();
 
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/post/1'))).toBe(
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1'))).toBe(
       'stale-while-revalidate',
     );
   });
@@ -216,7 +220,7 @@ describe.skipIf(!hasIsPrefetched)("FatePage with Void's client router", () => {
     await router.refresh();
     await settle();
     expect(fetchById).not.toHaveBeenCalled();
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/'))).toBe(
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/'))).toBe(
       'stale-while-revalidate',
     );
 
@@ -227,6 +231,8 @@ describe.skipIf(!hasIsPrefetched)("FatePage with Void's client router", () => {
     await router.refresh();
     await settle();
     expect(fetchById).toHaveBeenCalledOnce();
-    expect(getVoidFatePageMode('navigated', pageRouter(router, '/post/1'))).toBe('cache-first');
+    expect(getVoidFatePageMode('navigated', false, pageRouter(router, '/post/1'))).toBe(
+      'cache-first',
+    );
   });
 });
