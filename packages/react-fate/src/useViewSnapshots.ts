@@ -361,7 +361,7 @@ export function useDeferredValueSnapshot<T>(input: T | Deferred<T>): T {
         : getSnapshot,
     [getSnapshot, hydrationReader, input, scope],
   );
-  return useSnapshot(client, getSnapshot, getServerSnapshot, true) as T;
+  return useSnapshot(client, hydrationReader, getSnapshot, getServerSnapshot, true) as T;
 }
 
 export function useViewSnapshots<V extends View<any, any>>(
@@ -388,7 +388,13 @@ export function useViewSnapshots<V extends View<any, any>>(
       hydrationReader ? createArrayReader(hydrationReader, view, stableRefs, scope) : getSnapshot,
     [getSnapshot, hydrationReader, view, stableRefs, scope],
   );
-  return useSnapshot(client, getSnapshot, getServerSnapshot, true) as ReadonlyArray<unknown>;
+  return useSnapshot(
+    client,
+    hydrationReader,
+    getSnapshot,
+    getServerSnapshot,
+    true,
+  ) as ReadonlyArray<unknown>;
 }
 
 export function useViewSnapshot<V extends View<any, any>>(
@@ -410,15 +416,61 @@ export function useViewSnapshot<V extends View<any, any>>(
         : getSnapshot,
     [getSnapshot, hydrationReader, view, ref, scope],
   );
-  return useSnapshot(client, getSnapshot, getServerSnapshot, false);
+  return useSnapshot(client, hydrationReader, getSnapshot, getServerSnapshot, false);
+}
+
+// A live reader has its own thenables. Map only its initial, unchanged
+// snapshot to React's server snapshot, then follow the live reader directly.
+function hydrationSnapshots(
+  client: FateClient<any, any>,
+  reader: FateClient<any, any> | null,
+  read: ReadSnapshot,
+  readServer: ReadSnapshot,
+) {
+  if (!reader || read === readServer) {
+    return { getServerSnapshot: readServer, getSnapshot: read };
+  }
+  let server: PromiseLike<Snapshot> | undefined;
+  let initial: PromiseLike<Snapshot> | undefined;
+  return {
+    getServerSnapshot() {
+      server = readServer();
+      return server;
+    },
+    getSnapshot() {
+      const live = read();
+      if (
+        server &&
+        !initial &&
+        isFulfilledThenable(server) &&
+        isFulfilledThenable(live) &&
+        sameCoverage(live.value.coverage, server.value.coverage) &&
+        server.value.coverage.every(([id, paths]) =>
+          client.store.matchesViewInputs(reader.store, id, paths),
+        )
+      ) {
+        initial = live;
+      }
+      if (initial === live && server) {
+        return server;
+      }
+      server = initial = undefined;
+      return live;
+    },
+  };
 }
 
 function useSnapshot(
   client: FateClient<any, any>,
-  getSnapshot: ReadSnapshot,
-  getServerSnapshot: ReadSnapshot,
+  hydrationReader: FateClient<any, any> | null,
+  read: ReadSnapshot,
+  readServer: ReadSnapshot,
   batch: boolean,
 ): unknown {
+  const { getServerSnapshot, getSnapshot } = useMemo(
+    () => hydrationSnapshots(client, hydrationReader, read, readServer),
+    [client, hydrationReader, read, readServer],
+  );
   const subscribe = useMemo(
     () => createSubscribe(client, getSnapshot, batch),
     [client, getSnapshot, batch],

@@ -256,7 +256,13 @@ const mergeHydrationRecords = (
   hasFieldMetadata = false,
 ): AnyRecord => {
   const result: AnyRecord = Object.create(null);
+  // Nested objects can keep the winning source's identity when the other
+  // side adds no paths. The top-level record remains writable for reconciliation.
+  let reuseExisting = !hasFieldMetadata;
   for (const [key, value] of Object.entries(incoming)) {
+    if (reuseExisting && !Object.hasOwn(existing, key)) {
+      reuseExisting = false;
+    }
     if (hasFieldMetadata && isOptimisticFieldKey(key)) {
       const path = optimisticFieldPath(key);
       if (readOptimisticField(existing, path) || retainsExistingPath(existing, path)) {
@@ -280,8 +286,11 @@ const mergeHydrationRecords = (
       isPlainRecord(previous) && isPlainRecord(value)
         ? mergeHydrationRecords(previous, value)
         : value;
+    if (reuseExisting && !Object.is(result[key], value)) {
+      reuseExisting = false;
+    }
   }
-  return result;
+  return reuseExisting ? existing : result;
 };
 
 // Only paths still supplied by disk can take their values from the page.
@@ -1181,7 +1190,12 @@ export class Store {
               ? mergeRestoredPaths(previous, incoming, replaced)
               : mergePreservingExisting(incoming, previous)))
           : incoming;
-      records.set(id, previous && areHydrationValuesEqual(previous, next) ? previous : next);
+      // A disk value may equal the snapshot but still have a different identity.
+      // Keep the snapshot's winning paths so the hydration reader sees the same inputs.
+      records.set(
+        id,
+        previous && !replaced?.size && areHydrationValuesEqual(previous, next) ? previous : next,
+      );
       if (optimisticDeletionRevision(next) !== undefined) {
         this.enableVersionedDeletions();
         coverage.delete(id);
@@ -1230,7 +1244,7 @@ export class Store {
             }
           }
         }
-        lists.set(key, previous && areHydrationValuesEqual(previous, list) ? previous : list);
+        lists.set(key, list);
       }
     }
 
@@ -1804,6 +1818,37 @@ export class Store {
         yield field;
       }
     }
+  }
+
+  /** @internal Compare normalized inputs once as a hydrated view goes live. */
+  matchesViewInputs(other: Store, id: EntityId, paths: ReadonlySet<string>) {
+    const record = this.read(id);
+    const previous = other.read(id);
+    if (!record || !previous) {
+      return record === previous;
+    }
+    for (const path of paths) {
+      if (record !== previous && !Object.is(record[path], previous[path])) {
+        return false;
+      }
+      // A connection can change its cursors without changing the owner's refs.
+      if (Array.isArray(record[path])) {
+        const field = path.split('(', 1)[0];
+        const key = getOwnerFieldKey(id, field);
+        for (const store of [this, other]) {
+          for (const listKey of indexValues(store.listKeysByOwnerField.get(key))) {
+            const owner = parseListKey(listKey)!;
+            if (
+              argumentFieldKey(field, owner.hash) === path &&
+              this.lists.get(listKey) !== other.lists.get(listKey)
+            ) {
+              return false;
+            }
+          }
+        }
+      }
+    }
+    return true;
   }
 
   getListsForField(ownerId: EntityId, field: string): Array<readonly [string, List]> {

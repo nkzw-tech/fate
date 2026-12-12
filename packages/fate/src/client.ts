@@ -932,7 +932,7 @@ export class FateClient<
   // Live refs own redirect cells. The ID index must not keep those cells alive.
   private readonly optimisticEntityResolutions = new Map<EntityId, WeakRef<EntityResolution>>();
   private readonly optimisticRefResolutions = new WeakMap<object, EntityResolution>();
-  private readonly optimisticRefOwners = new WeakMap<object, object>();
+  private optimisticRefOwners = new WeakMap<object, object>();
   private readonly onLiveError: ((error: unknown) => void) | undefined;
   private readonly liveSubscriptions = new Map<
     string,
@@ -1521,6 +1521,7 @@ export class FateClient<
     reader.cacheOnlyRefs = this.cacheOnlyRefs;
     reader.deferredTargets = this.deferredTargets;
     reader.listTargets = this.listTargets;
+    reader.optimisticRefOwners = this.optimisticRefOwners;
     return reader;
   }
 
