@@ -966,7 +966,8 @@ export class PersistenceCache {
     const prefetched = new Map<string, unknown>();
     const queue: Array<{ id: string; paths: Array<string>; plan: SelectionPlan; prefix: string }> =
       [];
-    const readNode = async (key: string): Promise<unknown> => {
+    // `selected` is what this request selected on a record, in storage paths.
+    const readNode = async (key: string, selected?: ReadonlyArray<string>): Promise<unknown> => {
       await this.step();
       if (readsMemory) {
         if (key.startsWith('v:')) {
@@ -986,18 +987,26 @@ export class PersistenceCache {
             }
           }
           const fields = this.flushingNodes.recordFields.get(key);
-          if (
-            incoming &&
-            key.startsWith('r:') &&
-            (fields || (incoming as RecordValue).invalidate)
-          ) {
+          // Without a field mask, the update is this tab's view of the record,
+          // which may cover less than disk. Merge it like save() does, so fields
+          // only other saved requests selected, and the lists they reference,
+          // stay reachable.
+          if (incoming && key.startsWith('r:')) {
             const stored = await this.node(key);
             if (stored) {
-              return applyRecordUpdate(
-                this.decodeCacheValue(stored.value) as RecordValue,
-                incoming as RecordValue,
-                fields,
-              );
+              let saved = this.decodeCacheValue(stored.value) as RecordValue;
+              const update = incoming as RecordValue;
+              if (fields && prefersNetworkResult && selected) {
+                const missing = selected.filter(
+                  (path) => !saved.paths.some((covered) => isWithinPath(path, covered)),
+                );
+                if (missing.length) {
+                  // Fill gaps from the network result. The saved record can contain
+                  // newer writes from another tab, including siblings in embedded values.
+                  saved = applyRecordUpdate(projectRecord(update, missing), saved);
+                }
+              }
+              return applyRecordUpdate(saved, update, fields);
             }
           }
           return incoming;
@@ -1148,7 +1157,6 @@ export class PersistenceCache {
         ? selected.filter((path) => fieldAppliesTo(path.split('.')[0], type))
         : selected;
       const key = recordKey(id);
-      const seen = nodes.get(key);
       const contexts = visited.get(plan) ?? new Map<string, Set<string>>();
       visited.set(plan, contexts);
       const context = JSON.stringify([id, prefix]);
@@ -1177,23 +1185,23 @@ export class PersistenceCache {
         this.assertActive();
         keys.forEach((key, index) => prefetched.set(key, values[index]));
       }
-      const record = local ? undefined : ((await readNode(key)) as RecordValue | undefined);
+      let record: RecordValue | undefined;
       if (!local) {
-        const storagePaths = [...this.client.getRemotePersistenceSelection(type, paths)].map(
-          (path) => getStoragePath(path, plan, prefix),
-        );
+        const claimed = new Set(nodes.get(key)?.paths);
+        for (const path of this.client.getRemotePersistenceSelection(type, paths)) {
+          claimed.add(getStoragePath(path, plan, prefix));
+        }
+        const storagePaths = [...claimed];
+        record = (await readNode(key, storagePaths)) as RecordValue | undefined;
+        const coverage = record?.paths;
         if (
-          !record ||
-          storagePaths.some(
-            (path) =>
-              !record.paths.some((covered) => path === covered || path.startsWith(`${covered}.`)),
-          )
+          !coverage ||
+          storagePaths.some((path) => !coverage.some((covered) => isWithinPath(path, covered)))
         ) {
           complete = false;
         }
         if (record) {
-          const all = new Set([...(seen?.paths ?? []), ...storagePaths]);
-          nodes.set(key, { paths: all, value: projectRecord(record, [...all]) });
+          nodes.set(key, { paths: claimed, value: projectRecord(record, storagePaths) });
         }
       }
       const groups = new Map<string, Array<string>>();
