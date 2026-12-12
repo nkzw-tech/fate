@@ -212,6 +212,6 @@ export default defineConfig({
       'packages/create-fate/templates/fate/{drizzle,graphql,graphql-client,http,prisma,void}/**',
     ],
     maxConcurrency: 2,
-    pool: process.versions.node.startsWith('26.') ? fastForks() : 'forks',
+    pool: fastForks(),
   },
 });
