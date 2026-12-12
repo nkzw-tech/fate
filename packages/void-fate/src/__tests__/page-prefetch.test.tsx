@@ -163,6 +163,8 @@ test('getVoidFatePageMode reads a full page load or a page prefetch cache-first'
   expect(getVoidFatePageMode('found', true, router)).toBe('cache-first');
   // A snapshot that arrives with a client navigation isn't used.
   expect(getVoidFatePageMode('found', false, router)).toBe('stale-while-revalidate');
+  // No page `prefetch` can run before a full page load.
+  expect(getVoidFatePageMode('navigated', true, router)).toBe('stale-while-revalidate');
   expect(isPrefetched).not.toHaveBeenCalled();
 
   expect(getVoidFatePageMode('navigated', false, router)).toBe('cache-first');
@@ -413,6 +415,15 @@ function Lifecycle({ children }: { children: ReactNode }) {
   return children;
 }
 
+const trackedPage = (mode: FatePageMode) => {
+  modes.push(mode);
+  return (
+    <Lifecycle>
+      <PostTitle id="1" mode={mode} />
+    </Lifecycle>
+  );
+};
+
 const trackedPost = (
   status: 'found' | 'navigated',
   snapshot: VoidFateSnapshot,
@@ -420,25 +431,11 @@ const trackedPost = (
 ) =>
   status === 'found' ? (
     <FatePage {...pageProps} record={record} snapshot={snapshot} status="found">
-      {(mode) => {
-        modes.push(mode);
-        return (
-          <Lifecycle>
-            <PostTitle id="1" mode={mode} />
-          </Lifecycle>
-        );
-      }}
+      {trackedPage}
     </FatePage>
   ) : (
     <FatePage {...pageProps} record="1" status="navigated">
-      {(mode) => {
-        modes.push(mode);
-        return (
-          <Lifecycle>
-            <PostTitle id="1" mode={mode} />
-          </Lifecycle>
-        );
-      }}
+      {trackedPage}
     </FatePage>
   );
 
@@ -535,14 +532,51 @@ test('FatePage picks again when the record changes at the same URL', async () =>
   expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
 });
 
-test('FatePage picks again when the URL changes for the same record', async () => {
-  const { render } = await mount('/post/1', navigatedPost('1'));
+const trackedNavigation = (
+  <FatePage {...pageProps} record="1" status="navigated">
+    {trackedPage}
+  </FatePage>
+);
+
+test('FatePage keeps its tree and picks again when a navigated page moves to another URL', async () => {
+  const { container, render } = await mount('/post/1', trackedNavigation);
+  expect(container.textContent).toBe('First');
   expect(new Set(modes)).toEqual(new Set(['stale-while-revalidate']));
+  expect(fetchById).toHaveBeenCalledOnce();
 
   modes.length = 0;
+  fetchById.mockClear();
   prefetched.add('/post/1?tab=comments');
-  await render('/post/1?tab=comments', navigatedPost('1'));
+  await render('/post/1?tab=comments', trackedNavigation);
+
+  expect(container.textContent).toBe('First');
   expect(new Set(modes)).toEqual(new Set(['cache-first']));
+  expect(lifecycle).toEqual(['mount']);
+  expect(fetchById).not.toHaveBeenCalled();
+});
+
+test("FatePage keeps a found page's mode when its URL changes", async () => {
+  // For example, a prerendered page opened with a query string picks it up
+  // after it hydrates.
+  const snapshot = await dehydratePost('1');
+  const { container, render } = await mountFullLoad('/post/1', trackedPost('found', snapshot));
+  prefetched.add('/post/1?ref=feed');
+  await render('/post/1?ref=feed', trackedPost('found', snapshot));
+  // Turning into a navigation at the new URL keeps the mode too.
+  await render('/post/1?ref=feed', trackedPost('navigated', snapshot));
+
+  expect(container.textContent).toBe('First');
+  expect(new Set(modes)).toEqual(new Set(['cache-first']));
+  expect(lifecycle).toEqual(['mount']);
+  expect(isPrefetched).not.toHaveBeenCalled();
+  expect(fetchById).not.toHaveBeenCalled();
+});
+
+test('FatePage renders a navigated page on the server without asking the router', () => {
+  // Void's server router doesn't track page prefetches.
+  prefetched.add('/post/1');
+  expect(renderToString(app('/post/1', navigatedPost('1')))).toContain('Preview');
+  expect(isPrefetched).not.toHaveBeenCalled();
 });
 
 // Depends on nkzw-tech/fate#49, which lets a `cache-first` read join an

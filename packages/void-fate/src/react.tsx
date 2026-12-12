@@ -283,10 +283,11 @@ type FatePageBaseProps = Readonly<{
 type FatePageRecord = string | number;
 
 /**
- * Picks the page's request mode when the page mounts, and again when its URL
- * changes. Changing the mode otherwise would start the page's request again,
- * so an expiring prefetch entry, a refresh or an action that brings a new
- * snapshot, or turns a `found` page into a `navigated` one, keeps it.
+ * Picks the page's request mode when the page mounts, and for a `navigated`
+ * page again when its URL changes, to read a page `prefetch` for the new URL.
+ * Changing the mode otherwise would start the page's request again, so an
+ * expiring prefetch entry, a refresh or an action that brings a new snapshot,
+ * or turns a `found` page into a `navigated` one, keeps it.
  */
 function PageContent({
   children,
@@ -307,7 +308,12 @@ function PageContent({
   if (page.href === href) {
     return children(page.mode);
   }
-  const next = { href, mode: getVoidFatePageMode(status, hydrating, router) };
+  // A `found` page's mode doesn't depend on the URL, for example when a
+  // prerendered page picks up the query string after it hydrates.
+  const next = {
+    href,
+    mode: status === 'navigated' ? getVoidFatePageMode(status, hydrating, router) : page.mode,
+  };
   setPage(next);
   return children(next.mode);
 }
