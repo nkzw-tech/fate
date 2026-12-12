@@ -289,7 +289,9 @@ function PageContent({
   // and React would replace the server HTML with the preview.
   const hydrating = useHydrating();
   const [mode] = useState(() => getFatePageMode(status, hydrating));
-  return children(mode);
+  // Finishing hydration changes the flag, but the mode stays fixed. Keep the
+  // same children so nested Suspense boundaries can hydrate at their own pace.
+  return useMemo(() => children(mode), [children, mode]);
 }
 
 export type FatePageProps = FatePageBaseProps &

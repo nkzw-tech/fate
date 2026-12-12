@@ -4,7 +4,7 @@
 
 import { clientRoot, createClient, view } from '@nkzw/fate';
 import { FateRequestError } from '@nkzw/fate/server';
-import { act, Component, type ReactNode, StrictMode, Suspense, useEffect } from 'react';
+import { act, Component, type ReactNode, StrictMode, Suspense, use, useEffect } from 'react';
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { FateClient, useRequest, useView } from 'react-fate';
@@ -251,6 +251,42 @@ test('FateHydrate merges into the client only after React hydrates the tree', as
   expect(cachedDuringRender[0]).toBe(false);
   expect(browser.store.read('Post:1')).toMatchObject({ title: 'First' });
   await act(async () => root?.unmount());
+});
+
+test('FatePage preserves the server node of a nested boundary while its code loads', async () => {
+  const snapshot = await prefetchPost('1');
+  fetchById.mockClear();
+  const ready = Promise.withResolvers<void>();
+  function Panel({ delayed }: { delayed: boolean }) {
+    if (delayed) {
+      use(ready.promise);
+    }
+    return <PostTitle id="1" mode="cache-first" />;
+  }
+  const page = (delayed: boolean) => (
+    <FateClient client={makeClient()}>
+      <FatePage {...pageProps} snapshot={snapshot} status="found">
+        {() => (
+          <Suspense fallback="Loading">
+            <Panel delayed={delayed} />
+          </Suspense>
+        )}
+      </FatePage>
+    </FateClient>
+  );
+  const container = document.createElement('div');
+  container.innerHTML = renderToString(page(false));
+  const original = container.querySelector('h1');
+  expect(original?.textContent).toBe('First');
+  const onRecoverableError = vi.fn();
+  await act(async () => {
+    roots_.push(hydrateRoot(container, page(true), { onRecoverableError }));
+  });
+  expect(container.querySelector('h1')).toBe(original);
+  await act(async () => ready.resolve());
+  expect(container.querySelector('h1')).toBe(original);
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect(fetchById).not.toHaveBeenCalled();
 });
 
 test('FatePage renders found pages from the snapshot in cache-first mode on a full load', async () => {
