@@ -60,8 +60,13 @@ test('prefetch returns a snapshot of what `load` requested and its value', async
 });
 
 test('prefetch uses a fresh client for every call', async () => {
-  await prefetch((fate: Client) => fate.request({ post: { id: '1', view: PostView } }));
+  const first = await prefetch((fate: Client) =>
+    fate.request({ post: { id: '1', view: PostView } }),
+  );
   const { snapshot } = await prefetch(() => null);
+  // Each snapshot has its own id, which `FatePage` uses to tell visits apart.
+  expect(snapshot.id).toEqual(expect.any(String));
+  expect(snapshot.id).not.toBe(first.snapshot.id);
   const browser = makeClient();
   browser.hydrate(snapshot);
   await browser.request({ post: { id: '1', view: PostView } });

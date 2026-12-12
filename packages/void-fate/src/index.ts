@@ -8,7 +8,6 @@ export {
   defineVoidFateRoute,
   deleteExpiredFateMutationReceipts,
   getVoidFatePersistenceKey,
-  isFateNotFoundError,
   orMissing,
   prefetch,
 } from './server.ts';
@@ -22,6 +21,7 @@ export type {
   VoidFatePrefetchOptions,
   VoidFatePrefetchResult,
   VoidFateRouteOptions,
+  VoidFateSnapshot,
   VoidIdempotencyStoreOptions,
   VoidMutationIdempotencyOptions,
 } from './server.ts';

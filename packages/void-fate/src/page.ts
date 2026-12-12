@@ -3,6 +3,9 @@
 
 import type { FateClient, FateDehydratedState } from '@nkzw/fate';
 
+/** A snapshot from `prefetch`. Copies of it share its `id`. */
+export type VoidFateSnapshot = FateDehydratedState & Readonly<{ id: string }>;
+
 /**
  * How a page was reached:
  *
@@ -53,22 +56,20 @@ export async function orMissing<T>(read: () => T | PromiseLike<T>): Promise<Awai
   }
 }
 
-const hydratedSnapshots = new WeakMap<FateClient<any, any>, Set<FateDehydratedState | string>>();
+const hydratedSnapshots = new WeakMap<FateClient<any, any>, WeakSet<FateDehydratedState>>();
 
 /**
- * Hydrates `client` with `snapshot` unless it already hydrated the same
- * snapshot, including a copy of it. Data already in the client is kept.
+ * Hydrates `client` with `snapshot` unless it already did, for example during
+ * a server render that runs twice or StrictMode's repeated effects.
  */
 export const hydrateOnce = (client: FateClient<any, any>, snapshot: FateDehydratedState) => {
   let snapshots = hydratedSnapshots.get(client);
   if (!snapshots) {
-    snapshots = new Set();
+    snapshots = new WeakSet();
     hydratedSnapshots.set(client, snapshots);
   }
-  // Page data caches hand out copies, so match snapshots by ID when they have one.
-  const key = snapshot.id ?? snapshot;
-  if (!snapshots.has(key)) {
+  if (!snapshots.has(snapshot)) {
     client.hydrate(snapshot);
-    snapshots.add(key);
+    snapshots.add(snapshot);
   }
 };

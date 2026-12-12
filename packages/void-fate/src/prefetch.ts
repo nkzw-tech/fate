@@ -1,5 +1,6 @@
-import type { FateClient, FateDehydratedState, RegisteredClient } from '@nkzw/fate';
+import type { FateClient, RegisteredClient } from '@nkzw/fate';
 import { createFateClient as createGeneratedFateClient } from '@nkzw/fate/client';
+import type { VoidFateSnapshot } from './page.ts';
 
 // On the server the generated client calls the fate server directly, so only
 // the headers and a custom `fetch` change what a request does.
@@ -12,7 +13,7 @@ export type VoidFatePrefetchOptions = Readonly<{
 
 export type VoidFatePrefetchResult<T> = Readonly<{
   /** Pass to `<FateHydrate>` or `<FatePage>` to render without fetching again. */
-  snapshot: FateDehydratedState;
+  snapshot: VoidFateSnapshot;
   /** The value returned by `load`. */
   value: T;
 }>;
@@ -50,7 +51,8 @@ export async function prefetch<T, Client = VoidFatePrefetchClient>(
   const client = createVoidFateClient(options);
   try {
     const value = await load(client as Client);
-    return { snapshot: client.dehydrate(), value };
+    // Void hands pages copies of their data. The ID lets a page recognize them.
+    return { snapshot: { ...client.dehydrate(), id: crypto.randomUUID() }, value };
   } finally {
     client.closeLiveSubscriptions();
   }
