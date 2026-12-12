@@ -276,21 +276,20 @@ type FatePageBaseProps = Readonly<{
 type FatePageRecord = string | number;
 
 /**
- * Picks the page's request mode once and keeps it while the page shows the
- * same record. Changing the mode would start the page's request again, so a
- * refresh or an action that brings a new snapshot, or turns a `found` page
- * into a `navigated` one, keeps its mode.
+ * Picks the page's request mode once, when the page mounts. Changing the mode
+ * would start the page's request again, so a refresh or an action that brings
+ * a new snapshot, or turns a `found` page into a `navigated` one, keeps it.
  */
-function useFatePageMode(status: FatePageStatus, record: FatePageRecord | undefined) {
+function PageContent({
+  children,
+  status,
+}: Readonly<{ children: (mode: FatePageMode) => ReactNode; status: FatePageStatus }>) {
+  // This sits inside the page's Suspense boundary: if it sat above, the
+  // re-render once React hydrates would reach the boundary before it hydrates,
+  // and React would replace the server HTML with the preview.
   const hydrating = useHydrating();
-  const key = JSON.stringify([status === 'navigated' ? 'found' : status, record ?? null]);
-  const [page, setPage] = useState(() => ({ key, mode: getFatePageMode(status, hydrating) }));
-  if (page.key === key) {
-    return page.mode;
-  }
-  const next = { key, mode: getFatePageMode(status, hydrating) };
-  setPage(next);
-  return next.mode;
+  const [mode] = useState(() => getFatePageMode(status, hydrating));
+  return children(mode);
 }
 
 export type FatePageProps = FatePageBaseProps &
@@ -333,7 +332,6 @@ export function FatePage(props: FatePageProps) {
   // Identifies what the page shows. Without a `record`, each new snapshot is a
   // new visit.
   const record = props.record ?? (props.status === 'found' ? props.snapshot.id : undefined);
-  const mode = useFatePageMode(props.status, record);
   if (!available) {
     return unavailable;
   }
@@ -359,7 +357,7 @@ export function FatePage(props: FatePageProps) {
             }
           >
             <HydrateSnapshot snapshot={props.status === 'found' ? props.snapshot : null}>
-              {children(mode)}
+              <PageContent status={props.status}>{children}</PageContent>
             </HydrateSnapshot>
           </Suspense>
         </MissingBoundary>
