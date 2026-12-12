@@ -278,6 +278,38 @@ const mergeHydrationRecords = (
   return result;
 };
 
+/**
+ * Lets `incoming` win for `fields` of `previous`. Nested records are merged with
+ * `incoming` winning, so paths that only `previous` has keep their values.
+ */
+const preferIncomingFields = (
+  previous: AnyRecord,
+  incoming: AnyRecord,
+  fields: ReadonlyArray<string>,
+): AnyRecord => {
+  const result = { ...previous };
+  for (const field of fields) {
+    const value = previous[field];
+    const next = incoming[field];
+    if (isPlainRecord(value) && isPlainRecord(next)) {
+      result[field] = mergePreservingExisting(value, next);
+    } else {
+      delete result[field];
+    }
+  }
+  return result;
+};
+
+/** Whether `path` or one of its ancestors is in `paths`. */
+const coversPath = (paths: ReadonlySet<string>, path: string) => {
+  for (let end = path.length; end > 0; end = path.lastIndexOf('.', end - 1)) {
+    if (paths.has(path.slice(0, end))) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /** Keep each field's snapshot metadata with the value selected by the merge. */
 export const mergePreservingExisting = (incoming: AnyRecord, existing: AnyRecord): AnyRecord =>
   // oxlint-disable-next-line quality/no-known-value-widening -- Only recursively merge plain objects; other record-shaped instances must retain their identity.
@@ -1034,7 +1066,17 @@ export class Store {
   hydrate(
     state: StoreHydrationState,
     mode: 'preserve-existing' | 'replace',
-    options: { deferNotifications?: boolean; initialRecords?: WeakSet<AnyRecord> } = {},
+    options: {
+      deferNotifications?: boolean;
+      initialRecords?: WeakSet<AnyRecord>;
+      /** Data restored from disk, which `preserve-existing` lets the snapshot replace. */
+      restored?: Readonly<{
+        /** Fields of `record`, the record the snapshot merges into, that came from disk. */
+        fields: (id: EntityId, record: AnyRecord) => ReadonlySet<string> | undefined;
+        /** Whether `list`, the list the snapshot would replace, came from disk. */
+        list: (key: string, list: List) => boolean;
+      }>;
+    } = {},
   ) {
     if (this.transactionChanges || this.rebase) {
       throw new Error('fate: Cannot hydrate during a store update.');
@@ -1083,13 +1125,40 @@ export class Store {
     const lists = mode === 'replace' ? new Map<string, List>() : new Map(previousLists);
     const records = mode === 'replace' ? new Map<EntityId, AnyRecord>() : new Map(previousRecords);
 
+    const incomingCoverage = new Map(state.coverage);
     for (const [id, incoming] of state.records) {
       this.deletedRecords.delete(id);
       const previous = records.get(id);
+      const restored =
+        previous && mode === 'preserve-existing'
+          ? options.restored?.fields(id, previous)
+          : undefined;
+      const replaced = restored ? Object.keys(incoming).filter((field) => restored.has(field)) : [];
+      if (replaced.length) {
+        // Paths the snapshot now provides are no longer stale.
+        const fresh = new Set(incomingCoverage.get(id));
+        const stale = this.stalePaths.get(id)?.filter((path) => {
+          const field = path.split('.', 1)[0];
+          return (
+            !replaced.includes(field) ||
+            (isPlainRecord(previous![field]) &&
+              isPlainRecord(incoming[field]) &&
+              !coversPath(fresh, path))
+          );
+        });
+        if (stale?.length) {
+          this.stalePaths.set(id, stale);
+        } else {
+          this.stalePaths.delete(id);
+        }
+      }
       const next =
         previous && mode === 'preserve-existing' && !options.initialRecords?.has(previous)
           ? (reconcileOptimisticDeletion(previous, incoming) ??
-            mergePreservingExisting(incoming, previous))
+            mergePreservingExisting(
+              incoming,
+              replaced.length ? preferIncomingFields(previous, incoming, replaced) : previous,
+            ))
           : incoming;
       records.set(id, previous && areHydrationValuesEqual(previous, next) ? previous : next);
       if (optimisticDeletionRevision(next) !== undefined) {
@@ -1121,7 +1190,12 @@ export class Store {
       // Replacing an untouched initializer also replaces its relationship membership.
       const initialOwner =
         owner && options.initialRecords?.has(previousRecords.get(owner.ownerId)!);
-      if (mode === 'replace' || !previous || initialOwner) {
+      if (
+        mode === 'replace' ||
+        !previous ||
+        initialOwner ||
+        options.restored?.list(key, previous)
+      ) {
         lists.set(key, previous && areHydrationValuesEqual(previous, list) ? previous : list);
       }
     }

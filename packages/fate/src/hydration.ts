@@ -31,9 +31,10 @@ export type FateDehydratedState<Scope extends string = string> = Readonly<{
 /** Controls how `FateClient.hydrate()` reconciles a snapshot with browser cache state. */
 export type HydrateOptions = Readonly<{
   /**
-   * `preserve-existing` keeps browser values and list windows when conflicts
-   * occur and can run while requests are in flight. `replace` treats the
-   * snapshot as authoritative and throws while requests are pending.
+   * `preserve-existing` can run while requests are in flight. It keeps browser
+   * values and list windows except for data restored from disk, which yields
+   * to the snapshot. `replace` treats the snapshot as authoritative and throws
+   * while requests are pending.
    *
    * @defaultValue 'preserve-existing'
    */

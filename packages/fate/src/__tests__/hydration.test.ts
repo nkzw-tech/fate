@@ -247,6 +247,203 @@ test('preserves existing browser fields by default and supports authoritative re
   });
 });
 
+test('lets a snapshot replace data restored from disk but keeps data written since', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const otherId = toEntityId('Post', 'post-2');
+  const listKey = getListKey(postId, 'comments');
+  const server = createHydrationClient();
+  server.write(
+    'Post',
+    {
+      __typename: 'Post',
+      comments: [{ __typename: 'Comment', id: 'server' }],
+      content: 'Server content',
+      id: 'post-1',
+      title: 'Server title',
+    },
+    new Set(['comments.id', 'content', 'id', 'title']),
+  );
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-2', title: 'Server other' },
+    new Set(['id', 'title']),
+  );
+  const snapshot = hydrationState({
+    ...(decodeHydrationValue(server.dehydrate().data) as object),
+    rootRequests: [['post', postId]],
+  });
+
+  const browser = createHydrationClient();
+  // Fetched in this session before the disk read finished.
+  browser.write(
+    'Post',
+    { __typename: 'Post', id: 'post-2', title: 'Fetched other' },
+    new Set(['id', 'title']),
+  );
+  browser.restorePersistenceData({
+    rootLists: [],
+    rootRequests: [['post', otherId]],
+    store: {
+      coverage: [
+        [postId, ['comments.id', 'content', 'id', 'title']],
+        [otherId, ['id', 'title']],
+      ],
+      lists: [[listKey, { ids: [toEntityId('Comment', 'saved')] } as never]],
+      records: [
+        [
+          postId,
+          {
+            __typename: 'Post',
+            comments: [createNodeRef(toEntityId('Comment', 'saved'))],
+            content: 'Saved content',
+            id: 'post-1',
+            title: 'Saved title',
+          },
+        ],
+        [otherId, { __typename: 'Post', id: 'post-2', title: 'Saved other' }],
+      ],
+    },
+  });
+  // Written in this session after the disk read.
+  browser.write(
+    'Post',
+    { __typename: 'Post', content: 'Edited', id: 'post-1' },
+    new Set(['content']),
+  );
+
+  browser.hydrate(snapshot);
+  expect(browser.store.read(postId)).toMatchObject({ content: 'Edited', title: 'Server title' });
+  expect(browser.store.read(otherId)).toMatchObject({ title: 'Fetched other' });
+  expect(browser.store.getListState(listKey)?.ids).toEqual([toEntityId('Comment', 'server')]);
+  const { rootRequests } = decodeHydrationValue(browser.dehydrate().data) as {
+    rootRequests: Array<[string, string]>;
+  };
+  expect(rootRequests).toEqual([['post', postId]]);
+});
+
+test('lets a snapshot win inside a restored nested field and keeps paths only disk has', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const server = createMetadataClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', metadata: { author: 'Server' } },
+    new Set(['id', 'metadata.author']),
+  );
+
+  const browser = createMetadataClient();
+  browser.restorePersistenceData({
+    rootLists: [],
+    rootRequests: [],
+    store: {
+      coverage: [[postId, ['id', 'metadata.author', 'metadata.published']]],
+      lists: [],
+      records: [
+        [
+          postId,
+          { __typename: 'Post', id: 'post-1', metadata: { author: 'Saved', published: true } },
+        ],
+      ],
+      stale: [[postId, ['metadata.author', 'metadata.published']]],
+    },
+  });
+  browser.hydrate(server.dehydrate());
+
+  expect(browser.store.read(postId)?.metadata).toEqual({ author: 'Server', published: true });
+  expect(browser.store.missingForSelection(postId, new Set(['metadata.published']))).toEqual(
+    new Set(),
+  );
+  expect(browser.store.hasStalePath(postId, 'metadata.author')).toBe(false);
+  expect(browser.store.hasStalePath(postId, 'metadata.published')).toBe(true);
+});
+
+test('clears staleness of restored fields a snapshot replaces', () => {
+  const postId = toEntityId('Post', 'post-1');
+  const server = createHydrationClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Server' },
+    new Set(['id', 'title']),
+  );
+
+  const browser = createHydrationClient();
+  browser.restorePersistenceData({
+    rootLists: [],
+    rootRequests: [],
+    store: {
+      coverage: [[postId, ['id', 'title']]],
+      lists: [],
+      records: [[postId, { __typename: 'Post', id: 'post-1', title: 'Saved' }]],
+      stale: [[postId, ['title']]],
+    },
+  });
+  expect(browser.store.hasStalePath(postId, 'title')).toBe(true);
+  browser.hydrate(server.dehydrate());
+
+  expect(browser.store.read(postId)).toMatchObject({ title: 'Server' });
+  expect(browser.store.hasStaleRecord(postId)).toBe(false);
+});
+
+test('lets a snapshot replace a restored root value', () => {
+  const browser = createHydrationClient();
+  browser.restorePersistenceData({ ...emptyHydrationState(), rootValues: [['value', 'Saved']] });
+  browser.hydrate(hydrationState({ ...emptyHydrationState(), rootValues: [['value', 'Server']] }));
+  expect(browser.getPersistenceValue('value')).toBe('Server');
+});
+
+test('keeps lists and root requests set after data was restored from disk', async () => {
+  const roots = { viewer: clientRoot<Post, 'Post'>('Post') };
+  const ViewerView = view<Post>()({ id: true, title: true });
+  const fetched = { __typename: 'Post', id: 'post-2', title: 'Fetched' };
+  const makeClient = () =>
+    createClient({
+      roots,
+      transport: { fetchById: vi.fn(), fetchQuery: vi.fn().mockResolvedValue(fetched) },
+      types,
+    });
+  const request = { viewer: { view: ViewerView } };
+  const server = makeClient();
+  await server.request(request);
+  const { rootRequests } = decodeHydrationValue(server.dehydrate().data) as {
+    rootRequests: Array<[string, string]>;
+  };
+  const [[viewerKey]] = rootRequests;
+  const listKey = getListKey(toEntityId('Post', 'post-2'), 'comments');
+  const snapshot = hydrationState(
+    {
+      ...emptyHydrationState(),
+      rootRequests: [[viewerKey, toEntityId('Post', 'post-3')]],
+      store: {
+        coverage: [[toEntityId('Post', 'post-3'), ['id', 'title']]],
+        lists: [[listKey, { ids: [toEntityId('Comment', 'server')] }]],
+        records: [
+          [toEntityId('Post', 'post-3'), { __typename: 'Post', id: 'post-3', title: 'Server' }],
+        ],
+      },
+    },
+    server.dehydrate().scope,
+  );
+
+  const browser = makeClient();
+  browser.restorePersistenceData({
+    rootLists: [],
+    rootRequests: [[viewerKey, toEntityId('Post', 'post-1')]],
+    store: {
+      coverage: [[toEntityId('Post', 'post-1'), ['id', 'title']]],
+      lists: [[listKey, { ids: [toEntityId('Comment', 'saved')] } as never]],
+      records: [
+        [toEntityId('Post', 'post-1'), { __typename: 'Post', id: 'post-1', title: 'Saved' }],
+      ],
+    },
+  });
+  // Fetched in this session after the disk read.
+  await browser.request(request, { mode: 'network-only' });
+  browser.store.setList(listKey, { ids: [toEntityId('Comment', 'fetched')] } as never);
+
+  browser.hydrate(snapshot);
+  expect(browser.getPersistenceQuery(viewerKey)).toBe(toEntityId('Post', 'post-2'));
+  expect(browser.store.getListState(listKey)?.ids).toEqual([toEntityId('Comment', 'fetched')]);
+});
+
 test('preserves nested browser scalar fields while merging hydrated fields', () => {
   const server = createMetadataClient();
   server.write(

@@ -391,6 +391,100 @@ export default defineScheduled(() =>
 );
 ```
 
+## Server Rendering
+
+Prefetch a page's data in its loader with `prefetch`. It creates a fresh fate client for the request, runs your callback, and returns a `snapshot` of everything it loaded along with the callback's return value:
+
+```ts
+// pages/post/[id].server.ts
+import type { InferProps } from 'void';
+import { defineHandler } from 'void';
+import { type FatePageStatus, orMissing, prefetch } from 'void-fate/server';
+import { PostView } from '../../src/ui/PostCard.tsx';
+
+export type Props = InferProps<typeof loader>;
+
+export const loader = defineHandler(async (c) => {
+  const id = c.req.param('id');
+  const { snapshot, value: post } = await prefetch(async (fate) => {
+    const { post } = await fate.request({ post: { id, view: PostView } });
+    return orMissing(() => fate.readView(PostView, post));
+  });
+
+  if (!post) {
+    c.status(404);
+  }
+
+  const status: FatePageStatus = post ? 'found' : 'missing';
+  return { id, snapshot, status };
+});
+```
+
+A root requested by ID returns a ref even when the record doesn't exist, and reading that ref throws a `NOT_FOUND` error. `orMissing` runs a read and returns `null` for missing records instead. Other errors are rethrown.
+
+Server rendering calls your fate server directly, so `prefetch` uses the request's session. If your fate server's context reads request headers, pass them as `headers` in the second argument.
+
+### Pages
+
+`FatePage` renders a page from the loader's snapshot on a full page load, and from the browser's own data on client navigations:
+
+```tsx
+// pages/post/[id].tsx
+import { useRequest } from 'react-fate';
+import { type FatePageMode, FatePage } from 'void-fate/react';
+import { PostCard, PostView } from '../../src/ui/PostCard.tsx';
+import type { Props } from './[id].server.ts';
+
+function Post({ id, mode }: { id: string; mode: FatePageMode }) {
+  const { post } = useRequest({ post: { id, view: PostView } }, { mode });
+  return <PostCard detail post={post} />;
+}
+
+export default function PostPage({ id, snapshot, status }: Props) {
+  return (
+    <FatePage
+      missing={<NotFound />}
+      preview={<PostPreview id={id} />}
+      record={id}
+      snapshot={snapshot}
+      status={status}
+      unavailable={<SignIn />}
+    >
+      {(mode) => <Post id={id} mode={mode} />}
+    </FatePage>
+  );
+}
+```
+
+Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
+
+| Status        | Renders                                                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `found`       | On a full page load, the page from `snapshot` with `cache-first`, without fetching again. On a client navigation, the same as `navigated`. |
+| `navigated`   | The page with `stale-while-revalidate`, showing `preview` while it loads.                                                                  |
+| `missing`     | `missing`.                                                                                                                                 |
+| `unavailable` | `unavailable`.                                                                                                                             |
+
+A snapshot that arrives with a client navigation may be older than the browser's data, for example after a mutation, so `FatePage` doesn't use it: client navigations fetch in the browser, and the loader's `prefetch` is wasted work there. If the page reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
+
+Pass `available={false}` to show `unavailable` for any status, for example while signed out.
+
+`preview` is usually drawn from data already in the cache, such as the post's card from a list. If it suspends, `FatePage` shows `fallback`, or the nearest `Suspense` boundary when you don't pass one. `FatePage` never draws its own loading UI.
+
+`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. While `record` stays the same, the page keeps its state and its request mode, even when a refresh or an action brings a new snapshot or changes the status between `found` and `navigated`. The new snapshot isn't used, and the page keeps showing the browser's data. Pass `record` on `found` pages too: without it, `FatePage` identifies the page by its snapshot, so each new snapshot starts the page fresh.
+
+### Hydration
+
+On a full page load, the page's snapshot takes precedence over data `VoidFateClient` restored from disk, which is older. The snapshot replaces restored fields, lists and requests, and keeps anything the browser fetched, wrote or mutated since the page loaded.
+
+`FatePage` hydrates the snapshot with `FateHydrate`, which you can also use on its own for a part of your tree that reads a snapshot. `FateHydrate` doesn't pick a request mode: requests inside it read the snapshot on a full page load, and on client navigations it leaves the client as it is. Prefer `FatePage`, which passes its children the right mode for each case.
+
+### Security
+
+- Render through `VoidFateClient`, which gives each server render its own fate client. A client shared between requests would mix data between users.
+- The snapshot contains everything `load` fetched with the request's session and the `headers` you pass `prefetch`, and is sent to the browser. Only forward the requesting user's own credentials.
+- Don't prerender or cache pages that call `prefetch` with a session, for example with ISR. The cached HTML and snapshot would show one user's data to others.
+
 ## Custom Paths
 
 The default route pair is `/fate` and `/fate-live`. If your Void app uses

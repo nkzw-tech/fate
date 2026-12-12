@@ -1416,6 +1416,9 @@ export class FateClient<
       this.rootRequests.clear();
       this.rootValues.clear();
       this.stableRefs.clear();
+      this.restoredFields.clear();
+      this.restoredLists.clear();
+      this.restoredRoots.clear();
     }
 
     for (const [type, incomingKeys] of decoded.rootLists) {
@@ -1430,20 +1433,35 @@ export class FateClient<
     }
 
     for (const [key, entityId] of decoded.rootRequests) {
-      if (mode === 'replace' || !this.rootRequests.has(key)) {
+      if (
+        mode === 'replace' ||
+        !this.rootRequests.has(key) ||
+        this.isRestored(this.restoredRoots, `request:${key}`, this.rootRequests.get(key))
+      ) {
         this.rootRequests.set(key, entityId);
+        this.restoredRoots.delete(`request:${key}`);
       }
     }
 
     for (const [key, value] of decoded.rootValues ?? []) {
-      if (mode === 'replace' || !this.rootValues.has(key)) {
+      if (
+        mode === 'replace' ||
+        !this.rootValues.has(key) ||
+        this.isRestored(this.restoredRoots, `value:${key}`, this.rootValues.get(key))
+      ) {
         this.rootValues.set(key, value);
+        this.restoredRoots.delete(`value:${key}`);
       }
     }
 
     const notify = this.store.hydrate(decoded.store, mode, {
       deferNotifications: true,
       initialRecords: this.clientState.initialRecords,
+      // Data restored from disk is older than a snapshot from this page load.
+      restored: {
+        fields: (id, record) => this.getRestoredFields(id, record),
+        list: (key, list) => this.isRestored(this.restoredLists, key, list),
+      },
     });
 
     this.stalledRequests.clear();
@@ -1715,6 +1733,63 @@ export class FateClient<
     return this.rootValues.get(key);
   }
 
+  /**
+   * Values that so far came only from disk, which a hydrated snapshot replaces.
+   * An entry stops counting once the value changes. A later fetch that returns
+   * the same primitive as disk still counts as restored, which is harmless: the
+   * snapshot is at least as new.
+   */
+  private readonly restoredFields = new Map<EntityId, Map<string, unknown>>();
+  private readonly restoredLists = new Map<string, List | undefined>();
+  private readonly restoredRoots = new Map<string, unknown>();
+
+  private rememberRestoredFields(id: EntityId, fields: ReadonlyArray<string>) {
+    const record = this.store.read(id);
+    if (!record || !fields.length) {
+      return;
+    }
+    let restored = this.restoredFields.get(id);
+    if (!restored) {
+      restored = new Map();
+      this.restoredFields.set(id, restored);
+    }
+    for (const field of fields) {
+      restored.set(field, record[field]);
+    }
+  }
+
+  /** Fields of `record` that still hold the value restored from disk. */
+  private getRestoredFields(id: EntityId, record: AnyRecord) {
+    const restored = this.restoredFields.get(id);
+    if (!restored) {
+      return undefined;
+    }
+    const fields = new Set<string>();
+    for (const [field, value] of restored) {
+      if (Object.is(record[field], value)) {
+        fields.add(field);
+      } else {
+        restored.delete(field);
+      }
+    }
+    if (!restored.size) {
+      this.restoredFields.delete(id);
+    }
+    return fields;
+  }
+
+  /** Whether `key` still holds the value restored from disk. */
+  private isRestored<T>(restored: Map<string, T>, key: string, value: T) {
+    if (!restored.has(key)) {
+      return false;
+    }
+    if (Object.is(restored.get(key), value)) {
+      return true;
+    }
+    restored.delete(key);
+    return false;
+  }
+
   /** @internal Merge a small disk read beneath optimistic layers. */
   restorePersistenceData(state: ClientHydrationState) {
     this.store.update(() => {
@@ -1758,12 +1833,21 @@ export class FateClient<
         }
         const paths = coverage.get(id) ?? [];
         const merged = existing ? mergePreservingExisting(record, existing) : record;
+        const restoredFields = Object.keys(record).filter(
+          (field) =>
+            field !== 'id' &&
+            field !== '__typename' &&
+            !isOptimisticFieldKey(field) &&
+            !readOptimisticField(record, field) &&
+            !(existing && Object.hasOwn(existing, field)),
+        );
         this.store.merge(
           id,
           incarnation ??
             (reconcile && existing ? preserveNewerOptimisticFields(record, merged) : merged),
           local ? paths.filter(isRemote) : paths,
         );
+        this.rememberRestoredFields(id, restoredFields);
         if (local) {
           this.initializePersistedClientFields(id, record);
         }
@@ -1774,17 +1858,20 @@ export class FateClient<
           !(this.persistenceRuntime?.mutateClient && this.isClientStateList(key))
         ) {
           this.store.setList(key, list);
+          this.restoredLists.set(key, this.store.getListState(key));
         }
       }
       this.store.removeRestoredReferencesToDeletions(state.store, this.viewDataCache);
       for (const [key, id] of state.rootRequests) {
         if (!this.rootRequests.has(key)) {
           this.rootRequests.set(key, id);
+          this.restoredRoots.set(`request:${key}`, id);
         }
       }
       for (const [key, value] of state.rootValues ?? []) {
         if (!this.rootValues.has(key)) {
           this.rootValues.set(key, value);
+          this.restoredRoots.set(`value:${key}`, value);
         }
       }
       for (const [type, keys] of state.rootLists) {
@@ -5345,6 +5432,7 @@ export class FateClient<
 
     const swept = this.store.collectGarbage(markedRecords, markedLists, {
       onRecordDeleted: (id, record) => {
+        this.restoredFields.delete(id);
         this.persistenceRuntime?.clientRecordCollected?.(id, record);
         this.clientState.collect(id);
         this.viewDataCache.invalidate(id);
@@ -5385,15 +5473,20 @@ export class FateClient<
     for (const key of this.rootRequests.keys()) {
       if (!markedQueries.has(key)) {
         this.rootRequests.delete(key);
+        this.restoredRoots.delete(`request:${key}`);
       }
     }
 
     for (const key of this.rootValues.keys()) {
       if (!retainedValueKeys.has(key)) {
         this.rootValues.delete(key);
+        this.restoredRoots.delete(`value:${key}`);
       }
     }
 
+    for (const key of swept.lists) {
+      this.restoredLists.delete(key);
+    }
     if (swept.lists.size > 0) {
       for (const [type, keys] of this.rootLists.entries()) {
         for (const key of swept.lists) {
