@@ -46,7 +46,9 @@ const { posts } = useRequest({
 });
 ```
 
-If the server omits an ID, fate still returns its ref in the requested order. Reading the missing ref throws `NOT_FOUND`. The client remembers the miss in memory, so `cache-first` skips that ID until the record is written, [invalidated](/guide/actions#invalidating-records), or garbage-collected. Use `network-only` to check again immediately.
+If the server omits an ID, fate still returns its ref in the requested order. If the client has no cached record for that ID, reading the ref throws `NOT_FOUND`. The client remembers the miss in memory until the record is written, [invalidated](/guide/actions#invalidating-records), or garbage-collected. Use `network-only` to check again immediately.
+
+An omitted ID leaves an existing record intact. A `cache-first` request can still read cached fields and will retry missing or stale fields.
 
 ## Other Types of Requests
 

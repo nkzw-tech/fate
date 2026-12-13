@@ -4,7 +4,7 @@ import { clientRoot } from '../root.ts';
 import type { Transport } from '../transport.ts';
 import { view } from '../view.ts';
 
-type User = { __typename: 'User'; id: string; name: string };
+type User = { __typename: 'User'; id: string | number; name: string };
 
 const UserView = view<User>()({ id: true, name: true });
 
@@ -59,6 +59,38 @@ test('a missing ref stays unreadable until a refresh returns the record', async 
   await client.request(request, { mode: 'network-only' });
   expect(client.peekView(UserView, user)?.data.name).toBe('Ada');
   expect(fetchById).toHaveBeenCalledTimes(2);
+});
+
+test.each([false, true])(
+  'a cached miss waits for a pending refresh (released: %s)',
+  async (release) => {
+    const { client, fetchById } = setup();
+    await client.request(request);
+    if (release) {
+      client.releaseRequest(request, 'cache-first');
+    }
+
+    const response = Promise.withResolvers<Array<unknown>>();
+    fetchById.mockReturnValueOnce(response.promise);
+    const refresh = client.request(request, { mode: 'network-only' });
+    const name = client
+      .request(request)
+      .then(({ user }) => client.peekView(UserView, user)?.data.name);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    response.resolve([{ id: request.user.id, name: 'Ada' }]);
+    await refresh;
+    expect(await name).toBe('Ada');
+    expect(fetchById).toHaveBeenCalledTimes(2);
+  },
+);
+
+test('a missing numeric ID does not suppress a string ID lookup', async () => {
+  const { client, fetchById } = setup();
+  await client.request({ user: { id: 1, view: UserView } });
+  fetchById.mockResolvedValueOnce([{ id: '1', name: 'Ada' }]);
+  const { user } = await client.request({ user: { id: '1', view: UserView } });
+  expect(client.peekView(UserView, user)?.data.name).toBe('Ada');
+  expect(fetchById.mock.calls.map(([, ids]) => ids)).toEqual([[1], ['1']]);
 });
 
 test('overlapping reads share omitted IDs and preserve the order of mixed results', async () => {
