@@ -736,6 +736,8 @@ const createNormalizationContext = (optimisticMutationId?: string): Normalizatio
   windows: new Map(),
 });
 
+type CoverageMode = 'read' | 'cache-first' | 'refresh';
+
 type RequestListenerGroup = {
   dependencies: Set<string>;
   descriptor: RequestDescriptor;
@@ -887,7 +889,7 @@ export class FateClient<
   private requestRevision = 0;
   private readonly requestCoverage = new WeakMap<
     RequestDescriptor,
-    { complete: boolean; revalidate: boolean; revision: number }
+    { complete: boolean; mode: CoverageMode; revision: number }
   >();
   private cacheOnlyRefs = new WeakSet<object>();
   private readonly cacheOnlyCopies = new WeakMap<object, object>();
@@ -972,6 +974,7 @@ export class FateClient<
     QueryRequestDescriptor,
     { dependencies: Set<string>; error?: { value: unknown }; id: EntityId | null; revision: number }
   >();
+  private missingIds?: Map<EntityId, Set<string | number>>;
   private readonly stalledRequests = new Set<string>();
   private readonly renderReadErrors = new RenderReadErrors();
   private collectionRootRevision = 0;
@@ -1029,6 +1032,7 @@ export class FateClient<
         }
       }
       if (change.kind === 'record') {
+        this.missingIds?.delete(change.key);
         this.viewDataCache.invalidate(change.key, change.paths);
       } else {
         const owner = listOwner === undefined ? parseListKey(change.key) : listOwner;
@@ -1444,6 +1448,7 @@ export class FateClient<
     if (mode === 'replace') {
       this.boundDeferredPlans.clear();
       this.evaluatedDeferredPlans.clear();
+      this.missingIds = undefined;
       this.rootLists.clear();
       this.rootRequests.clear();
       this.rootValues.clear();
@@ -2139,6 +2144,10 @@ export class FateClient<
             continue;
           }
           const generation = this.recordInvalidation(`entity:${entityId}`);
+          // An absent record has no paths for the store to invalidate.
+          if (this.missingIds?.delete(entityId)) {
+            this.requestRevision++;
+          }
           this.acceptWrite(`record:${entityId}`, generation);
           this.withWriteGeneration(generation, () =>
             this.store.invalidateRecord(
@@ -3093,7 +3102,7 @@ export class FateClient<
             () => this.readView<T, S, V>(view, ref),
           );
         }
-        if (this.stalledRequests.has(stalledKey)) {
+        if (this.isMissingById(entityId, id) || this.stalledRequests.has(stalledKey)) {
           return resolveSnapshot();
         }
 
@@ -3138,7 +3147,9 @@ export class FateClient<
             }),
           (joined) => {
             if (!joined && this.missingForSelection(entityId, selectedPaths, plan).size > 0) {
-              this.stalledRequests.add(stalledKey);
+              if (this.store.read(entityId)) {
+                this.stalledRequests.add(stalledKey);
+              }
               return resolveSnapshot().value;
             }
             return this.readViewInternal<T, S, V>(view, ref, renderScope);
@@ -5053,7 +5064,13 @@ export class FateClient<
       const isFulfilledCacheFirstNeedingFetch =
         mode === 'cache-first' &&
         existingRequest.status === 'fulfilled' &&
-        !this.hasRequestData(existingRequest.descriptor, true);
+        !this.hasRequestData(
+          existingRequest.descriptor,
+          this.missingIds?.size &&
+            this.readRequests.has(this.readRequestKey(descriptor, true, options?.persist?.maxAge))
+            ? 'refresh'
+            : 'cache-first',
+        );
 
       if (
         existingRequest.status !== 'pending' &&
@@ -5532,6 +5549,16 @@ export class FateClient<
     });
     this.requestRevision++;
 
+    if (this.missingIds) {
+      for (const id of this.missingIds.keys()) {
+        if (!markedRecords.has(id)) {
+          this.missingIds.delete(id);
+        }
+      }
+      if (!this.missingIds.size) {
+        this.missingIds = undefined;
+      }
+    }
     for (const id of this.stableRefs.keys()) {
       if (!markedRecords.has(id)) {
         this.stableRefs.delete(id);
@@ -6001,17 +6028,16 @@ export class FateClient<
     return true;
   }
 
+  private readRequestKey(request: RequestDescriptor, fetchAll: boolean, maxAge?: number) {
+    return JSON.stringify([request.key, fetchAll, maxAge, this.requestInvalidation(request)]);
+  }
+
   private executeRequest(
     request: RequestDescriptor,
     options: { fetchAll?: boolean; persist?: { maxAge: number }; signal?: AbortSignal } = {},
   ): Promise<void> {
     const key = (fetchAll: boolean) =>
-      JSON.stringify([
-        request.key,
-        fetchAll,
-        options.persist?.maxAge,
-        this.requestInvalidation(request),
-      ]);
+      this.readRequestKey(request, fetchAll, options.persist?.maxAge);
     const run = () =>
       this.readRequests.run(
         key(!!options.fetchAll),
@@ -6025,7 +6051,7 @@ export class FateClient<
     // request that is already in flight instead of sending its own.
     const fullKey = key(true);
     const pending =
-      this.readRequests.has(fullKey) && !this.hasRequestData(request, true)
+      this.readRequests.has(fullKey) && !this.hasRequestData(request, 'refresh')
         ? this.readRequests.join(fullKey, options.signal)
         : undefined;
     if (!pending) {
@@ -6079,7 +6105,8 @@ export class FateClient<
           const entityId = toEntityId(item.type, raw);
           if (
             fetchAll ||
-            this.missingForSelection(entityId, fields, item.plan, undefined, true).size > 0
+            (this.missingForSelection(entityId, fields, item.plan, undefined, true).size > 0 &&
+              !this.isMissingById(entityId, raw))
           ) {
             group.ids.push(raw);
             fetchedIds.push(raw);
@@ -6179,25 +6206,30 @@ export class FateClient<
     }
   }
 
-  private hasRequestData(request: RequestDescriptor, revalidate = false): boolean {
+  private hasRequestData(request: RequestDescriptor, mode: CoverageMode = 'read'): boolean {
     // Equivalent active readers share coverage only for this store revision.
     request = this.requestListenerGroups.get(request.key)?.descriptor ?? request;
     const cached = this.requestCoverage.get(request);
     if (
       !this.store.isRebasing &&
       cached?.revision === this.requestRevision &&
-      cached.revalidate === revalidate
+      cached.mode === mode
     ) {
       return cached.complete;
     }
-    const complete = this.checkRequestData(request, revalidate);
+    const complete = this.checkRequestData(request, mode);
     if (!this.store.isRebasing) {
-      this.requestCoverage.set(request, { complete, revalidate, revision: this.requestRevision });
+      this.requestCoverage.set(request, { complete, mode, revision: this.requestRevision });
     }
     return complete;
   }
 
-  private checkRequestData(request: RequestDescriptor, revalidate: boolean): boolean {
+  private isMissingById(id: EntityId, raw: string | number) {
+    return this.missingIds?.get(id)?.has(raw) && !this.store.read(id);
+  }
+
+  private checkRequestData(request: RequestDescriptor, mode: CoverageMode): boolean {
+    const revalidate = mode !== 'read';
     for (const item of request.items) {
       if (item.kind === 'node' || item.kind === 'nodes') {
         const fields = item.plan.paths;
@@ -6210,7 +6242,8 @@ export class FateClient<
             undefined,
             revalidate,
           );
-          if (missing.size > 0) {
+          // A miss skips a new fetch, but still waits for a matching refresh in flight.
+          if (missing.size > 0 && !(mode === 'cache-first' && this.isMissingById(entityId, raw))) {
             return false;
           }
         }
@@ -6643,6 +6676,20 @@ export class FateClient<
           ),
         );
         await this.loadClientEdges(entityIds, select, plan, sharedSignal, fetchAll);
+        if (entityIds.length < ids.length) {
+          throwIfAborted(sharedSignal);
+          // Check the normalized base only for short responses. An optimistic
+          // deletion must not turn a partially loaded record into a miss.
+          for (const raw of ids) {
+            const id = toEntityId(type, raw);
+            if (!this.store.confirmedRecord(id) && this.acceptWrite(`record:${id}`, generation)) {
+              const misses = (this.missingIds ??= new Map());
+              const variants = misses.get(id) ?? new Set<string | number>();
+              misses.set(id, variants.add(raw));
+            }
+          }
+          this.requestRevision++;
+        }
       });
     };
     const read = plan && !prefix ? this.getScalarRead(type, ids, select, plan) : undefined;
@@ -6676,10 +6723,14 @@ export class FateClient<
           throwIfAborted(signal);
           if (
             completed &&
-            [...read.ids].every(
-              (id) =>
-                !this.missingForSelection(toEntityId(type, id), select, plan, undefined, true).size,
-            )
+            [...read.ids].every((raw) => {
+              const id = toEntityId(type, raw);
+              // A narrower selection still gets its own attempt after joining a wider read.
+              return (
+                !this.missingForSelection(id, select, plan, undefined, true).size ||
+                (read.fields.size === candidate.fields.size && this.isMissingById(id, raw))
+              );
+            })
           ) {
             return;
           }
