@@ -545,3 +545,32 @@ test('refreshes the generated client in every environment when the server module
     await rm(root, { force: true, recursive: true });
   }
 });
+
+test('registers the page prefetch context only for React with the Void transport', () => {
+  const module = './server.ts';
+  const plugin = fate({ clientModule: 'react-fate', module, transport: 'void' });
+  const root = path.resolve(import.meta.dirname, '../../../../example/void');
+  (plugin.config as (options: { root: string }) => unknown)({ root });
+  expect(plugin.api?.voidPrefetchContext).toBe('void-fate/prefetch-context');
+  expect(fate({ clientModule: 'react-fate', module }).api?.voidPrefetchContext).toBeUndefined();
+  expect(
+    fate({ clientModule: 'vue-fate', module, transport: 'void' }).api?.voidPrefetchContext,
+  ).toBeUndefined();
+});
+
+test('does not register a missing prefetch entry with an older void-fate adapter', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fate-old-adapter-'));
+  try {
+    const dir = path.join(root, 'node_modules/void-fate');
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ exports: { './react': './lib/react.mjs' }, name: 'void-fate' }),
+    );
+    const plugin = fate({ clientModule: 'react-fate', module: './server.ts', transport: 'void' });
+    (plugin.config as (options: { root: string }) => unknown)({ root });
+    expect(plugin.api?.voidPrefetchContext).toBeUndefined();
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});

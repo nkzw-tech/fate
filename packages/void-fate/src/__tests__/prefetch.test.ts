@@ -106,3 +106,16 @@ test('orMissing rethrows other errors', async () => {
   ).resolves.toBeNull();
   await expect(orMissing(() => 'value')).resolves.toBe('value');
 });
+
+test('prefetchPage only creates a server client for a document request', async () => {
+  const { prefetchPage } = await import('../server.ts');
+  const load = vi.fn(() => 'hello');
+  expect(await prefetchPage({ isClientNavigation: () => true }, load)).toBeNull();
+  expect(load).not.toHaveBeenCalled();
+  expect(await prefetchPage({ isClientNavigation: () => false }, load)).toMatchObject({
+    snapshot: { id: expect.any(String) },
+    value: 'hello',
+  });
+  expect(load).toHaveBeenCalledOnce();
+  expect(await prefetchPage({ req: {} }, load)).toMatchObject({ value: 'hello' });
+});

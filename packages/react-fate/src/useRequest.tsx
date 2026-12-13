@@ -19,7 +19,16 @@ export type Roots = [GeneratedFateClient] extends [never]
     ? R
     : FateRoots;
 
-export type UseRequestOptions = Omit<RequestOptions, 'mode'> & {
+type RenderOptions = RequestOptions & {
+  /** @internal Requests already revalidated by this navigation, scoped to a client and persistence policy. */
+  revalidated?: {
+    has(key: string): boolean;
+    readonly signal: AbortSignal;
+    track(key: string, request: Request, pending: Promise<unknown>): void;
+  };
+};
+
+export type UseRequestOptions = Omit<RenderOptions, 'mode'> & {
   mode?: RequestOptions['mode'] | 'cache-only';
 };
 const cacheOnlyGate = fulfilledThenable(undefined);
@@ -35,7 +44,7 @@ const getClientRender = () => false;
  */
 export function useRequest<const R extends Request, O extends FateRoots = Roots>(
   request: CheckedRequest<O, R>,
-  options?: RequestOptions,
+  options?: RenderOptions,
 ): RequestResult<O, R>;
 export function useRequest<const R extends Request, O extends FateRoots = Roots>(
   request: CheckedRequest<O, R>,
@@ -53,6 +62,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
   const timeout = options?.timeout;
   const signal = options?.signal;
   const maxAge = options?.persist?.maxAge;
+  const revalidated = mode === 'stale-while-revalidate' ? options?.revalidated : undefined;
   const observer = useMemo(
     () => client.observeRequestForRender(request, hydrationReader, cacheOnly),
     // Equivalent inline selections share the same request identity.
@@ -60,7 +70,24 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     [cacheOnly, client, hydrationReader, key, mode],
   );
   const preparation = useMemo(() => {
-    const prepare = () => client.prepareRequestForRender(request, options as RequestOptions);
+    const prepare = () => {
+      // Expiry leaves the mounted read alone. Check the visit's lifetime
+      // here so a new request cannot reuse or extend an expired prefetch.
+      const visit = revalidated?.signal.aborted ? undefined : revalidated;
+      const shared = visit?.has(key);
+      const prepared = client.prepareRequestForRender(request, options as RequestOptions, shared);
+      if (shared) {
+        return prepared;
+      }
+      // Persistence may start the refresh asynchronously. Wait for the render
+      // gate before checking whether it served stale data.
+      visit?.track(
+        key,
+        request,
+        prepared.promise.then(() => prepared.promise.revalidation),
+      );
+      return prepared;
+    };
     if (!hydrationReader || cacheOnly) {
       return {
         getServerSnapshot: getClientRender,
@@ -103,10 +130,10 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
             if (!active) {
               return;
             }
-            const { promise, requestKey } = prepare();
-            return mode === 'cache-first'
+            const { mode: preparedMode, promise, requestKey } = prepare();
+            return preparedMode === 'cache-first'
               ? promise
-              : promise.finally(() => client.releaseRequestKey(requestKey, mode, promise));
+              : promise.finally(() => client.releaseRequestKey(requestKey, preparedMode, promise));
           })
           .catch((error: unknown) => {
             if (active) {
@@ -120,16 +147,22 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
       },
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheOnly, client, hydrationReader, mode, observer, timeout, signal, maxAge]);
+  }, [cacheOnly, client, hydrationReader, mode, observer, timeout, signal, maxAge, revalidated]);
   const hydrating = useSyncExternalStore(
     preparation.subscribe,
     preparation.getSnapshot,
     preparation.getServerSnapshot,
   );
-  const { promise, requestKey } = useMemo(
+  const {
+    mode: preparedMode,
+    promise,
+    requestKey,
+  } = useMemo(
     () =>
-      cacheOnly || hydrating ? { promise: cacheOnlyGate, requestKey: key } : preparation.prepare(),
-    [cacheOnly, hydrating, key, preparation],
+      cacheOnly || hydrating
+        ? { mode, promise: cacheOnlyGate, requestKey: key }
+        : preparation.prepare(),
+    [cacheOnly, hydrating, key, mode, preparation],
   );
 
   const observed = useMemo(
@@ -137,7 +170,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
       return {
         ...observer,
         client,
-        mode,
+        mode: preparedMode,
         requestPromise: promise,
         retain: () => client.retain(request),
         // A later imperative refresh must not reset the initial Suspense gate.
@@ -149,7 +182,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     },
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [client, mode, observer, promise, requestKey],
+    [client, preparedMode, observer, promise, requestKey],
   );
   const deferred = useDeferredValue(observed);
   const active = cacheOnly ? observed : deferred;

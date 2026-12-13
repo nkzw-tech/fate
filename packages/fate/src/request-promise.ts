@@ -2,6 +2,7 @@ export default class FateRequestPromise<T, TDescriptor = unknown> implements Pro
   readonly [Symbol.toStringTag] = 'Promise';
 
   generation = 0;
+  declare revalidation?: Promise<void>;
   reason?: unknown;
   status: 'fulfilled' | 'pending' | 'rejected' = 'pending';
 

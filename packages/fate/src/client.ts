@@ -4994,18 +4994,33 @@ export class FateClient<
     return this.prepareRequestForRender(request, options).promise;
   }
 
-  prepareRequestForRender<R extends Request>(request: R, options: RequestOptions | undefined) {
-    const mode = options?.mode ?? 'cache-first';
+  prepareRequestForRender<R extends Request>(
+    request: R,
+    options: RequestOptions | undefined,
+    revalidated = false,
+  ) {
     const descriptor = this.createRequestDescriptor(request);
+    const requestKey = this.requestCacheKey(descriptor, options);
+    // Keep a suspended reader's original gate until commit. Only a new
+    // reader can skip a refresh that the current visit already started.
+    let mode = options?.mode ?? 'cache-first';
+    if (
+      revalidated &&
+      mode === 'stale-while-revalidate' &&
+      !this.requests.get(requestKey)?.has(mode)
+    ) {
+      mode = 'cache-first';
+    }
 
     return {
+      mode,
       promise: this.requestWithDescriptor<R>(
         descriptor,
         mode,
         { revalidateExisting: false },
         options,
       ),
-      requestKey: this.requestCacheKey(descriptor, options),
+      requestKey,
     } as const;
   }
 
@@ -5031,7 +5046,7 @@ export class FateClient<
     mode: RequestMode,
     { revalidateExisting }: { revalidateExisting: boolean },
     options?: RequestOptions,
-  ): Promise<RequestResult<Roots, R>> {
+  ): Promise<RequestResult<Roots, R>> & { readonly revalidation?: Promise<void> } {
     this.assertPersistenceActive();
     const persistence = this.persistenceRuntime;
     if (
@@ -5641,7 +5656,9 @@ export class FateClient<
     this.pendingRequestHandles++;
     const persistence = this.persistenceRuntime;
     const control = readControl(options);
-    let background = false;
+    if (handle.revalidation) {
+      handle.revalidation = undefined;
+    }
     const executionOptions = {
       fetchAll: mode !== 'cache-first',
       persist: options?.persist ? { ...options.persist } : undefined,
@@ -5654,17 +5671,12 @@ export class FateClient<
       this.assertPersistenceActive();
       throwIfAborted(control?.signal);
       if (mode === 'stale-while-revalidate' && this.hasRequestData(handle.descriptor)) {
-        background = true;
-        void this.executeRequest(handle.descriptor, executionOptions).then(
-          () => {
-            control?.dispose();
-            this.notifyRequests(this.requestDependencies(handle.descriptor));
-          },
-          () => {
-            control?.dispose();
-            this.notifyRequests(this.requestDependencies(handle.descriptor));
-          },
-        );
+        const settle = () => {
+          control?.dispose();
+          this.notifyRequests(this.requestDependencies(handle.descriptor));
+        };
+        handle.revalidation = this.executeRequest(handle.descriptor, executionOptions);
+        void handle.revalidation.then(settle, settle);
         return Promise.resolve(this.getRequestResultFromDescriptor(handle.descriptor));
       }
       return this.executeRequest(handle.descriptor, executionOptions).then(() =>
@@ -5688,7 +5700,7 @@ export class FateClient<
     handle.start(
       abortable(execution, control?.signal).then(
         (result) => {
-          if (!background) {
+          if (!handle.revalidation) {
             control?.dispose();
           }
           for (const key of [
@@ -5705,7 +5717,7 @@ export class FateClient<
           return result;
         },
         (error) => {
-          if (!background) {
+          if (!handle.revalidation) {
             control?.dispose();
           }
           throw error;

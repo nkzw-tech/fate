@@ -57,3 +57,13 @@ export async function prefetch<T, Client = VoidFatePrefetchClient>(
     client.closeLiveSubscriptions();
   }
 }
+
+/** Load a document snapshot, skipping the server read for Void navigations and link prefetches. */
+export async function prefetchPage<T, Client = VoidFatePrefetchClient>(
+  context: { isClientNavigation?(): boolean; readonly req?: unknown },
+  load: (client: Client) => T | PromiseLike<T>,
+  options?: VoidFatePrefetchOptions,
+) {
+  // Older Void loaders cannot distinguish visits from document requests.
+  return context.isClientNavigation?.() ? null : prefetch(load, options);
+}

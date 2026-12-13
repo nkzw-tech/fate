@@ -1,4 +1,5 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   runnerImport,
@@ -11,6 +12,7 @@ import {
 import { createClientSource, type ClientSourceOptions } from './codegen.ts';
 
 type ModuleExports = Record<string, unknown>;
+type VoidPluginApi = { voidPrefetchContext?: string };
 
 export type FateViteTransport = NonNullable<ClientSourceOptions['transport']>;
 
@@ -99,6 +101,8 @@ const removeIfExists = async (file: string) => {
 };
 
 export const fate = (options: FateVitePluginOptions): Plugin => {
+  const voidPages = options.transport === 'void' && options.clientModule === 'react-fate';
+  const api: VoidPluginApi = {};
   const clientModule = `${options.clientModule ?? defaultClientRuntime}/client`;
   const clientModules = new Set([defaultClientModule, clientModule]);
   let config: ResolvedConfig;
@@ -220,13 +224,28 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
         this.addWatchFile(dependency);
       }
     },
-    config: () => ({
-      ssr: {
-        noExternal: [
-          ...new Set([defaultClientRuntime, options.clientModule ?? defaultClientRuntime]),
-        ],
-      },
-    }),
+    config: (userConfig) => {
+      if (voidPages) {
+        // Void emits a static import specifier, even for apps without a page
+        // prefetch. Check the app's adapter before advertising the entry.
+        const entry = 'void-fate/prefetch-context';
+        try {
+          createRequire(path.resolve(userConfig.root ?? '.', 'package.json')).resolve(entry);
+          api.voidPrefetchContext = entry;
+        } catch {
+          delete api.voidPrefetchContext;
+        }
+      }
+      return {
+        // The React provider and the lazy context must share their registration.
+        ...(api.voidPrefetchContext && { optimizeDeps: { exclude: ['void-fate'] } }),
+        ssr: {
+          noExternal: [
+            ...new Set([defaultClientRuntime, options.clientModule ?? defaultClientRuntime]),
+          ],
+        },
+      };
+    },
     configEnvironment: (name, environment) => {
       if (options.transport !== 'void') {
         return;
@@ -281,6 +300,7 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
         lang: 'ts',
       });
     },
+    ...(voidPages && { api }),
     name: '@nkzw/fate',
     resolveId: (id) => (clientModules.has(id) ? resolvedClientModule : undefined),
   };

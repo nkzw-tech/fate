@@ -1,0 +1,80 @@
+import type { FateClient, Request } from '@nkzw/fate';
+
+export type PrefetchContextOptions = { readonly prefetchScope: object };
+type Client = FateClient<any, any>;
+type Session = {
+  lifetime: AbortController;
+  visits: WeakMap<AbortSignal, Map<number | undefined, PageRequests>>;
+};
+
+const sessions = new WeakMap<Client, Session>();
+const providers = new WeakMap<object, Set<Client>>();
+
+export function registerPageClient({ prefetchScope }: PrefetchContextOptions, client: Client) {
+  let clients = providers.get(prefetchScope);
+  if (!clients) {
+    clients = new Set();
+    providers.set(prefetchScope, clients);
+  }
+  clients.add(client);
+  return () => {
+    clients.delete(client);
+    sessions.get(client)?.lifetime.abort();
+    sessions.delete(client);
+  };
+}
+
+// Context factories run once. Look up the live provider on each call.
+export function getPageClient({ prefetchScope }: PrefetchContextOptions) {
+  const clients = providers.get(prefetchScope);
+  const client = clients?.size === 1 && clients.values().next().value;
+  if (!client) {
+    throw new Error('void-fate: Page prefetching requires one mounted VoidFateClient per router.');
+  }
+  return client;
+}
+
+// The page and the context can arrive in either order. Retain only successful
+// reads. Releasing a failed read could GC stale data before React commits.
+class PageRequests extends Map<string, Promise<unknown> | undefined> {
+  constructor(
+    private client: Client,
+    readonly signal: AbortSignal,
+  ) {
+    super();
+  }
+
+  track(key: string, request: Request, pending: Promise<unknown>) {
+    this.set(key, pending);
+    void pending.then(
+      () => {
+        this.set(key, undefined);
+        if (!this.signal.aborted) {
+          this.signal.addEventListener('abort', this.client.retain(request).dispose, {
+            once: true,
+          });
+        }
+      },
+      () => this.delete(key),
+    );
+  }
+}
+
+export function requestsFor(client: Client, signal: AbortSignal, maxAge?: number) {
+  let session = sessions.get(client);
+  if (!session) {
+    session = { lifetime: new AbortController(), visits: new WeakMap() };
+    sessions.set(client, session);
+  }
+  let policies = session.visits.get(signal);
+  if (!policies) {
+    policies = new Map();
+    session.visits.set(signal, policies);
+  }
+  let reads = policies.get(maxAge);
+  if (!reads) {
+    reads = new PageRequests(client, AbortSignal.any([signal, session.lifetime.signal]));
+    policies.set(maxAge, reads);
+  }
+  return reads;
+}

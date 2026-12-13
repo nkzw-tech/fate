@@ -1,10 +1,18 @@
-import type { FateClient as FateClientType, FateDehydratedState } from '@nkzw/fate';
+import type {
+  CheckedRequest,
+  Request,
+  RequestOptions,
+  RequestResult,
+  FateClient as FateClientType,
+  FateDehydratedState,
+} from '@nkzw/fate';
 import { createIndexedDBStorage } from '@nkzw/fate-indexeddb';
 import {
   createPersistence,
   type PersistenceOptions,
   type PersistenceStorage,
 } from '@nkzw/fate/persistence';
+import { useRouter } from '@void/react';
 import {
   Component,
   type ReactNode,
@@ -14,8 +22,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { FateClient, useFateClient } from 'react-fate';
+import { FateClient, useFateClient, useRequest } from 'react-fate';
 import { createFateClient as createGeneratedFateClient } from 'react-fate/client';
+import { registerPageClient, requestsFor } from './page-prefetch.ts';
 import {
   type FatePageMode,
   type FatePageStatus,
@@ -25,6 +34,7 @@ import {
   type VoidFateSnapshot,
 } from './page.ts';
 import { getVoidFatePersistenceKey } from './persistence.ts';
+import type { PageRoots } from './prefetch-context.ts';
 
 export type { FatePageMode, FatePageStatus, VoidFateSnapshot } from './page.ts';
 export { getVoidFatePersistenceKey } from './persistence.ts';
@@ -158,6 +168,12 @@ export function VoidFateClient({
     ],
   );
 
+  const { prefetchScope } = usePageRouter();
+  useLayoutEffect(
+    () => prefetchScope && registerPageClient({ prefetchScope }, fate),
+    [fate, prefetchScope],
+  );
+
   useLayoutEffect(() => {
     fate.persistence?.setConnected?.(true);
     return () => {
@@ -170,6 +186,51 @@ export function VoidFateClient({
     <FateClient client={fate} key={JSON.stringify([userId, persistenceKey])}>
       {children}
     </FateClient>
+  );
+}
+
+// Older Void routers render normally without participating in page prefetches.
+const usePageRouter: () => ReturnType<typeof useRouter> & {
+  readonly prefetchScope?: object;
+  readonly prefetchSignal?: AbortSignal;
+} = useRouter;
+
+const destination = ({ pathname, search }: URL) => pathname + search;
+
+// Actions clear Void's prefetch. Keep the existing reader on the same page
+// until another visit supplies a new signal or the destination changes.
+function usePageVisit() {
+  const router = usePageRouter();
+  const { prefetchSignal } = router;
+  const [visit, setVisit] = useState(
+    () => prefetchSignal && { signal: prefetchSignal, url: destination(router.url) },
+  );
+  if (prefetchSignal === visit?.signal) {
+    return prefetchSignal;
+  }
+  const url = destination(router.url);
+  if (!prefetchSignal && visit?.url === url) {
+    return visit.signal;
+  }
+  setVisit(prefetchSignal && { signal: prefetchSignal, url });
+  return prefetchSignal;
+}
+
+/** Read the page's exact request, sharing any matching work started by Void. */
+export function usePageRequest<const R extends Request>(
+  request: CheckedRequest<PageRoots, R>,
+  options: Pick<RequestOptions, 'persist'> & { mode: FatePageMode },
+): RequestResult<PageRoots, R> {
+  const client = useFateClient();
+  const signal = usePageVisit();
+  const maxAge = options.persist?.maxAge;
+  const revalidated = useMemo(
+    () => (signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined),
+    [client, signal, maxAge],
+  );
+  return useRequest<R, PageRoots>(
+    request,
+    revalidated ? { ...options, mode: 'stale-while-revalidate', revalidated } : options,
   );
 }
 

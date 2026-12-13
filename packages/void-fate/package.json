@@ -30,6 +30,11 @@
       "@nkzw/source": "./src/persistence.ts",
       "default": "./lib/persistence.mjs"
     },
+    "./prefetch-context": {
+      "types": "./lib/prefetch-context.d.mts",
+      "@nkzw/source": "./src/prefetch-context.ts",
+      "default": "./lib/prefetch-context.mjs"
+    },
     "./react": {
       "types": "./lib/react.d.mts",
       "@nkzw/source": "./src/react.tsx",
@@ -65,6 +70,7 @@
     "@electric-sql/pglite": "^0.6.3",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
+    "@void/react": "^1.14.0",
     "drizzle-orm": "^0.45.4",
     "happy-dom": "^21.0.4",
     "miniflare": "5.20261207.1",
@@ -76,8 +82,14 @@
   },
   "peerDependencies": {
     "@nkzw/fate": "^2.0.0",
+    "@void/react": "^1.14.0",
     "react": "^19.2.0",
     "react-fate": "^2.0.0",
-    "void": ">=1.0.0"
+    "void": ">=1.14.0"
+  },
+  "peerDependenciesMeta": {
+    "@void/react": {
+      "optional": true
+    }
   }
 }

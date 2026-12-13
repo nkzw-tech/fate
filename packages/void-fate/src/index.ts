@@ -10,6 +10,7 @@ export {
   getVoidFatePersistenceKey,
   orMissing,
   prefetch,
+  prefetchPage,
 } from './server.ts';
 export type {
   FatePageMode,
