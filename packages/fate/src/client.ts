@@ -737,6 +737,7 @@ const createNormalizationContext = (optimisticMutationId?: string): Normalizatio
 });
 
 type CoverageMode = 'read' | 'cache-first' | 'refresh';
+type MissingSelection = (id: EntityId, fields: ReadonlySet<string>) => void;
 
 type RequestListenerGroup = {
   dependencies: Set<string>;
@@ -4942,7 +4943,7 @@ export class FateClient<
         if (cacheOnly) {
           return undefined;
         }
-        throw new Error('fate: The server hydration snapshot is missing data for this request.');
+        throw source.hydrationRequestError(descriptor);
       }
       const data = source.getRequestResultFromDescriptor(descriptor, this);
       return cacheOnly ? this.cacheOnlyRequestResult(descriptor, data) : data;
@@ -4964,7 +4965,7 @@ export class FateClient<
     return {
       getSnapshot: () => {
         if (this.isHydrationReader && !this.hasRequestData(descriptor)) {
-          throw new Error('fate: The server hydration snapshot is missing data for this request.');
+          throw this.hydrationRequestError(descriptor);
         }
         return this.getRequestResultFromDescriptor(descriptor) as RequestResult<Roots, R>;
       },
@@ -5986,7 +5987,11 @@ export class FateClient<
     return missing;
   }
 
-  private hasRootListData(item: ListRequestDescriptor, revalidate = false): boolean {
+  private hasRootListData(
+    item: ListRequestDescriptor,
+    revalidate = false,
+    onMissing?: MissingSelection,
+  ): boolean {
     if (this.rootValues.has(`list:${item.listKey}`)) {
       return true;
     }
@@ -6030,9 +6035,15 @@ export class FateClient<
     for (const { id } of getListEntries(
       getListWindow(listState, item.argsPayload, getRootListWindowKey(item)),
     )) {
-      if (
-        this.missingForSelection(id, item.plan.paths, item.plan, undefined, revalidate).size > 0
-      ) {
+      const missing = this.missingForSelection(
+        id,
+        item.plan.paths,
+        item.plan,
+        undefined,
+        revalidate,
+      );
+      if (missing.size > 0) {
+        onMissing?.(id, missing);
         return false;
       }
     }
@@ -6229,7 +6240,7 @@ export class FateClient<
     ) {
       return cached.complete;
     }
-    const complete = this.checkRequestData(request, mode);
+    const complete = this.checkRequestData(request.items, mode);
     if (!this.store.isRebasing) {
       this.requestCoverage.set(request, { complete, mode, revision: this.requestRevision });
     }
@@ -6240,9 +6251,39 @@ export class FateClient<
     return this.missingIds?.get(id)?.has(raw) && !this.store.read(id);
   }
 
-  private checkRequestData(request: RequestDescriptor, mode: CoverageMode): boolean {
-    const revalidate = mode !== 'read';
+  // Only a failed hydration read needs details. Report the first incomplete
+  // record per root, even when the page asks for a large list.
+  private hydrationRequestError(request: RequestDescriptor) {
+    const details: Array<string> = [];
     for (const item of request.items) {
+      let reason = item.kind === 'list' ? 'missing list or page' : 'missing result';
+      const complete = this.checkRequestData([item], 'read', (id, fields) => {
+        reason = this.store.read(id)
+          ? `${id} is missing ${[...fields].join(', ')}`
+          : `missing record ${id}`;
+      });
+      if (!complete) {
+        const args = 'argsPayload' in item && item.argsPayload;
+        const label = args ? `${item.name}(${Object.keys(args).join(', ')})` : item.name;
+        details.push(`- ${label} — ${reason}`);
+      }
+    }
+    return new Error(
+      [
+        'fate: The server hydration snapshot is missing data for this request.',
+        ...details,
+        'Make sure the server prefetch includes the roots, arguments and fields the page requests.',
+      ].join('\n'),
+    );
+  }
+
+  private checkRequestData(
+    items: RequestDescriptor['items'],
+    mode: CoverageMode,
+    onMissing?: MissingSelection,
+  ): boolean {
+    const revalidate = mode !== 'read';
+    for (const item of items) {
       if (item.kind === 'node' || item.kind === 'nodes') {
         const fields = item.plan.paths;
         for (const raw of item.ids) {
@@ -6256,6 +6297,7 @@ export class FateClient<
           );
           // A miss skips a new fetch, but still waits for a matching refresh in flight.
           if (missing.size > 0 && !(mode === 'cache-first' && this.isMissingById(entityId, raw))) {
+            onMissing?.(entityId, missing);
             return false;
           }
         }
@@ -6275,6 +6317,9 @@ export class FateClient<
             ? this.missingForSelection(entityId, item.plan.paths, item.plan, undefined, revalidate)
             : item.plan.paths;
         if (!hasResult || (entityId && missing.size > 0)) {
+          if (entityId) {
+            onMissing?.(entityId, missing);
+          }
           return false;
         }
         continue;
@@ -6291,7 +6336,7 @@ export class FateClient<
         continue;
       }
 
-      if (!this.hasRootListData(item, revalidate)) {
+      if (!this.hasRootListData(item, revalidate, onMissing)) {
         return false;
       }
     }

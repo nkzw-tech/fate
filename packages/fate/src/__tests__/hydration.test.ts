@@ -2018,3 +2018,118 @@ test('hydration readers return the same refs as the hydrated client', () => {
   expect(readerData.author).toBeDefined();
   expect(readerData.author).toBe(browserData.author);
 });
+
+const createFeaturedClient = () =>
+  createClient({
+    roots: { featured: clientRoot('Post'), post: clientRoot('Post') },
+    transport: { fetchById: vi.fn() },
+    types,
+  });
+
+const createSnapshotMismatch = () => {
+  const server = createFeaturedClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Prefetched' },
+    new Set(['id', 'title']),
+  );
+  const state = jsonRoundTrip(server.dehydrate());
+  const browser = createFeaturedClient();
+  browser.hydrate(state);
+  const reader = browser.createHydrationReader(state);
+  return {
+    observeRequestForRender: (request: Parameters<typeof browser.observeRequestResult>[0]) =>
+      browser.observeRequestForRender(request, reader, false).getServerSnapshot(),
+    observeRequestResult: (request: Parameters<typeof browser.observeRequestResult>[0]) =>
+      reader.observeRequestResult(request).getSnapshot(),
+  };
+};
+
+const hydrationError = (read: () => unknown) => {
+  try {
+    read();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error('Expected the hydration reader to throw.');
+};
+
+test('names the root and the fields a hydration snapshot lacks', () => {
+  // The server prefetched `post` with `title`, but the page also selects `content`.
+  const PostView = view<Post>()({ content: true, id: true, title: true });
+  const request = { post: { id: 'post-1', view: PostView } };
+  for (const read of Object.values(createSnapshotMismatch())) {
+    const message = hydrationError(() => read(request));
+    expect(message).toContain('hydration snapshot is missing');
+    expect(message).toContain('post');
+    expect(message).toContain('content');
+  }
+});
+
+test('names a root the server did not prefetch', () => {
+  // The page asks for `featured`, a root the server never prefetched.
+  const PostView = view<Post>()({ id: true, title: true });
+  const request = {
+    featured: { id: 'post-2', view: PostView },
+    post: { id: 'post-1', view: PostView },
+  };
+  for (const read of Object.values(createSnapshotMismatch())) {
+    const message = hydrationError(() => read(request));
+    expect(message).toContain('featured');
+    expect(message).toContain('post-2');
+  }
+});
+
+test('ends the hydration snapshot error with a hint to match the prefetched request', () => {
+  // The usual cause is a page request that differs from the loader's, so say so.
+  const PostView = view<Post>()({ content: true, id: true, title: true });
+  for (const read of Object.values(createSnapshotMismatch())) {
+    const message = hydrationError(() => read({ post: { id: 'post-1', view: PostView } }));
+    expect(message).toMatch(/prefetch/i);
+  }
+});
+
+test('reports incomplete queries and list rows alongside missing roots without exposing argument values', async () => {
+  const post = { __typename: 'Post', id: 'p1', title: 'One' };
+  const client = createClient({
+    roots: {
+      flag: clientValueRoot<boolean>(),
+      latest: clientRoot('Post'),
+      posts: clientRoot('Post'),
+      search: clientRoot('Post'),
+    },
+    transport: {
+      fetchById: vi.fn(),
+      fetchList: vi.fn().mockResolvedValue({
+        items: [{ node: post }],
+        pagination: { hasNext: false, hasPrevious: false },
+      }),
+      fetchQuery: vi.fn().mockResolvedValue(post),
+    },
+    types,
+  });
+  const title = view<Post>()({ title: true });
+  const detail = view<Post>()({
+    comments: view<Comment>()({ id: true }),
+    content: true,
+    title: true,
+  });
+  await client.request({ latest: { view: title }, posts: { list: title } });
+  const reader = client.createHydrationReader(jsonRoundTrip(client.dehydrate()));
+  const message = hydrationError(() =>
+    reader
+      .observeRequestResult({
+        flag: { value: true },
+        latest: { view: detail },
+        posts: { list: detail },
+        search: { args: { term: 'private search' }, list: title },
+      })
+      .getSnapshot(),
+  );
+  expect(message).toMatch(/latest.*p1.*content/);
+  expect(message).toMatch(/posts.*p1.*content/);
+  expect(message).toContain('comments.id');
+  expect(message).toContain('flag');
+  expect(message).toMatch(/search.*term/);
+  expect(message).not.toContain('private search');
+});
