@@ -632,9 +632,16 @@ test.each([undefined, 3])(
     await pending;
     expect(client.store.read('Post:1')).toBeUndefined();
 
+    const old = handlers!;
+    const stop = client.subscribeLiveView(PostView, ref);
+    expect(handlers!).not.toBe(old);
+    old.onData(snapshot(10, 5));
+    expect(client.store.read('Post:1')).toBeUndefined();
     handlers!.onData(snapshot(8, 4));
     handlers!.onDelete?.(id, 3);
-    expect(client.store.read('Post:1')?.likes).toBe(8);
+    handlers!.onData(snapshot(9, 5));
+    expect(client.store.read('Post:1')?.likes).toBe(9);
+    stop();
     unsubscribe();
   },
 );

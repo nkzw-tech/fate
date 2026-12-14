@@ -229,6 +229,10 @@ The default event bus doesn't replay missed events after a disconnect. For that,
 
 ## Error Handling
 
+When a record is deleted, fate ends its live view subscription. The HTTP transport also ends the subscription when a refetch or live event returns `FORBIDDEN` or `NOT_FOUND` for that record. Subscribe again to watch a recreated record or regain live updates after access is restored.
+
+An expired session (`UNAUTHORIZED`) or a shared connection error leaves the subscription open.
+
 Live errors leave the last cached data visible. Pass `onLiveError` to report them to your logger or monitoring system:
 
 ```tsx

@@ -172,6 +172,9 @@ export class FateRequestError extends Error {
   }
 }
 
+// A by-ID result or entity event, never a shared HTTP or live control failure.
+export class FateEntityError extends FateRequestError {}
+
 export const statusFromErrorCode = (code: FateProtocolErrorCode): number => {
   switch (code) {
     case 'BAD_REQUEST':

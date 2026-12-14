@@ -50,14 +50,16 @@ const subscribeToPost = (byId: () => ByIdResult) => {
     types: [{ type: 'Post' }],
   });
   const PostView = view<Post>()({ id: true, title: true });
-  const dispose = client.subscribeLiveView(PostView, client.ref<Post>('Post', 'post-1', PostView));
+  const subscribe = () =>
+    client.subscribeLiveView(PostView, client.ref<Post>('Post', 'post-1', PostView));
+  const dispose = subscribe();
   const emit = (type: 'delete' | 'update') =>
     listeners.get(topic)!({ data: { id: 'post-1' }, subscriptionId: '1', topic, type });
 
-  return { dispose, emit, fetch, listeners, onLiveError, unsubscribed };
+  return { dispose, emit, fetch, listeners, onLiveError, subscribe, unsubscribed };
 };
 
-test.fails.each(['FORBIDDEN', 'NOT_FOUND', 'UNAUTHORIZED'])(
+test.each(['FORBIDDEN', 'NOT_FOUND'])(
   'closes a live view subscription once its refetch is refused with %s',
   async (code) => {
     const { dispose, emit, fetch, listeners, onLiveError, unsubscribed } = subscribeToPost(() => ({
@@ -67,6 +69,7 @@ test.fails.each(['FORBIDDEN', 'NOT_FOUND', 'UNAUTHORIZED'])(
     await waitFor(() => expect(listeners.has(topic)).toBe(true));
 
     // An event without data makes the transport refetch the record, which the server refuses.
+    emit('update');
     emit('update');
     await waitFor(() =>
       expect(onLiveError).toHaveBeenCalledWith(expect.objectContaining({ code })),
@@ -85,7 +88,7 @@ test.fails.each(['FORBIDDEN', 'NOT_FOUND', 'UNAUTHORIZED'])(
   },
 );
 
-test.fails.each([
+test.each([
   ['a live delete event', 'delete'],
   ['a refetch that finds no record', 'update'],
 ] as const)('closes a live view subscription once %s deletes the record', async (_, type) => {
@@ -108,4 +111,37 @@ test.fails.each([
   expect(fetch).toHaveBeenCalledTimes(reads);
 
   dispose();
+});
+
+test.each(['UNAUTHORIZED', 'INTERNAL_ERROR'])(
+  'keeps the view subscribed after %s',
+  async (code) => {
+    const { dispose, emit, fetch, onLiveError, unsubscribed } = subscribeToPost(() => ({
+      error: { code, message: 'Try again.' },
+      ok: false,
+    }));
+    emit('update');
+    await waitFor(() => expect(onLiveError).toHaveBeenCalledTimes(1));
+    emit('update');
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(unsubscribed).toEqual([]);
+    dispose();
+  },
+);
+
+test('a deleted shared view can be subscribed again before the previous readers release it', async () => {
+  const { dispose, emit, subscribe, unsubscribed } = subscribeToPost(() => ({
+    data: [],
+    ok: true,
+  }));
+  const release = subscribe();
+  emit('delete');
+  const stop = subscribe();
+  dispose();
+  release();
+  await flush();
+  expect(unsubscribed).toEqual([topic]);
+  stop();
+  await flush();
+  expect(unsubscribed).toEqual([topic, topic]);
 });
