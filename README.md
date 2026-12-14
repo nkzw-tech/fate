@@ -386,6 +386,63 @@ Let's say `PostCard` needs a post's `title` while a request for the same post's 
 
 _Tip: You can test this behavior in development mode with Fast Refresh (HMR) enabled in your bundler. When you edit the selection of a view, components using that view will suspend, fetch the missing data, and then resume rendering._
 
+### Handling Field Errors
+
+If an author's profile fails to load, you might still want to show the post. Wrap the smallest selection that can fail independently in `errorBoundary`.
+
+```tsx
+import type { Post } from '@your-org/server/views';
+import { errorBoundary, useView, view, type ViewRef } from 'react-fate';
+
+const PostView = view<Post>()({
+  author: errorBoundary({ name: true }),
+  title: true,
+});
+
+function PostCard({ post }: { post: ViewRef<'Post'> }) {
+  const { author, title } = useView(PostView, post);
+  return (
+    <article>
+      <h2>{title}</h2>
+      {author.ok ? author.value?.name : 'Author unavailable'}
+    </article>
+  );
+}
+```
+
+`errorBoundary` returns a `FieldResult<T>`. A successful read gives you `{ ok: true, value }`, even when the server returned `null`. A failed read gives you `{ ok: false, errors }`. Each error has a `message`, a response `path` including any list indexes, and an optional `code`.
+
+Use `errorBoundary(true, { fallback: null })` for a scalar when you want the same UI for a missing value and a failed field. You can still report failures through the client's optional `onFieldError(error)` callback. Reading the same failure from the cache doesn't report it again.
+
+#### Choosing a boundary
+
+- Wrap a composed view with `author: errorBoundary(AuthorView)` to handle failures in its selection. The closest boundary handles each error.
+- Use `items: { node: errorBoundary(PostView) }` to keep the other rows visible when a field on one post fails. Wrap the connection instead if the entire list needs a fallback.
+- Use `author: defer(errorBoundary(AuthorView))` to handle errors when the deferred view loads. In React and Vue, the view reader resolves the deferred ref and exposes a field result. For a deferred connection, the first entry returned by `useListView` carries the result for its items.
+- Use a boundary in a remote mutation's result view or an action's `.with()` selection to handle a field that failed after the write succeeded. A rejected write still follows the mutation's error path. Client-side mutations don't support field boundaries.
+
+Two components can share the same request and handle a field differently. A component without a boundary still gets an error. A later successful write clears the failure for both readers. Server rendering preserves the result through hydration. The persistent data cache omits failed fields so they can be fetched again.
+
+#### Server support
+
+GraphQL uses the response's `data` and `errors[].path`. The server must return enough data to identify the record and locate the failed field. If null propagation removes the record, a boundary inside that record can't recover it. Network errors, operation errors without a matching path, and exceptions in your component still propagate normally.
+
+For native HTTP, enable `fieldErrors: true` on `createFateServer` to handle exceptions from selected source resolvers and computed fields. The server replaces the failed field with `null` and sends a generic message. Access checks and `FateRequestError` still fail the operation. Custom resolvers can return a partial response with an explicitly public message.
+
+```ts
+import { partial } from '@nkzw/fate/server';
+
+return partial({ id, title, author: null }, [
+  { code: 'UNAVAILABLE', message: 'Author unavailable', path: ['author'] },
+]);
+```
+
+Only return `partial` from a mutation after the write succeeds. Paths start at the operation result.
+
+For GraphQL live views, expose a nullable `fieldErrors: JSON` field on the live event types and set `live: { fieldErrors: true }` on the transport. Event paths start at the updated record or connection node. A later event can replace a failed field without restarting the subscription. Connection errors still go to `onLiveError`.
+
+The tRPC transport rejects selections with `errorBoundary` before sending them.
+
 ### Type Safety and Data Masking
 
 fate provides guarantees through TypeScript and during runtime that prevent you from accessing data that wasn't selected in a component. This ensures that you declare all the data dependencies at the right level in your component tree, and prevents accidental coupling between components.
