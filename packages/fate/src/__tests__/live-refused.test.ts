@@ -18,7 +18,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 // A live view of Post `post-1` through the HTTP transport. The fake live
 // connector keeps delivering events for a topic after its unsubscribe, the way
 // a server can before it has processed the unsubscribe.
-const subscribeToPost = (byId: () => ByIdResult) => {
+const subscribeToPost = (byId: () => ByIdResult, onUnsubscribe?: () => Promise<void>) => {
   const listeners = new Map<string, (event: any) => void>();
   const unsubscribed: Array<string> = [];
   const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
@@ -42,6 +42,7 @@ const subscribeToPost = (byId: () => ByIdResult) => {
           listeners.set(topic, onEvent!);
           return () => {
             unsubscribed.push(topic);
+            return onUnsubscribe?.();
           };
         },
       }),
@@ -111,6 +112,22 @@ test.each([
   expect(fetch).toHaveBeenCalledTimes(reads);
 
   dispose();
+});
+
+test.each(['release', 'delete'])('reports a rejected unsubscribe after %s', async (action) => {
+  const error = new Error('Could not unsubscribe');
+  const { dispose, emit, onLiveError } = subscribeToPost(
+    () => ({ data: [], ok: true }),
+    async () => {
+      throw error;
+    },
+  );
+  if (action === 'delete') {
+    emit('delete');
+  }
+  dispose();
+  await flush();
+  expect(onLiveError).toHaveBeenCalledExactlyOnceWith(error);
 });
 
 test.each(['UNAUTHORIZED', 'INTERNAL_ERROR'])(

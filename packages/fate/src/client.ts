@@ -3455,7 +3455,8 @@ export class FateClient<
             }
           },
           onError: (error) => {
-            if (!active()) {
+            // A connector can report a failed unsubscribe after the entry is gone.
+            if (this.persistenceDisposal?.signal.aborted) {
               return;
             }
             this.reportLiveError(error);
