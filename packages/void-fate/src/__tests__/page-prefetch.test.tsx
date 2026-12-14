@@ -415,5 +415,5 @@ test.fails('a hover prefetch skips data the page fetched a moment ago', async ()
   // Once the data is old, the next hover still refreshes it.
   now += 60 * 60 * 1000;
   await context.fate.request(new AbortController().signal, request);
-  expect(fetchById).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(fetchById).toHaveBeenCalledTimes(2));
 });
