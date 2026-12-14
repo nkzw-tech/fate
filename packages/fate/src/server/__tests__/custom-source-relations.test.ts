@@ -134,7 +134,7 @@ test.fails('batches a relation level into one de-duplicated byIds call', async (
   });
   // Three posts, two distinct authors: one call, each id once.
   expect(userByIds).toHaveBeenCalledTimes(1);
-  expect(userByIds.mock.calls[0][0].ids).toEqual(['u1', 'u2']);
+  expect(userByIds.mock.calls[0][0].ids.toSorted()).toEqual(['u1', 'u2']);
 });
 
 test.fails('recurses into nested selections, batching each level', async () => {
@@ -161,12 +161,13 @@ test.fails('recurses into nested selections, batching each level', async () => {
             { node: { author: { id: 'u1', name: 'Ada', team: core }, id: 'p3' } },
           ],
         },
+        id: 'posts',
         ok: true,
       },
     ],
   });
   expect(userByIds).toHaveBeenCalledTimes(1);
-  expect(userByIds.mock.calls[0][0].ids).toEqual(['u1', 'u2']);
+  expect(userByIds.mock.calls[0][0].ids.toSorted()).toEqual(['u1', 'u2']);
   // Both authors are on the same team, so the second level is one call for one id.
   expect(teamByIds).toHaveBeenCalledTimes(1);
   expect(teamByIds.mock.calls[0][0].ids).toEqual(['t1']);
