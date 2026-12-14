@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
-import { liveConnectionTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
+import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
 import { toEntityId } from '../ref.ts';
 import { view } from '../view.ts';
 import waitFor from './waitFor.ts';
@@ -102,4 +102,51 @@ test.fails('keeps a live list live when only the shared connection topic is refu
   expect(unsubscribed).toEqual([]);
 
   dispose();
+});
+
+test.fails('subscribes once to an entity topic that several live views select', async () => {
+  const { client, subscribed } = createLiveClient();
+  const TitleView = view<Post>()({ title: true });
+  const ContentView = view<Post>()({ content: true });
+
+  const disposeTitle = client.subscribeLiveView(
+    TitleView,
+    client.ref<Post>('Post', 'post-1', TitleView),
+  );
+  const disposeContent = client.subscribeLiveView(
+    ContentView,
+    client.ref<Post>('Post', 'post-1', ContentView),
+  );
+  await flush();
+
+  expect(subscribed).toEqual([liveEntityTopic('Post', 'post-1')]);
+
+  disposeTitle();
+  disposeContent();
+});
+
+test.fails('subscribes once to the shared connection topic across live lists', async () => {
+  const { client, subscribed } = createLiveClient();
+  const TitleView = view<Post>()({ id: true, title: true });
+
+  const disposeFruit = client.subscribeLiveListView(
+    PostView,
+    postsList({ categoryId: 'fruit' }, 'fruit'),
+  );
+  const disposeTitles = client.subscribeLiveListView(
+    TitleView,
+    postsList({ categoryId: 'fruit' }, 'fruit'),
+  );
+  const disposeVegetables = client.subscribeLiveListView(
+    PostView,
+    postsList({ categoryId: 'vegetables' }, 'vegetables'),
+  );
+  await flush();
+
+  expect(subscribed.filter((topic) => topic === sharedTopic)).toEqual([sharedTopic]);
+  expect(subscribed.filter((topic) => topic === ownTopic)).toEqual([ownTopic]);
+
+  disposeFruit();
+  disposeTitles();
+  disposeVegetables();
 });
