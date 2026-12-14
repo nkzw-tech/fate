@@ -31,14 +31,14 @@
     "better-auth": "^1.7.30",
     "graphql": "^17.1.0",
     "graphql-yoga": "^6.2.0",
-    "hono": "^5.0.0"
+    "hono": "^5.0.2"
   },
   "devDependencies": {
     "@nkzw/eslint-plugin": "^3.0.0",
-    "@nkzw/oxlint-config": "^4.1.2",
+    "@nkzw/oxlint-config": "^4.2.1",
     "@oxc-node/core": "^1.0.4",
     "@swc/core": "^1.16.30",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "dotenv": "^18.0.10",
     "eslint-plugin-perfectionist": "^5.14.0",
     "glob": "^15.0.3",
@@ -46,7 +46,7 @@
     "oxlint": "^1.97.0",
     "prisma": "^7.10.1",
     "prisma-json-types-generator": "^6.0.1",
-    "tsrs": "7.1.0-rc.2",
+    "tsrs": "7.1.0-rc.4",
     "typescript": "^7.0.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"

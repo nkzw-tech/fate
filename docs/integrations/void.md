@@ -475,7 +475,7 @@ Pass `available={false}` to show `unavailable` for any status, for example while
 
 ### Prefetching client navigations
 
-This integration requires matching versions of `void` and `@void/react` with support for `router.prefetchSignal`. With Void 1.14.0, loaders still build snapshots and pages read through the usual `FatePage` mode.
+Page prefetching requires matching versions of `void` and `@void/react` starting with 1.15.0.
 
 For React pages that read from fate in the browser, use `prefetchPage` in the loader. It runs the same callback as `prefetch` on a full load and returns `null` for a client navigation or link prefetch. Keep any authorization checks outside the callback.
 

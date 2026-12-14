@@ -22,13 +22,13 @@
     "@nkzw/fate": "latest",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
-    "@trpc/server": "^11.36.9",
+    "@trpc/server": "^11.36.15",
     "better-auth": "^1.7.30",
-    "hono": "^5.0.0",
+    "hono": "^5.0.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "nodemon": "^3.1.14",
     "prisma": "^7.10.1",
     "vite-plus": "catalog:"

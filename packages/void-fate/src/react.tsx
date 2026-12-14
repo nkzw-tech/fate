@@ -168,7 +168,7 @@ export function VoidFateClient({
     ],
   );
 
-  const { prefetchScope } = usePageRouter();
+  const { prefetchScope } = useRouter();
   useLayoutEffect(
     () => prefetchScope && registerPageClient({ prefetchScope }, fate),
     [fate, prefetchScope],
@@ -189,18 +189,12 @@ export function VoidFateClient({
   );
 }
 
-// Older Void routers render normally without participating in page prefetches.
-const usePageRouter: () => ReturnType<typeof useRouter> & {
-  readonly prefetchScope?: object;
-  readonly prefetchSignal?: AbortSignal;
-} = useRouter;
-
 const destination = ({ pathname, search }: URL) => pathname + search;
 
 // Actions clear Void's prefetch. Keep the existing reader on the same page
 // until another visit supplies a new signal or the destination changes.
 function usePageVisit() {
-  const router = usePageRouter();
+  const router = useRouter();
   const { prefetchSignal } = router;
   const [visit, setVisit] = useState(
     () => prefetchSignal && { signal: prefetchSignal, url: destination(router.url) },

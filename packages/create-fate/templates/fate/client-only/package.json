@@ -19,21 +19,21 @@
   "dependencies": {
     "@nkzw/fate": "latest",
     "@nkzw/fate-indexeddb": "latest",
-    "@void/react": "^1.14.0",
+    "@void/react": "^1.15.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",
     "react-fate": "latest",
-    "void": "^1.14.0",
+    "void": "^1.15.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@nkzw/oxlint-config": "^4.1.2",
+    "@nkzw/oxlint-config": "^4.2.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "eslint-plugin-perfectionist": "^5.14.0",
     "oxlint": "^1.97.0",
-    "tsrs": "7.1.0-rc.2",
+    "tsrs": "7.1.0-rc.4",
     "typescript": "^7.0.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"
