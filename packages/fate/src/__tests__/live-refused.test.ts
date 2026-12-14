@@ -57,7 +57,7 @@ const subscribeToPost = (byId: () => ByIdResult, onUnsubscribe?: () => Promise<v
   const emit = (type: 'delete' | 'update') =>
     listeners.get(topic)!({ data: { id: 'post-1' }, subscriptionId: '1', topic, type });
 
-  return { dispose, emit, fetch, listeners, onLiveError, subscribe, unsubscribed };
+  return { client, dispose, emit, fetch, listeners, onLiveError, subscribe, unsubscribed };
 };
 
 test.each(['FORBIDDEN', 'NOT_FOUND'])(
@@ -166,19 +166,24 @@ test.each(['UNAUTHORIZED', 'INTERNAL_ERROR'])(
   },
 );
 
-test('a deleted shared view can be subscribed again before the previous readers release it', async () => {
-  const { dispose, emit, subscribe, unsubscribed } = subscribeToPost(() => ({
+test('a list listener can resubscribe before the previous readers release a deleted view', async () => {
+  const { client, dispose, emit, subscribe, unsubscribed } = subscribeToPost(() => ({
     data: [],
     ok: true,
   }));
   const release = subscribe();
+  client.store.setList('posts', { ids: ['Post:post-1'] });
+  let stop: () => void;
+  const unwatch = client.store.subscribeList('posts', () => {
+    stop = subscribe();
+  });
   emit('delete');
-  const stop = subscribe();
+  unwatch();
   dispose();
   release();
   await flush();
   expect(unsubscribed).toEqual([topic]);
-  stop();
+  stop!();
   await flush();
   expect(unsubscribed).toEqual([topic, topic]);
 });

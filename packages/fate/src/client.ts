@@ -3446,18 +3446,21 @@ export class FateClient<
             if (!active()) {
               return;
             }
-            const target = toEntityId(type, deletedId ?? id);
-            this.deleteRecords(new Set([target]), revision);
-            // Other selections can receive the same deletion. A new subscription
-            // must survive a replay of the deletion it started after.
-            if (
-              target === entityId &&
-              (revision === undefined ||
-                (revision !== previousDeletion &&
-                  this.store.deletionRevision(target, true) === revision))
-            ) {
-              close();
-            }
+            // Retire the entry before a notified reader can subscribe again.
+            this.store.batch(() => {
+              const target = toEntityId(type, deletedId ?? id);
+              this.deleteRecords(new Set([target]), revision);
+              // Other selections can receive the same deletion. A new subscription
+              // must survive a replay of the deletion it started after.
+              if (
+                target === entityId &&
+                (revision === undefined ||
+                  (revision !== previousDeletion &&
+                    this.store.deletionRevision(target, true) === revision))
+              ) {
+                close();
+              }
+            });
           },
           onError: (error) => {
             // A connector can report a failed unsubscribe after the entry is gone.
