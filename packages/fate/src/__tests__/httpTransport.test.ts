@@ -1414,3 +1414,75 @@ test('a native entity refusal ends only its view, and shared control errors end 
   second();
   await waitFor(() => expect(source.closed).toBe(true));
 });
+
+test.each(['entity', 'connection'])(
+  'a live connector %s refetch delivers field errors relative to the node',
+  async (kind) => {
+    const fetch = liveControlFetch();
+    const onError = vi.fn();
+    const onData = vi.fn();
+    const onEvent = vi.fn();
+    const transport = createHTTPTransport({
+      eventSource: resetMockEventSource(),
+      fetch,
+      live: liveConnector(),
+      url: 'http://local/fate',
+    });
+    const entity = kind === 'entity';
+    const dispose = entity
+      ? transport.subscribeById!('Post', '1', ['title'], undefined, {
+          fieldErrors: true,
+          onData,
+          onError,
+        })
+      : transport.subscribeConnection!('posts', 'Post', undefined, ['title'], undefined, {
+          fieldErrors: true,
+          onError,
+          onEvent,
+        });
+    try {
+      const source = await openLiveStream();
+      await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+      const node = { id: '1', title: null };
+      const error = { message: 'Unavailable', path: ['title'] };
+      fetch.mockImplementationOnce(async (_, init) =>
+        jsonResponse({
+          results: [
+            {
+              data: [node],
+              error: { code: 'INTERNAL_ERROR', message: error.message },
+              fieldErrors: [{ ...error, path: [0, 'title'] }],
+              id: JSON.parse(String(init?.body)).operations[0].id,
+              ok: false,
+            },
+          ],
+          version: 1,
+        }),
+      );
+      source.message({
+        data: { id: '1', nodeType: 'Post' },
+        subscriptionId: '1',
+        topic: entity ? liveEntityTopic('Post', '1') : liveConnectionTopic('posts', undefined),
+        type: entity ? 'update' : 'appendEdge',
+      });
+      await waitFor(() =>
+        expect(
+          onData.mock.calls.length + onEvent.mock.calls.length + onError.mock.calls.length,
+        ).toBe(1),
+      );
+      expect(onError).not.toHaveBeenCalled();
+      if (entity) {
+        expect(onData).toHaveBeenCalledWith(node, undefined, [error]);
+      } else {
+        expect(onEvent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            edge: expect.objectContaining({ node }),
+            fieldErrors: [error],
+          }),
+        );
+      }
+    } finally {
+      dispose();
+    }
+  },
+);

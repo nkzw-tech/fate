@@ -1,11 +1,13 @@
 import { readAliases } from '../alias-transport.ts';
 import { schemaField, typeCondition } from '../alias.ts';
+import { keyPart } from '../key.ts';
 import { FateRequestError } from '../protocol.ts';
 import type { AnyRecord } from '../types.ts';
 import { resolveConnection, type ConnectionResult } from './connection.ts';
 import type {
   DataView,
   DataViewResult,
+  FieldFailureHandler,
   ListEntry,
   ListViews,
   PolymorphicList,
@@ -32,7 +34,7 @@ export async function resolvePolymorphicList<Context, const Views extends ListVi
   sources,
 }: {
   ctx: Context;
-  input: { args?: AnyRecord; select: Array<string> };
+  input: { args?: AnyRecord; fieldFailure?: FieldFailureHandler; select: Array<string> };
   list: PolymorphicList<Views, Context>;
   sources: {
     getSource: (view: DataView<AnyRecord>) => SourceDefinition<AnyRecord>;
@@ -77,7 +79,7 @@ export async function resolvePolymorphicList<Context, const Views extends ListVi
             `fate: Unregistered member '${entry.__typename}' returned by '${list.typeName}'.`,
           );
         }
-        const identity = JSON.stringify([entry.__typename, entry.id]);
+        const identity = keyPart(entry.__typename) + entry.id;
         if (identities.has(identity) || !entry.cursor || cursors.has(entry.cursor)) {
           throw new FateRequestError(
             'INTERNAL_ERROR',
@@ -101,6 +103,7 @@ export async function resolvePolymorphicList<Context, const Views extends ListVi
     ids.add(id);
   }
 
+  const { fieldFailure } = input;
   const rowsByType = new Map(
     await Promise.all(
       [...idsByType].map(async ([type, ids]) => {
@@ -109,11 +112,18 @@ export async function resolvePolymorphicList<Context, const Views extends ListVi
         const rows = (await readAliases(
           select,
           input.args,
-          (select, args) =>
+          (select, args, aliases) =>
             resolveSourceByIds({
               ctx,
               ids: [...ids],
-              input: { args, select },
+              input: {
+                args,
+                fieldFailure:
+                  fieldFailure && aliases
+                    ? (error, path) => fieldFailure(error, aliases.get(path) ?? path)
+                    : fieldFailure,
+                select,
+              },
               registry: sources.registry,
               source,
             }),

@@ -1,4 +1,5 @@
 import type { AnyRecord } from '../types.ts';
+import type { FieldFailureHandler } from './dataView.ts';
 import {
   createSourcePlan,
   type SourceOrder,
@@ -81,16 +82,19 @@ const getSourceExecutor = <Context, Item extends AnyRecord>({
   return executor;
 };
 
+export type SourceInput = {
+  args?: Record<string, unknown>;
+  fieldFailure?: FieldFailureHandler;
+  select: Iterable<string>;
+};
+
 const createPlan = <Context, Item extends AnyRecord>({
   ctx,
   input,
   source,
 }: {
   ctx: Context;
-  input: {
-    args?: Record<string, unknown>;
-    select: Iterable<string>;
-  };
+  input: SourceInput;
   source: SourceDefinition<Item, unknown>;
 }) => createSourcePlan({ ...input, ctx, source });
 
@@ -105,10 +109,7 @@ export const resolveSourceByIds = async <Context, Item extends AnyRecord>({
   ctx: Context;
   extra?: unknown;
   ids: Array<string>;
-  input: {
-    args?: Record<string, unknown>;
-    select: Iterable<string>;
-  };
+  input: SourceInput;
   registry: SourceRegistry<Context>;
   source: SourceDefinition<Item, unknown>;
 }) => {
@@ -141,10 +142,7 @@ export const resolveSourceById = async <Context, Item extends AnyRecord>({
   ctx: Context;
   extra?: unknown;
   id: string;
-  input: {
-    args?: Record<string, unknown>;
-    select: Iterable<string>;
-  };
+  input: SourceInput;
   registry: SourceRegistry<Context>;
   source: SourceDefinition<Item, unknown>;
 }) => {
@@ -181,10 +179,7 @@ export const resolveSourceConnection = async <Context, Item extends AnyRecord>({
   cursor?: string;
   direction: 'backward' | 'forward';
   extra?: unknown;
-  input: {
-    args?: Record<string, unknown>;
-    select: Iterable<string>;
-  };
+  input: SourceInput;
   orderBy?: SourceOrder;
   registry: SourceRegistry<Context>;
   skip?: number;
@@ -223,10 +218,7 @@ export const refetchSourceById = async <Context, Item extends AnyRecord>({
   ctx: Context;
   extra?: unknown;
   id: string;
-  input: {
-    args?: Record<string, unknown>;
-    select: Iterable<string>;
-  };
+  input: SourceInput;
   registry: SourceRegistry<Context>;
   source: SourceDefinition<Item, unknown>;
 }) =>

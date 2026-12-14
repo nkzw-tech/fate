@@ -7,7 +7,12 @@ import { addSelectionPath, projectChildren, type SelectionTree } from './selecti
 import type { Transport } from './transport.ts';
 import type { AnyRecord, MutationShape } from './types.ts';
 
-type Group = { paths: Set<string>; sources: Map<string, string>; tree: SelectionTree };
+type Group = {
+  errors?: ReadonlyArray<FieldError>;
+  paths: Set<string>;
+  sources: Map<string, string>;
+  tree: SelectionTree;
+};
 
 const groupsFor = (select: Iterable<string>, allowTypeConditions = false): Array<Group> => {
   const groups: Array<Group> = [];
@@ -65,23 +70,36 @@ const scopedArgs = (args: AnyRecord | undefined, group: Group): AnyRecord | unde
   return walk(args, '');
 };
 
-const merge = (left: unknown, right: unknown): unknown => {
+type MergedIndexes = Map<Array<unknown>, Array<number>>;
+
+const merge = (left: unknown, right: unknown, indexes?: MergedIndexes): unknown => {
   if (Array.isArray(left) && Array.isArray(right)) {
-    const rightById = new Map<unknown, unknown>();
-    for (const entry of right) {
+    const rightById = new Map<unknown, number>();
+    for (let i = 0; i < right.length; i++) {
+      const entry = right[i];
       if (isRecord(entry) && entry.id !== undefined && !rightById.has(entry.id)) {
-        rightById.set(entry.id, entry);
+        rightById.set(entry.id, i);
       }
     }
+    const positions: Array<number> | undefined = indexes && [];
+    if (positions) {
+      indexes?.set(right, positions);
+    }
     return left.map((item, index) => {
-      const match = isRecord(item) && item.id !== undefined ? rightById.get(item.id) : right[index];
-      return match === undefined ? item : merge(item, match);
+      const match = isRecord(item) && item.id !== undefined ? rightById.get(item.id) : index;
+      if (match === undefined || right[match] === undefined) {
+        return item;
+      }
+      if (positions) {
+        positions[match] = index;
+      }
+      return merge(item, right[match], indexes);
     });
   }
   if (isRecord(left) && isRecord(right)) {
     const result: AnyRecord = { __proto__: null, ...left };
     for (const [key, value] of Object.entries(right)) {
-      result[key] = Object.hasOwn(left, key) ? merge(left[key], value) : value;
+      result[key] = Object.hasOwn(left, key) ? merge(left[key], value, indexes) : value;
     }
     // oxlint-disable-next-line quality/no-known-value-widening -- Alias projection also passes through arbitrary transport values.
     return result;
@@ -89,19 +107,36 @@ const merge = (left: unknown, right: unknown): unknown => {
   return right;
 };
 
-const projectErrors = (errors: ReadonlyArray<FieldError>, group: Group) =>
+const projectErrors = (
+  errors: ReadonlyArray<FieldError>,
+  group: Group,
+  source?: unknown,
+  indexes?: MergedIndexes,
+) =>
   errors.map((error) => {
     let tree = group.tree;
+    let value = source;
     const path = error.path.map((key) => {
-      if (typeof key === 'string') {
-        for (const [field, child] of tree) {
-          if (schemaField(field) === key) {
-            tree = child;
-            return field;
+      if (typeof key === 'number') {
+        if (Array.isArray(value)) {
+          const positions = indexes?.get(value);
+          value = value[key];
+          if (positions) {
+            return positions[key];
           }
         }
+        return key;
       }
-      return key;
+      let projected = key;
+      for (const [field, child] of tree) {
+        if (schemaField(field) === key) {
+          tree = child;
+          projected = field;
+          break;
+        }
+      }
+      value = isRecord(value) ? value[projected] : undefined;
+      return projected;
     });
     return { ...error, path };
   });
@@ -109,7 +144,6 @@ const projectErrors = (errors: ReadonlyArray<FieldError>, group: Group) =>
 // Keep all successful alias groups when a sibling returns a partial response.
 async function projectGroups(groups: Array<Group>, fetch: (group: Group) => Promise<unknown>) {
   let failure: Error | undefined;
-  const errors: Array<FieldError> = [];
   const values = await Promise.all(
     groups.map(async (group) => {
       let value;
@@ -121,13 +155,25 @@ async function projectGroups(groups: Array<Group>, fetch: (group: Group) => Prom
           throw error;
         }
         failure ??= error;
-        errors.push(...projectErrors(partial.errors, group));
+        group.errors = partial.errors;
         value = partial.data;
       }
       return project(value, group.tree);
     }),
   );
-  const data = values.reduce(merge);
+  const errors: Array<FieldError> = [];
+  let data = values[0];
+  for (let i = 0; i < groups.length; i++) {
+    const group = groups[i];
+    // Remember how the merge reordered each array only for partial alias groups.
+    const indexes: MergedIndexes | undefined = i && group.errors ? new Map() : undefined;
+    if (i) {
+      data = merge(data, values[i], indexes);
+    }
+    if (group.errors) {
+      errors.push(...projectErrors(group.errors, group, indexes && values[i], indexes));
+    }
+  }
   if (failure) {
     throw partialError(failure, { committed: getPartial(failure)?.committed, data, errors });
   }

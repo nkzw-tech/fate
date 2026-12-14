@@ -1,3 +1,5 @@
+import type { FieldError } from './error-boundary.ts';
+import { getPartial, isFieldError, partialError } from './field-errors.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
 import type {
   FateOperation,
@@ -86,6 +88,7 @@ type LiveSubscription = {
 type LiveEntityPayload = {
   changed?: ReadonlyArray<string>;
   data?: unknown;
+  fieldErrors?: ReadonlyArray<FieldError>;
   id?: string | number;
   revision?: number;
   select?: ReadonlyArray<string>;
@@ -177,7 +180,11 @@ const notifyLiveData = (
   handlers: Parameters<NonNullable<Transport['subscribeById']>>[4],
   record: unknown,
   select?: ReadonlyArray<string>,
+  errors?: ReadonlyArray<FieldError>,
 ) => {
+  if (errors?.length) {
+    return handlers.onData(record, select, errors);
+  }
   if (select) {
     handlers.onData(record, select);
     return;
@@ -328,9 +335,21 @@ const resultValue = (result: FateOperationResult, operation?: FateOperation): un
   }
 
   const ErrorType = operation?.kind === 'byId' ? FateEntityError : FateRequestError;
-  throw new ErrorType(result.error.code, result.error.message, {
+  const error = new ErrorType(result.error.code, result.error.message, {
     issues: result.error.issues,
   });
+  if (
+    result.fieldErrors?.length &&
+    result.error.code === 'INTERNAL_ERROR' &&
+    (operation?.kind !== 'mutation' || result.committed)
+  ) {
+    throw partialError(error, {
+      committed: operation?.kind === 'mutation',
+      data: result.data,
+      errors: result.fieldErrors,
+    });
+  }
+  throw error;
 };
 
 export function createHTTPTransport<
@@ -510,6 +529,7 @@ export function createHTTPTransport<
         select: [...select],
       }) as Promise<Mutations[Extract<keyof Mutations, string>]['output']>;
     },
+    supportsFieldErrors: true,
   };
 
   if (liveEnabled) {
@@ -779,7 +799,12 @@ export function createHTTPTransport<
         }
 
         if ('onData' in subscription.handlers) {
-          notifyLiveData(subscription.handlers, message.event.data, message.event.select);
+          notifyLiveData(
+            subscription.handlers,
+            message.event.data,
+            message.event.select,
+            message.event.fieldErrors,
+          );
         }
       };
 
@@ -854,33 +879,33 @@ export function createHTTPTransport<
 
     const fetchLiveRecord = async (
       subscription: LiveSubscription,
-      select: ReadonlyArray<string>,
-      signal: AbortSignal,
-    ) => {
-      const [record] = await transport.fetchById(
-        subscription.type,
-        [subscription.targetId!],
-        select,
-        subscription.args,
-        { signal },
-      );
-      return record;
-    };
-
-    const resolveConnectionNode = async (
-      subscription: LiveSubscription,
+      type: string,
       id: string | number,
-      nodeType: string,
+      select: ReadonlyArray<string>,
+      args: Record<string, unknown> | undefined,
       signal: AbortSignal,
-    ) => {
-      const [record] = await transport.fetchById(
-        nodeType,
-        [id],
-        subscription.select,
-        subscription.selectionArgs,
-        { signal },
-      );
-      return record;
+    ): Promise<{ errors?: ReadonlyArray<FieldError>; record: unknown }> => {
+      try {
+        const [record] = await transport.fetchById(type, [id], select, args, { signal });
+        return { record };
+      } catch (error) {
+        const partial = subscription.handlers.fieldErrors && getPartial(error);
+        // By-ID responses are arrays. A live event is scoped to one record.
+        if (
+          !partial ||
+          !Array.isArray(partial.data) ||
+          !isRecord(partial.data[0]) ||
+          !partial.errors.every(
+            (entry) => isFieldError(entry) && entry.path[0] === 0 && entry.path.length > 1,
+          )
+        ) {
+          throw error;
+        }
+        return {
+          errors: partial.errors.map((entry) => ({ ...entry, path: entry.path.slice(1) })),
+          record: partial.data[0],
+        };
+      }
     };
 
     transport.subscribeById = (type, id, select, args, handlers) => {
@@ -898,6 +923,7 @@ export function createHTTPTransport<
           args,
           entityId: id,
           id: liveId,
+          ...(handlers.fieldErrors && { fieldErrors: true }),
           kind: 'subscribe',
           select: [...select],
           type,
@@ -912,12 +938,19 @@ export function createHTTPTransport<
       }
 
       const fetchAndDeliver = async (select: ReadonlyArray<string> | null, signal: AbortSignal) => {
-        const record = await fetchLiveRecord(subscription, select ?? subscription.select, signal);
+        const { errors, record } = await fetchLiveRecord(
+          subscription,
+          type,
+          id,
+          select ?? subscription.select,
+          subscription.args,
+          signal,
+        );
         if (!signal.aborted) {
           if (record == null) {
             handlers.onDelete?.(id);
           } else {
-            notifyLiveData(handlers, record, select ?? undefined);
+            notifyLiveData(handlers, record, select ?? undefined, errors);
           }
         }
       };
@@ -927,7 +960,7 @@ export function createHTTPTransport<
           signal,
         ) => {
           if (data.data !== undefined && (!select || canUseLivePayloadData(data.data, select))) {
-            notifyLiveData(handlers, data.data, select ?? undefined);
+            notifyLiveData(handlers, data.data, select ?? undefined, data.fieldErrors);
             return;
           }
           return fetchAndDeliver(select, signal);
@@ -1035,7 +1068,7 @@ export function createHTTPTransport<
         }
 
         const eventType = event.type;
-        const sendNode = (node: unknown) => {
+        const sendNode = (node: unknown, fieldErrors?: ReadonlyArray<FieldError>) => {
           handlers.onEvent({
             edge: {
               cursor: typeof data.cursor === 'string' ? data.cursor : undefined,
@@ -1044,11 +1077,12 @@ export function createHTTPTransport<
             nodeType,
             targetCursor: typeof data.targetCursor === 'string' ? data.targetCursor : undefined,
             type: eventType,
+            ...(fieldErrors && { fieldErrors }),
           });
         };
 
         if ('node' in data && data.node !== undefined) {
-          sendNode(data.node);
+          sendNode(data.node, Array.isArray(data.fieldErrors) ? data.fieldErrors : undefined);
           return;
         }
 
@@ -1060,9 +1094,16 @@ export function createHTTPTransport<
           return;
         }
 
-        return resolveConnectionNode(subscription, id, nodeType, signal).then((node) => {
+        return fetchLiveRecord(
+          subscription,
+          nodeType,
+          id,
+          subscription.select,
+          subscription.selectionArgs,
+          signal,
+        ).then(({ errors, record }) => {
           if (!signal.aborted) {
-            sendNode(node);
+            sendNode(record, errors);
           }
         });
       };
@@ -1085,6 +1126,7 @@ export function createHTTPTransport<
         getNativeLiveClient().add({
           args,
           id: liveId,
+          ...(handlers.fieldErrors && { fieldErrors: true }),
           kind: 'subscribeConnection',
           procedure,
           select: [...select],

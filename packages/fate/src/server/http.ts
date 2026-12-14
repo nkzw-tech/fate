@@ -1,3 +1,5 @@
+import type { FieldError } from '../error-boundary.ts';
+import { isFieldError, publicFieldError } from '../field-errors.ts';
 import type {
   FateLiveControlRequest,
   FateLiveEvent,
@@ -13,15 +15,16 @@ import type {
 import { FateRequestError, toProtocolError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
-import { resolveConnection, type ConnectionResult } from './connection.ts';
+import { isConnectionResult, resolveConnection, type ConnectionResult } from './connection.ts';
 import {
   isDataView,
   type DataView,
   type DataViewResult,
+  type FieldFailureHandler,
   type ListViews,
   type PolymorphicList,
 } from './dataView.ts';
-import type { SourceRegistry } from './executor.ts';
+import type { SourceInput, SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveSourceByIds, resolveSourceConnection } from './executor.ts';
 import type { MutationIdempotency } from './idempotency-types.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
@@ -53,13 +56,115 @@ type ResolverContext<Context, Input = unknown> = {
   select: Array<string>;
 };
 
+type PartialData<T> = Readonly<{
+  __fatePartial: true;
+  data: T;
+  fieldErrors: ReadonlyArray<FieldError>;
+}>;
+type Resolved<T> = T extends PartialData<infer V> ? V : T;
+
+/** Supply explicitly public errors with nulls at the failed paths. Only use
+ * this on a mutation after the write has succeeded. */
+export function partial<T>(data: T, errors: ReadonlyArray<FieldError>): PartialData<T> {
+  if (!errors.length || !errors.every(isFieldError)) {
+    throw new Error('fate: Expected a non-empty list of field errors.');
+  }
+  return { __fatePartial: true, data, fieldErrors: errors.map(publicFieldError) };
+}
+
+// Only failed selections need their final indices after pagination and filtering.
+const unchanged = <T>(value: T) => value;
+const failedField = Symbol('failed field');
+const sourceFailures = () => {
+  let failed: Set<string> | undefined;
+  const fieldFailure: FieldFailureHandler = (error, path) => {
+    if (error instanceof FateRequestError) {
+      throw error;
+    }
+    (failed ??= new Set()).add(path);
+    return failedField;
+  };
+  const collect = <T>(value: T): T | PartialData<T> => {
+    if (!failed) {
+      return value;
+    }
+    const errors: Array<FieldError> = [];
+    const path: Array<string | number> = [];
+    const locate = (parent: unknown, fields: Array<string>, index: number) => {
+      if (Array.isArray(parent)) {
+        for (let i = 0; i < parent.length; i++) {
+          path.push(i);
+          locate(parent[i], fields, index);
+          path.pop();
+        }
+      } else if (isConnectionResult(parent)) {
+        for (let i = 0; i < parent.items.length; i++) {
+          path.push('items', i, 'node');
+          locate(parent.items[i].node, fields, index);
+          path.length -= 3;
+        }
+      } else if (isRecord(parent)) {
+        const key = fields[index];
+        if (!Object.hasOwn(parent, key)) {
+          return;
+        }
+        if (index + 1 < fields.length) {
+          path.push(key);
+          locate(parent[key], fields, index + 1);
+          path.pop();
+        } else if (parent[key] === failedField) {
+          errors.push({
+            code: 'INTERNAL_ERROR',
+            message: 'Internal server error.',
+            path: [...path, key],
+          });
+          parent[key] = null;
+        }
+      }
+    };
+    for (const field of failed) {
+      locate(value, field.split('.'), 0);
+    }
+    // Native mixed lists use fully qualified keys on the wire. The client
+    // resolves these to public names when applying the selection.
+    return errors.length ? { __fatePartial: true, data: value, fieldErrors: errors } : value;
+  };
+  return { collect, fieldFailure };
+};
+
+const isPartial = (value: unknown): value is PartialData<unknown> =>
+  isRecord(value) &&
+  value.__fatePartial === true &&
+  Array.isArray(value.fieldErrors) &&
+  value.fieldErrors.length > 0 &&
+  value.fieldErrors.every(isFieldError);
+
+const operationResult = (
+  operation: FateOperation,
+  result: FateOperationResult,
+): FateOperationResult => {
+  if (!result.ok || !isPartial(result.data)) {
+    return result;
+  }
+  const { data, fieldErrors } = result.data;
+
+  return {
+    data,
+    error: { code: 'INTERNAL_ERROR', message: fieldErrors[0].message },
+    fieldErrors,
+    id: result.id,
+    ok: false,
+    ...(operation.kind === 'mutation' && { committed: true }),
+  };
+};
+
 type QueryResolver<Context, Args = Record<string, unknown> | undefined, Output = unknown> = (
   options: ResolverContext<Context, { args?: Args }>,
 ) => MaybePromise<Output>;
 
 type ListResolver<Context, Args = Record<string, unknown> | undefined, Output = unknown> = (
   options: ResolverContext<Context, { args?: Args }>,
-) => MaybePromise<ConnectionResult<Output>>;
+) => MaybePromise<ConnectionResult<Output> | PartialData<ConnectionResult<Output>>>;
 
 type MutationResolver<Context, Input = unknown, Output = unknown> = (
   options: ResolverContext<Context, Input> & { mutationId?: string },
@@ -150,6 +255,8 @@ type FateServerOptions<
   AdapterContext,
 > = {
   context?: (options: ContextOptions<AdapterContext>) => MaybePromise<Context>;
+  /** Collect sanitized resolver failures in native reads. Authorization and source failures stay fatal. */
+  fieldErrors?: boolean;
   idempotency?: MutationIdempotency<Context>;
   lists?: Lists;
   live?: false | LiveConfig;
@@ -204,7 +311,7 @@ type QueryAPI<Queries extends Record<string, QueryDefinition<any, any, any>>> = 
   [K in keyof Queries]: Queries[K] extends QueryDefinition<any, infer Args, infer Output>
     ? {
         input: { args?: Args; select: Array<string> };
-        output: Awaited<Output>;
+        output: Resolved<Awaited<Output>>;
       }
     : never;
 };
@@ -223,7 +330,7 @@ type MutationAPI<Mutations extends Record<string, MutationDefinition<any, any, a
     ? {
         entity: Mutations[K]['type'];
         input: Input;
-        output: Awaited<Output>;
+        output: Resolved<Awaited<Output>>;
       }
     : never;
 };
@@ -553,7 +660,7 @@ const livePayload = (
           event.revision !== undefined && { revision: event.revision }),
       }
     : {
-        data,
+        ...(isPartial(data) ? { data: data.data, fieldErrors: data.fieldErrors } : { data }),
         ...(select ? { select: [...select] } : undefined),
       };
 
@@ -607,10 +714,7 @@ const resolveLiveSourceData = async <Context>({
 }: {
   ctx: Context;
   id?: string | number;
-  input: {
-    args?: Record<string, unknown>;
-    select: Iterable<string>;
-  };
+  input: SourceInput;
   registry: SourceRegistry<Context>;
   source: SourceDefinition<AnyRecord>;
 }): Promise<unknown> => {
@@ -639,8 +743,9 @@ const liveConnectionPayload = (
       return {
         edge: {
           cursor: event.cursor,
-          node,
+          node: isPartial(node) ? node.data : node,
         },
+        ...(isPartial(node) && { fieldErrors: node.fieldErrors }),
         nodeType: event.nodeType!,
         targetCursor: event.targetCursor,
         type: event.type,
@@ -660,6 +765,7 @@ export function createFateServer<
   AdapterContext = unknown,
 >({
   context,
+  fieldErrors,
   idempotency,
   lists,
   live,
@@ -746,7 +852,13 @@ export function createFateServer<
     ctx: Context,
   ): Promise<FateOperationResult> => {
     try {
+      const capture =
+        fieldErrors && (operation.kind === 'byId' || operation.kind === 'list')
+          ? sourceFailures()
+          : undefined;
+      const collect = capture?.collect ?? unchanged;
       const input = {
+        ...(capture && { fieldFailure: capture.fieldFailure }),
         args: operation.args,
         select: operation.select,
       };
@@ -762,13 +874,15 @@ export function createFateServer<
         }
 
         return {
-          data: await resolveSourceByIds({
-            ctx,
-            ids: operation.ids.map(String),
-            input,
-            registry: sources.registry,
-            source,
-          }),
+          data: collect(
+            await resolveSourceByIds({
+              ctx,
+              ids: operation.ids.map(String),
+              input,
+              registry: sources.registry,
+              source,
+            }),
+          ),
           id: operation.id,
           ok: true,
         };
@@ -798,29 +912,31 @@ export function createFateServer<
         }
         if ('views' in root) {
           return {
-            data: await resolvePolymorphicList({ ctx, input, list: root, sources }),
+            data: collect(await resolvePolymorphicList({ ctx, input, list: root, sources })),
             id: operation.id,
             ok: true,
           };
         }
 
         return {
-          data: await resolveConnection({
-            ctx,
-            input,
-            query: ({ ctx, cursor, direction, input, skip, take }) =>
-              resolveSourceConnection({
-                ctx,
-                cursor,
-                direction,
-                input,
-                orderBy: root.orderBy,
-                registry: sources.registry,
-                skip,
-                source: root.source,
-                take,
-              }),
-          }),
+          data: collect(
+            await resolveConnection({
+              ctx,
+              input,
+              query: ({ ctx, cursor, direction, input, skip, take }) =>
+                resolveSourceConnection({
+                  ctx,
+                  cursor,
+                  direction,
+                  input,
+                  orderBy: root.orderBy,
+                  registry: sources.registry,
+                  skip,
+                  source: root.source,
+                  take,
+                }),
+            }),
+          ),
           id: operation.id,
           ok: true,
         };
@@ -1066,13 +1182,15 @@ export function createFateServer<
               args: operation.args,
               select: select ?? operation.select,
             };
+            const capture =
+              fieldErrors && operation.fieldErrors === true ? sourceFailures() : undefined;
             const data =
               event.type === 'delete'
                 ? null
                 : await resolveLiveSourceData({
                     ctx: connection.ctx,
                     id: event.id,
-                    input,
+                    input: capture ? { ...input, fieldFailure: capture.fieldFailure } : input,
                     registry: sources.registry,
                     source,
                   });
@@ -1080,7 +1198,11 @@ export function createFateServer<
             sendLiveMessage(
               connection,
               {
-                event: livePayload(event, data, select ?? undefined),
+                event: livePayload(
+                  event,
+                  capture ? capture.collect(data) : data,
+                  select ?? undefined,
+                ),
                 id: operation.id,
                 kind: 'next',
               },
@@ -1102,6 +1224,8 @@ export function createFateServer<
           }
           const nodeType = event.nodeType ?? operation.type;
           const source = nodeType ? sourcesByType.get(nodeType) : null;
+          const capture =
+            fieldErrors && operation.fieldErrors === true ? sourceFailures() : undefined;
           const node =
             event.type === 'deleteEdge' || event.type === 'invalidate'
               ? null
@@ -1110,6 +1234,7 @@ export function createFateServer<
                     ctx: connection.ctx,
                     id: event.id,
                     input: {
+                      ...(capture && { fieldFailure: capture.fieldFailure }),
                       args: operation.selectionArgs,
                       select: operation.select,
                     },
@@ -1131,7 +1256,7 @@ export function createFateServer<
           sendLiveMessage(
             connection,
             {
-              event: liveConnectionPayload(event, node),
+              event: liveConnectionPayload(event, capture ? capture.collect(node) : node),
               id: operation.id,
               kind: 'connection',
             },
@@ -1441,7 +1566,9 @@ export function createFateServer<
         const body = assertProtocolRequest(await parseJSON(request));
         const ctx = await getContext(request, adapterContext);
         const results = await Promise.all(
-          body.operations.map((operation) => executeOperation(operation, ctx)),
+          body.operations.map(async (operation) =>
+            operationResult(operation, await executeOperation(operation, ctx)),
+          ),
         );
 
         return Response.json(

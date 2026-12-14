@@ -85,6 +85,7 @@ const getComputedDeps = (
   item: AnyRecord,
   field: string,
   select?: Record<string, MemoSelection>,
+  failures?: ReadonlyMap<string, unknown>,
 ) => {
   const attached = getComputedState(item)?.[field] ?? {};
   const deps = { ...attached };
@@ -103,7 +104,11 @@ const getComputedDeps = (
       continue;
     }
 
-    deps[name] = readPath(item, selection.path.split('.'));
+    const path = selection.path.split('.');
+    if (failures?.has(path[0])) {
+      throw new Error('fate: A memo dependency failed.');
+    }
+    deps[name] = readPath(item, path);
   }
 
   return deps;
@@ -181,12 +186,15 @@ const filterToViewFields = (
   return filtered;
 };
 
+export type FieldFailureHandler = (error: unknown, path: string) => unknown;
+
 type ResolveOptions<Item extends AnyRecord, Context> = {
   item: Item;
   node: SelectedViewNode<Context>;
   options: {
     args?: AnyRecord;
     context?: Context;
+    fieldFailure?: FieldFailureHandler;
   };
 };
 
@@ -277,6 +285,22 @@ const assignPath = <Context>(
   }
 };
 
+function recordFailure(
+  failures: Map<string, unknown> | undefined,
+  handle: FieldFailureHandler | undefined,
+  error: unknown,
+  path: string | null,
+  field: string,
+) {
+  if (!handle || field === 'id') {
+    throw error;
+  }
+  return (failures ?? new Map<string, unknown>()).set(
+    field,
+    handle(error, path ? path + '.' + field : field),
+  );
+}
+
 const resolveNode = async <Item extends AnyRecord, Context>({
   item,
   node,
@@ -287,6 +311,8 @@ const resolveNode = async <Item extends AnyRecord, Context>({
   }
 
   let result: AnyRecord | null = null;
+  // Keep failure markers out of application resolvers and authorization checks.
+  let failures: Map<string, unknown> | undefined;
 
   const assign = (key: string, value: unknown) => {
     if (!result) {
@@ -320,7 +346,13 @@ const resolveNode = async <Item extends AnyRecord, Context>({
       }
     }
 
-    const value = await resolver.resolve(getItem(), resolverOptions.context, resolverOptions.args);
+    let value;
+    try {
+      value = await resolver.resolve(getItem(), resolverOptions.context, resolverOptions.args);
+    } catch (error) {
+      failures = recordFailure(failures, resolverOptions.fieldFailure, error, node.path, field);
+      continue;
+    }
 
     if (value !== undefined) {
       assign(field, value);
@@ -341,12 +373,18 @@ const resolveNode = async <Item extends AnyRecord, Context>({
       }
     }
 
-    const value = await computedField.resolve(
-      getItem(),
-      getComputedDeps(getItem(), field, computedField.select) as never,
-      resolverOptions.context,
-      resolverOptions.args,
-    );
+    let value;
+    try {
+      value = await computedField.resolve(
+        getItem(),
+        getComputedDeps(getItem(), field, computedField.select, failures) as never,
+        resolverOptions.context,
+        resolverOptions.args,
+      );
+    } catch (error) {
+      failures = recordFailure(failures, resolverOptions.fieldFailure, error, node.path, field);
+      continue;
+    }
 
     if (value !== undefined) {
       assign(field, value);
@@ -408,6 +446,11 @@ const resolveNode = async <Item extends AnyRecord, Context>({
     }
   }
 
+  if (failures) {
+    for (const [field, failure] of failures) {
+      assign(field, failure);
+    }
+  }
   return result ?? item;
 };
 
@@ -418,12 +461,14 @@ const resolveNode = async <Item extends AnyRecord, Context>({
 export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   args,
   ctx,
+  fieldFailure,
   nestedCursorApplied,
   select: initialSelect,
   view,
 }: {
   args?: AnyRecord;
   ctx?: Context;
+  fieldFailure?: FieldFailureHandler;
   nestedCursorApplied?: boolean;
   select: Iterable<string>;
   view: DataView<Item>;
@@ -449,7 +494,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
         await resolveNode({
           item,
           node: root,
-          options: { args, context: ctx },
+          options: { args, context: ctx, fieldFailure },
         }),
         root.view,
         selectedPaths,

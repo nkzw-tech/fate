@@ -7,6 +7,7 @@ import {
   isDataView,
   type DataView,
   type DataViewOrderBy,
+  type FieldFailureHandler,
   type ViewPlan,
   type ViewPlanNode,
 } from './dataView.ts';
@@ -406,12 +407,14 @@ const attachSourceNode = <Context, Adapter = unknown>(
 export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adapter = unknown>({
   args,
   ctx,
+  fieldFailure,
   orderBy,
   select,
   source,
 }: {
   args?: Record<string, unknown>;
   ctx?: Context;
+  fieldFailure?: FieldFailureHandler;
   orderBy?: SourceOrder;
   select: Iterable<string>;
   source: SourceDefinition<Item, Adapter>;
@@ -419,6 +422,7 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
   const plan = createViewPlan({
     args,
     ctx,
+    fieldFailure,
     nestedCursorApplied: source.nestedCursorApplied,
     select,
     view: source.view,
