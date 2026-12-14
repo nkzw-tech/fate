@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { clientRoot, createClient, view } from '@nkzw/fate';
+import { clientRoot, createClient, defer, type RequestOptions, view } from '@nkzw/fate';
 import { act } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
@@ -394,4 +394,44 @@ test('releasing a consumed prefetch does not refresh the mounted reader', async 
   controller.abort();
   await render();
   expect(fetchById).toHaveBeenCalledOnce();
+});
+
+test.fails('a prefetch loads deferred fields when the request asks for them', async () => {
+  // Proposal: a `deferred: 'include'` request option, so a page that uses
+  // `defer` can prefetch its deferred sections. Neither `RequestOptions` nor
+  // the prefetch context's options have the key yet. The cast passes it at
+  // runtime, where the context forwards it to `client.request`, which ignores
+  // it today.
+  type Author = { __typename: 'User'; id: string; name: string };
+  const AuthorView = view<Author>()({ id: true, name: true });
+  const DeferredPost = view<Post & { author: Author }>()({
+    author: defer(AuthorView),
+    title: true,
+  });
+  const deferredRequest = { post: { id: '1', view: DeferredPost } };
+  const author = { __typename: 'User', id: '7', name: 'Ada' } as const;
+  // Returns the author only when a read selects it.
+  const fetchDeferred = vi.fn(
+    async (_type: string, _ids: Array<string | number>, select: Iterable<string>) => [
+      { ...post, ...(new Set(select).has('author.name') && { author }) },
+    ],
+  );
+  const { signal } = await setup(
+    createClient({
+      gcReleaseBufferSize: 0,
+      roots: { post: clientRoot('Post') },
+      transport: { fetchById: fetchDeferred },
+      types: [{ fields: { author: { type: 'User' } }, type: 'Post' }, { type: 'User' }],
+    }),
+  );
+  await context.fate.request(signal, deferredRequest, {
+    deferred: 'include',
+  } as RequestOptions);
+  fetchDeferred.mockClear();
+  const { data } = await client.readView(DeferredPost, client.ref('Post', '1', DeferredPost));
+  const { data: ref } = await client.readDeferred(data.author);
+  expect((await client.readView(AuthorView, ref)).data.name).toBe('Ada');
+  // Fails today: the prefetch loaded only the eager fields, so the page
+  // fetches the author again when its section renders.
+  expect(fetchDeferred).not.toHaveBeenCalled();
 });

@@ -4,14 +4,13 @@
 
 import { clientRoot, createClient, defer, type RequestOptions, view } from '@nkzw/fate';
 import { expect, test, vi } from 'vite-plus/test';
-import { registerPageClient } from '../page-prefetch.ts';
-import prefetchContext from '../prefetch-context.ts';
 import { prefetch } from '../server.ts';
 
 // Proposal: a request option that fetches a view's deferred fields eagerly, so
-// a page's loader and its Void `prefetch` export can load one request that
-// uses `defer` instead of splitting each section into its own request. Today
-// the only way is `client.readDeferred`, once per deferred field.
+// a page's loader can load one request that uses `defer` instead of splitting
+// each section into its own request. Today the only way is
+// `client.readDeferred`, once per deferred field. The same gap in Void's
+// `prefetch` export is covered in `page-prefetch.test.tsx`.
 
 type User = { __typename: 'User'; id: string; name: string };
 type Post = { __typename: 'Post'; author: User; id: string; title: string };
@@ -45,11 +44,9 @@ type Client = ReturnType<typeof makeClient>;
 
 vi.mock('@nkzw/fate/client', () => ({ createFateClient: () => makeClient() }));
 
-// Neither `RequestOptions` nor the prefetch context's options have a
-// `deferred` key yet. The cast passes it at runtime, where both forward their
-// options to `client.request`, which ignores it today.
-type PageRequestOptions = RequestOptions;
-const includeDeferred = { deferred: 'include' } as PageRequestOptions;
+// `RequestOptions` has no `deferred` key yet. The cast passes it at runtime,
+// where `prefetch` forwards it to `client.request`, which ignores it today.
+const includeDeferred = { deferred: 'include' } as RequestOptions;
 
 // Reads the post and opens its deferred author, counting network reads.
 async function readAuthor(client: Client) {
@@ -82,19 +79,4 @@ test.fails('a loader snapshot includes deferred fields when the request asks for
   // Fails today: the snapshot has only the eager fields, so opening the
   // author after hydration goes back to the network.
   expect(await readAuthor(browser)).toEqual({ fetches: 0, name: 'Ada' });
-});
-
-test.fails('a Void prefetch loads deferred fields when the request asks for them', async () => {
-  const client = makeClient();
-  const scope = { prefetchScope: {} };
-  const unregister = registerPageClient(scope, client);
-  const { signal } = new AbortController();
-  try {
-    await prefetchContext(scope).fate.request(signal, request, includeDeferred);
-    // Fails today: the prefetch loaded only the eager fields, so the page
-    // fetches the author again when its section renders.
-    expect(await readAuthor(client)).toEqual({ fetches: 0, name: 'Ada' });
-  } finally {
-    unregister();
-  }
 });
