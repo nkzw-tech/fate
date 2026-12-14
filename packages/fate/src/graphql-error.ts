@@ -4,7 +4,7 @@ export type GraphQLErrorPayload = Readonly<{
   path?: ReadonlyArray<number | string>;
 }>;
 
-/** A failed GraphQL operation. Partial data is diagnostic and is never normalized. */
+/** A failed GraphQL operation. Only selected boundaries may recover partial data. */
 export class GraphQLRequestError extends Error {
   override readonly name = 'GraphQLRequestError';
   readonly errors: ReadonlyArray<GraphQLErrorPayload>;

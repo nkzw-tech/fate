@@ -1,5 +1,7 @@
 import { withAliasSupport } from './alias-transport.ts';
 import { responseField, schemaField, typeCondition } from './alias.ts';
+import type { FieldError } from './error-boundary.ts';
+import { isFieldFailure, partialError, recoverMappedRecords } from './field-errors.ts';
 import { GraphQLRequestError, type GraphQLErrorPayload } from './graphql-error.ts';
 import { readGraphQLIncremental } from './graphqlIncremental.ts';
 import {
@@ -103,6 +105,8 @@ type GraphQLMutationRuntimeConfig = {
 type GraphQLLiveOptions = {
   connectionField?: string;
   entityField?: string;
+  /** Select the optional fieldErrors JSON field on live event types. */
+  fieldErrors?: boolean;
   url?: string | URL;
   withCredentials?: boolean;
 };
@@ -142,6 +146,7 @@ type PendingOperation = {
   selection: string;
   signal?: AbortSignal;
   transform: (value: unknown) => unknown;
+  tree: SelectionTree;
   variables?: Record<string, { type: string; value: unknown }>;
 };
 
@@ -153,6 +158,18 @@ type SelectionTree = {
     fieldsByAlias: Map<string, string>;
   };
 };
+
+// Keep wire keys for locating nulls in the response, but match generated
+// union aliases against the same selection fields as successful reads.
+function fieldResolver(tree: SelectionTree) {
+  let current: SelectionTree | undefined = tree;
+  return (key: string) => {
+    const field =
+      current?.wireAliases?.fieldsByAlias.get(key) ?? current?.responseFields.get(key)?.key ?? key;
+    current = current?.fields.get(field);
+    return field;
+  };
+}
 
 const createSelectionTree = (): SelectionTree => ({
   fields: new Map(),
@@ -191,6 +208,7 @@ type GraphQLSSEModule = {
 type LiveEntityPayload = {
   data?: unknown;
   delete?: boolean;
+  fieldErrors?: ReadonlyArray<FieldError>;
   id?: string | number;
   select?: Array<string>;
 };
@@ -198,6 +216,7 @@ type LiveEntityPayload = {
 type LiveConnectionPayload =
   | {
       cursor?: string;
+      fieldErrors?: ReadonlyArray<FieldError>;
       node?: unknown;
       nodeType?: string;
       targetCursor?: string;
@@ -768,6 +787,9 @@ class GraphQLInput implements NormalizationInput {
   }
 
   materialize(value: unknown): unknown {
+    if (isFieldFailure(value)) {
+      return value;
+    }
     if (this.shape === 'scalar') {
       return structuredClone(value);
     }
@@ -776,6 +798,9 @@ class GraphQLInput implements NormalizationInput {
   }
 
   private materializeRecord(value: unknown): unknown {
+    if (isFieldFailure(value)) {
+      return value;
+    }
     if (Array.isArray(value)) {
       return value.map((entry) =>
         entry && typeof entry === 'object' ? this.materializeRecord(entry) : entry,
@@ -1078,7 +1103,22 @@ export function createGraphQLTransport<
         if (operation.signal?.aborted) {
           operation.reject(getAbortReason(operation.signal));
         } else if (errors.length) {
-          operation.reject(new GraphQLRequestError(errors, { data, status }));
+          const error = new GraphQLRequestError(errors, { data, status });
+          operation.reject(
+            data != null &&
+              errors.every((e) => e.path?.[0] === operation.alias && e.path.length > 1)
+              ? partialError(error, {
+                  data,
+                  errors: errors.map((e) => ({
+                    ...(typeof e.extensions?.code === 'string' && { code: e.extensions.code }),
+                    message: e.message ?? error.message,
+                    path: e.path!.slice(1),
+                  })),
+                  fieldResolver: () => fieldResolver(operation.tree),
+                  transform: operation.transform,
+                })
+              : error,
+          );
         } else {
           operation.resolve(operation.transform(data));
         }
@@ -1220,6 +1260,7 @@ export function createGraphQLTransport<
           types,
           value,
         }),
+      tree,
       variables,
     }) as Promise<Mutations[K]['output']>;
   };
@@ -1255,11 +1296,14 @@ export function createGraphQLTransport<
             selection: `${mapping.field}${fieldArgs} { ${selection} }`,
             signal: context?.signal,
             transform: normalize,
+            tree,
             variables,
           };
         });
-        return Promise.all(operations.map(enqueue)).then((records) =>
-          records.filter((record) => record != null),
+        const requests = operations.map(enqueue);
+        return Promise.all(requests).then(
+          (records) => records.filter((record) => record != null),
+          (error) => recoverMappedRecords(error, requests),
         );
       }
       if (!nodes) {
@@ -1286,6 +1330,7 @@ export function createGraphQLTransport<
         )} { ${selection} } }`,
         signal: context?.signal,
         transform: (value) => (Array.isArray(value) ? value : []).filter(Boolean).map(normalize),
+        tree,
         variables,
       }) as Promise<Array<unknown>>;
     },
@@ -1329,6 +1374,7 @@ export function createGraphQLTransport<
             types,
             value,
           }),
+        tree,
         variables,
       }) as Promise<{
         items: Array<{ cursor: string | undefined; node: unknown }>;
@@ -1389,6 +1435,7 @@ export function createGraphQLTransport<
             types,
             value,
           }),
+        tree,
         variables,
       });
     },
@@ -1401,10 +1448,12 @@ export function createGraphQLTransport<
         : undefined),
     separateMutationSelectionArgs: true,
     supportsAliases: true,
+    supportsFieldErrors: true,
   };
 
   if (live !== false) {
     const liveOptions = typeof live === 'object' ? live : {};
+    const errorSelection = liveOptions.fieldErrors ? ' fieldErrors' : '';
     const liveUrl = liveOptions.url ?? `${endpoint}/stream`;
     const getLiveClient = async () => {
       if (graphQLLiveClient) {
@@ -1457,7 +1506,7 @@ export function createGraphQLTransport<
         type,
       )}, id: ${graphQLLiteral(encodeNodeId(type, id))}, select: ${graphQLLiteral([
         ...select,
-      ])}, args: ${graphQLLiteral(args ?? null)}) { data delete id select } }`;
+      ])}, args: ${graphQLLiteral(args ?? null)}) { data delete id select${errorSelection} } }`;
       const sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, LiveEntityPayload>>> = {
         complete() {},
         error: (error) => handlers.onError?.(error),
@@ -1488,6 +1537,7 @@ export function createGraphQLTransport<
                 value: eventPayload.data,
               }),
               eventPayload.select,
+              ...(eventPayload.fieldErrors ? [eventPayload.fieldErrors] : []),
             );
           } catch (error) {
             handlers.onError?.(error);
@@ -1511,7 +1561,7 @@ export function createGraphQLTransport<
         args ?? null,
       )}, select: ${graphQLLiteral(refreshMembership ? [] : [...select])}, selectionArgs: ${graphQLLiteral(
         refreshMembership ? null : (selectionArgs ?? null),
-      )}) { cursor id node nodeType targetCursor type } }`;
+      )}) { cursor id node nodeType targetCursor type${errorSelection} } }`;
       const sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, LiveConnectionPayload>>> =
         {
           complete() {},
@@ -1555,6 +1605,7 @@ export function createGraphQLTransport<
                   }),
                 },
                 nodeType: eventPayload.nodeType ?? type,
+                ...(eventPayload.fieldErrors && { fieldErrors: eventPayload.fieldErrors }),
                 targetCursor: eventPayload.targetCursor,
                 type: eventPayload.type,
               });

@@ -79,6 +79,7 @@ type EventAttendeesConnectionEdge {
 
 type FateLiveConnectionEvent {
   cursor: String
+  fieldErrors: JSON
   id: String
   node: JSON
   nodeType: String
@@ -89,6 +90,7 @@ type FateLiveConnectionEvent {
 type FateLiveNodeEvent {
   data: JSON
   delete: Boolean
+  fieldErrors: JSON
   id: String
   select: [String!]
 }

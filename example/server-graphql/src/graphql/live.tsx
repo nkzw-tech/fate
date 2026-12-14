@@ -11,12 +11,14 @@ type ViewType = keyof typeof viewsByType;
 type LiveNodePayload = {
   data?: unknown;
   delete?: boolean;
+  fieldErrors?: LiveSourceEvent['fieldErrors'];
   id?: string | number;
   select?: Array<string>;
 };
 
 type LiveConnectionPayload = {
   cursor?: string;
+  fieldErrors?: LiveConnectionSourceEvent['fieldErrors'];
   id?: string | number;
   node?: unknown;
   nodeType?: string;
@@ -90,6 +92,7 @@ const resolveNodePayload = async ({
 
   return {
     data,
+    fieldErrors: event.fieldErrors,
     id: event.id,
     select: liveSelect,
   };
@@ -137,6 +140,7 @@ const resolveConnectionPayload = async ({
 
   return {
     cursor: event.cursor,
+    fieldErrors: event.fieldErrors,
     id: event.id,
     node,
     nodeType,
@@ -155,6 +159,11 @@ const FateLiveNodeEvent = builder.objectRef<LiveNodePayload>('FateLiveNodeEvent'
     delete: t.boolean({
       nullable: true,
       resolve: (event) => event.delete,
+    }),
+    fieldErrors: t.field({
+      nullable: true,
+      resolve: (event) => event.fieldErrors,
+      type: JSONScalar,
     }),
     id: t.string({
       nullable: true,
@@ -175,6 +184,11 @@ const FateLiveConnectionEvent = builder
       cursor: t.string({
         nullable: true,
         resolve: (event) => event.cursor,
+      }),
+      fieldErrors: t.field({
+        nullable: true,
+        resolve: (event) => event.fieldErrors,
+        type: JSONScalar,
       }),
       id: t.string({
         nullable: true,
