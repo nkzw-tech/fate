@@ -52,6 +52,10 @@ const post = (body: BodyInit, headers: Record<string, string> = {}) =>
 
 const MiB = 1024 * 1024;
 
+// The default-limit tests below encode the recommendation that limits are on by
+// default, at around 1 MiB and a few hundred operations. Sizes stay just above
+// that so they fail clearly without slowing the suite.
+
 test('a request within any reasonable limit is answered', async () => {
   const { fate, resolve } = createServer();
 
@@ -65,11 +69,11 @@ test('a request within any reasonable limit is answered', async () => {
 
 test.fails('rejects an oversized body with 413 before running it', async () => {
   const { fate, resolve } = createServer();
-  // One valid operation padded to 32 MiB through an extra field that the
+  // One valid operation padded to 2 MiB through an extra field that the
   // protocol ignores.
   const body = JSON.stringify({
     operations: [operation(1)],
-    padding: 'x'.repeat(32 * MiB),
+    padding: 'x'.repeat(2 * MiB),
     version: 1,
   });
 
@@ -81,8 +85,9 @@ test.fails('rejects an oversized body with 413 before running it', async () => {
 
 test.fails('stops reading a streamed body without Content-Length once it passes the limit', async () => {
   const { fate, resolve } = createServer();
-  const chunk = new TextEncoder().encode(' '.repeat(MiB));
-  const chunks = 32;
+  const chunk = new TextEncoder().encode(' '.repeat(MiB / 4));
+  // 2 MiB in total, so a 1 MiB limit stops reading about halfway through.
+  const chunks = 8;
   let pulled = 0;
   // JSON whitespace, then a valid request: a chunked upload a Content-Length
   // check alone would not catch.
