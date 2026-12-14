@@ -25,7 +25,7 @@ const createPostClient = () =>
     types,
   });
 
-test.fails('reports which root and fields differ when the page request does not match the snapshot', async () => {
+test('reports which root and fields differ when the page request does not match the snapshot', async () => {
   // The loader prefetched `post` with `title`; the page also selects `content`.
   const PrefetchedView = view<Post>()({ id: true, title: true });
   const RenderedView = view<Post>()({ content: true, id: true, title: true });
