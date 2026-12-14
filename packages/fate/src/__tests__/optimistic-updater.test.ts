@@ -650,6 +650,31 @@ test.each([undefined, 3])(
   },
 );
 
+test('a pending optimistic edit cannot hide the deletion from a live view', () => {
+  let handlers: Parameters<NonNullable<Transport['subscribeById']>>[4];
+  const unsubscribe = vi.fn();
+  const client = makeClient({
+    fetchById: async () => [],
+    subscribeById: (_type, _id, _select, _args, events) => {
+      handlers = events;
+      return unsubscribe;
+    },
+  });
+  const watch = () => client.subscribeLiveView(PostView, client.ref('Post', id, PostView));
+  watch();
+  const rollback = client.store.optimisticUpdate(() => {
+    client.store.merge('Post:1', record(7), new Set(['id', 'likes', 'pinned']));
+  });
+  handlers!.onDelete?.(id, 3);
+  expect(unsubscribe).toHaveBeenCalledOnce();
+  const stop = watch();
+  handlers!.onDelete?.(id, 3);
+  expect(unsubscribe).toHaveBeenCalledOnce();
+  rollback();
+  expect(client.store.read('Post:1')).toBeUndefined();
+  stop();
+});
+
 test('a versioned deletion survives reload before the queued mutation receives its receipt', async () => {
   const storage = memoryStorage();
   let online = false;

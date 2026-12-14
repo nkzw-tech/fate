@@ -3408,7 +3408,7 @@ export class FateClient<
     }
 
     const args = resolvedArgsFromPlan(plan);
-    const previousDeletion = this.store.deletionRevision(entityId);
+    const previousDeletion = this.store.deletionRevision(entityId, true);
     // A transport can deliver an event before subscribeById returns its disposer.
     const subscription = { count: 1, unsubscribe: emptyDispose };
     this.liveSubscriptions.set(key, subscription);
@@ -3453,7 +3453,8 @@ export class FateClient<
             if (
               target === entityId &&
               (revision === undefined ||
-                (revision !== previousDeletion && this.store.deletionRevision(target) === revision))
+                (revision !== previousDeletion &&
+                  this.store.deletionRevision(target, true) === revision))
             ) {
               close();
             }

@@ -1409,10 +1409,12 @@ export class Store {
   }
 
   /** @internal The last known revision of a deleted incarnation. */
-  deletionRevision(id: EntityId) {
-    return this.hasVersionedDeletions
-      ? optimisticDeletionRevision(this.records.get(id))
-      : undefined;
+  deletionRevision(id: EntityId, confirmed = false) {
+    if (!this.hasVersionedDeletions) {
+      return undefined;
+    }
+    const snapshot = confirmed && this.optimisticBase.records.get(id);
+    return optimisticDeletionRevision(snapshot ? snapshot.record : this.records.get(id));
   }
 
   /** @internal Retain the previous deletion's revision after an ID is recreated. */
