@@ -159,9 +159,13 @@ test.fails('reports mutations with their name and result type', async () => {
 test.fails('stops reporting after unsubscribe', async () => {
   const client = createProfileClient(async () => ({ bio: 'Bio', id: '1', name: 'Ada' }));
   const { operations, unsubscribe } = observe(client);
-  unsubscribe();
 
   await client.request({ profile: { view: ProfileView } });
+  const reported = operations.length;
+  expect(reported).toBeGreaterThan(0);
 
-  expect(operations).toEqual([]);
+  unsubscribe();
+  await client.request({ profile: { view: ProfileView } }, { mode: 'network-only' });
+
+  expect(operations).toHaveLength(reported);
 });
