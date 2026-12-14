@@ -70,15 +70,22 @@ test.fails('cache-first revalidates data restored from disk that was saved days 
   // persistence `maxAge`, so fate restores it instead of discarding it.
   tick(2 * DAY);
   const next = setup(storage);
-  next.serverTitle('Updated');
-  await next.client.request(request);
+  const response = Promise.withResolvers<Array<Note>>();
+  next.fetchById.mockImplementationOnce(() => response.promise);
 
-  // Restored data has no network age in memory. Treat it as stale: show it,
-  // then revalidate. Today `cache-first` serves it as fresh and never fetches.
+  // The restored copy is served immediately, without waiting for the network.
+  // If restore were broken, this read would wait on the held response instead.
+  await next.client.request(request);
+  expect(next.client.store.read('Note:1')).toMatchObject({ title: 'Saved' });
+
+  // Restored data has no network age in memory. Treat it as stale and
+  // revalidate it once. Today `cache-first` serves it as fresh and never fetches.
   await vi.waitFor(() => expect(next.fetchById).toHaveBeenCalledOnce());
+  response.resolve([{ __typename: 'Note', id: '1', title: 'Updated' }]);
   await vi.waitFor(() =>
     expect(next.client.store.read('Note:1')).toMatchObject({ title: 'Updated' }),
   );
+  expect(next.fetchById).toHaveBeenCalledOnce();
 });
 
 // Proposed read option. `RequestOptions` has no such field yet, so it is cast in.
