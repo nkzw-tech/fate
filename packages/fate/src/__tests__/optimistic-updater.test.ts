@@ -632,12 +632,48 @@ test.each([undefined, 3])(
     await pending;
     expect(client.store.read('Post:1')).toBeUndefined();
 
-    handlers!.onData(snapshot(8, 4));
+    const old = handlers!;
+    const stop = client.subscribeLiveView(PostView, ref);
+    expect(handlers!).not.toBe(old);
+    old.onData(snapshot(10, 5));
+    expect(client.store.read('Post:1')).toBeUndefined();
+    // Reconnects may replay the previous deletion before the new record arrives.
+    handlers!.onDelete?.(id, 2);
     handlers!.onDelete?.(id, 3);
+    handlers!.onData(snapshot(8, 4));
     expect(client.store.read('Post:1')?.likes).toBe(8);
+    handlers!.onDelete?.(id, 3);
+    handlers!.onData(snapshot(9, 5));
+    expect(client.store.read('Post:1')?.likes).toBe(9);
+    stop();
     unsubscribe();
   },
 );
+
+test('a pending optimistic edit cannot hide the deletion from a live view', () => {
+  let handlers: Parameters<NonNullable<Transport['subscribeById']>>[4];
+  const unsubscribe = vi.fn();
+  const client = makeClient({
+    fetchById: async () => [],
+    subscribeById: (_type, _id, _select, _args, events) => {
+      handlers = events;
+      return unsubscribe;
+    },
+  });
+  const watch = () => client.subscribeLiveView(PostView, client.ref('Post', id, PostView));
+  watch();
+  const rollback = client.store.optimisticUpdate(() => {
+    client.store.merge('Post:1', record(7), new Set(['id', 'likes', 'pinned']));
+  });
+  handlers!.onDelete?.(id, 3);
+  expect(unsubscribe).toHaveBeenCalledOnce();
+  const stop = watch();
+  handlers!.onDelete?.(id, 3);
+  expect(unsubscribe).toHaveBeenCalledOnce();
+  rollback();
+  expect(client.store.read('Post:1')).toBeUndefined();
+  stop();
+});
 
 test('a versioned deletion survives reload before the queued mutation receives its receipt', async () => {
   const storage = memoryStorage();

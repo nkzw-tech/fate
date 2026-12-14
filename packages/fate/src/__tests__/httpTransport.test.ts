@@ -1,6 +1,8 @@
 import { expect, test, vi } from 'vite-plus/test';
+import { createClient } from '../client.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
+import { view } from '../view.ts';
 import waitFor from './waitFor.ts';
 
 const jsonResponse = (data: unknown) =>
@@ -1373,4 +1375,42 @@ test('reopens the native live stream if a disposed registration never settles', 
     keep();
     vi.useRealTimers();
   }
+});
+
+test('a native entity refusal ends only its view, and shared control errors end neither', async () => {
+  const fetch = liveControlFetch();
+  const error = { code: 'NOT_FOUND', message: 'Missing.' };
+  fetch.mockResolvedValueOnce(
+    jsonResponse({ results: [{ error, id: '1', ok: false }], version: 1 }),
+  );
+  const onLiveError = vi.fn();
+  const client = createClient({
+    onLiveError,
+    roots: {},
+    transport: createHTTPTransport({
+      eventSource: resetMockEventSource(),
+      fetch,
+      url: 'http://local/fate',
+    }),
+    types: [{ type: 'Post' }],
+  });
+  type Post = { __typename: 'Post'; id: string; title: string };
+  const PostView = view<Post>()({ title: true });
+  const watch = (id: string) =>
+    client.subscribeLiveView(PostView, client.ref<Post>('Post', id, PostView));
+  const first = watch('1');
+  const second = watch('2');
+  const source = await openLiveStream();
+  await waitFor(() => expect(onLiveError).toHaveBeenCalledTimes(2));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(source.closed).toBe(false);
+  source.message({ error, id: '1', kind: 'error' }, 'error');
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+  expect(JSON.parse(String(fetch.mock.calls[2]![1]?.body)).operations).toEqual([
+    { id: '1', kind: 'unsubscribe' },
+  ]);
+  expect(source.closed).toBe(false);
+  first();
+  second();
+  await waitFor(() => expect(source.closed).toBe(true));
 });

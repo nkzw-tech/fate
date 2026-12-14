@@ -8,7 +8,7 @@ import {
   ViewRef,
   ViewSelection,
 } from '@nkzw/fate';
-import { useEffect, useEffectEvent } from 'react';
+import { useEffect, useEffectEvent, useMemo } from 'react';
 import { useFateClient } from './context.tsx';
 import { useView } from './useView.tsx';
 
@@ -45,13 +45,18 @@ export function useLiveView<V extends View<any, any>>(
 ): ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined {
   const client = useFateClient();
   const resolvedRef = useDeferredValueSnapshot<ViewRef<ViewEntityName<V>> | null | undefined>(ref);
-  const liveRef = resolvedRef
-    ? client.ref<ViewEntity<V>>(
-        resolvedRef.__typename,
-        resolvedRef.id,
-        resolveView(view, resolvedRef),
-      )
-    : null;
+  // Deletion clears the client's ref cache while a mounted reader can still hold the old ref.
+  const liveRef = useMemo(
+    () =>
+      resolvedRef
+        ? client.ref<ViewEntity<V>>(
+            resolvedRef.__typename,
+            resolvedRef.id,
+            resolveView(view, resolvedRef),
+          )
+        : null,
+    [client, resolvedRef, view],
+  );
 
   const subscribeLiveView = useEffectEvent(() => {
     if (liveRef === null) {

@@ -97,7 +97,7 @@ import type {
   PersistenceSession,
   RequestPersistenceOptions,
 } from './persistence-types.ts';
-import { FateRequestError, type FateLiveConnectionEvent } from './protocol.ts';
+import { FateEntityError, FateRequestError, type FateLiveConnectionEvent } from './protocol.ts';
 import {
   abortable,
   readControl,
@@ -338,7 +338,7 @@ const normalizationId = (config: TypeConfig, record: AnyRecord, input?: Normaliz
     : config.getId(record);
 
 const emptySet = new Set<string>();
-const emptyDispose = () => undefined;
+const emptyDispose: () => void = () => undefined;
 const retainTargets = (targets: Map<string, number>, keys: Iterable<string>) => {
   for (const key of keys) {
     targets.set(key, (targets.get(key) ?? 0) + 1);
@@ -3408,16 +3408,31 @@ export class FateClient<
     }
 
     const args = resolvedArgsFromPlan(plan);
-    let unsubscribe: () => void;
+    const previousDeletion = this.store.deletionRevision(entityId, true);
+    // A transport can deliver an event before subscribeById returns its disposer.
+    const subscription = { count: 1, unsubscribe: emptyDispose };
+    this.liveSubscriptions.set(key, subscription);
+    const active = () =>
+      this.liveSubscriptions.get(key) === subscription && !this.persistenceDisposal?.signal.aborted;
+    const close = () => {
+      if (this.liveSubscriptions.get(key) === subscription) {
+        this.liveSubscriptions.delete(key);
+        try {
+          subscription.unsubscribe();
+        } catch (error) {
+          this.reportLiveError(error);
+        }
+      }
+    };
     try {
-      unsubscribe = this.transport.subscribeById!(
+      subscription.unsubscribe = this.transport.subscribeById!(
         type,
         id,
         remotePaths,
         this.clientState.remoteArgs(type, args, undefined, plan),
         {
           onData: (record, liveSelect) => {
-            if (this.persistenceDisposal?.signal.aborted || !record || typeof record !== 'object') {
+            if (!active() || !record || typeof record !== 'object') {
               return;
             }
 
@@ -3428,29 +3443,49 @@ export class FateClient<
             );
           },
           onDelete: (deletedId, revision) => {
+            if (!active()) {
+              return;
+            }
+            // Retire the entry before a notified reader can subscribe again.
+            this.store.batch(() => {
+              const target = toEntityId(type, deletedId ?? id);
+              this.deleteRecords(new Set([target]), revision);
+              // Other selections can receive the same deletion. A new subscription
+              // must survive a replay of the deletion it started after.
+              if (
+                target === entityId &&
+                (revision === undefined ||
+                  (revision !== previousDeletion &&
+                    this.store.deletionRevision(target, true) === revision))
+              ) {
+                close();
+              }
+            });
+          },
+          onError: (error) => {
+            // A connector can report a failed unsubscribe after the entry is gone.
             if (this.persistenceDisposal?.signal.aborted) {
               return;
             }
-            this.deleteRecord(type, deletedId ?? id, revision);
-          },
-          onError: (error) => {
-            if (!this.persistenceDisposal?.signal.aborted) {
-              this.reportLiveError(error);
+            this.reportLiveError(error);
+            if (
+              error instanceof FateEntityError &&
+              (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')
+            ) {
+              close();
             }
           },
         },
       );
+      if (!active()) {
+        subscription.unsubscribe();
+        return emptyDispose;
+      }
     } catch (error) {
+      close();
       this.reportLiveError(error);
       return emptyDispose;
     }
-
-    if (this.persistenceDisposal?.signal.aborted) {
-      unsubscribe();
-      return emptyDispose;
-    }
-    const subscription = { count: 1, unsubscribe };
-    this.liveSubscriptions.set(key, subscription);
 
     return () => {
       if (this.liveSubscriptions.get(key) === subscription) {
@@ -8529,8 +8564,8 @@ export class FateClient<
         return;
       }
 
-      current.unsubscribe();
       this.liveSubscriptions.delete(key);
+      current.unsubscribe();
     });
   }
 

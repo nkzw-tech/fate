@@ -10,7 +10,7 @@ import type {
   FateProtocolRequest,
   FateProtocolResponse,
 } from './protocol.ts';
-import { errorCodeFromStatus, FateRequestError } from './protocol.ts';
+import { errorCodeFromStatus, FateEntityError, FateRequestError } from './protocol.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isRecord } from './record.ts';
 import type { Transport } from './transport.ts';
@@ -186,11 +186,6 @@ const notifyLiveData = (
   handlers.onData(record);
 };
 
-const protocolError = (message: FateLiveMessage & { kind: 'error' }) =>
-  new FateRequestError(message.error.code, message.error.message, {
-    issues: message.error.issues,
-  });
-
 const pathsIntersect = (left: string, right: string): boolean =>
   left === right || left.startsWith(`${right}.`) || right.startsWith(`${left}.`);
 
@@ -327,12 +322,13 @@ const assertProtocolResponse = (value: unknown): FateProtocolResponse => {
   return value as FateProtocolResponse;
 };
 
-const resultValue = (result: FateOperationResult): unknown => {
+const resultValue = (result: FateOperationResult, operation?: FateOperation): unknown => {
   if (result.ok) {
     return result.data;
   }
 
-  throw new FateRequestError(result.error.code, result.error.message, {
+  const ErrorType = operation?.kind === 'byId' ? FateEntityError : FateRequestError;
+  throw new ErrorType(result.error.code, result.error.message, {
     issues: result.error.issues,
   });
 };
@@ -443,7 +439,7 @@ export function createHTTPTransport<
         }
 
         try {
-          entry.resolve(resultValue(result));
+          entry.resolve(resultValue(result, entry.operation));
         } catch (error) {
           entry.reject(error);
         }
@@ -757,7 +753,9 @@ export function createHTTPTransport<
         }
 
         if (message.kind === 'error') {
-          reportSubscriptionError(subscription, protocolError(message));
+          const ErrorType = 'onData' in subscription.handlers ? FateEntityError : FateRequestError;
+          const { code, issues, message: reason } = message.error;
+          reportSubscriptionError(subscription, new ErrorType(code, reason, { issues }));
           return;
         }
 
