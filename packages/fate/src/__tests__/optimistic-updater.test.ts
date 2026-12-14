@@ -637,7 +637,11 @@ test.each([undefined, 3])(
     expect(handlers!).not.toBe(old);
     old.onData(snapshot(10, 5));
     expect(client.store.read('Post:1')).toBeUndefined();
+    // Reconnects may replay the previous deletion before the new record arrives.
+    handlers!.onDelete?.(id, 2);
+    handlers!.onDelete?.(id, 3);
     handlers!.onData(snapshot(8, 4));
+    expect(client.store.read('Post:1')?.likes).toBe(8);
     handlers!.onDelete?.(id, 3);
     handlers!.onData(snapshot(9, 5));
     expect(client.store.read('Post:1')?.likes).toBe(9);

@@ -3408,6 +3408,7 @@ export class FateClient<
     }
 
     const args = resolvedArgsFromPlan(plan);
+    const previousDeletion = this.store.deletionRevision(entityId);
     // A transport can deliver an event before subscribeById returns its disposer.
     const subscription = { count: 1, unsubscribe: emptyDispose };
     this.liveSubscriptions.set(key, subscription);
@@ -3446,10 +3447,13 @@ export class FateClient<
               return;
             }
             const target = toEntityId(type, deletedId ?? id);
-            const deleted = this.deleteRecords(new Set([target]), revision);
+            this.deleteRecords(new Set([target]), revision);
+            // Other selections can receive the same deletion. A new subscription
+            // must survive a replay of the deletion it started after.
             if (
               target === entityId &&
-              (deleted.has(target) || this.store.deletionRevision(target) !== undefined)
+              (revision === undefined ||
+                (revision !== previousDeletion && this.store.deletionRevision(target) === revision))
             ) {
               close();
             }
