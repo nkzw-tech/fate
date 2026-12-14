@@ -155,3 +155,93 @@ test('bound actions retain selected result types through the Void RPC route', as
   expect(response).toMatchObject({ error: undefined, result: { id: '1', title: 'Saved' } });
   expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ select: ['title'] }));
 });
+
+// A stand-in for a `void/live` stream that records every event its subscribers
+// would receive. Like Void's own stream, `publish` resolves the environment itself and works outside a
+// request, while `withEnv(env).publish` takes it explicitly.
+const createSubscribedStream = () => {
+  const received: Array<{ data: unknown; topic: string; type?: string }> = [];
+  const deliver = (topic: string, data: unknown, options?: { type?: string }) => {
+    received.push({ data, topic, type: options?.type });
+    return Promise.resolve();
+  };
+  const stream: VoidFateLiveStream & { publish: typeof deliver } = {
+    connect: vi.fn(() => Promise.resolve(new Response('live'))),
+    control: vi.fn(() => Promise.resolve(new Response('control'))),
+    publish: deliver,
+    withEnv: () => ({ publish: deliver }),
+  };
+  return { received, stream };
+};
+
+const createLikeApp = () => {
+  const { received, stream } = createSubscribedStream();
+  const fateLive = createVoidFateLive();
+  const server = createFateServer({
+    mutations: {
+      like: {
+        resolve: ({ input }: { input: { id: string } }) => {
+          fateLive.live.update('Post', input.id, { changed: ['likes'] });
+          return { id: input.id };
+        },
+        type: 'Post',
+      },
+    },
+    roots: {},
+    sources: {
+      getSource: () => {
+        throw new Error('This test only executes mutations.');
+      },
+      registry: new Map(),
+    },
+  });
+  type API = InferFateAPI<typeof server>;
+  const route = defineVoidFateRoute(server, fateLive, { stream });
+  const mutations = {
+    like: mutation<
+      { __typename: 'Post'; id: string },
+      { id: string },
+      API['mutations']['like']['output']
+    >('Post'),
+  };
+  const roots = {};
+  const client = createClient<[typeof roots, typeof mutations]>({
+    mutations,
+    roots,
+    transport: createHTTPTransport<API>({
+      fetch: async (input, init) =>
+        (await route.POST({
+          env: {},
+          req: { raw: new Request(input, init) },
+        } as Parameters<typeof route.POST>[0])) as Response,
+      live: false,
+      url: 'http://test.local/fate',
+    }),
+    types: [{ type: 'Post' }],
+  });
+  return { client, live: fateLive.live, received };
+};
+
+test('delivers live updates published inside a fate request', async () => {
+  const { client, received } = createLikeApp();
+
+  await client.actions.like(null, { input: { id: 'post-1' } });
+
+  expect(received).toEqual([
+    { data: { changed: ['likes'], id: 'post-1' }, topic: 'entity:Post:post-1', type: 'update' },
+  ]);
+});
+
+// Known bug: outside a fate request (a webhook, a cron job, a non-fate route)
+// there is no async context, so the publish is dropped without an error.
+test.fails('delivers live updates published outside a fate request', async () => {
+  const { live, received } = createLikeApp();
+
+  // For example, a webhook handler that records a like made elsewhere.
+  live.update('Post', 'post-1', { changed: ['likes'] });
+  await Promise.resolve();
+
+  expect(received).toEqual([
+    { data: { changed: ['likes'], id: 'post-1' }, topic: 'entity:Post:post-1', type: 'update' },
+  ]);
+});
