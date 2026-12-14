@@ -1,4 +1,4 @@
-import { createHTTPTransport, type FateRecord } from '@nkzw/fate';
+import type { FateRecord } from '@nkzw/fate';
 import {
   createFateServer,
   dataView,
@@ -15,9 +15,10 @@ import { expect, test } from 'vite-plus/test';
 //
 // With void/live, the browser subscribes to fate's topic strings through the
 // HTTP transport's live connector, and `onSubscribe` receives only that string.
-// An `entity:<type>:<id>` topic names its record, but a
-// `connection:<procedure>:<hash>` topic carries only a hash of the list's
-// arguments, so a guard can't tell whose list it is.
+// fate exports the functions that build topics but nothing that reads them. A
+// `connection:` topic stores the list's arguments in fate's internal argument
+// serialization, so apps treat it as opaque. The fate server can read its own
+// topics and already knows which sources, relations and access checks apply.
 
 type User = { id: string; name: string; threads?: Array<Thread> };
 type Thread = { id: string; title: string };
@@ -26,12 +27,7 @@ type Viewer = { userId: string };
 // The API this proposal sketches. It doesn't exist yet, so the tests reach it
 // through this type rather than an import.
 type FateTopicAuthorizer = {
-  authorizeTopic(options: {
-    /** The list's arguments, sent alongside a `connection:` topic. */
-    args?: Readonly<{ id?: string }>;
-    ctx: Viewer;
-    topic: string;
-  }): Promise<boolean>;
+  authorizeTopic(options: { ctx: Viewer; topic: string }): Promise<boolean>;
 };
 
 const threadView = dataView<Thread>('Thread')({ id: true, title: true });
@@ -94,40 +90,6 @@ test('the fixture lets each user read only their own User record', async () => {
   expect(await readAs('bob')).toEqual([]);
 });
 
-test.fails('the live connector is told which list a connection topic is for', async () => {
-  const subscribes: Array<{ id: string; topic: string }> = [];
-  const transport = createHTTPTransport({
-    fetch: () => Promise.reject(new Error('This test only subscribes.')),
-    live: () => ({
-      async subscribe(options) {
-        subscribes.push(options);
-        return () => {};
-      },
-    }),
-    url: 'http://local/fate',
-  });
-
-  // How the client subscribes to Alice's `threads` list nested under her User.
-  const dispose = transport.subscribeConnection!(
-    'User.threads',
-    'Thread',
-    { id: 'alice' },
-    ['id', 'title'],
-    undefined,
-    { onEvent: () => {} },
-  );
-  await Promise.resolve();
-  dispose();
-
-  const topic = liveConnectionTopic('User.threads', { id: 'alice' });
-  const subscribe = subscribes.find((options) => options.topic === topic);
-
-  // Today the connector receives `{ id, onEvent, topic }`. The topic hides
-  // Alice's ID behind a hash, so `onSubscribe` can't authorize it without
-  // rebuilding every topic the viewer may hear and comparing strings.
-  expect(subscribe).toMatchObject({ args: { id: 'alice' }, procedure: 'User.threads' });
-});
-
 test.fails('refuses an entity topic when the subscriber cannot read the record', async () => {
   const server = createServer();
   expect(server.authorizeTopic).toBeTypeOf('function');
@@ -141,17 +103,24 @@ test.fails("refuses a connection topic when the subscriber cannot read the list'
   const server = createServer();
   expect(server.authorizeTopic).toBeTypeOf('function');
 
-  const args = { id: 'alice' };
-  const topic = liveConnectionTopic('User.threads', args);
-  await expect(server.authorizeTopic!({ args, ctx: { userId: 'alice' }, topic })).resolves.toBe(
-    true,
-  );
-  await expect(server.authorizeTopic!({ args, ctx: { userId: 'bob' }, topic })).resolves.toBe(
-    false,
-  );
+  // Alice's `threads` list, nested under her User record.
+  const topic = liveConnectionTopic('User.threads', { id: 'alice' });
+  await expect(server.authorizeTopic!({ ctx: { userId: 'alice' }, topic })).resolves.toBe(true);
+  await expect(server.authorizeTopic!({ ctx: { userId: 'bob' }, topic })).resolves.toBe(false);
+});
 
-  // Arguments that don't hash to the topic can't be used to borrow access.
-  await expect(
-    server.authorizeTopic!({ args: { id: 'bob' }, ctx: { userId: 'bob' }, topic }),
-  ).resolves.toBe(false);
+test.fails('refuses topics that name no type, list or relation the server knows', async () => {
+  const server = createServer();
+  expect(server.authorizeTopic).toBeTypeOf('function');
+
+  const ctx = { userId: 'alice' };
+  for (const topic of [
+    liveEntityTopic('Secret', 'alice'),
+    liveConnectionTopic('User.secrets', { id: 'alice' }),
+    liveConnectionTopic('secrets', {}),
+    'connection:User.threads:not-arguments',
+    'anything-else',
+  ]) {
+    await expect(server.authorizeTopic!({ ctx, topic })).resolves.toBe(false);
+  }
 });
