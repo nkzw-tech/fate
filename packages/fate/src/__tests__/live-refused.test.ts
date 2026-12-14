@@ -114,6 +114,26 @@ test.each([
   dispose();
 });
 
+test('ignores a final delete delivered synchronously during unsubscribe', async () => {
+  const unsubscribe = vi.fn();
+  const client = createClient({
+    roots: {},
+    transport: {
+      fetchById: async () => [],
+      subscribeById: (_type, id, _select, _args, handlers) => () => {
+        unsubscribe();
+        handlers.onDelete?.(id);
+      },
+    },
+    types: [{ type: 'Post' }],
+  });
+  const PostView = view<Post>()({ title: true });
+  const dispose = client.subscribeLiveView(PostView, client.ref<Post>('Post', 'post-1', PostView));
+  dispose();
+  await Promise.resolve();
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
 test.each(['release', 'delete'])('reports a rejected unsubscribe after %s', async (action) => {
   const error = new Error('Could not unsubscribe');
   const { dispose, emit, onLiveError } = subscribeToPost(

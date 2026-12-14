@@ -8560,8 +8560,8 @@ export class FateClient<
         return;
       }
 
-      current.unsubscribe();
       this.liveSubscriptions.delete(key);
+      current.unsubscribe();
     });
   }
 
