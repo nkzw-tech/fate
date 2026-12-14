@@ -1,6 +1,7 @@
 import {
+  type FieldResult,
   Deferred,
-  resolveView,
+  isDeferred,
   View,
   ViewData,
   ViewEntity,
@@ -10,13 +11,11 @@ import {
 } from '@nkzw/fate';
 import { useEffect, useEffectEvent, useMemo } from 'react';
 import { useFateClient } from './context.tsx';
-import { useView } from './useView.tsx';
+import { useViewSnapshot, type ViewInput } from './useViewSnapshots.ts';
 
 type ViewEntityWithTypename<V extends View<any, any>> = ViewEntity<V> & {
   __typename: ViewEntityName<V>;
 };
-
-import { useDeferredValueSnapshot } from './useViewSnapshots.ts';
 
 /**
  * Resolves a reference against a view and subscribes to live server updates for
@@ -30,32 +29,35 @@ export function useLiveView<
   R extends ViewRef<ViewEntityName<V>> | null | undefined,
 >(
   view: V,
-  ref: R,
-): R extends null | undefined ? R : ViewData<ViewEntityWithTypename<V>, ViewSelection<V>>;
+  ref: Deferred<FieldResult<R>>,
+): FieldResult<
+  ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | Extract<R, null | undefined>
+>;
 export function useLiveView<
   V extends View<any, any>,
-  R extends Deferred<ViewRef<ViewEntityName<V>>> | null | undefined,
+  R extends ViewRef<ViewEntityName<V>> | null | undefined,
 >(
   view: V,
   ref: R,
 ): R extends null | undefined ? R : ViewData<ViewEntityWithTypename<V>, ViewSelection<V>>;
-export function useLiveView<V extends View<any, any>>(
+export function useLiveView<
+  V extends View<any, any>,
+  R extends Deferred<ViewRef<ViewEntityName<V>> | null | undefined> | null | undefined,
+>(
   view: V,
-  ref: Deferred<ViewRef<ViewEntityName<V>>> | ViewRef<ViewEntityName<V>> | null | undefined,
-): ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined {
+  ref: R,
+): R extends Deferred<infer Ref>
+  ? ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | Extract<Ref, null | undefined>
+  : R;
+export function useLiveView<V extends View<any, any>>(view: V, ref: ViewInput<V>) {
   const client = useFateClient();
-  const resolvedRef = useDeferredValueSnapshot<ViewRef<ViewEntityName<V>> | null | undefined>(ref);
+  const snapshot = useViewSnapshot(view, ref);
+  const resolvedRef = isDeferred(ref) ? snapshot.resolvedRef : ref;
   // Deletion clears the client's ref cache while a mounted reader can still hold the old ref.
+  const deferred = isDeferred(ref) ? ref : undefined;
   const liveRef = useMemo(
-    () =>
-      resolvedRef
-        ? client.ref<ViewEntity<V>>(
-            resolvedRef.__typename,
-            resolvedRef.id,
-            resolveView(view, resolvedRef),
-          )
-        : null,
-    [client, resolvedRef, view],
+    () => client.liveViewRef(view, resolvedRef, deferred),
+    [client, resolvedRef, view, deferred],
   );
 
   const subscribeLiveView = useEffectEvent(() => {
@@ -63,10 +65,10 @@ export function useLiveView<V extends View<any, any>>(
       return;
     }
 
-    return client.subscribeLiveView(view, liveRef);
+    return client.subscribeLiveView(view, liveRef, deferred);
   });
 
-  useEffect(() => subscribeLiveView(), [client, view, liveRef]);
+  useEffect(() => subscribeLiveView(), [client, view, liveRef, deferred]);
 
-  return useView(view, resolvedRef);
+  return snapshot.data;
 }

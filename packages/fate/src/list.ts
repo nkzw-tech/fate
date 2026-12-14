@@ -1,9 +1,39 @@
 import { getAbsentCursorKeys, hashArgs } from './args.ts';
 import type { FateClient } from './client.ts';
-import type { FieldResult } from './error-boundary.ts';
+import { getDeferredMetadata } from './defer.ts';
+import { boundaryMode, isBoundary, type FieldResult } from './error-boundary.ts';
 import { keyPart } from './key.ts';
 import type { List } from './store.ts';
+import { isViewTag } from './types.ts';
 import type { Deferred, Pagination, ConnectionMetadata, EntityId, View } from './types.ts';
+
+export type ConnectionSelection = { items?: { node?: unknown } };
+
+export const hasRowBoundary = (selection: ConnectionSelection) => isBoundary(selection.items?.node);
+
+const rowViews = {
+  null: new WeakMap<object, View<any, any>>(),
+  result: new WeakMap<object, View<any, any>>(),
+};
+
+export function getNodeView(view: ConnectionSelection): View<any, any> {
+  const node = view.items?.node;
+  // Inline wrappers around the same view must not restart every row subscription.
+  if (isBoundary(node) && node.selection && typeof node.selection === 'object') {
+    const cache = rowViews[boundaryMode(node)];
+    let wrapped = cache.get(node.selection);
+    if (!wrapped) {
+      wrapped = { items: { node } } as View<any, any>;
+      cache.set(node.selection, wrapped);
+    }
+    return wrapped;
+  }
+  if (node && typeof node === 'object' && Object.keys(node).some(isViewTag)) {
+    return node as View<any, any>;
+  }
+  // Keep inline selections wrapped, but let the page supply its cursor.
+  return (view.items && 'args' in view ? { items: view.items } : view) as View<any, any>;
+}
 
 export type ConnectionValue = { items?: ReadonlyArray<unknown>; pagination?: Pagination };
 type NullableConnection = ConnectionValue | null | undefined;
@@ -19,6 +49,13 @@ export type ConnectionItems<C> =
         : C extends { items?: ReadonlyArray<infer Item> }
           ? ReadonlyArray<Item> | Extract<C['items'], undefined>
           : undefined;
+
+export const pendingConnectionItems = (deferred: Deferred<unknown>) => {
+  const { selection } = getDeferredMetadata(deferred);
+  return isBoundary(selection) && boundaryMode(selection) === 'result'
+    ? { ok: true, value: [] }
+    : [];
+};
 
 export const connectionValue = (input: ConnectionInput) =>
   input && 'ok' in input ? (input.ok ? input.value : null) : input;
@@ -242,8 +279,13 @@ export const extendListWindow = (
   };
 };
 
+export const getConnectionReaderKey = (metadata: ConnectionMetadata | undefined | null) =>
+  metadata
+    ? `${metadata.boundary ?? ''}|${metadata.key}|${metadata.windowKey ?? getListWindowKey(metadata.args)}`
+    : '';
+
 type ConnectionReader = {
-  getSnapshot: () => List | undefined;
+  getSnapshot: () => (List & { rows?: ReadonlyArray<unknown> }) | undefined;
   load: (view: View<any, any>, direction: 'forward' | 'backward') => Promise<void>;
   subscribe: (listener: () => void) => () => void;
 };
@@ -252,10 +294,29 @@ type ConnectionReader = {
 export function createConnectionReader(
   client: FateClient<any, any>,
   metadata: ConnectionMetadata,
+  rowView?: View<any, any>,
 ): ConnectionReader {
   const pending = new Map<'forward' | 'backward', Promise<void>>();
-  const getSnapshot = () =>
-    getListWindow(client.store.getListState(metadata.key), metadata.args, metadata.windowKey);
+  let previous: List | undefined;
+  let projection: ReturnType<typeof client.readBoundedRows> | undefined;
+  const getSnapshot = () => {
+    const list = getListWindow(
+      client.store.getListState(metadata.key),
+      metadata.args,
+      metadata.windowKey,
+    );
+    if (!rowView) {
+      return list;
+    }
+    if (previous !== list) {
+      previous = list;
+      projection = undefined;
+    }
+    if (list && !projection?.isCurrent()) {
+      projection = client.readBoundedRows(list, rowView, metadata.type, projection);
+    }
+    return projection?.snapshot;
+  };
   return {
     getSnapshot,
     load(view: View<any, any>, direction: 'forward' | 'backward') {
@@ -286,7 +347,25 @@ export function createConnectionReader(
       return loading;
     },
     subscribe(listener: () => void) {
-      return client.store.subscribeList(metadata.key, listener);
+      if (!rowView) {
+        return client.store.subscribeList(metadata.key, listener);
+      }
+      let current = getSnapshot();
+      const fields = client.store.observeFields(() => {
+        const next = getSnapshot();
+        // A link can change the fields we observe without changing the row result.
+        fields.update(projection?.coverage ?? []);
+        if (current !== next) {
+          current = next;
+          listener();
+        }
+      }, true);
+      fields.update(projection?.coverage ?? []);
+      const stop = client.store.subscribeList(metadata.key, fields.changed);
+      return () => {
+        stop();
+        fields.dispose();
+      };
     },
   };
 }

@@ -1,41 +1,39 @@
-import type { Deferred } from '@nkzw/fate';
-import { createConnectionReader, getListEntries, getListWindowKey } from '@nkzw/fate/list';
+import {
+  type ListInput,
+  type ConnectionItems,
+  type ConnectionInput,
+  connectionValue,
+  connectionItems,
+  createConnectionReader,
+  getListEntries,
+  getConnectionReaderKey,
+  hasRowBoundary,
+} from '@nkzw/fate/list';
 import { useCallback, useDeferredValue, useMemo, useSyncExternalStore } from 'react';
 import { useFateClient, useHydrationReader } from './context.tsx';
-import {
-  useListViewInfo,
-  type ConnectionItems,
-  type ConnectionSelection,
-  type ConnectionValue,
-  type ResolvedConnection,
-  type LoadMoreFn,
-} from './listView.ts';
+import { useListViewInfo, type ConnectionSelection, type LoadMoreFn } from './listView.ts';
 import { useDeferredValueSnapshot } from './useViewSnapshots.ts';
 
 /**
  * Subscribes to a connection field, returning the current items and pagination
  * helpers to load the next or previous page. Nullish connections return undefined items.
  */
-export function useListView<
-  C extends ConnectionValue | Deferred<ConnectionValue | null | undefined> | null | undefined,
->(
+export function useListView<C extends ListInput>(
   selection: ConnectionSelection,
   connection: C,
-): [ConnectionItems<ResolvedConnection<C>>, LoadMoreFn | null, LoadMoreFn | null] {
+): [ConnectionItems<C>, LoadMoreFn | null, LoadMoreFn | null] {
   const client = useFateClient();
   const hydrationReader = useHydrationReader(client);
-  const resolvedConnection = useDeferredValueSnapshot<ConnectionValue | null | undefined>(
-    connection,
-  );
+  const input = useDeferredValueSnapshot<ConnectionInput>(connection);
+  const resolvedConnection = connectionValue(input);
   const { metadata, nodeView } = useListViewInfo(selection, resolvedConnection);
 
-  const identity = metadata
-    ? `${metadata.key}|${metadata.windowKey ?? getListWindowKey(metadata.args)}`
-    : '';
+  const identity = getConnectionReaderKey(metadata);
+  const rowView = hasRowBoundary(selection) ? nodeView : undefined;
   const reader = useMemo(
-    () => (metadata ? createConnectionReader(client, metadata) : null),
+    () => (metadata ? createConnectionReader(client, metadata, rowView) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [client, identity],
+    [client, identity, rowView],
   );
   const subscribe = useCallback(
     (listener: () => void) => reader?.subscribe(listener) ?? (() => {}),
@@ -45,18 +43,17 @@ export function useListView<
   const getServerSnapshot = useMemo(
     () =>
       hydrationReader && metadata
-        ? createConnectionReader(hydrationReader, metadata).getSnapshot
+        ? createConnectionReader(hydrationReader, metadata, rowView).getSnapshot
         : getSnapshot,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getSnapshot, hydrationReader, identity],
+    [getSnapshot, hydrationReader, identity, rowView],
   );
-
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const snapshot = useMemo(() => ({ reader, state: current }), [reader, current]);
   const deferred = useDeferredValue(snapshot);
   // A deferred list can retain refs after their records have been removed.
   // Use the current items and cursors together in that case.
-  const stale = deferred.state !== current && deferred.state;
+  const stale = deferred.state !== snapshot.state && deferred.state;
   const listState =
     deferred.reader !== reader ||
     (stale &&
@@ -72,15 +69,16 @@ export function useListView<
   const previousCursor = pagination?.previousCursor;
 
   const items = useMemo(() => {
-    if (metadata && listState) {
-      return getListEntries(listState).map(({ cursor, id }) => ({
-        cursor,
-        node: client.rootListRef(id, nodeView),
-      }));
-    }
-
-    return resolvedConnection?.items;
-  }, [client, resolvedConnection?.items, listState, metadata, nodeView]);
+    const current =
+      metadata && listState
+        ? (listState.rows ??
+          getListEntries(listState).map(({ cursor, id }) => ({
+            cursor,
+            node: client.rootListRef(id, nodeView),
+          })))
+        : resolvedConnection?.items;
+    return connectionItems(input, current);
+  }, [client, input, resolvedConnection?.items, listState, metadata, nodeView]);
 
   const loadNext = useMemo(
     () => (reader && hasNext && nextCursor ? () => reader.load(nodeView, 'forward') : null),
@@ -92,5 +90,5 @@ export function useListView<
     [reader, hasPrevious, previousCursor, nodeView],
   );
 
-  return [items as ConnectionItems<ResolvedConnection<C>>, loadNext, loadPrevious];
+  return [items as ConnectionItems<C>, loadNext, loadPrevious];
 }

@@ -3,8 +3,8 @@ import { alias } from '../alias.ts';
 import { createClient } from '../client.ts';
 import { defer, isDeferred } from '../defer.ts';
 import { errorBoundary } from '../error-boundary.ts';
-import { partialError } from '../field-errors.ts';
-import { createConnectionReader, getListWindow } from '../list.ts';
+import { FieldFailure, partialError } from '../field-errors.ts';
+import { createConnectionReader, getListWindow, getNodeView } from '../list.ts';
 import { mutation } from '../mutation.ts';
 import { clientRoot } from '../root.ts';
 import type { Transport } from '../transport.ts';
@@ -643,6 +643,42 @@ test.each([false, true])(
 
 const windowMetadata = (connection: unknown) =>
   (connection as { [ConnectionTag]: ConnectionMetadata })[ConnectionTag];
+
+test('row boundaries follow a new link even when both records are healthy', async () => {
+  const selection = {
+    items: { node: errorBoundary(view<Item & { child: Item }>()({ child: ItemView })) },
+  };
+  const client = createClient({
+    roots: { items: clientRoot('Item') },
+    transport: {
+      fetchById: async () => [],
+      fetchList: async () => ({
+        items: [{ cursor: '1', node: { child: { id: '2', name: 'Ada' }, id: '1' } }],
+        pagination: { hasNext: false, hasPrevious: false },
+      }),
+      supportsFieldErrors: true,
+    },
+    types: [{ fields: { child: { type: 'Item' } }, type: 'Item' }],
+  });
+  const { items } = await client.request({ items: { list: selection } });
+  const reader = createConnectionReader(client, windowMetadata(items), getNodeView(selection));
+  const listener = vi.fn();
+  const stop = reader.subscribe(listener);
+  try {
+    const initial = reader.getSnapshot();
+    client.write('Item', { child: { id: '3', name: 'Grace' }, id: '1' }, new Set(['child.name']));
+    await Promise.resolve();
+    expect(listener).not.toHaveBeenCalled();
+    expect(reader.getSnapshot()).toBe(initial);
+    const name = new FieldFailure([{ message: 'offline', path: ['child', 'name'] }]);
+    client.write('Item', { id: '3', name }, new Set(['name']));
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledOnce();
+    expect(reader.getSnapshot()?.rows).toMatchObject([{ node: { ok: false } }]);
+  } finally {
+    stop();
+  }
+});
 
 test('a logical view restores its own paginated range without adopting another view range', async () => {
   const { client, fetchList } = setup();

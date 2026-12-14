@@ -2,8 +2,10 @@
 
 import {
   createClient,
+  createHTTPTransport,
   clientRoot,
   defer,
+  errorBoundary,
   view,
   type ConnectionRef,
   type Transport,
@@ -29,7 +31,7 @@ const setup = () => {
   const fetchById = vi.fn<Transport['fetchById']>(async () => []);
   const client = createClient({
     roots: {},
-    transport: { fetchById },
+    transport: { fetchById, supportsFieldErrors: true },
     types: [{ fields: { comments: { listOf: 'Comment' } }, type: 'Post' }, { type: 'Comment' }],
   });
   return { client, fetchById };
@@ -114,6 +116,31 @@ test('preserves optional or missing items as potentially absent', async () => {
   try {
     expect(await resource.items.ready()).toBeUndefined();
     expect(await resource.withoutItems.ready()).toBeUndefined();
+  } finally {
+    app.unmount();
+  }
+});
+
+test('deferred list boundaries expose a valid result while pending', async () => {
+  type Post = { __typename: 'Post'; comments: Array<Comment>; id: string };
+  const PostView = view<Post>()({ comments: defer(errorBoundary(Selection)) });
+  const { client, fetchById } = setup();
+  client.write('Post', { id: 'post' }, new Set(['id']));
+  fetchById.mockResolvedValue([{ comments: page(['1'], false), id: 'post' }]);
+  const { data } = await client.readView(PostView, client.ref('Post', 'post', PostView));
+  const { app, resource } = mount(client, () => [
+    useListView(Selection, data.comments),
+    useLiveListView(Selection, data.comments),
+  ]);
+  try {
+    for (const list of resource) {
+      expect(list.pending.value).toBe(true);
+      expect(list[0].value).toEqual({ ok: true, value: [] });
+    }
+    for (const list of resource) {
+      expect(await list.ready()).toMatchObject({ ok: true, value: [{ node: { id: '1' } }] });
+      expect(list.pending.value).toBe(false);
+    }
   } finally {
     app.unmount();
   }
@@ -205,6 +232,78 @@ test('list readers keep independent bounded ranges while sharing cached pages', 
 
 const requestWithLivePolicy = (append: 'edge' | 'visible') => ({
   comments: { list: { ...Selection, live: { append } } },
+});
+
+test('stable row boundaries observe recovery without a membership change', async () => {
+  const selection = { items: { node: errorBoundary(CommentView, { fallback: null }) } };
+  const client = createClient({
+    roots: { comments: clientRoot('Comment') },
+    transport: createHTTPTransport({
+      fetch: async () =>
+        Response.json({
+          results: [
+            {
+              data: {
+                items: [{ node: { content: null, id: '2' } }, { node: { content: 'ok', id: '3' } }],
+              },
+              error: { code: 'INTERNAL_ERROR', message: 'offline' },
+              fieldErrors: [{ message: 'offline', path: ['items', 0, 'node', 'content'] }],
+              id: '1',
+              ok: false,
+            },
+          ],
+          version: 1,
+        }),
+      live: false,
+      url: '/fate',
+    }),
+    types: [{ type: 'Comment' }],
+  });
+  const { comments } = await client.request({ comments: { list: selection } });
+  const { app, resource } = mount(client, () => useListView(selection, comments));
+  try {
+    await resource.ready();
+    const initial = resource[0].value;
+    expect(initial).toMatchObject([{ node: null }, { node: { id: '3' } }]);
+    client.write('Comment', { content: 'new', id: '3' }, new Set(['content']));
+    await nextTick();
+    expect(resource[0].value).toBe(initial);
+    client.write('Comment', { content: 'ok', id: '2' }, new Set(['content']));
+    await nextTick();
+    expect(resource[0].value).toMatchObject([{ node: { id: '2' } }, { node: { id: '3' } }]);
+    expect(resource[0].value[1]).toBe(initial[1]);
+  } finally {
+    app.unmount();
+  }
+});
+
+test('row boundaries use the next cursor and keep wrapping newly loaded nodes', async () => {
+  const fetchList = vi
+    .fn<NonNullable<Transport['fetchList']>>()
+    .mockResolvedValueOnce(page(['first'], true))
+    .mockResolvedValueOnce(page(['second'], false));
+  const client = createClient({
+    roots: { comments: clientRoot('Comment') },
+    transport: { fetchById: async () => [], fetchList, supportsFieldErrors: true },
+    types: [{ type: 'Comment' }],
+  });
+  const selection = {
+    args: { after: 'start', first: 1 },
+    items: { node: errorBoundary(CommentView) },
+  };
+  const { comments } = await client.request({ comments: { list: selection } });
+  const { app, resource } = mount(client, () => useListView(selection, comments));
+  try {
+    await resource.ready();
+    await resource[1].value!();
+    expect(fetchList.mock.lastCall![2]).toEqual({ after: 'first', first: 1 });
+    expect(resource[0].value).toMatchObject([
+      { node: { ok: true, value: { id: 'first' } } },
+      { node: { ok: true, value: { id: 'second' } } },
+    ]);
+  } finally {
+    app.unmount();
+  }
 });
 
 test('updates the live policy when the connection keeps the same cache key', async () => {

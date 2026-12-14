@@ -1,4 +1,5 @@
 import {
+  type FieldResult,
   type Deferred,
   type EntityId,
   type FateClient,
@@ -13,7 +14,12 @@ import { useFateClient, useHydrationReader, useViewClient } from './context.tsx'
 import { fulfilledThenable, isFulfilledThenable } from './thenable.ts';
 
 export type ViewInput<V extends View<any, any>> =
-  | Deferred<ViewRef<ViewEntityName<V>> | null | undefined>
+  | Deferred<
+      | ViewRef<ViewEntityName<V>>
+      | FieldResult<ViewRef<ViewEntityName<V>> | null | undefined>
+      | null
+      | undefined
+    >
   | ViewRef<ViewEntityName<V>>
   | null
   | undefined;
@@ -21,6 +27,7 @@ export type ViewInput<V extends View<any, any>> =
 type Snapshot = Readonly<{
   coverage: ReadonlyArray<readonly [EntityId, ReadonlySet<string>]>;
   data: unknown;
+  resolvedRef?: ViewRef<string> | null;
 }>;
 type ReadSnapshot = () => PromiseLike<Snapshot>;
 
@@ -92,7 +99,9 @@ const createReader = <V extends View<any, any>>(
   return () => {
     const deferred = client.readDeferredForRender(ref, scope.current);
     const readResolved = (value: Awaited<typeof deferred>): PromiseLike<Snapshot> => {
-      const resolved = value.data;
+      const data = value.data;
+      const result = data && 'ok' in data ? data : undefined;
+      const resolved = data && 'ok' in data ? (data.ok ? data.value : null) : data;
       if (resolved == null) {
         previous = undefined;
       }
@@ -102,7 +111,12 @@ const createReader = <V extends View<any, any>>(
             ? empty
             : absent
           : readRef(client.ref(resolved.__typename, resolved.id, resolveView(view, resolved)));
-      const sourceKey = isFulfilledThenable(source) ? source.value : source;
+      const sourceKey =
+        result && !result.ok
+          ? result.errors[0]
+          : isFulfilledThenable(source)
+            ? source.value
+            : source;
       if (sourceKey === mergedSource && sameCoverage(value.coverage, mergedCoverage)) {
         return mergedSnapshot;
       }
@@ -110,7 +124,8 @@ const createReader = <V extends View<any, any>>(
       mergedCoverage = value.coverage;
       const merge = (snapshot: Snapshot): Snapshot => ({
         coverage: combineCoverage([value, snapshot]),
-        data: snapshot.data,
+        data: result ? (result.ok ? { ok: true, value: snapshot.data } : result) : snapshot.data,
+        resolvedRef: resolved,
       });
       mergedSnapshot = isFulfilledThenable(source)
         ? fulfilledThenable(merge(source.value))
@@ -219,37 +234,15 @@ const createArrayReader = <V extends View<any, any>>(
 const createSubscribe =
   (client: FateClient<any, any>, getSnapshot: ReadSnapshot, batch: boolean) =>
   (onStoreChange: () => void) => {
-    const subscriptions = new Map<
-      EntityId,
-      { paths: ReadonlySet<string>; unsubscribe: () => void }
-    >();
-    let disposed = false;
     let pending: PromiseLike<Snapshot> | undefined;
-    let scheduled = false;
-    const notify = () => {
-      if (disposed) {
-        return;
-      }
+    const fields = client.store.observeFields(() => {
       try {
         updateSubscriptions();
       } catch {
         // React reads snapshot errors so error boundaries can handle them.
       }
       onStoreChange();
-    };
-    const onChange = () => {
-      if (!batch) {
-        notify();
-      } else if (!scheduled) {
-        // A response can update many selected entities in the same turn. Read
-        // the array once after those writes, rather than once per entity.
-        scheduled = true;
-        queueMicrotask(() => {
-          scheduled = false;
-          notify();
-        });
-      }
-    };
+    }, batch);
     const updateSubscriptions = () => {
       const snapshot = getSnapshot();
       if (!isFulfilledThenable(snapshot)) {
@@ -257,12 +250,12 @@ const createSubscribe =
           pending = snapshot;
           Promise.resolve(snapshot).then(
             () => {
-              if (!disposed && pending === snapshot) {
-                onChange();
+              if (pending === snapshot) {
+                fields.changed();
               }
             },
             () => {
-              if (!disposed && pending === snapshot) {
+              if (pending === snapshot) {
                 onStoreChange();
               }
             },
@@ -271,32 +264,12 @@ const createSubscribe =
         return;
       }
       pending = undefined;
-      const nextIds = new Set<EntityId>();
-      for (const [id, paths] of snapshot.value.coverage) {
-        nextIds.add(id);
-        const previous = subscriptions.get(id);
-        if (!previous || !samePaths(paths, previous.paths)) {
-          previous?.unsubscribe();
-          subscriptions.set(id, {
-            paths,
-            unsubscribe: client.store.subscribe(id, paths, onChange),
-          });
-        }
-      }
-      for (const [id, { unsubscribe }] of subscriptions) {
-        if (!nextIds.has(id)) {
-          unsubscribe();
-          subscriptions.delete(id);
-        }
-      }
+      fields.update(snapshot.value.coverage);
     };
     updateSubscriptions();
     return () => {
-      disposed = true;
-      for (const { unsubscribe } of subscriptions.values()) {
-        unsubscribe();
-      }
-      subscriptions.clear();
+      pending = undefined;
+      fields.dispose();
     };
   };
 
@@ -361,7 +334,7 @@ export function useDeferredValueSnapshot<T>(input: T | Deferred<T>): T {
         : getSnapshot,
     [getSnapshot, hydrationReader, input, scope],
   );
-  return useSnapshot(client, hydrationReader, getSnapshot, getServerSnapshot, true) as T;
+  return useSnapshot(client, hydrationReader, getSnapshot, getServerSnapshot, true).data as T;
 }
 
 export function useViewSnapshots<V extends View<any, any>>(
@@ -388,20 +361,15 @@ export function useViewSnapshots<V extends View<any, any>>(
       hydrationReader ? createArrayReader(hydrationReader, view, stableRefs, scope) : getSnapshot,
     [getSnapshot, hydrationReader, view, stableRefs, scope],
   );
-  return useSnapshot(
-    client,
-    hydrationReader,
-    getSnapshot,
-    getServerSnapshot,
-    true,
-  ) as ReadonlyArray<unknown>;
+  return useSnapshot(client, hydrationReader, getSnapshot, getServerSnapshot, true)
+    .data as ReadonlyArray<unknown>;
 }
 
 export function useViewSnapshot<V extends View<any, any>>(
   view: V,
   ref: ViewInput<V>,
   explicitClient?: FateClient<any, any> | null,
-): unknown {
+): Snapshot {
   const client = useViewClient(explicitClient);
   const hydrationReader = useHydrationReader(client);
   const scope = useReadScope();
@@ -475,7 +443,7 @@ function useSnapshot(
   read: ReadSnapshot,
   readServer: ReadSnapshot,
   batch: boolean,
-): unknown {
+): Snapshot {
   const { getServerSnapshot, getSnapshot } = useMemo(
     () => hydrationSnapshots(client, hydrationReader, read, readServer),
     [client, hydrationReader, read, readServer],
@@ -486,6 +454,5 @@ function useSnapshot(
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const input = useMemo(() => ({ reader: getSnapshot, snapshot: current }), [getSnapshot, current]);
   const deferred = useDeferredValue(input);
-  const snapshot = use(deferred.reader === getSnapshot ? deferred.snapshot : current);
-  return snapshot.data;
+  return use(deferred.reader === getSnapshot ? deferred.snapshot : current);
 }

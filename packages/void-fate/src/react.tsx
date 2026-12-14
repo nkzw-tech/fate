@@ -62,6 +62,7 @@ export type VoidFateClientProps = {
   livePath?: string;
   liveRetryMs?: number;
   liveUrl?: string | URL;
+  onFieldError?: (error: import('@nkzw/fate').FieldError) => void;
   onLiveError?: (error: unknown) => void;
   origin?: string | URL;
   /**
@@ -85,6 +86,9 @@ const createVoidFateClient = createGeneratedFateClient as unknown as (
   options?: CreateVoidFateClientOptions,
 ) => FateClientType<any, any>;
 
+const sessionKeyPart = (value?: string | null) =>
+  value == null ? '-' : `${value.length}:${value}`;
+
 export function VoidFateClient({
   children,
   fetch,
@@ -92,6 +96,7 @@ export function VoidFateClient({
   livePath,
   liveRetryMs,
   liveUrl,
+  onFieldError,
   onLiveError,
   origin,
   persistence,
@@ -126,6 +131,7 @@ export function VoidFateClient({
         livePath,
         liveRetryMs,
         liveUrl,
+        onFieldError,
         onLiveError,
         origin,
         persistence: persistenceKey
@@ -156,6 +162,7 @@ export function VoidFateClient({
       maxBytes,
       mutationMaxAge,
       name,
+      onFieldError,
       onLiveError,
       online,
       origin,
@@ -183,7 +190,7 @@ export function VoidFateClient({
   }, [fate]);
 
   return (
-    <FateClient client={fate} key={JSON.stringify([userId, persistenceKey])}>
+    <FateClient client={fate} key={sessionKeyPart(userId) + sessionKeyPart(persistenceKey)}>
       {children}
     </FateClient>
   );

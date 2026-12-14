@@ -1,4 +1,5 @@
 import {
+  type FieldResult,
   type Deferred,
   type EntityId,
   type View,
@@ -47,31 +48,49 @@ export function useView<
   R extends ViewRef<ViewEntityName<V>> | null | undefined,
 >(
   view: V,
-  ref: MaybeRefOrGetter<R>,
+  ref: MaybeRefOrGetter<Deferred<FieldResult<R>>>,
 ): ViewResource<
-  R extends null | undefined ? R : ViewData<ViewEntityWithTypename<V>, ViewSelection<V>>
+  FieldResult<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | Extract<R, null | undefined>>
 >;
 export function useView<
   V extends View<any, any>,
-  R extends Deferred<ViewRef<ViewEntityName<V>>> | null | undefined,
+  R extends ViewRef<ViewEntityName<V>> | null | undefined,
 >(
   view: V,
   ref: MaybeRefOrGetter<R>,
 ): ViewResource<
   R extends null | undefined ? R : ViewData<ViewEntityWithTypename<V>, ViewSelection<V>>
 >;
+export function useView<
+  V extends View<any, any>,
+  R extends Deferred<ViewRef<ViewEntityName<V>> | null | undefined> | null | undefined,
+>(
+  view: V,
+  ref: MaybeRefOrGetter<R>,
+): ViewResource<
+  R extends Deferred<infer Ref>
+    ? ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | Extract<Ref, null | undefined>
+    : R
+>;
 export function useView<V extends View<any, any>>(
   view: V,
   ref: MaybeRefOrGetter<
-    Deferred<ViewRef<ViewEntityName<V>>> | ViewRef<ViewEntityName<V>> | null | undefined
+    | Deferred<ViewRef<ViewEntityName<V>> | null | undefined>
+    | ViewRef<ViewEntityName<V>>
+    | null
+    | undefined
   >,
 ): ViewResource<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined>;
 export function useView<V extends View<any, any>>(
   view: V,
   ref: MaybeRefOrGetter<
-    Deferred<ViewRef<ViewEntityName<V>>> | ViewRef<ViewEntityName<V>> | null | undefined
+    | Deferred<FieldResult<ViewRef<ViewEntityName<V>> | null | undefined>>
+    | Deferred<ViewRef<ViewEntityName<V>> | null | undefined>
+    | ViewRef<ViewEntityName<V>>
+    | null
+    | undefined
   >,
-): ViewResource<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined> {
+): ViewResource<unknown> {
   const clientSource = getFateClientSource(useFateClient());
   const data = shallowRef<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined>(
     toValue(ref) === undefined ? undefined : null,
@@ -80,8 +99,9 @@ export function useView<V extends View<any, any>>(
   const pending = shallowRef(false);
   let disposed = false;
   let activeClient = clientSource.value;
-  type NullableSnapshot = Omit<ViewSnapshot<ViewEntity<V>, V[ViewTag]['select']>, 'data'> & {
-    data: ViewSnapshot<ViewEntity<V>, V[ViewTag]['select']>['data'] | null;
+  type NullableSnapshot = {
+    coverage: ViewSnapshot<ViewEntity<V>, V[ViewTag]['select']>['coverage'];
+    data: unknown;
   };
   let snapshot: NullableSnapshot | null = null;
   let token = 0;
@@ -169,48 +189,39 @@ export function useView<V extends View<any, any>>(
       return readViewSnapshot(client, currentRef as ViewRef<ViewEntityName<V>>);
     }
 
-    const deferredSnapshot = client.readDeferred(
-      currentRef as Deferred<ViewRef<ViewEntityName<V>>>,
-    );
-    if (isFulfilledThenable(deferredSnapshot)) {
-      const resolvedRef = deferredSnapshot.value.data;
-      if (resolvedRef === null) {
-        return fulfilledThenable({
-          coverage: deferredSnapshot.value.coverage,
-          data: null,
-        });
+    type Ref = ViewRef<ViewEntityName<V>> | null | undefined;
+    const deferredSnapshot = client.readDeferred(currentRef as Deferred<Ref | FieldResult<Ref>>);
+    const resolve = ({
+      coverage,
+      data,
+    }: Awaited<typeof deferredSnapshot>): PromiseLike<NullableSnapshot> => {
+      const result = data && 'ok' in data ? data : undefined;
+      if (result && !result.ok) {
+        return fulfilledThenable({ coverage, data: result });
       }
-
-      return readViewSnapshot(
-        client,
-        client.ref<ViewEntity<V>>(
-          resolvedRef.__typename,
-          resolvedRef.id,
-          resolveView(view, resolvedRef),
-        ),
-        deferredSnapshot.value.coverage,
-      );
-    }
-
-    return Promise.resolve(deferredSnapshot).then<NullableSnapshot>((deferredValue) => {
-      const resolvedRef = deferredValue.data;
-      if (resolvedRef === null) {
-        return {
-          coverage: deferredValue.coverage,
-          data: null,
-        };
+      const resolved = data && 'ok' in data ? (data.ok ? data.value : null) : data;
+      if (resolved == null) {
+        return fulfilledThenable({ coverage, data });
       }
-
-      return readViewSnapshot(
+      const snapshot = readViewSnapshot(
         client,
-        client.ref<ViewEntity<V>>(
-          resolvedRef.__typename,
-          resolvedRef.id,
-          resolveView(view, resolvedRef),
-        ),
-        deferredValue.coverage,
+        client.ref<ViewEntity<V>>(resolved.__typename, resolved.id, resolveView(view, resolved)),
+        coverage,
       );
-    });
+      if (!result) {
+        return snapshot;
+      }
+      const wrap = (value: NullableSnapshot) => ({
+        ...value,
+        data: { ok: true, value: value.data },
+      });
+      return isFulfilledThenable(snapshot)
+        ? fulfilledThenable(wrap(snapshot.value))
+        : Promise.resolve(snapshot).then(wrap);
+    };
+    return isFulfilledThenable(deferredSnapshot)
+      ? resolve(deferredSnapshot.value)
+      : Promise.resolve(deferredSnapshot).then(resolve);
   };
 
   function refresh(): Promise<typeof data.value> {

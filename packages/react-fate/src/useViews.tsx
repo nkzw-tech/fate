@@ -1,5 +1,6 @@
 import type {
   Deferred,
+  FieldResult,
   View,
   ViewData,
   ViewEntity,
@@ -9,11 +10,13 @@ import type {
 import { type ViewInput, useViewSnapshots } from './useViewSnapshots.ts';
 
 type ViewResult<V extends View<any, any>, R> =
-  R extends Deferred<infer Resolved>
-    ? ViewResult<V, Resolved>
-    : R extends null | undefined
-      ? R
-      : ViewData<ViewEntity<V> & { __typename: ViewEntityName<V> }, ViewSelection<V>>;
+  R extends Deferred<FieldResult<infer Ref>>
+    ? FieldResult<ViewResult<V, Ref>>
+    : R extends Deferred<infer Resolved>
+      ? ViewResult<V, Resolved>
+      : R extends null | undefined
+        ? R
+        : ViewData<ViewEntity<V> & { __typename: ViewEntityName<V> }, ViewSelection<V>>;
 
 /**
  * Resolves an array of references against a view and subscribes to their selections.

@@ -1,4 +1,5 @@
 import {
+  type FieldResult,
   type Deferred,
   type DeferredSnapshot,
   type View,
@@ -8,7 +9,6 @@ import {
   type ViewRef,
   type ViewSelection,
   isDeferred,
-  resolveView,
 } from '@nkzw/fate';
 import { onScopeDispose, toValue, watch, type MaybeRefOrGetter } from 'vue';
 import { getFateClientSource, useFateClient } from './context.ts';
@@ -27,38 +27,64 @@ export function useLiveView<
   R extends ViewRef<ViewEntityName<V>> | null | undefined,
 >(
   view: V,
-  ref: MaybeRefOrGetter<R>,
+  ref: MaybeRefOrGetter<Deferred<FieldResult<R>>>,
 ): ViewResource<
-  R extends null | undefined ? R : ViewData<ViewEntityWithTypename<V>, ViewSelection<V>>
+  FieldResult<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | Extract<R, null | undefined>>
 >;
 export function useLiveView<
   V extends View<any, any>,
-  R extends Deferred<ViewRef<ViewEntityName<V>>> | null | undefined,
+  R extends ViewRef<ViewEntityName<V>> | null | undefined,
 >(
   view: V,
   ref: MaybeRefOrGetter<R>,
 ): ViewResource<
   R extends null | undefined ? R : ViewData<ViewEntityWithTypename<V>, ViewSelection<V>>
 >;
+export function useLiveView<
+  V extends View<any, any>,
+  R extends Deferred<ViewRef<ViewEntityName<V>> | null | undefined> | null | undefined,
+>(
+  view: V,
+  ref: MaybeRefOrGetter<R>,
+): ViewResource<
+  R extends Deferred<infer Ref>
+    ? ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | Extract<Ref, null | undefined>
+    : R
+>;
 export function useLiveView<V extends View<any, any>>(
   view: V,
   ref: MaybeRefOrGetter<
-    Deferred<ViewRef<ViewEntityName<V>>> | ViewRef<ViewEntityName<V>> | null | undefined
+    | Deferred<ViewRef<ViewEntityName<V>> | null | undefined>
+    | ViewRef<ViewEntityName<V>>
+    | null
+    | undefined
   >,
 ): ViewResource<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined>;
 export function useLiveView<V extends View<any, any>>(
   view: V,
   ref: MaybeRefOrGetter<
-    Deferred<ViewRef<ViewEntityName<V>>> | ViewRef<ViewEntityName<V>> | null | undefined
+    | Deferred<FieldResult<ViewRef<ViewEntityName<V>> | null | undefined>>
+    | Deferred<ViewRef<ViewEntityName<V>> | null | undefined>
+    | ViewRef<ViewEntityName<V>>
+    | null
+    | undefined
   >,
-): ViewResource<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined> {
+): ViewResource<unknown> {
   const clientSource = getFateClientSource(useFateClient());
-  const viewResource = useView(view, ref);
+  const viewResource = useView(
+    view,
+    ref as MaybeRefOrGetter<
+      | Deferred<ViewRef<ViewEntityName<V>> | null | undefined>
+      | ViewRef<ViewEntityName<V>>
+      | null
+      | undefined
+    >,
+  );
   const disposeResource = viewResource.dispose;
   let liveUnsubscribe: (() => void) | undefined;
   let deferredSubscriptions: Array<() => void> = [];
   let subscribedClient: typeof clientSource.value | undefined;
-  let subscribedRef: ViewRef<ViewEntityName<V>> | undefined;
+  let subscribedRef: ViewRef<string> | null | undefined;
   let disposed = false;
   let token = 0;
 
@@ -77,7 +103,11 @@ export function useLiveView<V extends View<any, any>>(
     const client = clientSource.value;
     const currentRef = toValue(ref);
     const update = (
-      resolvedRef: ViewRef<ViewEntityName<V>> | null | undefined,
+      input:
+        | FieldResult<ViewRef<ViewEntityName<V>> | null | undefined>
+        | ViewRef<ViewEntityName<V>>
+        | null
+        | undefined,
       coverage: DeferredSnapshot<unknown>['coverage'] = [],
     ) => {
       if (disposed || currentToken !== token) {
@@ -94,18 +124,14 @@ export function useLiveView<V extends View<any, any>>(
         }),
       );
 
-      const liveRef = resolvedRef
-        ? client.ref<ViewEntity<V>>(
-            resolvedRef.__typename,
-            resolvedRef.id,
-            resolveView(view, resolvedRef),
-          )
-        : undefined;
+      const resolvedRef = input && 'ok' in input ? (input.ok ? input.value : null) : input;
+      const deferred = isDeferred(currentRef) ? currentRef : undefined;
+      const liveRef = client.liveViewRef(view, resolvedRef, deferred);
       if (client === subscribedClient && liveRef === subscribedRef) {
         return;
       }
       cleanupLiveSubscription();
-      liveUnsubscribe = liveRef ? client.subscribeLiveView(view, liveRef) : undefined;
+      liveUnsubscribe = liveRef ? client.subscribeLiveView(view, liveRef, deferred) : undefined;
       subscribedClient = client;
       subscribedRef = liveRef;
     };

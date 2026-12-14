@@ -292,6 +292,13 @@ export type DeferredSnapshot<T> = Readonly<{
   data: T;
 }>;
 
+type ListNode = BoundaryValue<ViewRef<string>, BoundaryMode>;
+type BoundedRows = {
+  coverage: ViewCoverage;
+  dependencies?: ViewDependencies;
+  snapshot: List & { rows: ReadonlyArray<{ cursor?: string; node: ListNode }> };
+};
+
 type EntityFetchResult = Readonly<{ generation: number; record: unknown }>;
 type ScalarEntityRead = Readonly<{
   fields: ReadonlySet<string>;
@@ -2978,13 +2985,67 @@ export class FateClient<
     return this.stableRefWithViewNames(type, id, getRootViewNames(rootView));
   }
 
-  private listNodeResult(id: EntityId, ref: ViewRef<string>, plan: SelectionPlan, scope: string) {
+  /** @internal Track the fields that decide whether each visible row succeeds. */
+  readBoundedRows(list: List, view: View<any, any>, type: string, previous?: BoundedRows) {
+    const coverage = new ViewCoverageBuilder();
+    const plan = this.clientState.fieldErrorPlan(type, getSelectionPlan(view, null));
+    const scope = getViewSignature(view);
+    const { items } = view as { items: { node: ErrorBoundary<View<any, any>> } };
+    const names = getRootViewNames(items.node.selection);
+    // Only flat selections can be validated from the row's own revision.
+    const local =
+      previous && ![...plan.paths].some((path) => path.includes('.'))
+        ? previous.dependencies
+        : undefined;
+    const rows = getListEntries(list).map(({ cursor, id }, index) => {
+      const before = previous?.snapshot.rows[index];
+      if (local && before && this.viewDataCache.unchangedEntity(id, local)) {
+        const fields = previous.coverage.get(id);
+        if (fields) {
+          coverage.merge(id, fields);
+          return before;
+        }
+      }
+      const entity = parseEntityId(id);
+      const ref = this.stableRefWithViewNames(entity.type, entity.id, names);
+      const node = this.listNodeResult(id, ref, plan, scope, coverage, before?.node);
+      return before && node === before.node ? before : { cursor, node };
+    });
+    const dependencies = this.viewDataCache.capture(coverage, previous?.dependencies);
+    return {
+      coverage,
+      dependencies,
+      isCurrent: () => this.viewDataCache.isCurrent(dependencies),
+      snapshot:
+        previous && recycleViewResult(rows, previous.snapshot.rows) === previous.snapshot.rows
+          ? previous.snapshot
+          : { ...list, rows },
+    };
+  }
+
+  private listNodeResult(
+    id: EntityId,
+    ref: ViewRef<string>,
+    plan: SelectionPlan,
+    scope: string,
+    coverage?: ViewCoverageBuilder,
+    previous?: ListNode,
+  ) {
     const mode = plan.boundaries?.get('*');
     if (!mode) {
       return ref;
     }
     const record = this.store.read(id);
-    const errors = record && selectedErrors(record, plan, this.store, id, scope, '*');
+    const errors = record && selectedErrors(record, plan, this.store, id, scope, '*', coverage);
+    if (
+      previous &&
+      'ok' in previous &&
+      (previous.ok
+        ? !errors && ref === previous.value
+        : recycleViewResult(errors, previous.errors) === previous.errors)
+    ) {
+      return previous;
+    }
     return fieldResult(mode, ref, errors);
   }
 
@@ -3482,9 +3543,30 @@ export class FateClient<
     }
   }
 
+  /** @internal A failed deferred projection can still have a live entity to subscribe to. */
+  liveViewRef(
+    view: View<any, any>,
+    ref: ViewRef<string> | null | undefined,
+    deferred?: Deferred<unknown>,
+  ) {
+    if (!ref && deferred) {
+      const { field, owner, selection } = getDeferredMetadata(deferred);
+      if (isBoundary(selection)) {
+        const key = getFieldKey(field, getDeferredSelectionPlan(field, selection));
+        const child = this.store.read(this.resolveEntityId(owner, deferred))?.[key];
+        if (isNodeRef(child)) {
+          const { id, type } = parseEntityId(getNodeRefId(child));
+          ref = this.ref(type, id, selection.selection as View<any, any>);
+        }
+      }
+    }
+    return ref ? this.ref(ref.__typename, ref.id, resolveView(view, ref)) : null;
+  }
+
   subscribeLiveView<T extends Entity, S extends Selection<T>, V extends View<T, S>>(
     view: V,
     ref: ViewRef<T['__typename']>,
+    deferred?: Deferred<unknown>,
   ): () => void {
     view = resolveView(view, ref);
     this.assertPersistenceActive();
@@ -3515,7 +3597,11 @@ export class FateClient<
     }
 
     const entityId = toEntityId(type, id);
-    const plan = getSelectionPlan(view, ref, { includeNestedViews: true });
+    let plan = getSelectionPlan(view, ref, { includeNestedViews: true });
+    const selection = deferred && getDeferredMetadata(deferred).selection;
+    if (isBoundary(selection)) {
+      plan = { ...plan, boundaries: new Map(plan.boundaries).set('*', boundaryMode(selection)) };
+    }
     const remotePaths = new Set(this.remoteSelection(type, plan.paths, plan));
     if (
       this.clientState.localTypes.has(type) ||

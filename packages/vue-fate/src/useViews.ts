@@ -37,8 +37,6 @@ type Snapshot = {
 
 const sameItems = (first: ReadonlyArray<unknown>, second: ReadonlyArray<unknown>) =>
   first.length === second.length && first.every((value, index) => value === second[index]);
-const samePaths = (first: ReadonlySet<string>, second: ReadonlySet<string>) =>
-  first.size === second.size && [...first].every((path) => second.has(path));
 
 const readSnapshot = <V extends View<any, any>>(
   client: FateClient<any, any>,
@@ -94,11 +92,8 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
   const data = shallowRef<ReadonlyArray<unknown>>(markRaw([]));
   const errorState = shallowRef<unknown>(null);
   const pending = shallowRef(false);
-  const subscriptions = new Map<
-    EntityId,
-    { paths: ReadonlySet<string>; unsubscribe: () => void }
-  >();
   let activeClient = clientSource.value;
+  let subscriptions: ReturnType<typeof activeClient.store.observeFields> | undefined;
   let activeRefs: ReadonlyArray<ViewInput<V>> | undefined;
   let currentPromise: Promise<ReadonlyArray<unknown>> | undefined;
   let token = 0;
@@ -108,10 +103,8 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
   let scheduled = false;
 
   const cleanup = () => {
-    for (const { unsubscribe } of subscriptions.values()) {
-      unsubscribe();
-    }
-    subscriptions.clear();
+    subscriptions?.dispose();
+    subscriptions = undefined;
   };
   const onChange = () => {
     revision++;
@@ -139,22 +132,8 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
         }
       }
     }
-    for (const [id, { unsubscribe }] of subscriptions) {
-      if (!coverage.has(id)) {
-        unsubscribe();
-        subscriptions.delete(id);
-      }
-    }
-    for (const [id, paths] of coverage) {
-      const previous = subscriptions.get(id);
-      if (!previous || !samePaths(paths, previous.paths)) {
-        previous?.unsubscribe();
-        subscriptions.set(id, {
-          paths,
-          unsubscribe: activeClient.store.subscribe(id, paths, onChange),
-        });
-      }
-    }
+    subscriptions ??= activeClient.store.observeFields(onChange, false);
+    subscriptions.update(coverage);
   };
   const inputsChanged = () =>
     activeClient !== clientSource.value || !activeRefs || !sameItems(activeRefs, toValue(refs));

@@ -1,5 +1,17 @@
 import { type Deferred, type DeferredSnapshot, isDeferred } from '@nkzw/fate';
-import { createConnectionReader, getListEntries, getListWindowKey } from '@nkzw/fate/list';
+import {
+  type ListInput,
+  type ConnectionItems,
+  type ConnectionInput,
+  connectionValue,
+  connectionItems,
+  type ConnectionValue,
+  createConnectionReader,
+  getListEntries,
+  getConnectionReaderKey,
+  hasRowBoundary,
+  pendingConnectionItems,
+} from '@nkzw/fate/list';
 import {
   markRaw,
   onScopeDispose,
@@ -13,45 +25,45 @@ import { getFateClientSource, useFateClient } from './context.ts';
 import {
   getConnectionMetadata,
   getNodeView,
-  type ConnectionItems,
   type ConnectionSelection,
-  type ConnectionValue,
-  type ResolvedConnection,
   type LoadMoreFn,
 } from './listView.ts';
 import { isFulfilledThenable } from './thenable.ts';
 
 export type ListViewState<C> = [
-  ShallowRef<ConnectionItems<ResolvedConnection<C>>>,
+  ShallowRef<ConnectionItems<C>>,
   ShallowRef<LoadMoreFn | null>,
   ShallowRef<LoadMoreFn | null>,
 ] & {
   dispose: () => void;
   error: ShallowRef<unknown>;
   pending: ShallowRef<boolean>;
-  ready: () => Promise<ConnectionItems<ResolvedConnection<C>>>;
-  refresh: () => Promise<ConnectionItems<ResolvedConnection<C>>>;
+  ready: () => Promise<ConnectionItems<C>>;
+  refresh: () => Promise<ConnectionItems<C>>;
 };
 
 /**
  * Subscribes to a connection field, returning the current items and pagination helpers.
  */
-export function useListView<
-  C extends ConnectionValue | Deferred<ConnectionValue | null | undefined> | null | undefined,
->(selection: ConnectionSelection, connection: MaybeRefOrGetter<C>): ListViewState<C> {
+export function useListView<C extends ListInput>(
+  selection: ConnectionSelection,
+  connection: MaybeRefOrGetter<C>,
+): ListViewState<C> {
   return useListViewResource(selection, connection).resource;
 }
 
 /** @internal Shares the resolved connection with the live list wrapper. */
-export function useListViewResource<
-  C extends ConnectionValue | Deferred<ConnectionValue | null | undefined> | null | undefined,
->(selection: ConnectionSelection, connection: MaybeRefOrGetter<C>) {
+export function useListViewResource<C extends ListInput>(
+  selection: ConnectionSelection,
+  connection: MaybeRefOrGetter<C>,
+) {
   const clientSource = getFateClientSource(useFateClient());
-  const initialConnection = toValue(connection);
-  const items = shallowRef<ConnectionItems<ResolvedConnection<C>>>(
-    (isDeferred(initialConnection) ? [] : initialConnection?.items) as ConnectionItems<
-      ResolvedConnection<C>
-    >,
+  const initial = toValue(connection);
+  let input: ConnectionInput = isDeferred(initial) ? undefined : initial;
+  const items = shallowRef<ConnectionItems<C>>(
+    (isDeferred(initial)
+      ? pendingConnectionItems(initial)
+      : connectionItems(input, connectionValue(input)?.items)) as ConnectionItems<C>,
   );
   const loadNext = shallowRef<LoadMoreFn | null>(null);
   const loadPrevious = shallowRef<LoadMoreFn | null>(null);
@@ -66,7 +78,7 @@ export function useListViewResource<
   let reader: ReturnType<typeof createConnectionReader> | null = null;
   let readerIdentity = '';
   let token = 0;
-  let currentPromise: Promise<ConnectionItems<ResolvedConnection<C>>> | null = null;
+  let currentPromise: Promise<ConnectionItems<C>> | null = null;
 
   const cleanupListSubscription = () => {
     if (listUnsubscribe) {
@@ -92,19 +104,18 @@ export function useListViewResource<
     const metadata = getConnectionMetadata(resolvedConnection.value);
     const listState = reader?.getSnapshot();
 
-    if (metadata && listState) {
-      items.value = markRaw(
-        getListEntries(listState).map(({ cursor, id }) => ({
-          cursor,
-          node: activeClient.rootListRef(id, nodeView),
-        })),
-      ) as ConnectionItems<ResolvedConnection<C>>;
-    } else {
-      const currentItems = resolvedConnection.value?.items;
-      items.value = (currentItems ? markRaw(currentItems) : undefined) as ConnectionItems<
-        ResolvedConnection<C>
-      >;
-    }
+    const current =
+      metadata && listState
+        ? (listState.rows ??
+          getListEntries(listState).map(({ cursor, id }) => ({
+            cursor,
+            node: activeClient.rootListRef(id, nodeView),
+          })))
+        : resolvedConnection.value?.items;
+    items.value = connectionItems(
+      input,
+      current ? markRaw(current) : undefined,
+    ) as ConnectionItems<C>;
 
     setLoadMore();
   };
@@ -112,11 +123,15 @@ export function useListViewResource<
   const updateListSubscription = () => {
     cleanupListSubscription();
     const metadata = getConnectionMetadata(resolvedConnection.value);
-    const identity = metadata
-      ? `${metadata.key}|${metadata.windowKey ?? getListWindowKey(metadata.args)}`
-      : '';
+    const identity = getConnectionReaderKey(metadata);
     if (identity !== readerIdentity || !reader) {
-      reader = metadata ? createConnectionReader(activeClient, metadata) : null;
+      reader = metadata
+        ? createConnectionReader(
+            activeClient,
+            metadata,
+            hasRowBoundary(selection) ? nodeView : undefined,
+          )
+        : null;
       readerIdentity = identity;
     }
     listUnsubscribe = reader?.subscribe(updateItemsFromStore) ?? null;
@@ -142,7 +157,7 @@ export function useListViewResource<
     errorState.value = null;
 
     const publish = (
-      value: ConnectionValue | null | undefined,
+      value: ConnectionInput,
       coverage: DeferredSnapshot<unknown>['coverage'] = [],
     ) => {
       if (!disposed && currentToken === token) {
@@ -156,7 +171,8 @@ export function useListViewResource<
             });
           }),
         );
-        resolvedConnection.value = value;
+        input = value;
+        resolvedConnection.value = connectionValue(value);
         pending.value = false;
         updateListSubscription();
         updateItemsFromStore();
@@ -176,9 +192,9 @@ export function useListViewResource<
     const resolve = async () => {
       const value = toValue(connection);
       if (!isDeferred(value)) {
-        return publish(value as ConnectionValue | null | undefined);
+        return publish(value as ConnectionInput);
       }
-      const read = nextClient.readDeferred(value as Deferred<ConnectionValue | null | undefined>);
+      const read = nextClient.readDeferred(value as Deferred<ConnectionInput>);
       const snapshot = isFulfilledThenable(read) ? read.value : await read;
       return publish(snapshot.data, snapshot.coverage);
     };

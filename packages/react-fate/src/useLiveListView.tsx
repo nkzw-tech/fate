@@ -1,14 +1,12 @@
-import type { Deferred } from '@nkzw/fate';
+import {
+  type ListInput,
+  type ConnectionItems,
+  type ConnectionInput,
+  connectionValue,
+} from '@nkzw/fate/list';
 import { useEffect, useEffectEvent } from 'react';
 import { useFateClient } from './context.tsx';
-import {
-  useListViewInfo,
-  type ConnectionItems,
-  type ConnectionSelection,
-  type ConnectionValue,
-  type ResolvedConnection,
-  type LoadMoreFn,
-} from './listView.ts';
+import { useListViewInfo, type ConnectionSelection, type LoadMoreFn } from './listView.ts';
 import { useListView } from './useListView.tsx';
 import { useDeferredValueSnapshot } from './useViewSnapshots.ts';
 
@@ -16,16 +14,13 @@ import { useDeferredValueSnapshot } from './useViewSnapshots.ts';
  * Subscribes to a connection field, returning live-updating items and pagination
  * helpers to load the next or previous page. Nullish connections return undefined items.
  */
-export function useLiveListView<
-  C extends ConnectionValue | Deferred<ConnectionValue | null | undefined> | null | undefined,
->(
+export function useLiveListView<C extends ListInput>(
   selection: ConnectionSelection,
   connection: C,
-): [ConnectionItems<ResolvedConnection<C>>, LoadMoreFn | null, LoadMoreFn | null] {
+): [ConnectionItems<C>, LoadMoreFn | null, LoadMoreFn | null] {
   const client = useFateClient();
-  const resolvedConnection = useDeferredValueSnapshot<ConnectionValue | null | undefined>(
-    connection,
-  );
+  const input = useDeferredValueSnapshot<ConnectionInput>(connection);
+  const resolvedConnection = connectionValue(input);
   const { metadata, nodeView } = useListViewInfo(selection, resolvedConnection);
 
   const subscribeLiveListView = useEffectEvent(() => {
@@ -38,8 +33,8 @@ export function useLiveListView<
 
   useEffect(() => subscribeLiveListView(), [client, metadata?.key, metadata?.windowKey, nodeView]);
 
-  return useListView(selection, resolvedConnection) as [
-    ConnectionItems<ResolvedConnection<C>>,
+  return useListView(selection, input) as [
+    ConnectionItems<C>,
     LoadMoreFn | null,
     LoadMoreFn | null,
   ];

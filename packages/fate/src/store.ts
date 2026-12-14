@@ -1686,6 +1686,69 @@ export class Store {
     return false;
   }
 
+  /** @internal Follow a snapshot's selected fields as its dependencies change. */
+  observeFields(notify: () => void, batch: boolean) {
+    const subscriptions = new Map<
+      EntityId,
+      { fields: ReadonlySet<string>; seen: number; stop: () => void }
+    >();
+    let revision = 0;
+    let scheduled = false;
+    let disposed = false;
+    const changed = () => {
+      if (!batch) {
+        if (!disposed) {
+          notify();
+        }
+      } else if (!scheduled) {
+        // A single response can update many selected records in the same turn.
+        scheduled = true;
+        queueMicrotask(() => {
+          scheduled = false;
+          if (!disposed) {
+            notify();
+          }
+        });
+      }
+    };
+    return {
+      changed,
+      dispose() {
+        disposed = true;
+        for (const subscription of subscriptions.values()) {
+          subscription.stop();
+        }
+        subscriptions.clear();
+      },
+      update: (coverage: Iterable<readonly [EntityId, ReadonlySet<string>]>) => {
+        revision++;
+        for (const [id, fields] of coverage) {
+          const previous = subscriptions.get(id);
+          if (
+            previous &&
+            (fields === previous.fields ||
+              (fields.size === previous.fields.size && fields.isSubsetOf(previous.fields)))
+          ) {
+            previous.seen = revision;
+          } else {
+            previous?.stop();
+            subscriptions.set(id, {
+              fields,
+              seen: revision,
+              stop: this.subscribe(id, fields, changed),
+            });
+          }
+        }
+        for (const [id, subscription] of subscriptions) {
+          if (subscription.seen !== revision) {
+            subscription.stop();
+            subscriptions.delete(id);
+          }
+        }
+      },
+    };
+  }
+
   subscribe(id: EntityId, selection: ReadonlySet<string> | null, fn: () => void): () => void;
 
   subscribe(id: EntityId, fn: () => void): () => void;

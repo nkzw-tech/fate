@@ -1,20 +1,16 @@
-import type { Deferred } from '@nkzw/fate';
+import type { ListInput } from '@nkzw/fate/list';
 import { computed, onScopeDispose, watch, type MaybeRefOrGetter } from 'vue';
 import { getFateClientSource, useFateClient } from './context.ts';
-import {
-  getConnectionMetadata,
-  getNodeView,
-  type ConnectionSelection,
-  type ConnectionValue,
-} from './listView.ts';
+import { getConnectionMetadata, getNodeView, type ConnectionSelection } from './listView.ts';
 import { useListViewResource, type ListViewState } from './useListView.ts';
 
 /**
  * Subscribes to a connection field, returning live-updating items and pagination helpers.
  */
-export function useLiveListView<
-  C extends ConnectionValue | Deferred<ConnectionValue | null | undefined> | null | undefined,
->(selection: ConnectionSelection, connection: MaybeRefOrGetter<C>): ListViewState<C> {
+export function useLiveListView<C extends ListInput>(
+  selection: ConnectionSelection,
+  connection: MaybeRefOrGetter<C>,
+): ListViewState<C> {
   const clientSource = getFateClientSource(useFateClient());
   const { resolvedConnection, resource: listResource } = useListViewResource(selection, connection);
   const metadata = computed(() => getConnectionMetadata(resolvedConnection.value));

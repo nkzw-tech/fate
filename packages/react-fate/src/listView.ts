@@ -1,37 +1,10 @@
-import {
-  ConnectionTag,
-  type Deferred,
-  isViewTag,
-  type ConnectionMetadata,
-  type Pagination,
-  type View,
-} from '@nkzw/fate';
+import { ConnectionTag, type ConnectionMetadata, type Pagination } from '@nkzw/fate';
+import { getNodeView, type ConnectionSelection } from '@nkzw/fate/list';
 import { useMemo } from 'react';
 
-export type ConnectionValue = { items?: ReadonlyArray<any>; pagination?: Pagination };
-export type ResolvedConnection<C> = C extends Deferred<infer Value> ? Value : C;
-
-export type ConnectionItems<C> = C extends { items?: ReadonlyArray<infer Item> }
-  ? ReadonlyArray<Item> | Extract<C['items'], undefined>
-  : undefined;
+export type { ConnectionSelection };
 
 export type LoadMoreFn = () => Promise<void>;
-
-export type ConnectionSelection = { items?: { node?: unknown } };
-
-const getNodeView = (view: ConnectionSelection): View<any, any> => {
-  const maybeView = view.items?.node;
-
-  if (maybeView && typeof maybeView === 'object') {
-    for (const key of Object.keys(maybeView)) {
-      if (isViewTag(key)) {
-        return maybeView as View<any, any>;
-      }
-    }
-  }
-
-  return view as View<any, any>;
-};
 
 const getConnectionMetadata = (
   connection: { items?: ReadonlyArray<any>; pagination?: Pagination } | null | undefined,
