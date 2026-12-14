@@ -2,7 +2,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildSchema, graphql } from 'graphql';
-import { createServer, type RunnableDevEnvironment } from 'vite';
+import { createServer, type Plugin, type RunnableDevEnvironment } from 'vite';
 import { expect, test, vi } from 'vite-plus/test';
 import { fate } from '../vite.ts';
 
@@ -546,50 +546,66 @@ test('refreshes the generated client in every environment when the server module
   }
 });
 
-// Codegen imports the server module with `runnerImport` and a bare config, so
-// specifiers that only the app's plugins resolve, like `cloudflare:workers`
-// from `@cloudflare/vite-plugin`, cannot load and codegen fails.
-test.fails('generates the client from a server module with plugin-resolved imports', async () => {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-platform-import-')));
-  const workersModule = '\0cloudflare:workers';
+// A server module that imports a virtual module only the app's own plugin
+// resolves, like modules from framework or platform plugins.
+const virtualEnvModule = 'virtual:app-env';
+const resolvedVirtualEnvModule = `\0${virtualEnvModule}`;
+const virtualEnvPlugin: Plugin = {
+  load: (id) => (id === resolvedVirtualEnvModule ? `export const env = { DB: 'db' };` : undefined),
+  name: 'app-env',
+  resolveId: (id) => (id === virtualEnvModule ? resolvedVirtualEnvModule : undefined),
+};
+
+const createVirtualImportApp = async (root: string, plugins: Array<Plugin>) => {
+  await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+  await writeFile(
+    path.join(root, 'graphql.ts'),
+    `import { env } from '${virtualEnvModule}';
+    export const getDatabase = () => env.DB;
+    export const fateGraphQL = {
+      schema: 'type Query { prices: Price! } type Price { amount: Int! }',
+      roots: { prices: { embedded: true, type: 'Price' } },
+    };`,
+  );
+  return createServer({
+    configFile: false,
+    environments: { worker: {} },
+    logLevel: 'silent',
+    plugins: [virtualEnvPlugin, ...plugins],
+    resolve: {
+      alias: [
+        { find: /^@nkzw\/fate$/, replacement: path.resolve(import.meta.dirname, '../index.ts') },
+      ],
+    },
+    root,
+    server: { middlewareMode: true },
+  });
+};
+
+test('loads a server module with plugin-resolved imports in the app environments', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-virtual-import-')));
   let server: Awaited<ReturnType<typeof createServer>> | undefined;
   try {
-    await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
-    await writeFile(
-      path.join(root, 'graphql.ts'),
-      `import { env } from 'cloudflare:workers';
-      export const getDatabase = () => env.DB;
-      export const fateGraphQL = {
-        schema: 'type Query { prices: Price! } type Price { amount: Int! }',
-        roots: { prices: { embedded: true, type: 'Price' } },
-      };`,
-    );
-    server = await createServer({
-      configFile: false,
-      environments: { worker: {} },
-      logLevel: 'silent',
-      plugins: [
-        // Stands in for a platform plugin such as `@cloudflare/vite-plugin`.
-        {
-          load: (id) => (id === workersModule ? `export const env = { DB: 'db' };` : undefined),
-          name: 'workers-runtime',
-          resolveId: (id) => (id === 'cloudflare:workers' ? workersModule : undefined),
-        },
-        fate({ module: './graphql.ts', transport: 'graphql' }),
-      ],
-      resolve: {
-        alias: [
-          { find: /^@nkzw\/fate$/, replacement: path.resolve(import.meta.dirname, '../index.ts') },
-        ],
-      },
-      root,
-      server: { middlewareMode: true },
-    });
-
-    // The app itself can load the server module.
+    server = await createVirtualImportApp(root, []);
     const worker = (server.environments.worker as RunnableDevEnvironment).runner;
     expect((await worker.import('/graphql.ts')).getDatabase()).toBe('db');
+  } finally {
+    await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
 
+// Codegen imports the server module with `runnerImport` and a bare config that
+// forwards only aliases and conditions. The app's plugins don't run there, so
+// the virtual import can't be resolved and codegen fails while the server starts.
+test.fails('generates the client from a server module with plugin-resolved imports', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-virtual-import-')));
+  let server: Awaited<ReturnType<typeof createServer>> | undefined;
+  try {
+    server = await createVirtualImportApp(root, [
+      fate({ module: './graphql.ts', transport: 'graphql' }),
+    ]);
+    const worker = (server.environments.worker as RunnableDevEnvironment).runner;
     const generated = await worker.import('@nkzw/fate/client');
     expect(generated.createFateClient).toBeTypeOf('function');
     expect(await readFile(path.join(root, '.fate/client.generated.ts'), 'utf8')).toContain(
