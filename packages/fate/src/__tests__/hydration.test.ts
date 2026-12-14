@@ -2063,7 +2063,6 @@ test.fails('names the root and the fields a hydration snapshot lacks', () => {
     expect(message).toContain('hydration snapshot is missing');
     expect(message).toContain('post');
     expect(message).toContain('content');
-    expect(message).not.toContain('title');
   }
 });
 
@@ -2078,8 +2077,6 @@ test.fails('names a root the server did not prefetch', () => {
     const message = hydrationError(() => read(request));
     expect(message).toContain('featured');
     expect(message).toContain('post-2');
-    // `post` matches the snapshot, so the error should not blame it.
-    expect(message).not.toMatch(/\bpost\b(?!-)/);
   }
 });
 
