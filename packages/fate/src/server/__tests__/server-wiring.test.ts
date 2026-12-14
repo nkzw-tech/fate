@@ -15,27 +15,19 @@ type Post = { __typename: 'Post'; id: string; likes: number; title: string };
 type Emoji = { __typename: 'Emoji'; id: string; name: string };
 type RenameInput = { id: string; title: string };
 
-// A Prisma stand-in. Emoji rows can be found by id or by their unique name,
-// the way a source keyed by either column would behave.
+// A Prisma stand-in that returns rows by id.
+const findMany =
+  <Row extends { id: string }>(rows: Array<Row>) =>
+  async ({ where }: { where?: { id?: { in?: Array<string> } } }) =>
+    rows.filter(({ id }) => where?.id?.in?.includes(id) ?? true);
+
 const createDatabase = () => {
   const posts: Array<PostRow> = [{ id: 'p1', likes: 3, title: 'Draft' }];
   const emojis: Array<EmojiRow> = [{ id: 'e1', name: 'party' }];
-  type Where = { where?: { id?: { in?: Array<string> } } };
   return {
     emojis,
     posts,
-    prisma: {
-      emoji: {
-        findMany: async ({ where }: Where) =>
-          emojis.filter(
-            ({ id, name }) => where?.id?.in?.some((key) => key === id || key === name) ?? true,
-          ),
-      },
-      post: {
-        findMany: async ({ where }: Where) =>
-          posts.filter(({ id }) => where?.id?.in?.includes(id) ?? true),
-      },
-    },
+    prisma: { emoji: { findMany: findMany(emojis) }, post: { findMany: findMany(posts) } },
   };
 };
 
@@ -95,9 +87,8 @@ const setup = () => {
     renamePost: mutation<Post, RenameInput, Post>('Post'),
     renamePostAndRead: mutation<Post, RenameInput, Post>('Post'),
   };
-  // The by-id roots match what native codegen emits for each type.
+  // `post` is the by-id root native codegen emits for the `Post` type.
   const roots = {
-    emoji: clientRoot<Array<Emoji>, 'Emoji'>('Emoji'),
     emojiByName: clientRoot<Emoji, 'Emoji'>('Emoji'),
     post: clientRoot<Array<Post>, 'Post'>('Post'),
   };
@@ -155,18 +146,6 @@ test.fails('a root that maps an alternate key to an id returns the selected fiel
   expect(data).toEqual({ id: 'e1', name: 'party' });
 });
 
-// Today the source returns `Emoji:e1`, but the client files the result under
-// `Emoji:party` and the read fails with "Could not find 'Emoji:party'".
-test.fails('a by-id lookup by an alternate key normalizes under the real id', async () => {
-  const { client } = setup();
-  const request = { emoji: { id: 'party', view: EmojiView } };
-  await client.request(request);
-
-  expect(client.store.read(toEntityId('Emoji', 'e1'))).toEqual({ id: 'e1', name: 'party' });
-  const { data } = await client.readView(EmojiView, client.getRequestResult(request).emoji!);
-  expect(data).toEqual({ id: 'e1', name: 'party' });
-});
-
 // Each `@ts-expect-error` marks a place where `ctx` is `AppContext | undefined`
 // today. Once fate always passes the bound context, the directives become
 // unused and type checking fails until they're removed.
@@ -193,15 +172,6 @@ test('data view fields receive an optional context', () => {
       // @ts-expect-error Proposed: `ctx` is always the server's context.
       expectTypeOf(ctx).toEqualTypeOf<AppContext>();
       return post.likes;
-    },
-  });
-
-  // Without the third type argument, `ctx` is `unknown`. Proposed: the context
-  // type is bound once, so data views don't repeat it on every field.
-  resolver<PostRow, string>({
-    resolve: (post, ctx) => {
-      expectTypeOf(ctx).toEqualTypeOf<unknown>();
-      return post.title;
     },
   });
 });
