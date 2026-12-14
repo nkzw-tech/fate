@@ -159,7 +159,7 @@ test('an argument-free list nested under the viewer already gets a live topic pe
   expect(bea.topics).toContain(liveConnectionTopic('User.threads', { id: 'bea' }));
 });
 
-test.fails('a viewer-scoped root list gets a live topic per signed-in user', async () => {
+test.fails('a root list scoped by request context gets a live topic per signed-in user', async () => {
   const userView = dataView<UserRow>('User')({ id: true, name: true });
   const server = createViewerServer(userView, {
     threads: list(
@@ -167,8 +167,8 @@ test.fails('a viewer-scoped root list gets a live topic per signed-in user', asy
       {
         query: ({ ctx, ...page }) => queryThreads((ctx as ViewerContext).userId, page),
         typeName: 'ThreadItem',
-        // @ts-expect-error Proposed: mark a root list as scoped to the signed-in user.
-        viewer: true,
+        // @ts-expect-error Proposed: scope a list's live topics by any request context.
+        liveScope: (ctx: ViewerContext) => ctx.userId,
       },
     ),
   });
