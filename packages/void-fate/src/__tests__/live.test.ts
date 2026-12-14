@@ -5,15 +5,19 @@ import {
   createVoidFateLive,
   defineVoidFateRoute,
   defineVoidFateLiveRoute,
+  type VoidFateLiveOptions,
   type VoidFateLiveStream,
 } from '../server.ts';
 
+// Like Void's own live stream, `publish` resolves the environment itself and
+// works outside a request, while `withEnv(env).publish` takes it explicitly.
 const createTestStream = (publish = vi.fn(() => Promise.resolve())) =>
   ({
     connect: vi.fn(() => Promise.resolve(new Response('live'))),
     control: vi.fn(() => Promise.resolve(new Response('control'))),
+    publish,
     withEnv: vi.fn(() => ({ publish })),
-  }) satisfies VoidFateLiveStream;
+  }) satisfies VoidFateLiveStream & { publish: typeof publish };
 
 test('creates publish facades without defining a void/live stream', () => {
   expect(() => {
@@ -156,27 +160,13 @@ test('bound actions retain selected result types through the Void RPC route', as
   expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ select: ['title'] }));
 });
 
-// A stand-in for a `void/live` stream that records every event its subscribers
-// would receive. Like Void's own stream, `publish` resolves the environment itself and works outside a
-// request, while `withEnv(env).publish` takes it explicitly.
-const createSubscribedStream = () => {
-  const received: Array<{ data: unknown; topic: string; type?: string }> = [];
-  const deliver = (topic: string, data: unknown, options?: { type?: string }) => {
-    received.push({ data, topic, type: options?.type });
-    return Promise.resolve();
-  };
-  const stream: VoidFateLiveStream & { publish: typeof deliver } = {
-    connect: vi.fn(() => Promise.resolve(new Response('live'))),
-    control: vi.fn(() => Promise.resolve(new Response('control'))),
-    publish: deliver,
-    withEnv: () => ({ publish: deliver }),
-  };
-  return { received, stream };
-};
-
 const createLikeApp = () => {
-  const { received, stream } = createSubscribedStream();
-  const fateLive = createVoidFateLive();
+  const publish = vi.fn(() => Promise.resolve());
+  const stream = createTestStream(publish);
+  // `createVoidFateLive` takes no options today. The stream is passed to it as
+  // well as to the route so that this test works whether a fix gives the live
+  // facade its stream directly or has the route remember it.
+  const fateLive = createVoidFateLive({ stream } as VoidFateLiveOptions);
   const server = createFateServer({
     mutations: {
       like: {
@@ -219,29 +209,34 @@ const createLikeApp = () => {
     }),
     types: [{ type: 'Post' }],
   });
-  return { client, live: fateLive.live, received };
+  return { client, live: fateLive.live, publish };
 };
 
 test('delivers live updates published inside a fate request', async () => {
-  const { client, received } = createLikeApp();
+  const { client, publish } = createLikeApp();
 
   await client.actions.like(null, { input: { id: 'post-1' } });
 
-  expect(received).toEqual([
-    { data: { changed: ['likes'], id: 'post-1' }, topic: 'entity:Post:post-1', type: 'update' },
-  ]);
+  expect(publish).toHaveBeenCalledExactlyOnceWith(
+    'entity:Post:post-1',
+    { changed: ['likes'], id: 'post-1' },
+    { type: 'update' },
+  );
 });
 
 // Known bug: outside a fate request (a webhook, a cron job, a non-fate route)
 // there is no async context, so the publish is dropped without an error.
 test.fails('delivers live updates published outside a fate request', async () => {
-  const { live, received } = createLikeApp();
+  const { live, publish } = createLikeApp();
 
   // For example, a webhook handler that records a like made elsewhere.
   live.update('Post', 'post-1', { changed: ['likes'] });
-  await Promise.resolve();
 
-  expect(received).toEqual([
-    { data: { changed: ['likes'], id: 'post-1' }, topic: 'entity:Post:post-1', type: 'update' },
-  ]);
+  await vi.waitFor(() =>
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      'entity:Post:post-1',
+      { changed: ['likes'], id: 'post-1' },
+      { type: 'update' },
+    ),
+  );
 });
