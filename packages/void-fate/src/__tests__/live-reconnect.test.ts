@@ -51,8 +51,8 @@ const currentSource = () => {
 
 // A server with one Post. Fate reads return its current state. Live control
 // requests accept every operation, like a `void/live` stream does. Void delivers
-// live events at most once and does not replay them, so `publish` only reaches
-// a stream that is open right now.
+// live events at most once and does not replay them, so a change published while
+// no stream is open (`deliver: false`) reaches nobody.
 const createServer = () => {
   const post = { __typename: 'Post', id: 'post-1', title: 'Draft' };
   const controlOperations: Array<{ id: string; kind: string; lastEventId?: string }> = [];
@@ -90,10 +90,13 @@ const createServer = () => {
       await waitFor(() => expect(currentSource()).not.toBeNull());
       currentSource()!.emit('open');
     },
-    setTitle: (title: string) => {
+    setTitle: (title: string, { deliver = true }: { deliver?: boolean } = {}) => {
       post.title = title;
+      if (!deliver) {
+        return;
+      }
       // Same envelope `createVoidFateLive().update()` publishes.
-      currentSource()?.emit('message', {
+      currentSource()!.emit('message', {
         data: JSON.stringify({
           data: { changed: ['title'], id: post.id },
           eventId: `event-${++nextEventId}`,
@@ -138,8 +141,10 @@ test.fails('a live view catches up on changes published while its stream was dow
   server.drop();
   await waitFor(() => expect(onLiveError).toHaveBeenCalled());
 
-  // 3. The record changes on the server while no stream is open.
-  server.setTitle('Published during the gap');
+  // 3. The record changes on the server while no stream is open, so its event
+  // is lost. Void may already have created the next stream by now, so the fake
+  // must not hand the event to it.
+  server.setTitle('Published during the gap', { deliver: false });
 
   // 4. Void reopens the stream and resubscribes the topic.
   await server.open();
