@@ -2018,3 +2018,76 @@ test('hydration readers return the same refs as the hydrated client', () => {
   expect(readerData.author).toBeDefined();
   expect(readerData.author).toBe(browserData.author);
 });
+
+const createFeaturedClient = () =>
+  createClient({
+    roots: { featured: clientRoot('Post'), post: clientRoot('Post') },
+    transport: { fetchById: vi.fn() },
+    types,
+  });
+
+const createSnapshotMismatch = () => {
+  const server = createFeaturedClient();
+  server.write(
+    'Post',
+    { __typename: 'Post', id: 'post-1', title: 'Prefetched' },
+    new Set(['id', 'title']),
+  );
+  const state = jsonRoundTrip(server.dehydrate());
+  const browser = createFeaturedClient();
+  browser.hydrate(state);
+  const reader = browser.createHydrationReader(state);
+  return {
+    observeRequestForRender: (request: Parameters<typeof browser.observeRequestResult>[0]) =>
+      browser.observeRequestForRender(request, reader, false).getServerSnapshot(),
+    observeRequestResult: (request: Parameters<typeof browser.observeRequestResult>[0]) =>
+      reader.observeRequestResult(request).getSnapshot(),
+  };
+};
+
+const hydrationError = (read: () => unknown) => {
+  try {
+    read();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error('Expected the hydration reader to throw.');
+};
+
+test.fails('names the root and the fields a hydration snapshot lacks', () => {
+  // The server prefetched `post` with `title`, but the page also selects `content`.
+  const PostView = view<Post>()({ content: true, id: true, title: true });
+  const request = { post: { id: 'post-1', view: PostView } };
+  for (const read of Object.values(createSnapshotMismatch())) {
+    const message = hydrationError(() => read(request));
+    expect(message).toContain('hydration snapshot is missing');
+    expect(message).toContain('post');
+    expect(message).toContain('content');
+    expect(message).not.toContain('title');
+  }
+});
+
+test.fails('names a root the server did not prefetch', () => {
+  // The page asks for `featured`, a root the server never prefetched.
+  const PostView = view<Post>()({ id: true, title: true });
+  const request = {
+    featured: { id: 'post-2', view: PostView },
+    post: { id: 'post-1', view: PostView },
+  };
+  for (const read of Object.values(createSnapshotMismatch())) {
+    const message = hydrationError(() => read(request));
+    expect(message).toContain('featured');
+    expect(message).toContain('post-2');
+    // `post` matches the snapshot, so the error should not blame it.
+    expect(message).not.toMatch(/\bpost\b(?!-)/);
+  }
+});
+
+test.fails('ends the hydration snapshot error with a hint to match the prefetched request', () => {
+  // The usual cause is a page request that differs from the loader's, so say so.
+  const PostView = view<Post>()({ content: true, id: true, title: true });
+  for (const read of Object.values(createSnapshotMismatch())) {
+    const message = hydrationError(() => read({ post: { id: 'post-1', view: PostView } }));
+    expect(message).toMatch(/prefetch/i);
+  }
+});
