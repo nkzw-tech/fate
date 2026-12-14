@@ -254,3 +254,48 @@ test('a revealed Activity reconnects its children to a usable persistence sessio
   }
   expect(clients.at(-1)?.persistence?.setConnected).toHaveBeenLastCalledWith(false);
 });
+
+// Error callbacks are usually passed inline, so each parent render hands
+// `VoidFateClient` new functions. That must not replace the client, which owns
+// the normalized cache, live connection and persistence session.
+test.fails('re-rendering with new inline error callbacks keeps the same client', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const seen = new Set<unknown>();
+  const Child = () => {
+    seen.add(useFateClient());
+    return null;
+  };
+  const fieldErrors: Array<string> = [];
+  const liveErrors: Array<string> = [];
+  const renderApp = (version: string) =>
+    act(() =>
+      root.render(
+        <VoidFateClient
+          onFieldError={() => fieldErrors.push(version)}
+          onLiveError={() => liveErrors.push(version)}
+          userId="u1"
+        >
+          <Child />
+        </VoidFateClient>,
+      ),
+    );
+  try {
+    renderApp('first');
+    const [client] = seen;
+    renderApp('second');
+    renderApp('third');
+
+    expect(seen.size).toBe(1);
+    expect(clients).toHaveLength(1);
+    expect(client).toBe(clients[0]);
+
+    // The kept client still reports to the latest callbacks.
+    clients[0].options.onFieldError?.({} as never);
+    clients[0].options.onLiveError?.(new Error('Live connection lost.'));
+    expect(fieldErrors).toEqual(['third']);
+    expect(liveErrors).toEqual(['third']);
+  } finally {
+    act(() => root.unmount());
+  }
+});
