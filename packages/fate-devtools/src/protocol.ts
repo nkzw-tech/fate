@@ -16,6 +16,32 @@ export type JSONValue =
   | ReadonlyArray<JSONValue>
   | { readonly [key: string]: JSONValue };
 
+export const isRef = (value: JSONValue): value is { $ref: string } =>
+  typeof value === 'object' &&
+  value !== null &&
+  '$ref' in value &&
+  typeof value.$ref === 'string' &&
+  Object.keys(value).length === 1;
+
+export function referencesRecord(value: JSONValue, id: string): boolean {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((entry) => referencesRecord(entry, id));
+  }
+  if (isRef(value)) {
+    return value.$ref === id;
+  }
+  const record = value as Readonly<Record<string, JSONValue>>;
+  for (const key in record) {
+    if (Object.hasOwn(record, key) && referencesRecord(record[key], id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export type OperationKind =
   | 'fetchById'
   | 'fetchList'

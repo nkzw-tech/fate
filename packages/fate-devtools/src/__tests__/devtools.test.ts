@@ -4,6 +4,7 @@ import { connectFateDevtools } from '../index.ts';
 import {
   channelName,
   isAppMessage,
+  referencesRecord,
   type AppMessage,
   type ClientSnapshot,
   type DevtoolsAction,
@@ -223,6 +224,13 @@ test(`'connectFateDevtools' restores the client when the last connection is disp
 });
 
 function load() {}
+
+test('finds nested references by their exact IDs, including JSON escape characters', () => {
+  const id = 'User:"quoted"';
+  expect(referencesRecord({ authors: [{ $ref: id }] }, id)).toBe(true);
+  expect(referencesRecord({ $ref: id, title: 'ordinary data' }, id)).toBe(false);
+  expect(referencesRecord({ text: JSON.stringify({ $ref: id }) }, id)).toBe(false);
+});
 
 test(`'toJSONValue' turns fate values into plain JSON`, () => {
   const ref = Object.freeze(

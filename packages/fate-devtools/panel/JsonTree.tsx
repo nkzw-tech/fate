@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { JSONValue } from '../src/protocol.ts';
+import { isRef, type JSONValue } from '../src/protocol.ts';
 
 type Props = Readonly<{
   /** Expand nodes up to this depth by default. */
@@ -7,13 +7,6 @@ type Props = Readonly<{
   onRef?: (id: string) => void;
   value: JSONValue | undefined;
 }>;
-
-const isRef = (value: JSONValue): value is { $ref: string } =>
-  typeof value === 'object' &&
-  value !== null &&
-  !Array.isArray(value) &&
-  Object.keys(value).length === 1 &&
-  typeof (value as { $ref?: unknown }).$ref === 'string';
 
 export function RefLink({ id, onRef }: { id: string; onRef?: (id: string) => void }) {
   return onRef ? (

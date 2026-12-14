@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   parseListKey,
+  referencesRecord,
   type ChangeEntry,
   type ClientSnapshot,
   type DevtoolsAction,
@@ -184,7 +185,7 @@ function CacheTab({
     .filter(
       (record) =>
         (!type || record.type === type) &&
-        matches(filter, record.id, JSON.stringify(record.record)),
+        (matches(filter, record.id) || matches(filter, JSON.stringify(record.record))),
     )
     .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
   const record = snapshot.records.find(({ id }) => id === selected);
@@ -270,8 +271,7 @@ function RecordDetail({
     .slice(-20)
     .reverse();
   const referencedBy = snapshot.records.filter(
-    ({ id, record: value }) =>
-      id !== record.id && JSON.stringify(value).includes(`"$ref":"${record.id}"`),
+    ({ id, record: value }) => id !== record.id && referencesRecord(value, record.id),
   );
 
   return (
