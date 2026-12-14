@@ -4072,6 +4072,81 @@ Pass `available={false}` to show `unavailable` for any status, for example while
 
 `navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. While `record` stays the same, the page keeps its state and its request mode, even when a refresh or an action brings a new snapshot or changes the status between `found` and `navigated`. The new snapshot isn't used, and the page keeps showing the browser's data. Pass `record` on `found` pages too: without it, `FatePage` identifies the page by its snapshot, so each new snapshot starts the page fresh.
 
+#### Prefetching client navigations
+
+Page prefetching requires matching versions of `void` and `@void/react` starting with 1.15.0.
+
+For React pages that read from fate in the browser, use `prefetchPage` in the loader. It runs the same callback as `prefetch` on a full load and returns `null` for a client navigation or link prefetch. Keep any authorization checks outside the callback.
+
+```ts
+// pages/post/[id].server.ts
+import { defineHandler, type InferProps } from 'void';
+import { orMissing, prefetchPage } from 'void-fate/server';
+import { PostView } from '../../src/ui/PostCard.tsx';
+
+export type Props = InferProps<typeof loader>;
+
+export const loader = defineHandler(async (c) => {
+  const id = c.req.param('id');
+  const result = await prefetchPage(c, async (fate) => {
+    const { post } = await fate.request({ post: { id, view: PostView } });
+    return orMissing(() => fate.readView(PostView, post));
+  });
+  if (!result) {
+    return { id, snapshot: null, status: 'navigated' } as const;
+  }
+  if (!result.value) {
+    c.status(404);
+    return { id, snapshot: null, status: 'missing' } as const;
+  }
+  return { id, snapshot: result.snapshot, status: 'found' } as const;
+});
+```
+
+Use the same request in the page's `prefetch` export and in `usePageRequest`. The React Vite plugin supplies `context.fate` when you set `transport: 'void'`. Mount one `VoidFateClient` above the pages in your router.
+
+```tsx
+// pages/post/[id].tsx
+import { FatePage, type FatePageMode, usePageRequest } from 'void-fate/react';
+import type { PageClientProps, PagePrefetch } from 'void/routes';
+import { PostCard, PostView } from '../../src/ui/PostCard.tsx';
+import type { Props } from './[id].server.ts';
+
+const postRequest = (id: string) => ({ post: { id, view: PostView } });
+
+export const prefetch: PagePrefetch<'/post/[id]'> = ({ context, params, signal }) =>
+  context.fate.request(signal, postRequest(params.id));
+
+export const clientProps: PageClientProps<'/post/[id]'> = ({ params }) => ({
+  id: params.id,
+  snapshot: null,
+  status: 'navigated',
+});
+
+function Post({ id, mode }: { id: string; mode: FatePageMode }) {
+  const { post } = usePageRequest(postRequest(id), { mode });
+  return <PostCard detail post={post} />;
+}
+
+export default function PostPage(props: Props) {
+  return (
+    <FatePage
+      {...props}
+      missing={<NotFound />}
+      preview={<PostPreview id={props.id} />}
+      record={props.id}
+      unavailable={<SignIn />}
+    >
+      {(mode) => <Post id={props.id} mode={mode} />}
+    </FatePage>
+  );
+}
+```
+
+The optional `clientProps` export lets Void skip the page loader on a visit. Omit it when you need a server redirect, permissions check or other loader data. Always enforce permissions in the fate server.
+
+The browser shares pending and completed requests for the same client, selection, variables and `persist.maxAge` during the visit. A partial prefetch still lets the page revalidate. Void releases the prefetched data when it discards the prefetch, and mounted readers keep their own data alive.
+
 #### Hydration
 
 On a full page load, the page's snapshot takes precedence over data `VoidFateClient` restored from disk, which is older. The snapshot replaces restored fields, lists and requests, and keeps anything the browser fetched, wrote or mutated since the page loaded.
