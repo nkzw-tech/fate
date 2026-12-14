@@ -157,3 +157,52 @@ test.fails('a cached root resolves once it is read, without waiting for an unrel
     held.resolve();
   }
 });
+
+const fetchPanels = async (_type: string, ids: ReadonlyArray<string | number>) =>
+  ids.map((id) => ({ __typename: 'Panel', id, title: `Panel ${id}` }));
+
+test.fails('saving after hydrating records that match disk does not prune or rewrite once per record', async () => {
+  const ids = Array.from({ length: 90 }, (_, index) => `item-${index}`);
+  const storage = await warmCache();
+  const warm = makeClient(storage, true);
+  await warm.request({ panel: { ids, view: PanelView } });
+  await warm.persistence!.flush();
+  warm.persistence!.dispose();
+
+  // The server renders the same records the previous visit saved.
+  const server = createClient({
+    roots,
+    transport: { fetchById: fetchPanels },
+    types: types as any,
+  });
+  await server.request({ panel: { ids, view: PanelView } });
+  const snapshot = server.dehydrate();
+
+  let expiryScans = 0;
+  let recordWrites = 0;
+  const counted: PersistenceStorage = {
+    ...storage,
+    scan(prefix, after, limit) {
+      if (prefix.endsWith(':expiry:')) {
+        expiryScans++;
+      }
+      return storage.scan(prefix, after, limit);
+    },
+    writeBatch(entries) {
+      if (entries.some(([key]) => key.includes(':node:r:'))) {
+        recordWrites++;
+      }
+      return storage.writeBatch(entries);
+    },
+  };
+  const client = makeClient(counted, false);
+  await client.persistence!.ready;
+  expiryScans = 0;
+  client.hydrate(snapshot);
+  await client.persistence!.flush();
+
+  // A save should prune the cache a fixed number of times, not once per
+  // record, and records the snapshot left unchanged need no write.
+  expect(expiryScans).toBeLessThanOrEqual(2);
+  expect(recordWrites).toBe(0);
+});
