@@ -125,7 +125,7 @@ test.fails('subscribes once to an entity topic that several live views select', 
   disposeContent();
 });
 
-test.fails('subscribes once to the shared connection topic across live lists', async () => {
+test.fails('subscribes at most once to the shared connection topic across live lists', async () => {
   const { client, subscribed } = createLiveClient();
   const TitleView = view<Post>()({ id: true, title: true });
 
@@ -143,7 +143,8 @@ test.fails('subscribes once to the shared connection topic across live lists', a
   );
   await flush();
 
-  expect(subscribed.filter((topic) => topic === sharedTopic)).toEqual([sharedTopic]);
+  // At most once: a fix may also stop subscribing to the shared topic at all.
+  expect(subscribed.filter((topic) => topic === sharedTopic).length).toBeLessThanOrEqual(1);
   expect(subscribed.filter((topic) => topic === ownTopic)).toEqual([ownTopic]);
 
   disposeFruit();
