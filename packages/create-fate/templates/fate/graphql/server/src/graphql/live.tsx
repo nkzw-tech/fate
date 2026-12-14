@@ -9,16 +9,16 @@ import decodeGlobalID from './lib/decodeGlobalID.tsx';
 type ViewType = keyof typeof viewsByType;
 
 type LiveNodePayload = {
-  fieldErrors?: LiveSourceEvent['fieldErrors'];
   data?: unknown;
   delete?: boolean;
+  fieldErrors?: LiveSourceEvent['fieldErrors'];
   id?: string | number;
   select?: Array<string>;
 };
 
 type LiveConnectionPayload = {
-  fieldErrors?: LiveConnectionSourceEvent['fieldErrors'];
   cursor?: string;
+  fieldErrors?: LiveConnectionSourceEvent['fieldErrors'];
   id?: string | number;
   node?: unknown;
   nodeType?: string;
@@ -140,9 +140,9 @@ const resolveConnectionPayload = async ({
 
   return {
     cursor: event.cursor,
+    fieldErrors: event.fieldErrors,
     id: event.id,
     node,
-    fieldErrors: event.fieldErrors,
     nodeType,
     targetCursor: event.targetCursor,
     type: event.type,
@@ -151,11 +151,6 @@ const resolveConnectionPayload = async ({
 
 const FateLiveNodeEvent = builder.objectRef<LiveNodePayload>('FateLiveNodeEvent').implement({
   fields: (t) => ({
-    fieldErrors: t.field({
-      nullable: true,
-      resolve: (event) => event.fieldErrors,
-      type: JSONScalar,
-    }),
     data: t.field({
       nullable: true,
       resolve: (event) => event.data,
@@ -164,6 +159,11 @@ const FateLiveNodeEvent = builder.objectRef<LiveNodePayload>('FateLiveNodeEvent'
     delete: t.boolean({
       nullable: true,
       resolve: (event) => event.delete,
+    }),
+    fieldErrors: t.field({
+      nullable: true,
+      resolve: (event) => event.fieldErrors,
+      type: JSONScalar,
     }),
     id: t.string({
       nullable: true,
@@ -185,14 +185,14 @@ const FateLiveConnectionEvent = builder
         nullable: true,
         resolve: (event) => event.cursor,
       }),
-      id: t.string({
-        nullable: true,
-        resolve: (event) => (event.id == null ? null : String(event.id)),
-      }),
       fieldErrors: t.field({
         nullable: true,
         resolve: (event) => event.fieldErrors,
         type: JSONScalar,
+      }),
+      id: t.string({
+        nullable: true,
+        resolve: (event) => (event.id == null ? null : String(event.id)),
       }),
       node: t.field({
         nullable: true,
