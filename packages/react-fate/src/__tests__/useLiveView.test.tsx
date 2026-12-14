@@ -62,15 +62,18 @@ test('renders like useView and updates from live subscription data', async () =>
   const container = document.createElement('div');
   const root = createRoot(container);
 
-  await act(async () => {
-    root.render(
-      <FateClient client={client}>
-        <Suspense fallback={null}>
-          <Component />
-        </Suspense>
-      </FateClient>,
-    );
-  });
+  const render = () =>
+    act(async () => {
+      root.render(
+        <FateClient client={client}>
+          <Suspense fallback={null}>
+            <Component />
+          </Suspense>
+        </FateClient>,
+      );
+    });
+
+  await render();
 
   expect(container.textContent).toBe('Apple');
   expect(subscribeById).toHaveBeenCalledTimes(1);
@@ -84,6 +87,11 @@ test('renders like useView and updates from live subscription data', async () =>
   });
 
   expect(container.textContent).toBe('Banana');
+
+  await act(async () => handlers.onDelete('post-1'));
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+  await render();
+  expect(subscribeById).toHaveBeenCalledTimes(1);
 
   await act(async () => {
     root.unmount();
