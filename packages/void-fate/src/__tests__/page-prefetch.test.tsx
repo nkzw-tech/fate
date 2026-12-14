@@ -6,7 +6,7 @@ import { act } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { useView } from 'react-fate';
-import { afterEach, expect, test, vi } from 'vite-plus/test';
+import { afterEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
 import prefetchContext from '../prefetch-context.ts';
 import {
   FatePage,
@@ -394,4 +394,26 @@ test('releasing a consumed prefetch does not refresh the mounted reader', async 
   controller.abort();
   await render();
   expect(fetchById).toHaveBeenCalledOnce();
+});
+
+// Proposal: fate records when data arrived from the network, and a prefetch
+// skips data that is still fresh. Today every prefetch is `network-only`.
+test.fails('a hover prefetch skips data the page fetched a moment ago', async () => {
+  let now = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  onTestFinished(() => clock.mockRestore());
+  await setup();
+  await client.request(request, { mode: 'network-only' });
+  expect(fetchById).toHaveBeenCalledOnce();
+
+  // The user hovers a link back to the same page a second later. Void starts a
+  // new prefetch visit with its own signal.
+  now += 1000;
+  await context.fate.request(new AbortController().signal, request);
+  expect(fetchById).toHaveBeenCalledOnce();
+
+  // Once the data is old, the next hover still refreshes it.
+  now += 60 * 60 * 1000;
+  await context.fate.request(new AbortController().signal, request);
+  expect(fetchById).toHaveBeenCalledTimes(2);
 });
