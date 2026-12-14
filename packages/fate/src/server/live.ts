@@ -1,5 +1,6 @@
 import { EventEmitter, on } from 'node:events';
 import { filterConnectionArgs, hashArgs } from '../args.ts';
+import type { FieldError } from '../error-boundary.ts';
 
 export type LiveEventType = 'delete' | 'update';
 
@@ -17,6 +18,7 @@ export type LiveSourceEvent = Readonly<{
   changed?: ReadonlyArray<string>;
   data?: unknown;
   eventId?: string;
+  fieldErrors?: ReadonlyArray<FieldError>;
   id: string | number;
   revision?: number;
   type: LiveEventType;
@@ -25,6 +27,7 @@ export type LiveSourceEvent = Readonly<{
 export type LiveConnectionSourceEvent = Readonly<{
   cursor?: string;
   eventId?: string;
+  fieldErrors?: ReadonlyArray<FieldError>;
   id?: string | number;
   node?: unknown;
   nodeType?: string;
@@ -40,6 +43,7 @@ type LiveConnectionTarget = Readonly<{
 type LiveConnectionEmitOptions = Readonly<{
   cursor?: string;
   eventId?: string;
+  fieldErrors?: ReadonlyArray<FieldError>;
   node?: unknown;
   nodeType?: string;
   targetCursor?: string;
@@ -84,6 +88,7 @@ export type LiveEventBus = Readonly<{
       changed?: ReadonlyArray<string>;
       data?: unknown;
       eventId?: string;
+      fieldErrors?: ReadonlyArray<FieldError>;
       revision?: number;
       type?: LiveEventType;
     },
@@ -111,7 +116,12 @@ export type LiveEventBus = Readonly<{
   update: (
     type: string,
     id: string | number,
-    options?: { changed?: ReadonlyArray<string>; data?: unknown; eventId?: string },
+    options?: {
+      changed?: ReadonlyArray<string>;
+      data?: unknown;
+      eventId?: string;
+      fieldErrors?: ReadonlyArray<FieldError>;
+    },
   ) => void;
 }>;
 
@@ -209,6 +219,7 @@ export function createLiveEventBus(): LiveEventBus {
       changed: options.changed,
       data: options.data,
       eventId: options.eventId,
+      ...(options.fieldErrors && { fieldErrors: options.fieldErrors }),
       id,
       ...(options.revision !== undefined && { revision: options.revision }),
       type: options.type ?? 'update',
@@ -244,6 +255,7 @@ export function createLiveEventBus(): LiveEventBus {
         const event = {
           cursor: options.cursor,
           eventId: options.eventId,
+          ...(options.fieldErrors && { fieldErrors: options.fieldErrors }),
           id: options.id,
           node: options.node,
           nodeType: options.nodeType,

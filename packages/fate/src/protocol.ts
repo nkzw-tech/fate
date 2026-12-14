@@ -1,3 +1,4 @@
+import type { FieldError } from './error-boundary.ts';
 import type { MutationIdentity } from './persistence-types.ts';
 import type { Pagination } from './types.ts';
 
@@ -26,7 +27,10 @@ export type FateOperationResult =
       ok: true;
     }>
   | Readonly<{
+      committed?: true;
+      data?: unknown;
       error: FateProtocolError;
+      fieldErrors?: ReadonlyArray<FieldError>;
       id: string;
       ok: false;
     }>;
@@ -44,6 +48,7 @@ export type FateProtocolResponse = Readonly<{
 export type FateLiveDataEvent = Readonly<{
   data: unknown;
   delete?: false;
+  fieldErrors?: ReadonlyArray<FieldError>;
   select?: Array<string>;
   type?: 'data' | 'update';
 }>;
@@ -60,6 +65,7 @@ export type FateLiveEvent = FateLiveDataEvent | FateLiveDeleteEvent;
 export type FateLiveConnectionEvent =
   | Readonly<{
       edge: { cursor?: string; node: unknown };
+      fieldErrors?: ReadonlyArray<FieldError>;
       nodeType: string;
       targetCursor?: string;
       type:
@@ -82,6 +88,7 @@ export type FateLiveConnectionEvent =
 export type FateLiveSubscribeOperation = Readonly<{
   args?: Record<string, unknown>;
   entityId: string | number;
+  fieldErrors?: true;
   id: string;
   kind: 'subscribe';
   lastEventId?: string;
@@ -91,6 +98,7 @@ export type FateLiveSubscribeOperation = Readonly<{
 
 export type FateLiveConnectionSubscribeOperation = Readonly<{
   args?: Record<string, unknown>;
+  fieldErrors?: true;
   id: string;
   kind: 'subscribeConnection';
   lastEventId?: string;

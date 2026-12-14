@@ -1,11 +1,13 @@
 import { schemaField, typeCondition } from './alias.ts';
 import { isArgumentRecord } from './args.ts';
+import type { FieldError } from './error-boundary.ts';
+import { getPartial, partialError } from './field-errors.ts';
 import { isRecord } from './record.ts';
+import { addSelectionPath, projectChildren, type SelectionTree } from './selection-tree.ts';
 import type { Transport } from './transport.ts';
 import type { AnyRecord, MutationShape } from './types.ts';
 
-type Tree = Map<string, Tree>;
-type Group = { paths: Set<string>; sources: Map<string, string>; tree: Tree };
+type Group = { paths: Set<string>; sources: Map<string, string>; tree: SelectionTree };
 
 const groupsFor = (select: Iterable<string>, allowTypeConditions = false): Array<Group> => {
   const groups: Array<Group> = [];
@@ -35,52 +37,13 @@ const groupsFor = (select: Iterable<string>, allowTypeConditions = false): Array
       group.sources.set(key, value);
     }
     group.paths.add(parts.map(schemaField).join('.'));
-    let tree = group.tree;
-    for (const part of parts) {
-      let child = tree.get(part);
-      if (!child) {
-        child = new Map();
-        tree.set(part, child);
-      }
-      tree = child;
-    }
+    addSelectionPath(group.tree, parts);
   }
   return groups;
 };
 
-const project = (value: unknown, tree: Tree): unknown => {
-  if (tree.size === 0) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => project(item, tree));
-  }
-  if (!isRecord(value)) {
-    return value;
-  }
-  if (Array.isArray(value.items)) {
-    // oxlint-disable-next-line quality/no-known-value-widening -- Alias projection also passes through arbitrary transport values.
-    return {
-      ...value,
-      items: value.items.map((entry) =>
-        isRecord(entry) ? { ...entry, node: project(entry.node, tree) } : entry,
-      ),
-    };
-  }
-  const result: AnyRecord = { __proto__: null, ...value };
-  for (const field of tree.keys()) {
-    if (field.includes(':')) {
-      delete result[schemaField(field)];
-    }
-  }
-  for (const [field, child] of tree) {
-    if (Object.hasOwn(value, schemaField(field))) {
-      result[field] = project(value[schemaField(field)], child);
-    }
-  }
-  // oxlint-disable-next-line quality/no-known-value-widening -- Alias projection also passes through arbitrary transport values.
-  return result;
-};
+const project = (value: unknown, tree: SelectionTree): unknown =>
+  projectChildren(value, tree, project, schemaField);
 
 const scopedArgs = (args: AnyRecord | undefined, group: Group): AnyRecord | undefined => {
   if (!args) {
@@ -126,10 +89,59 @@ const merge = (left: unknown, right: unknown): unknown => {
   return right;
 };
 
+const projectErrors = (errors: ReadonlyArray<FieldError>, group: Group) =>
+  errors.map((error) => {
+    let tree = group.tree;
+    const path = error.path.map((key) => {
+      if (typeof key === 'string') {
+        for (const [field, child] of tree) {
+          if (schemaField(field) === key) {
+            tree = child;
+            return field;
+          }
+        }
+      }
+      return key;
+    });
+    return { ...error, path };
+  });
+
+// Keep all successful alias groups when a sibling returns a partial response.
+async function projectGroups(groups: Array<Group>, fetch: (group: Group) => Promise<unknown>) {
+  let failure: Error | undefined;
+  const errors: Array<FieldError> = [];
+  const values = await Promise.all(
+    groups.map(async (group) => {
+      let value;
+      try {
+        value = await fetch(group);
+      } catch (error) {
+        const partial = getPartial(error);
+        if (!partial || !(error instanceof Error)) {
+          throw error;
+        }
+        failure ??= error;
+        errors.push(...projectErrors(partial.errors, group));
+        value = partial.data;
+      }
+      return project(value, group.tree);
+    }),
+  );
+  const data = values.reduce(merge);
+  if (failure) {
+    throw partialError(failure, { committed: getPartial(failure)?.committed, data, errors });
+  }
+  return data;
+}
+
 export const readAliases = (
   select: Iterable<string>,
   args: AnyRecord | undefined,
-  fetch: (select: Set<string>, args?: AnyRecord) => Promise<unknown>,
+  fetch: (
+    select: Set<string>,
+    args?: AnyRecord,
+    sources?: ReadonlyMap<string, string>,
+  ) => Promise<unknown>,
   allowTypeConditions = false,
 ) => {
   const paths = new Set(select);
@@ -137,11 +149,9 @@ export const readAliases = (
     return fetch(paths, args);
   }
   const groups = groupsFor(paths, allowTypeConditions);
-  return Promise.all(
-    groups.map(async (group) =>
-      project(await fetch(group.paths, scopedArgs(args, group)), group.tree),
-    ),
-  ).then((values) => values.reduce(merge));
+  return projectGroups(groups, (group) =>
+    fetch(group.paths, scopedArgs(args, group), group.sources),
+  );
 };
 
 /** Lower read aliases for existing native/custom transports without changing their protocol. */
@@ -175,11 +185,13 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
       !transport.separateMutationSelectionArgs && isRecord(input) && isRecord(input.args)
         ? { ...input, args: scopedArgs(input.args, group) }
         : input;
-    return execute(
-      group.paths,
-      nextInput,
-      transport.separateMutationSelectionArgs ? scopedArgs(selectionArgs, group) : selectionArgs,
-    ).then((value) => project(value, group.tree));
+    return projectGroups(groups, () =>
+      execute(
+        group.paths,
+        nextInput,
+        transport.separateMutationSelectionArgs ? scopedArgs(selectionArgs, group) : selectionArgs,
+      ),
+    );
   };
   return {
     ...transport,
@@ -250,13 +262,14 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
           const disposers = groupsFor(paths).map((group) =>
             transport.subscribeById!(type, id, group.paths, scopedArgs(args, group), {
               ...handlers,
-              onData: (record, selected) =>
+              onData: (record, selected, errors) =>
                 handlers.onData(
                   project(record, group.tree),
                   selected?.flatMap((path) => {
                     const original = group.sources.get(path);
                     return original ? [original] : [];
                   }),
+                  ...(errors ? [projectErrors(errors, group)] : []),
                 ),
             }),
           );
@@ -293,6 +306,9 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
                     'edge' in event
                       ? {
                           ...event,
+                          ...(event.fieldErrors && {
+                            fieldErrors: projectErrors(event.fieldErrors, group),
+                          }),
                           edge: { ...event.edge, node: project(event.edge.node, group.tree) },
                         }
                       : event,

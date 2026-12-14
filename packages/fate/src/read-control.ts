@@ -81,18 +81,24 @@ export const readControl = ({
   };
 };
 
-type SharedRead<T> = {
+type SharedRead<T, Metadata> = {
   controller: AbortController | undefined;
+  metadata?: Metadata;
   promise: Promise<T>;
   readers: number;
   settled: boolean;
 };
 
 /** Pending work is shared; only the final departing reader may abort its execution. */
-export class SharedReads<T, Key = string> {
-  private readonly pending = new Map<Key, SharedRead<T>>();
+export class SharedReads<T, Key = string, Metadata = never> {
+  private readonly pending = new Map<Key, SharedRead<T, Metadata>>();
 
-  run(key: Key, execute: (signal?: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  run(
+    key: Key,
+    execute: (signal?: AbortSignal) => Promise<T>,
+    signal?: AbortSignal,
+    metadata?: Metadata,
+  ): Promise<T> {
     if (signal?.aborted) {
       return Promise.reject(getAbortReason(signal));
     }
@@ -106,7 +112,7 @@ export class SharedReads<T, Key = string> {
       } catch (error) {
         promise = Promise.reject(error);
       }
-      entry = { controller, promise, readers: 0, settled: false };
+      entry = { controller, metadata, promise, readers: 0, settled: false };
       const current = entry;
       this.pending.set(key, current);
       const settle = () => {
@@ -124,6 +130,10 @@ export class SharedReads<T, Key = string> {
     return this.wait(key, entry, signal);
   }
 
+  metadata(key: Key) {
+    return this.pending.get(key)?.metadata;
+  }
+
   has(key: Key): boolean {
     return this.pending.has(key);
   }
@@ -135,7 +145,7 @@ export class SharedReads<T, Key = string> {
     }
   }
 
-  private wait(key: Key, entry: SharedRead<T>, signal?: AbortSignal) {
+  private wait(key: Key, entry: SharedRead<T, Metadata>, signal?: AbortSignal) {
     entry.readers++;
     const release = () => {
       if (--entry.readers === 0 && !entry.settled) {

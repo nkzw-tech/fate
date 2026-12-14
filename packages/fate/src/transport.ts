@@ -1,5 +1,6 @@
 import type { TRPCClient } from '@trpc/client';
 import type { AnyRouter } from '@trpc/server';
+import type { FieldError } from './error-boundary.ts';
 import type { MutationIdentity } from './persistence-types.ts';
 import { AnyRecord, Pagination, type MutationShape } from './types.ts';
 
@@ -24,7 +25,12 @@ type TRPCListResult = {
 };
 
 type LiveEventHandlers = Readonly<{
-  onData: (record: unknown, select?: ReadonlyArray<string>) => void;
+  fieldErrors?: boolean;
+  onData: (
+    record: unknown,
+    select?: ReadonlyArray<string>,
+    fieldErrors?: ReadonlyArray<FieldError>,
+  ) => void;
   onDelete?: (id?: string | number, revision?: number) => void;
   onError?: (error: unknown) => void;
 }>;
@@ -32,6 +38,7 @@ type LiveEventHandlers = Readonly<{
 type LiveConnectionEvent =
   | Readonly<{
       edge: { cursor?: string; node: unknown };
+      fieldErrors?: ReadonlyArray<FieldError>;
       nodeType: string;
       targetCursor?: string;
       type:
@@ -46,6 +53,7 @@ type LiveConnectionEvent =
   | Readonly<{ type: 'invalidate' }>;
 
 type LiveConnectionEventHandlers = Readonly<{
+  fieldErrors?: boolean;
   onError?: (error: unknown) => void;
   onEvent: (event: LiveConnectionEvent) => void;
   /** Refresh the loaded connection after the transport drops queued events. */
@@ -122,6 +130,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
   ): () => void;
   /** Accept resultName:schemaField selection paths and return records with those encoded keys. */
   supportsAliases?: boolean;
+  supportsFieldErrors?: boolean;
 }
 
 /**

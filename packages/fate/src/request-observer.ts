@@ -1,4 +1,5 @@
 import type { RequestOptions } from './client.ts';
+import { isFieldFailure } from './field-errors.ts';
 
 export type RequestStateOptions = Omit<RequestOptions, 'mode'> & {
   enabled?: boolean;
@@ -47,17 +48,28 @@ export const createRequestObserver = <T>({
   let retained: { dispose: () => void } | undefined;
 
   const getSnapshot = (): RequestState<T> => {
-    const data = enabled && (options.mode !== 'network-only' || completed) ? read() : undefined;
+    let data: T | undefined;
+    let error = requestError;
+    if (enabled && (options.mode !== 'network-only' || completed)) {
+      try {
+        data = read();
+      } catch (error_) {
+        if (!isFieldFailure(error_)) {
+          throw error_;
+        }
+        error = error_;
+      }
+    }
     const next: RequestState<T> = {
       data,
-      error: requestError,
+      error,
       isFetching: fetching,
       refetch,
       status: !enabled
         ? 'disabled'
         : data !== undefined
           ? 'ready'
-          : requestError !== undefined
+          : error !== undefined
             ? 'error'
             : (cacheOnly && !fetching && (!restore || started)) || (completed && !fetching)
               ? 'missing'
@@ -66,7 +78,7 @@ export const createRequestObserver = <T>({
     if (
       snapshot &&
       snapshot.status === next.status &&
-      snapshot.error === requestError &&
+      snapshot.error === error &&
       snapshot.isFetching === fetching &&
       Object.is(snapshot.data, data)
     ) {

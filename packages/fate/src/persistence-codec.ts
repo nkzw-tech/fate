@@ -1,4 +1,5 @@
 import { pathHasTypeCondition } from './alias.ts';
+import type { BoundaryMode } from './error-boundary.ts';
 import { decodeHydrationValue, encodeHydrationValue } from './hydration.ts';
 import { isRecord } from './record.ts';
 import type {
@@ -16,6 +17,7 @@ import { restoreViewNames } from './view.ts';
 type Encoded = ReturnType<typeof encodeHydrationValue>;
 type SerializedSelectionPlan = {
   args: Array<readonly [string, { hash: string; ignoreKeys?: Array<string>; value: AnyRecord }]>;
+  boundaries?: Array<[string, BoundaryMode]>;
   deferred?: Array<readonly [string, SerializedSelectionPlan]>;
   live: Array<readonly [string, ConnectionLivePolicy]>;
   paths: Array<string>;
@@ -55,6 +57,15 @@ const isLivePolicy = (value: unknown): value is ConnectionLivePolicy =>
 
 const isSerializedPlan = (value: unknown): value is SerializedSelectionPlan =>
   isRecord(value) &&
+  (value.boundaries === undefined ||
+    (Array.isArray(value.boundaries) &&
+      value.boundaries.every(
+        (pair) =>
+          Array.isArray(pair) &&
+          pair.length === 2 &&
+          typeof pair[0] === 'string' &&
+          (pair[1] === 'null' || pair[1] === 'result'),
+      ))) &&
   Array.isArray(value.args) &&
   value.args.every(
     (entry) =>
@@ -110,6 +121,7 @@ export const serializePlan = (plan: SelectionPlan): SerializedSelectionPlan => (
         { ...value, ignoreKeys: value.ignoreKeys ? [...value.ignoreKeys] : undefined },
       ] as const,
   ),
+  ...(plan.boundaries && { boundaries: [...plan.boundaries] }),
   ...(plan.deferred && {
     deferred: plan.deferred.flatMap((entry) =>
       'plan' in entry ? [[entry.ownerPath, serializePlan(entry.plan)] as const] : [],
@@ -126,6 +138,7 @@ export const deserializePlan = (value: SerializedSelectionPlan): SelectionPlan =
       { ...entry, ignoreKeys: entry.ignoreKeys ? new Set(entry.ignoreKeys) : undefined },
     ]),
   ),
+  ...(value.boundaries && { boundaries: new Map(value.boundaries) }),
   ...(value.deferred && {
     deferred: value.deferred.map(([ownerPath, selection]) => ({
       ownerPath,

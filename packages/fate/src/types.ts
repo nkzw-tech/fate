@@ -1,7 +1,9 @@
 import type { AliasedSelection, AliasedView } from './alias.ts';
+import type { BoundaryMode, ErrorBoundary, BoundaryValue } from './error-boundary.ts';
 import type { SelectedGraphQLResult, GraphQLSelectedResult } from './graphql-types.ts';
 import { FateMutations } from './mutation.ts';
 import type { RefetchConfig } from './refetch.ts';
+import type { WithBoundaries } from './selection-result.ts';
 import type { TypeBranchKey, TypeBranchSelection } from './viewFor.ts';
 import type { ConditionalSelection } from './when.ts';
 
@@ -94,6 +96,7 @@ type ConnectionLiveSelectionPolicy = Readonly<{
 /** Metadata stored alongside connection results to power pagination and cache updates. */
 export type ConnectionMetadata = Readonly<{
   args?: AnyRecord;
+  boundary?: BoundaryMode;
   field: string;
   hash?: string;
   key: string;
@@ -192,6 +195,7 @@ type PlainObjectSelectionField<V, Seen = never> = V extends Seen
 
 type PlainObjectSelection<T> = {
   [K in keyof T]?:
+    | ErrorBoundary<PlainObjectSelectionField<T[K]>>
     | PlainObjectSelectionField<T[K]>
     | ConditionalSelection<boolean, PlainObjectSelectionField<T[K]>>;
 } & { readonly [key: string]: unknown };
@@ -199,7 +203,10 @@ type PlainObjectSelection<T> = {
 type ConnectionSelectionBase<T extends Entity> = Readonly<{
   items: Readonly<{
     cursor?: true;
-    node: Selection<T> | View<T, Selection<T>>;
+    node:
+      | Selection<T>
+      | View<T, Selection<T>>
+      | ErrorBoundary<Selection<T> | View<T, Selection<T>>>;
   }>;
   live?: ConnectionLiveSelectionPolicy;
   pagination?: Readonly<{
@@ -229,14 +236,14 @@ type SelectionFieldValue<T extends Entity, K extends keyof T> =
   | SelectionArgs
   | (SelectionArgs & Extract<BaseSelectionFieldValue<T, K>, object>);
 
-type DeferrableSelectionFieldValue<T extends Entity, K extends keyof T> =
+type BoundField<T extends Entity, K extends keyof T> =
   | SelectionFieldValue<T, K>
+  | ErrorBoundary<SelectionFieldValue<T, K>>;
+type DeferrableSelectionFieldValue<T extends Entity, K extends keyof T> =
+  | BoundField<T, K>
   | AliasedSelection<Extract<keyof T, string>>
-  | DeferredSelection<SelectionFieldValue<T, K>>
-  | ConditionalSelection<
-      boolean,
-      SelectionFieldValue<T, K> | DeferredSelection<SelectionFieldValue<T, K>>
-    >;
+  | DeferredSelection<BoundField<T, K>>
+  | ConditionalSelection<boolean, BoundField<T, K> | DeferredSelection<BoundField<T, K>>>;
 
 type SelectionShape<T extends Entity> = {
   [K in keyof T as K extends '__typename' ? never : K]?: DeferrableSelectionFieldValue<T, K>;
@@ -261,7 +268,7 @@ type SelectionMetadata =
   | typeof __FateSelectionBrand;
 type InvalidSelectedValue<T, S> = S extends true
   ? never
-  : S extends DeferredSelection<infer Value>
+  : S extends DeferredSelection<infer Value> | ErrorBoundary<infer Value>
     ? InvalidSelectedValue<T, Value>
     : S extends SelectionArgs
       ? Exclude<keyof S, 'args'> extends never
@@ -271,7 +278,7 @@ type InvalidSelectedValue<T, S> = S extends true
 type InvalidSelectionObject<T, S> = S extends object
   ? NonNullable<T> extends Array<infer Item>
     ? S extends { items: { node: infer Node } }
-      ? InvalidSelection<Item, Node>
+      ? InvalidSelection<Item, Node extends ErrorBoundary<infer V> ? V : Node>
       : InvalidSelection<Item, S>
     : NonNullable<T> extends object
       ? InvalidSelection<NonNullable<T>, S>
@@ -367,7 +374,7 @@ type ConnectionMask<T extends Entity, S> = S extends {
       }
         ? Array<
             (CursorSelection extends true ? { cursor: string } : Record<string, never>) & {
-              node: Mask<T, NodeSelection>;
+              node: MaskField<T, NodeSelection>;
             }
           >
         : Array<{ node: ViewRef<T['__typename']> }>;
@@ -391,12 +398,12 @@ type MaskSelectionEntry<T, K, S> = [S] extends [never]
     : S extends AliasedView<infer V>
       ? ViewRef<ViewEntityName<V>>
       : S extends AliasedSelection<infer Field, infer Value>
-        ? Mask<NonNullish<T>[Extract<Field, keyof T>], Value>
+        ? MaskField<NonNullish<T>[Extract<Field, keyof T>], Value>
         : S extends true
           ? NonNullish<T>[Extract<K, keyof T>]
           : S extends DeferredSelection<infer Value>
-            ? Deferred<Mask<NonNullish<T>[Extract<K, keyof T>], Value>>
-            : Mask<NonNullish<T>[Extract<K, keyof T>], Extract<S, object>>;
+            ? Deferred<MaskField<NonNullish<T>[Extract<K, keyof T>], Value>>
+            : MaskField<NonNullish<T>[Extract<K, keyof T>], Extract<S, object>>;
 
 type MaskNonNullish<T, S> =
   T extends Array<infer U extends Entity>
@@ -432,6 +439,10 @@ type MaskNonNullish<T, S> =
               : Record<never, never>)
         : T;
 
+type MaskField<T, S> =
+  S extends ErrorBoundary<infer Value, infer Mode>
+    ? BoundaryValue<Mask<T, Value>, Mode>
+    : Mask<T, S>;
 export type Mask<T, S> = S extends SelectionArgs
   ? Exclude<keyof S, 'args'> extends never
     ? T
@@ -502,9 +513,10 @@ type AnyRequest = Record<string, AnyRequestItem | AliasedSelection<string, AnyRe
  * Typed result returned by `useRequest` and `FateClient.request`, mapping each
  * request key to an array of view refs for the requested type.
  */
-type ConnectionNodeType<Root> = Root extends { items?: { node?: infer Node } }
-  ? ViewEntityName<Node & View<any, any>>
-  : never;
+type ConnectionNodeRef<Node> =
+  Node extends ErrorBoundary<infer V, infer Mode>
+    ? BoundaryValue<ViewRef<ViewEntityName<V>>, Mode>
+    : ViewRef<ViewEntityName<Node>>;
 
 type NullableRootResult<Result> = unknown extends Result
   ? never
@@ -523,7 +535,7 @@ type RootResultType<Type extends TypeName, Result> = [RootEntityName<Result>] ex
 type ListResult<Item extends AnyRequestItem, Type extends TypeName, Result> = Item extends ValueItem
   ? Result extends GraphQLSelectedResult<infer Output>
     ? SelectedGraphQLResult<Output, Item['value']>
-    : Result
+    : WithBoundaries<Result, Item['value']>
   : Item extends AnyNodeItem
     ? ViewRef<Type>
     : Item extends AnyNodesItem
@@ -531,11 +543,11 @@ type ListResult<Item extends AnyRequestItem, Type extends TypeName, Result> = It
       : Item extends AnyQueryItem
         ? ViewRef<RootResultType<Type, Result>> | NullableRootResult<Result>
         : Item extends AnyListItem
-          ? | (Item['list'] extends { items?: { node?: View<any, any> } }
+          ? | (Item['list'] extends { items: { node: infer Node } }
                 ? Readonly<{
                     items: ReadonlyArray<{
                       cursor?: string | undefined;
-                      node: ViewRef<ConnectionNodeType<Item['list']>>;
+                      node: ConnectionNodeRef<Node>;
                     }>;
                     pagination?: Pagination;
                   }>

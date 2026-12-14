@@ -69,8 +69,14 @@ export const fieldAppliesTo = (field: string, type: string): boolean => {
   return condition === undefined || condition === type;
 };
 
+const branchPrefix = (type: string) => `fate_type_${type.length}_${type}_`;
 export const typeBranchField = (type: string, field: string): string =>
-  `fate_type_${type.length}_${type}_${responseField(field)}:${schemaField(field)}:${type}`;
+  `${branchPrefix(type)}${responseField(field)}:${schemaField(field)}:${type}`;
+export const publicFieldName = (field: string) => {
+  const type = typeCondition(field);
+  const name = responseField(field);
+  return type ? name.slice(branchPrefix(type).length) : name;
+};
 export const responseField = (field: string): string => field.split(':')[0];
 export const aliasedField = (name: string, field: string): string => {
   if (

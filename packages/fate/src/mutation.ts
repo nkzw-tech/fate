@@ -1,6 +1,7 @@
 import type { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { FateClient } from './client.js';
+import { isFieldFailure } from './field-errors.ts';
 import { GraphQLRequestError } from './graphql-error.ts';
 import type {
   GraphQLSelectedResult,
@@ -18,7 +19,7 @@ import type { MutationIdentity } from './persistence-types.ts';
 import { FateRequestError } from './protocol.ts';
 import { isDate, isRecord, setRecordValue } from './record.ts';
 import { toEntityId } from './ref.ts';
-import type { MergeSelectedResults, SelectedResult } from './selection-result.ts';
+import type { MergeSelectedResults, SelectedResult, WithBoundaries } from './selection-result.ts';
 import { getSelectionPlan, type SelectionPlan } from './selection.ts';
 import type {
   AnyRecord,
@@ -202,7 +203,11 @@ type OptimisticOptions<I extends MutationIdentifier<any, any, any>> =
  * Options accepted by a mutation invocation, including optimistic updates and
  * optional selection for the returned payload.
  */
-type MutationBaseOptions<Identifier extends MutationIdentifier<any, any, any>> = {
+type MutationBaseOptions<
+  Identifier extends MutationIdentifier<any, any, any>,
+  V = unknown,
+  S = unknown,
+> = {
   /** Optional arguments to pass to the mutation resolver. */
   args?: Record<string, unknown>;
   /** If true, deletes the record with the ID specified in the input. */
@@ -217,19 +222,22 @@ type MutationBaseOptions<Identifier extends MutationIdentifier<any, any, any>> =
   /** Remove nodes from the specified lists as part of the optimistic update. */
   remove?: MutationRemoval;
   /** Fields to select from a value mutation result. */
-  select?: {
+  select?: S & {
     [K in keyof NonNullable<MutationResult<Identifier>>]?: true | Record<string, unknown>;
   };
   /** Optional view specifying which fields to select from the server. */
-  view?: View<MutationEntity<Identifier>, Selection<MutationEntity<Identifier>>>;
+  view?: V & View<MutationEntity<Identifier>, Selection<MutationEntity<Identifier>>>;
 };
 
 /** Mutation options. Input may be omitted only for mutations with no input fields. */
-export type MutationOptions<Identifier extends MutationIdentifier<any, any, any>> =
-  MutationBaseOptions<Identifier> &
-    (HasNoMutationInput<MutationInput<Identifier>> extends true
-      ? { input?: Omit<MutationInput<Identifier>, 'select'> }
-      : { input: Omit<MutationInput<Identifier>, 'select'> });
+export type MutationOptions<
+  Identifier extends MutationIdentifier<any, any, any>,
+  V = unknown,
+  S = unknown,
+> = MutationBaseOptions<Identifier, V, S> &
+  (HasNoMutationInput<MutationInput<Identifier>> extends true
+    ? { input?: Omit<MutationInput<Identifier>, 'select'> }
+    : { input: Omit<MutationInput<Identifier>, 'select'> });
 
 /**
  * Callable mutation entry point returned on the client that resolves to either
@@ -278,7 +286,11 @@ export type MutationFunction<I extends MutationIdentifier<any, any, any>> = I ex
         Omit<MutationOptions<I>, 'view' | 'select'> & { select?: S; view?: V }
       >
     ) => MutationResponse<GraphQLMutationCallResult<I, { select: S; view: V }, MutationResult<I>>>
-  : (...args: MutationArguments<I, MutationOptions<I>>) => MutationResponse<MutationResult<I>>;
+  : <const V = unknown, const S = unknown>(
+      ...args: MutationArguments<I, MutationOptions<I, V, S>>
+    ) => MutationResponse<
+      WithBoundaries<MutationResult<I>, V extends View<any, any> ? SelectionOf<V> : S>
+    >;
 
 type ActionEntity<I extends MutationIdentifier<any, any, any>> =
   MutationEntity<I>['__typename'] extends '__value__'
@@ -419,7 +431,7 @@ const collectImplicitSelectedPaths = (value: AnyRecord): Set<string> => {
   const paths = new Set<string>();
 
   const walk = (current: unknown, prefix: string | null) => {
-    if (!current || typeof current !== 'object') {
+    if (!current || typeof current !== 'object' || isFieldFailure(current)) {
       if (prefix) {
         paths.add(prefix);
       }
@@ -486,7 +498,7 @@ const cachedOptimisticRecord = (client: FateClient<any, any>, id: EntityId) => {
     const result: AnyRecord = {};
     copies.set(value, result);
     for (const [key, child] of Object.entries(value)) {
-      if (key !== optimisticSnapshotKey && !isOptimisticFieldKey(key)) {
+      if (key !== optimisticSnapshotKey && !isOptimisticFieldKey(key) && !isFieldFailure(child)) {
         Object.defineProperty(result, key, { enumerable: true, get: () => copy(child) });
       }
     }
@@ -584,7 +596,7 @@ export function prepareMutation(
         }),
       entityId: null,
       execute: (identity?: MutationIdentity) =>
-        client.executeMutation(key, input, plan?.paths ?? new Set(), { args, identity }),
+        client.executeMutation(key, input, plan?.paths ?? new Set(), { args, identity, plan }),
       rollback: () => finish(),
     };
   }
@@ -843,6 +855,21 @@ export function wrapMutation<
       const release = client.persistence ? client.retainMutationTargets(command) : undefined;
       try {
         const local = client.isClientMutation(identifier.key);
+        if (command.plan?.boundaries) {
+          if (local) {
+            throw new Error('fate: Client mutations do not support errorBoundary.');
+          }
+          client.assertBoundaries(command.plan);
+        }
+        const output = (result: MutationResult<I>) =>
+          local
+            ? result
+            : client.projectMutationResult(
+                entityResult && client.hasOptimisticSnapshots
+                  ? withoutOptimisticSnapshot(result)
+                  : result,
+                command.plan,
+              );
         if (
           !local &&
           (persist ??
@@ -862,10 +889,7 @@ export function wrapMutation<
             )) as MutationResult<I>;
             return {
               error: undefined,
-              result:
-                entityResult && client.hasOptimisticSnapshots
-                  ? withoutOptimisticSnapshot(result)
-                  : result,
+              result: output(result),
             };
           } catch (error) {
             return handleMutationError(identifier.key, error);
@@ -889,27 +913,20 @@ export function wrapMutation<
             updater,
           });
           const performMutation = async () => {
+            let result: MutationResult<I>;
             try {
               const execution = operation.execute();
-              const result = (
-                isThenable(execution) ? await execution : execution
-              ) as MutationResult<I>;
+              result = (isThenable(execution) ? await execution : execution) as MutationResult<I>;
               client.assertPersistenceActive();
               const saved = commit(() => operation.commit(result));
               if (saved) {
                 await saved;
               }
-              return {
-                error: undefined,
-                result:
-                  entityResult && client.hasOptimisticSnapshots && !local
-                    ? withoutOptimisticSnapshot(result)
-                    : result,
-              };
             } catch (error) {
               operation.rollback();
               return handleMutationError(identifier.key, error);
             }
+            return { error: undefined, result: output(result) };
           };
           const mutationPromise = client.trackPendingRequest(performMutation);
 

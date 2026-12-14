@@ -1,5 +1,6 @@
 import ViewDataCache from './cache.ts';
 import { argumentFieldKey } from './field-key.ts';
+import { keyPart } from './key.ts';
 import type { ListWindow } from './list.ts';
 import {
   addPath,
@@ -37,7 +38,7 @@ import {
   type IndexedValues,
   type ReferenceIndex,
 } from './reference-index.ts';
-import type { AnyRecord, EntityId, Pagination } from './types.ts';
+import type { AnyRecord, ConnectionMetadata, EntityId, Pagination } from './types.ts';
 
 export type List = Readonly<{
   acknowledgedInsertions?: ReadonlyArray<EntityId>;
@@ -134,8 +135,7 @@ export const compileListKey = (field: string, hash = 'default') => {
   return (ownerId: EntityId): string => `${encodeListKeyPart(ownerId)}${suffix}`;
 };
 
-const getOwnerFieldKey = (ownerId: EntityId, field: string): string =>
-  JSON.stringify([ownerId, field]);
+const getOwnerFieldKey = (ownerId: EntityId, field: string): string => keyPart(ownerId) + field;
 
 export const parseListKey = (key: string): ListKeyParts | null => {
   const parts = key.split(listKeySeparator);
@@ -1867,6 +1867,14 @@ export class Store {
       }
     }
     return entries;
+  }
+
+  /** @internal A wider window can expose new dependencies without changing the owner's refs. */
+  setListWindow(connection: ConnectionMetadata, state: List, key: string, window: ListWindow) {
+    this.setList(connection.key, { ...state, windows: { ...state.windows, [key]: window } });
+    if (connection.boundary) {
+      this.notify(connection.owner, [argumentFieldKey(connection.field, connection.hash)], false);
+    }
   }
 
   setList(key: string, state: List, owner = parseListKey(key)): void {

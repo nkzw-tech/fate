@@ -1,4 +1,5 @@
 import type { AliasedSelection, AliasedView } from './alias.ts';
+import type { ErrorBoundary, BoundaryValue } from './error-boundary.ts';
 import type { DeferredSelection, ViewTag } from './types.ts';
 import type { ConditionalSelection } from './when.ts';
 
@@ -22,19 +23,21 @@ type Identity<T> = T extends { id: unknown }
   ? Pick<T, Extract<keyof T, 'id' | '__typename'>>
   : Record<never, never>;
 type SelectedField<T, S, SelectObjects extends boolean> =
-  S extends ConditionalSelection<infer Condition, infer Value>
-    ? Condition extends true
-      ? SelectedField<T, Value, SelectObjects>
-      : undefined
-    : S extends true
-      ? T extends { __typename: string }
-        ? Identity<T>
-        : SelectObjects extends true
-          ? T extends { id: unknown }
-            ? Identity<T>
+  S extends ErrorBoundary<infer Value, infer Mode>
+    ? BoundaryValue<SelectedField<T, Value, SelectObjects>, Mode>
+    : S extends ConditionalSelection<infer Condition, infer Value>
+      ? Condition extends true
+        ? SelectedField<T, Value, SelectObjects>
+        : undefined
+      : S extends true
+        ? T extends { __typename: string }
+          ? Identity<T>
+          : SelectObjects extends true
+            ? T extends { id: unknown }
+              ? Identity<T>
+              : T
             : T
-          : T
-      : SelectedResult<T, S, SelectObjects>;
+        : SelectedResult<T, S, SelectObjects>;
 
 type SelectedObject<T, S, SelectObjects extends boolean> = Identity<T> & {
   [
@@ -69,7 +72,7 @@ export type SelectedResult<T, S, SelectObjects extends boolean = true> = T exten
             Edge extends { cursor: infer Cursor; node: infer Node }
               ? {
                   cursor: Cursor;
-                  node: SelectedResult<
+                  node: SelectedField<
                     Node,
                     S extends { items: { node: infer Fields } } ? Fields : S,
                     SelectObjects
@@ -129,3 +132,19 @@ export type MergeSelectedResults<A, B> = unknown extends A
     : | Extract<A | B, null>
       | (undefined extends A ? (undefined extends B ? undefined : never) : never)
       | MergeSelectedData<NonNullable<A>, NonNullable<B>>;
+
+/** Native mutations also return fields outside the requested view. */
+export type WithBoundaries<T, S> =
+  S extends ErrorBoundary<infer Value, infer Mode>
+    ? BoundaryValue<WithBoundaries<T, Value>, Mode>
+    : S extends object
+      ? T extends ReadonlyArray<infer Item>
+        ? Array<WithBoundaries<Item, S>>
+        : T extends object
+          ? {
+              [K in keyof T]: K extends keyof ExpandedSelection<S>
+                ? WithBoundaries<T[K], ExpandedSelection<S>[K]>
+                : T[K];
+            }
+          : T
+      : T;

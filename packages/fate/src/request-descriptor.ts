@@ -6,6 +6,8 @@ import {
   hashArgs,
   resolvedArgsFromPlan,
 } from './args.ts';
+import { isBoundary } from './error-boundary.ts';
+import { keyPart, keyParts } from './key.ts';
 import { getListWindowKey } from './list.ts';
 import { getRootViewNames } from './ref.ts';
 import { getSelectionPlan, type SelectionPlan } from './selection.ts';
@@ -28,6 +30,17 @@ const isNonFiniteId = (id: string | number) => typeof id === 'number' && !Number
 // JSON preserves strings and finite numbers as-is, but maps NaN and infinities to null.
 const serializeIds = (ids: ReadonlyArray<string | number>) =>
   ids.some(isNonFiniteId) ? ids.map((id) => (isNonFiniteId(id) ? [String(id)] : id)) : ids;
+
+// Cached plans share their immutable path sets across reader and transport keys.
+const pathOrder = new WeakMap<ReadonlySet<string>, { key?: string; sorted: Array<string> }>();
+const orderedPaths = ({ paths }: SelectionPlan) => {
+  let order = pathOrder.get(paths);
+  if (!order) {
+    order = { sorted: [...paths].sort() };
+    pathOrder.set(paths, order);
+  }
+  return order;
+};
 
 const viewSignatures = new WeakMap<object, string>();
 
@@ -68,29 +81,8 @@ const createViewSignature = (view: unknown): string => {
   return viewNames.size ? [...viewNames].sort().join(',') : '';
 };
 
-const getRootDescriptorKey = (
-  name: string,
-  argsPayload: ResolvedArgsPayload | undefined,
-  plan: SelectionPlan,
-): string => {
-  if (!argsPayload) {
-    return name;
-  }
-
-  return getListKey('__root__', name, plan.args.get('')?.hash ?? hashArgs(argsPayload));
-};
-
-const getRootListDescriptorKey = (
-  name: string,
-  argsPayload: ResolvedArgsPayload | undefined,
-  plan: SelectionPlan,
-): string => {
-  if (!argsPayload) {
-    return name;
-  }
-
-  return getListKey('__root__', name, plan.args.get('')?.hash ?? hashConnectionArgs(argsPayload));
-};
+const getRootDescriptorKey = (name: string, plan: SelectionPlan, argsKey?: string) =>
+  argsKey === undefined ? name : getListKey('__root__', name, plan.args.get('')?.hash ?? argsKey);
 
 export const hasCursorArgs = (argsPayload: ResolvedArgsPayload | undefined): boolean =>
   Boolean(
@@ -110,6 +102,7 @@ export type NodeRequestDescriptor = Readonly<{
 }>;
 
 export type QueryRequestDescriptor = Readonly<{
+  argsKey?: string;
   argsPayload: ResolvedArgsPayload | undefined;
   kind: 'query';
   legacyQueryKey?: string;
@@ -124,6 +117,7 @@ export type QueryRequestDescriptor = Readonly<{
 }>;
 
 export type ValueRequestDescriptor = Readonly<{
+  argsKey?: string;
   argsPayload: ResolvedArgsPayload | undefined;
   kind: 'value';
   name: string;
@@ -135,6 +129,7 @@ export type ValueRequestDescriptor = Readonly<{
 }>;
 
 export type ListRequestDescriptor = Readonly<{
+  argsKey?: string;
   argsPayload: ResolvedArgsPayload | undefined;
   hasItems: boolean;
   kind: 'list';
@@ -150,7 +145,7 @@ export type ListRequestDescriptor = Readonly<{
 export const getRootListWindowKey = (item: ListRequestDescriptor): string =>
   getListWindowKey(
     item.argsPayload,
-    JSON.stringify([item.name, item.viewSignature, [...item.plan.paths].sort()]),
+    JSON.stringify([item.name, item.viewSignature, orderedPaths(item.plan).sorted]),
   );
 
 export type RequestItemDescriptor =
@@ -170,34 +165,62 @@ export const getPaginationArgsInfo = (argsPayload: ResolvedArgsPayload | undefin
     hasCursorArg: hasCursorArgs(argsPayload),
   }) as const;
 
-const getRequestDescriptorKey = (items: ReadonlyArray<RequestItemDescriptor>): string => {
-  const sorted = [...items].sort((a, b) => a.name.localeCompare(b.name));
-  return JSON.stringify(
-    sorted.map((item) => {
-      const paths = [...item.plan.paths].sort();
-      if ('ids' in item) {
-        return [
-          item.kind,
-          item.name,
-          item.type,
-          item.viewSignature,
-          serializeIds(item.ids),
-          item.argsKey ?? null,
-          paths,
-        ];
-      }
-      return [
-        item.kind,
-        item.name,
-        item.procedure,
-        item.kind === 'value' ? null : item.viewSignature,
-        item.kind === 'list' ? item.hasItems : null,
-        item.argsPayload ? hashArgs(item.argsPayload) : null,
-        paths,
-      ];
-    }),
-  );
+const readerSignature = (item: RequestItemDescriptor) => {
+  const view = item.kind === 'value' ? null : item.viewSignature;
+  return item.plan.boundaries
+    ? [view, [...item.plan.boundaries].sort(([a], [b]) => a.localeCompare(b))]
+    : view;
 };
+
+const sortedItems = (items: ReadonlyArray<RequestItemDescriptor>) =>
+  items.length === 1 ? items : [...items].sort((a, b) => a.name.localeCompare(b.name));
+
+// Reader keys also identify persisted roots. Preserve their on-disk format.
+const descriptorKey = (items: ReadonlyArray<RequestItemDescriptor>) =>
+  JSON.stringify(
+    sortedItems(items).map((item) => [
+      item.kind,
+      item.name,
+      'ids' in item ? item.type : item.procedure,
+      readerSignature(item),
+      'ids' in item ? serializeIds(item.ids) : item.kind === 'list' ? item.hasItems : null,
+      item.argsKey ?? null,
+      orderedPaths(item.plan).sorted,
+    ]),
+  );
+
+export function selectionKey(item: RequestItemDescriptor) {
+  const paths = orderedPaths(item.plan);
+  const fields = (paths.key ??= keyPart(keyParts(paths.sorted)));
+  return keyPart('ids' in item ? item.type : item.procedure) + keyPart(item.argsKey) + fields;
+}
+
+const readIdsKey = (ids: ReadonlyArray<string | number>) => {
+  if (ids.length === 1) {
+    const id = ids[0];
+    return typeof id === 'number' ? `n${id}:` : keyPart(id);
+  }
+  // Native array serialization is faster than encoding a batch of IDs in JS.
+  return JSON.stringify(serializeIds(ids));
+};
+
+// Readers with different views or error policies can share the same work,
+// provided it populates the same normalized root.
+export function getReadKey({ items }: RequestDescriptor) {
+  let key = '';
+  for (const item of sortedItems(items)) {
+    key += item.kind + keyPart(item.name) + selectionKey(item);
+    if ('ids' in item) {
+      key += readIdsKey(item.ids);
+    } else {
+      key +=
+        item.kind === 'list'
+          ? keyPart(item.listKey) + Number(item.hasItems)
+          : keyPart(item.queryKey);
+    }
+  }
+  return key;
+}
 
 export const createRequestDescriptor = (
   request: Request,
@@ -218,13 +241,15 @@ export const createRequestDescriptor = (
         item.value === true
           ? { args: new Map(), live: new Map(), paths: new Set<string>() }
           : getSelectionPlan(item.value as View<any, any>, null);
+      const argsKey = item.args && hashArgs(item.args);
       items.push({
+        argsKey,
         argsPayload: item.args,
         kind: 'value',
         name,
         plan,
         procedure,
-        queryKey: `${getRootDescriptorKey(procedure, item.args, plan)}#${[...plan.paths].sort().join(',')}`,
+        queryKey: `${getRootDescriptorKey(procedure, plan, argsKey)}#${orderedPaths(plan).sorted.join(',')}`,
         refViewNames: new Set(),
         type,
       });
@@ -251,12 +276,15 @@ export const createRequestDescriptor = (
     if (isQueryItem(item)) {
       const { argsPayload, plan } = resolveSelectionPlan(item.view, item.args);
       const rootArgs = combineArgsPayload(item.args, plan.args.get('')?.value);
-      const queryKey = getRootDescriptorKey(procedure, rootArgs, plan);
-      const legacyQueryKey = getRootDescriptorKey(procedure, argsPayload, plan);
+      const argsKey = argsPayload && hashArgs(argsPayload);
+      const legacyQueryKey = getRootDescriptorKey(procedure, plan, argsKey);
+      const queryKey = plan.args.size
+        ? getRootDescriptorKey(procedure, plan, rootArgs && hashArgs(rootArgs))
+        : legacyQueryKey;
       const descriptor: RequestItemDescriptor = {
+        argsKey,
         argsPayload,
         kind: 'query',
-
         name,
         plan,
         procedure,
@@ -277,12 +305,19 @@ export const createRequestDescriptor = (
     ) as View<any, any>;
 
     items.push({
+      argsKey: argsPayload && hashArgs(argsPayload),
       argsPayload,
       hasItems,
       kind: 'list',
-      listKey: getRootListDescriptorKey(procedure, argsPayload, plan),
+      listKey: getRootDescriptorKey(
+        procedure,
+        plan,
+        argsPayload && hashConnectionArgs(argsPayload),
+      ),
       name,
-      nodeRefViewNames: getRootViewNames(nodeView),
+      nodeRefViewNames: getRootViewNames(
+        isBoundary(nodeView) ? (nodeView.selection as View<any, any>) : nodeView,
+      ),
       plan,
       procedure,
       type,
@@ -292,7 +327,7 @@ export const createRequestDescriptor = (
 
   return {
     items,
-    key: getRequestDescriptorKey(items),
+    key: descriptorKey(items),
   };
 };
 

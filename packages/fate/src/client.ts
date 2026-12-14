@@ -1,4 +1,5 @@
 import { withAliasSupport } from './alias-transport.ts';
+import { alias } from './alias.ts';
 import {
   aliasedField,
   fieldAppliesTo,
@@ -33,6 +34,25 @@ import {
   isDeferred,
   isDeferredSelection,
 } from './defer.ts';
+import {
+  boundaryMode,
+  isBoundary,
+  type FieldError,
+  type ErrorBoundary,
+  type BoundaryMode,
+  type BoundaryValue,
+} from './error-boundary.ts';
+import {
+  isFieldFailure,
+  boundaryFor,
+  fieldResult,
+  findFieldFailure,
+  getPartial,
+  projectFields,
+  partialError,
+  recoverFields,
+  selectedErrors,
+} from './field-errors.ts';
 import { argumentFieldKey, getFieldKey, getStoragePath } from './field-key.ts';
 import {
   decodeClientHydrationState,
@@ -43,12 +63,15 @@ import {
   type HydrationLimits,
   type HydrateOptions,
 } from './hydration.ts';
+import { keyPart, keyParts } from './key.ts';
 import {
   extendListWindow,
   getListEntries,
   getListPageSize,
   getListWindow,
   getListWindowKey,
+  nestedWindowKey,
+  nestedWindowScope,
 } from './list.ts';
 import { CoverageSelection } from './mask.ts';
 import {
@@ -119,6 +142,8 @@ import { expandRefetchSelection, getRefetchFields, resolveRefetchArgs } from './
 import RenderReadErrors from './render-read-errors.ts';
 import {
   createRequestDescriptor,
+  getReadKey,
+  selectionKey,
   getPaginationArgsInfo,
   getRootListWindowKey,
   getViewSignature,
@@ -136,6 +161,7 @@ import {
 } from './request-observer.ts';
 import FateRequestPromise from './request-promise.ts';
 import { clientRoot } from './root.ts';
+import { compileSelectionTree, type SelectionTree } from './selection-tree.ts';
 import {
   deferredRetentionKey,
   getDeferredSelectionPlan,
@@ -271,6 +297,7 @@ type ScalarEntityRead = Readonly<{
   fields: ReadonlySet<string>;
   generation: number;
   ids: ReadonlySet<string | number>;
+  plan: SelectionPlan;
 }>;
 type EntityResolution = { id: EntityId; next?: EntityResolution };
 type LiveConnectionTarget = {
@@ -305,6 +332,7 @@ type FateClientOptions<
    */
   hydrationScope?: HydrationScope;
   mutations?: Mutations;
+  onFieldError?: (error: FieldError) => void;
   onLiveError?: (error: unknown) => void;
   persistence?: Persistence;
   roots?: Roots;
@@ -655,23 +683,7 @@ const groupSelectionByPrefix = (select: ReadonlySet<string>): ReadonlyMap<string
   return result;
 };
 
-type EmbeddedSelection = Map<string, EmbeddedSelection>;
-const emptyEmbeddedSelection: EmbeddedSelection = new Map();
-const compileEmbeddedSelection = (paths: ReadonlySet<string>): EmbeddedSelection => {
-  const selection: EmbeddedSelection = new Map();
-  for (const path of paths) {
-    let current = selection;
-    for (const key of path.split('.')) {
-      let child = current.get(key);
-      if (!child) {
-        child = new Map();
-        current.set(key, child);
-      }
-      current = child;
-    }
-  }
-  return selection;
-};
+const emptySelectionTree: SelectionTree = new Map();
 
 type NormalizationField = {
   args: ReturnType<SelectionPlan['args']['get']>;
@@ -707,7 +719,7 @@ const normalizationField = (
 type NormalizationSelection = {
   children: ReadonlyMap<string, Set<string>>;
   coverage: Map<string, CoverageSelection>;
-  embedded: Map<string, EmbeddedSelection>;
+  embedded: Map<string, SelectionTree>;
   fields: Map<string, Record<string, NormalizationField>>;
   paths: ReadonlySet<string>;
   refetchPaths: ReadonlyArray<string>;
@@ -922,6 +934,7 @@ export class FateClient<
   private readonly pendingViews = new Map<
     string,
     {
+      plan?: SelectionPlan;
       snapshots: WeakMap<object, WeakMap<object, Promise<ViewSnapshot<any, any>>>>;
       work: Promise<unknown>;
     }
@@ -936,6 +949,61 @@ export class FateClient<
   private readonly optimisticEntityResolutions = new Map<EntityId, WeakRef<EntityResolution>>();
   private readonly optimisticRefResolutions = new WeakMap<object, EntityResolution>();
   private optimisticRefOwners = new WeakMap<object, object>();
+  private readonly onFieldError?: (error: FieldError) => void;
+  private hasFieldFailures = false;
+  private recoverResponse<T>(
+    error: unknown,
+    plan: SelectionPlan | undefined,
+    type: string | undefined,
+  ): T {
+    const joined = plan && this.joinedBoundaries?.get(plan);
+    // Joined views can use different aliases for the same storage fields.
+    let shared: Set<string> | undefined;
+    if (plan && (plan.boundaries || joined?.size) && getPartial(error)) {
+      if (type) {
+        plan = this.clientState.fieldErrorPlan(type, plan, true);
+      }
+      if (joined?.size) {
+        shared = new Set();
+        for (const reader of joined) {
+          const selection = type
+            ? this.clientState.fieldErrorPlan(type, reader.plan, true)
+            : reader.plan;
+          for (const path of selection.boundaries!.keys()) {
+            shared.add(getStoragePath(path, selection));
+          }
+        }
+      }
+    }
+    const result = recoverFields<T>(error, plan, this.onFieldError, shared);
+    this.hasFieldFailures = true;
+    return result;
+  }
+
+  /** @internal A receipt can arrive through another tab's mutation journal. */
+  noteFieldFailure() {
+    this.hasFieldFailures = true;
+  }
+
+  /** @internal Strict callers still receive a failure after a confirmed write. */
+  projectMutationResult<T>(result: T, plan?: SelectionPlan) {
+    const projected = projectFields(result, plan);
+    if (this.hasFieldFailures) {
+      const failure = findFieldFailure(projected);
+      if (failure) {
+        throw new FateRequestError('INTERNAL_ERROR', failure.message);
+      }
+    }
+    return projected;
+  }
+
+  /** @internal */
+  assertBoundaries(plan: SelectionPlan) {
+    if (plan.boundaries && !this.transport.supportsFieldErrors) {
+      throw new Error('fate: This transport does not support field errors (errorBoundary).');
+    }
+  }
+
   private readonly onLiveError: ((error: unknown) => void) | undefined;
   private readonly liveSubscriptions = new Map<
     string,
@@ -1107,6 +1175,7 @@ export class FateClient<
       Object.entries(options.mutations ?? {}).map(([key, definition]) => [key, definition.entity]),
     );
     this.mutations = Object.create(null) as MutationFunctionsFor<Mutations>;
+    this.onFieldError = options.onFieldError;
     this.onLiveError = options.onLiveError;
     this.operationLifetime = new OperationLifetime(options.gcReleaseBufferSize ?? 10);
     this.hydrationLimits = resolveHydrationLimits(options.hydrationLimits);
@@ -1440,6 +1509,7 @@ export class FateClient<
       decoded = decodeClientHydrationState(state.data, this.hydrationLimits, true);
       snapshots.set(state, decoded);
     }
+    this.hasFieldFailures ||= !!decoded.hasFieldFailures;
     this.hasOptimisticSnapshots ||= decoded.store.records.some(
       ([, record]) => latestOptimisticRevision(record) !== undefined,
     );
@@ -1514,7 +1584,11 @@ export class FateClient<
       hydrationLimits: this.hydrationLimits,
       hydrationScope: this.hydrationScope,
       roots: this.roots,
-      transport: { fetchById: rejectHydrationFetch, fetchQuery: rejectHydrationFetch },
+      transport: {
+        fetchById: rejectHydrationFetch,
+        fetchQuery: rejectHydrationFetch,
+        supportsFieldErrors: this.transport.supportsFieldErrors,
+      },
       types: [...this.types.values()],
     });
     reader.clientState.copyReadDefinitionsFrom(this.clientState);
@@ -1619,10 +1693,16 @@ export class FateClient<
     if (!value || this.isClientOwnedType(type)) {
       return;
     }
-    if (!this.clientState.definitions.has(type)) {
+    if (!this.hasFieldFailures && !this.clientState.definitions.has(type)) {
       return value;
     }
-    const isRemote = (path: string) => !this.isPersistedClientField(id, path.split('.', 1)[0]);
+    const isRemote = (path: string) => {
+      const field = path.split('.', 1)[0];
+      return (
+        !this.isPersistedClientField(id, field) &&
+        !(this.hasFieldFailures && findFieldFailure(value.record[field]))
+      );
+    };
     return {
       paths: value.paths.filter(isRemote),
       record: Object.fromEntries(Object.entries(value.record).filter(([key]) => isRemote(key))),
@@ -1765,7 +1845,8 @@ export class FateClient<
 
   /** @internal */
   getPersistenceValue(key: string) {
-    return this.rootValues.get(key);
+    const value = this.rootValues.get(key);
+    return this.hasFieldFailures && findFieldFailure(value) ? undefined : value;
   }
 
   /** Values supplied only by disk, still eligible for replacement by hydration. */
@@ -2077,8 +2158,10 @@ export class FateClient<
       return undefined;
     }
     const args = plan.args.get(path);
+    const boundary = plan.boundaries && boundaryFor(path, plan.boundaries);
     return {
       args: args?.value,
+      ...(boundary && { boundary: plan.boundaries?.get(boundary) }),
       field,
       hash: args?.hash,
       key: getListKey(owner, field, args?.hash),
@@ -2087,10 +2170,7 @@ export class FateClient<
       procedure: `${type}.${field}`,
       root: false,
       type: descriptor.listOf,
-      windowKey: getListWindowKey(
-        args?.value,
-        windowScope === undefined ? undefined : JSON.stringify([windowScope, path]),
-      ),
+      windowKey: nestedWindowKey(args?.value, windowScope, path),
     } satisfies ConnectionMetadata;
   }
 
@@ -2491,6 +2571,9 @@ export class FateClient<
       plan?: SelectionPlan;
     } = {},
   ): Promise<unknown> {
+    if (options.plan) {
+      this.assertBoundaries(options.plan);
+    }
     if (options.identity) {
       this.requireDurableMutationTransport(key);
     } else if (!this.transport.mutate) {
@@ -2529,25 +2612,35 @@ export class FateClient<
       requestInput = argsPayload ? { ...fields, args: argsPayload } : fields;
     }
 
-    const result = await this.trackPendingRequest(() =>
-      options.identity
-        ? separateSelectionArgs
-          ? this.transport.mutateDurably!(
-              key as any,
-              requestInput as any,
-              select,
-              options.identity,
-              argsPayload,
-            )
-          : this.transport.mutateDurably!(key as any, requestInput as any, select, options.identity)
-        : options.mutationId
-          ? this.transport.mutate!(key as any, requestInput as any, select, argsPayload, {
-              mutationId: options.mutationId,
-            })
-          : separateSelectionArgs
-            ? this.transport.mutate!(key as any, requestInput as any, select, argsPayload)
-            : this.transport.mutate!(key as any, requestInput as any, select),
-    );
+    let result: unknown;
+    try {
+      result = await this.trackPendingRequest(() =>
+        options.identity
+          ? separateSelectionArgs
+            ? this.transport.mutateDurably!(
+                key as any,
+                requestInput as any,
+                select,
+                options.identity,
+                argsPayload,
+              )
+            : this.transport.mutateDurably!(
+                key as any,
+                requestInput as any,
+                select,
+                options.identity,
+              )
+          : options.mutationId
+            ? this.transport.mutate!(key as any, requestInput as any, select, argsPayload, {
+                mutationId: options.mutationId,
+              })
+            : separateSelectionArgs
+              ? this.transport.mutate!(key as any, requestInput as any, select, argsPayload)
+              : this.transport.mutate!(key as any, requestInput as any, select),
+      );
+    } catch (error) {
+      result = this.recoverResponse(error, options.plan, entity);
+    }
     return entity ? this.clientState.sanitize(entity, result) : result;
   }
 
@@ -2861,9 +2954,38 @@ export class FateClient<
     return this.stableRefWithViewNames(type, id, getViewNames(view));
   }
 
+  rootListRef<M extends BoundaryMode>(
+    entityId: EntityId,
+    rootView: View<any, any> & { items: { node: ErrorBoundary<unknown, M> } },
+  ): BoundaryValue<ViewRef<string>, M>;
+  rootListRef(entityId: EntityId, rootView: View<any, any>): ViewRef<string>;
   rootListRef(entityId: EntityId, rootView: View<any, any>) {
     const { id, type } = parseEntityId(entityId);
+    const node = ((rootView as AnyRecord).items as AnyRecord | undefined)?.node;
+    if (isBoundary(node)) {
+      const ref = this.stableRefWithViewNames(
+        type,
+        id,
+        getRootViewNames(node.selection as View<any, any>),
+      );
+      return this.listNodeResult(
+        entityId,
+        ref,
+        this.clientState.fieldErrorPlan(type, getSelectionPlan(rootView, null)),
+        getViewSignature(rootView),
+      );
+    }
     return this.stableRefWithViewNames(type, id, getRootViewNames(rootView));
+  }
+
+  private listNodeResult(id: EntityId, ref: ViewRef<string>, plan: SelectionPlan, scope: string) {
+    const mode = plan.boundaries?.get('*');
+    if (!mode) {
+      return ref;
+    }
+    const record = this.store.read(id);
+    const errors = record && selectedErrors(record, plan, this.store, id, scope, '*');
+    return fieldResult(mode, ref, errors);
   }
 
   /** @internal A retained reader can still hold a ref to a deleted record. */
@@ -2919,11 +3041,13 @@ export class FateClient<
     ref: ViewRef<T['__typename']>,
     work: () => Promise<unknown>,
     resolve: (joined: boolean) => ViewSnapshot<T, S> | PromiseLike<ViewSnapshot<T, S>>,
+    plan?: SelectionPlan,
   ): FateThenable<ViewSnapshot<T, S>> {
     let pending = this.pendingViews.get(key);
     const joined = pending !== undefined;
     if (!pending) {
       pending = {
+        plan,
         snapshots: new WeakMap(),
         work: work().finally(() => this.pendingViews.delete(key)),
       };
@@ -2936,7 +3060,11 @@ export class FateClient<
     }
     let snapshot = snapshots.get(ref);
     if (!snapshot) {
-      snapshot = pending.work.then(() => resolve(joined));
+      const work =
+        joined && plan?.boundaries && pending.plan
+          ? this.shareBoundaries(pending.work, pending.plan, plan)
+          : pending.work;
+      snapshot = work.then(() => resolve(joined));
       snapshots.set(ref, snapshot);
     }
     // oxlint-disable-next-line quality/no-chained-type-assertions -- React instruments the cached pending promise when it suspends on this read.
@@ -3037,6 +3165,7 @@ export class FateClient<
     }
 
     const plan = getSelectionPlan(view, ref);
+    this.assertBoundaries(plan);
     const selectedPaths = plan.paths;
     const missing = this.missingForSelection(entityId, selectedPaths, plan);
 
@@ -3155,6 +3284,7 @@ export class FateClient<
             }
             return this.readViewInternal<T, S, V>(view, ref, renderScope);
           },
+          plan,
         );
       }) as FateThenable<ViewSnapshot<T, S>>;
     }
@@ -3227,6 +3357,7 @@ export class FateClient<
       metadata.selection,
       metadata.retentionKey,
     );
+    this.assertBoundaries(plan);
     const selectedPaths = plan.paths;
     const missing = this.missingForSelection(resolvedOwner, selectedPaths, plan);
     const hasMissingList = () =>
@@ -3395,7 +3526,8 @@ export class FateClient<
       return () => {};
     }
     this.assertLiveViewSupport();
-    const key = this.liveSubscriptionKey(entityId, plan);
+    this.assertBoundaries(plan);
+    const key = `${entityId}|${this.liveSelectionKey(plan)}`;
     const existing = this.liveSubscriptions.get(key);
     if (existing) {
       existing.count += 1;
@@ -3431,11 +3563,24 @@ export class FateClient<
         remotePaths,
         this.clientState.remoteArgs(type, args, undefined, plan),
         {
-          onData: (record, liveSelect) => {
+          ...(plan.boundaries && { fieldErrors: true }),
+          onData: (record, liveSelect, errors) => {
             if (!active() || !record || typeof record !== 'object') {
               return;
             }
 
+            if (errors?.length) {
+              try {
+                record = this.recoverResponse(
+                  partialError(new Error(errors[0].message), { data: record, errors }),
+                  plan,
+                  type,
+                );
+              } catch (error) {
+                this.reportLiveError(error);
+                return;
+              }
+            }
             const select = new Set(liveSelect ?? plan.paths);
 
             this.withResponseWrite(++this.writeGeneration, () =>
@@ -3515,6 +3660,7 @@ export class FateClient<
         : { ...connection.args, id: parseEntityId(connection.owner).id },
     );
     const selectionArgs = resolvedArgsFromPlan(plan);
+    this.assertBoundaries(plan);
     const key = this.liveConnectionSubscriptionKey(connection, plan, connectionArgs);
     const existing = this.liveSubscriptions.get(key);
     const connections = existing?.connections ?? new Set<LiveConnectionTarget>();
@@ -3572,9 +3718,24 @@ export class FateClient<
               this.reportLiveError(error);
             }
           },
+          ...(plan.boundaries && { fieldErrors: true }),
           onEvent: (event) => {
             if (this.persistenceDisposal?.signal.aborted) {
               return;
+            }
+            if ('edge' in event && event.fieldErrors?.length) {
+              const errors = event.fieldErrors;
+              try {
+                const node = this.recoverResponse(
+                  partialError(new Error(errors[0].message), { data: event.edge.node, errors }),
+                  plan,
+                  connection.type,
+                );
+                event = { ...event, edge: { ...event.edge, node } };
+              } catch (error) {
+                this.reportLiveError(error);
+                return;
+              }
             }
             for (const { connection, view } of getTargets()) {
               this.applyLiveConnectionEvent(view, connection, plan, event);
@@ -4364,11 +4525,7 @@ export class FateClient<
     this.withPaginationWrite(
       connection.key,
       this.writeVersions.get(`list:${connection.key}`) ?? this.writeGeneration,
-      () =>
-        this.store.setList(connection.key, {
-          ...current,
-          windows: { ...current.windows, [key]: window },
-        }),
+      () => this.store.setListWindow(connection, current, key, window),
     );
     return this.store.getListState(connection.key);
   }
@@ -4386,7 +4543,10 @@ export class FateClient<
   ) {
     const requestArgs = omitUndefinedValues({ ...connection.args, ...args });
     const selection = resolveSelectionPlan(view, requestArgs);
+    this.assertBoundaries(selection.plan);
     const key = hashArgs({
+      ...(selection.plan.boundaries && { boundaries: [...selection.plan.boundaries] }),
+      ...(connection.boundary && { boundary: connection.boundary }),
       args: selection.argsPayload,
       connection: connection.key,
       direction: options.direction ?? 'forward',
@@ -4468,12 +4628,24 @@ export class FateClient<
         this.transport,
         recoverySignal ? { signal: recoverySignal } : undefined,
       );
-      const connectionResult = await this.transport.fetchList(
-        connection.field,
-        this.remoteSelection(connection.type, plan.paths, plan),
-        this.clientState.remoteArgs(connection.type, argsPayload, new Set(plan.args.keys()), plan),
-        ...(context ? [context] : []),
-      );
+      let connectionResult;
+      try {
+        connectionResult = await this.transport.fetchList(
+          connection.field,
+          this.remoteSelection(connection.type, plan.paths, plan),
+          this.clientState.remoteArgs(
+            connection.type,
+            argsPayload,
+            new Set(plan.args.keys()),
+            plan,
+          ),
+          ...(context ? [context] : []),
+        );
+      } catch (error) {
+        connectionResult = this.recoverResponse<
+          Awaited<ReturnType<NonNullable<typeof this.transport.fetchList>>>
+        >(error, plan, connection.type);
+      }
       throwIfAborted(recoverySignal);
       this.assertPersistenceActive();
 
@@ -4551,6 +4723,16 @@ export class FateClient<
       parentSelection.add(`${connection.field}.${path}`);
     }
 
+    const boundaries =
+      plan.boundaries || connection.boundary ? new Map<string, BoundaryMode>() : undefined;
+    if (boundaries) {
+      if (connection.boundary) {
+        boundaries.set(connection.field, connection.boundary);
+      }
+      for (const [path, mode] of plan.boundaries ?? []) {
+        boundaries.set(connection.field + '.' + path, mode);
+      }
+    }
     const [response] = await this.fetchEntities(
       owner.type,
       [owner.id],
@@ -4558,6 +4740,7 @@ export class FateClient<
       generation,
       scopedArgsPayload,
       recoverySignal,
+      boundaries ? { ...plan, boundaries, paths: parentSelection } : undefined,
     );
     throwIfAborted(recoverySignal);
     this.assertPersistenceActive();
@@ -4572,6 +4755,17 @@ export class FateClient<
     const listValue = parentInput
       ? parentInput.get(parentRecord as AnyRecord, connection.field)
       : (parentRecord as AnyRecord)[connection.field];
+    if (isFieldFailure(listValue)) {
+      const key = argumentFieldKey(connection.field, connection.hash);
+      if (
+        acceptsList() &&
+        (this.writeVersions.get(`record:${connection.owner}`) ?? 0) <= generation &&
+        this.acceptFieldWrite(connection.owner, key, generation)
+      ) {
+        applyResponse(() => this.store.merge(connection.owner, { [key]: listValue }, [key]));
+      }
+      return { list: this.store.getListState(connection.key), page: receivedPage };
+    }
     const listInput = parentInput?.child(parentRecord as AnyRecord, connection.field);
     const list = (listInput ? listInput.connection(listValue) : listValue) as {
       items: Array<{ cursor: string | undefined; node: unknown }>;
@@ -4897,7 +5091,7 @@ export class FateClient<
         if (!this.hasRequestData(descriptor)) {
           return undefined;
         }
-        const data = this.getRequestResultFromDescriptor(descriptor) as RequestResult<Roots, R>;
+        const data = this.requestValue(descriptor) as RequestResult<Roots, R>;
         return options.mode === 'cache-only' ? this.cacheOnlyRequestResult(descriptor, data) : data;
       },
       restore: this.persistenceRuntime
@@ -5060,7 +5254,85 @@ export class FateClient<
     } as const;
   }
 
-  private readonly readRequests = new SharedReads<void>();
+  private readonly readRequests = new SharedReads<
+    void,
+    string,
+    SelectionPlan | Map<string, SelectionPlan>
+  >();
+  private joinedBoundaries?: WeakMap<SelectionPlan, Set<{ plan: SelectionPlan }>>;
+
+  // Register each reader separately so cancelling one handle cannot drop
+  // another reader with the same selection.
+  private shareBoundaries<T>(work: Promise<T>, owner: SelectionPlan, plan: SelectionPlan) {
+    const joined = (this.joinedBoundaries ??= new WeakMap());
+    const readers = joined.get(owner) ?? new Set<{ plan: SelectionPlan }>();
+    const reader = { plan };
+    readers.add(reader);
+    joined.set(owner, readers);
+    return work.finally(() => {
+      readers.delete(reader);
+      if (!readers.size) {
+        joined.delete(owner);
+      }
+    });
+  }
+
+  private checkFieldErrors(request: RequestDescriptor) {
+    for (const item of request.items) {
+      if (item.kind === 'value') {
+        this.getRequestItemResult(item, this);
+        continue;
+      }
+      const plan = this.clientState.fieldErrorPlan(item.type, item.plan);
+      const check = (id: EntityId | undefined | null) => {
+        const record = id && this.store.read(id);
+        if (record) {
+          selectedErrors(record, plan, this.store, id, item.viewSignature);
+        }
+      };
+      if ('ids' in item) {
+        for (const id of item.ids) {
+          check(toEntityId(item.type, id));
+        }
+      } else if (item.kind === 'query') {
+        check(this.rootRequests.get(this.queryResultKey(item)));
+      } else if (item.kind === 'list') {
+        for (const { id } of getListEntries(
+          getListWindow(
+            this.store.getListState(item.listKey),
+            item.argsPayload,
+            getRootListWindowKey(item),
+          ),
+        )) {
+          check(id);
+        }
+      }
+    }
+  }
+
+  private requestValue(descriptor: RequestDescriptor) {
+    if (this.hasFieldFailures) {
+      this.checkFieldErrors(descriptor);
+    }
+    return this.getRequestResultFromDescriptor(descriptor);
+  }
+  private hasUsableRequestData(descriptor: RequestDescriptor) {
+    if (!this.hasRequestData(descriptor)) {
+      return false;
+    }
+    if (!this.hasFieldFailures) {
+      return true;
+    }
+    try {
+      this.checkFieldErrors(descriptor);
+      return true;
+    } catch (error) {
+      if (!isFieldFailure(error)) {
+        throw error;
+      }
+      return false;
+    }
+  }
   private readonly signalKeys = new WeakMap<AbortSignal, number>();
   private nextSignalKey = 0;
   private readonly controlledRequestKeys = new Map<string, Set<string>>();
@@ -5074,7 +5346,7 @@ export class FateClient<
       signalKey = this.signalKeys.get(options.signal) ?? ++this.nextSignalKey;
       this.signalKeys.set(options.signal, signalKey);
     }
-    return JSON.stringify(['controlled', descriptor.key, options.timeout, signalKey]);
+    return `controlled:${signalKey}:${options.timeout ?? ''}:${descriptor.key}`;
   }
 
   private requestWithDescriptor<R extends Request>(
@@ -5102,7 +5374,15 @@ export class FateClient<
     const superseded =
       existingRequest?.status === 'pending' &&
       this.requestInvalidation(descriptor, existingRequest.generation) > existingRequest.generation;
-    if (existingRequest && !superseded) {
+    if (
+      existingRequest &&
+      !superseded &&
+      !(
+        existingRequest.status === 'rejected' &&
+        isFieldFailure(existingRequest.reason) &&
+        this.hasUsableRequestData(descriptor)
+      )
+    ) {
       if (persistence && options?.persist) {
         const executionOptions = this.requestExecutionOptions.get(existingRequest.descriptor);
         if (executionOptions) {
@@ -5118,7 +5398,9 @@ export class FateClient<
         !this.hasRequestData(
           existingRequest.descriptor,
           this.missingIds?.size &&
-            this.readRequests.has(this.readRequestKey(descriptor, true, options?.persist?.maxAge))
+            this.readRequests.has(
+              this.readRequestKey(descriptor, options?.persist?.maxAge) + ':full',
+            )
             ? 'refresh'
             : 'cache-first',
         );
@@ -5139,7 +5421,7 @@ export class FateClient<
 
     const handle = new FateRequestPromise<RequestResult<Roots, Request>, RequestDescriptor>(
       descriptor,
-      () => this.getRequestResultFromDescriptor(descriptor),
+      () => this.requestValue(descriptor),
     );
 
     if (!cacheHandle) {
@@ -5346,14 +5628,9 @@ export class FateClient<
       if (!argumentPaths.size && !deferred.size) {
         return;
       }
-      const tree = compileEmbeddedSelection(argumentPaths);
-      const visited = new Map<EmbeddedSelection, Set<EntityId>>();
-      const walk = (
-        value: unknown,
-        fields: EmbeddedSelection,
-        prefix: string,
-        owner?: EntityId,
-      ) => {
+      const tree = compileSelectionTree(argumentPaths);
+      const visited = new Map<SelectionTree, Set<EntityId>>();
+      const walk = (value: unknown, fields: SelectionTree, prefix: string, owner?: EntityId) => {
         if (isNodeRef(value)) {
           visit(getNodeRefId(value), fields, prefix);
           return;
@@ -5404,7 +5681,7 @@ export class FateClient<
           walk(value[storageKey], children, path);
         }
       };
-      const visit = (id: EntityId, fields: EmbeddedSelection, prefix: string) => {
+      const visit = (id: EntityId, fields: SelectionTree, prefix: string) => {
         if (!fields.size && !deferred.has(prefix)) {
           return;
         }
@@ -5706,17 +5983,21 @@ export class FateClient<
     const execute = (): Promise<RequestResult<Roots, Request>> => {
       this.assertPersistenceActive();
       throwIfAborted(control?.signal);
-      if (mode === 'stale-while-revalidate' && this.hasRequestData(handle.descriptor)) {
+      if (mode === 'stale-while-revalidate' && this.hasUsableRequestData(handle.descriptor)) {
         const settle = () => {
           control?.dispose();
           this.notifyRequests(this.requestDependencies(handle.descriptor));
         };
-        handle.revalidation = this.executeRequest(handle.descriptor, executionOptions);
+        handle.revalidation = this.executeRequest(handle.descriptor, executionOptions).then(() => {
+          if (this.hasFieldFailures) {
+            this.checkFieldErrors(handle.descriptor);
+          }
+        });
         void handle.revalidation.then(settle, settle);
         return Promise.resolve(this.getRequestResultFromDescriptor(handle.descriptor));
       }
       return this.executeRequest(handle.descriptor, executionOptions).then(() =>
-        this.getRequestResultFromDescriptor(handle.descriptor),
+        this.requestValue(handle.descriptor),
       );
     };
     const execution = persistence
@@ -5878,7 +6159,13 @@ export class FateClient<
   }
 
   private createRequestDescriptor(request: Request): RequestDescriptor {
-    return createRequestDescriptor(request, (name) => this.getRootType(name));
+    const descriptor = createRequestDescriptor(request, (name) => this.getRootType(name));
+    if (!this.transport.supportsFieldErrors) {
+      for (const item of descriptor.items) {
+        this.assertBoundaries(item.plan);
+      }
+    }
+    return descriptor;
   }
 
   getRequestKey(request: Request): string {
@@ -5949,6 +6236,9 @@ export class FateClient<
         return false;
       }
       const value = Object.hasOwn(record, storageKey) ? record[storageKey] : undefined;
+      if (this.hasFieldFailures && isFieldFailure(value)) {
+        return true;
+      }
       const relation = this.types.get(type)?.fields?.[schemaField(field)];
       if (
         relation &&
@@ -6086,45 +6376,57 @@ export class FateClient<
     return true;
   }
 
-  private readRequestKey(request: RequestDescriptor, fetchAll: boolean, maxAge?: number) {
-    return JSON.stringify([request.key, fetchAll, maxAge, this.requestInvalidation(request)]);
+  private readRequestKey(request: RequestDescriptor, maxAge?: number) {
+    return `${this.requestInvalidation(request)}:${maxAge ?? ''}:${getReadKey(request)}`;
   }
 
   private executeRequest(
     request: RequestDescriptor,
     options: { fetchAll?: boolean; persist?: { maxAge: number }; signal?: AbortSignal } = {},
   ): Promise<void> {
-    const key = (fetchAll: boolean) =>
-      this.readRequestKey(request, fetchAll, options.persist?.maxAge);
-    const run = () =>
-      this.readRequests.run(
-        key(!!options.fetchAll),
-        (signal) => this.executeRequestWork(request, options, signal),
+    const key = this.readRequestKey(request, options.persist?.maxAge);
+    const fullKey = key + ':full';
+    const run = (readKey: string) => {
+      const owner = this.readRequests.metadata(readKey);
+      const sources =
+        owner ??
+        (request.items.length === 1 ? request.items[0].plan : new Map<string, SelectionPlan>());
+      let pending = this.readRequests.run(
+        readKey,
+        (signal) =>
+          this.executeRequestWork(request, options, signal, 'get' in sources ? sources : undefined),
         options.signal,
+        sources,
       );
+      if (owner || 'get' in sources) {
+        for (const item of request.items) {
+          if (item.plan.boundaries) {
+            const source = 'get' in sources ? sources.get(item.name) : sources;
+            if (source && source !== item.plan) {
+              pending = this.shareBoundaries(pending, source, item.plan);
+            }
+          }
+        }
+      }
+      return pending;
+    };
     if (options.fetchAll) {
-      return run();
+      return run(fullKey);
     }
-    // A cache-first read that is missing data waits for a full read of the same
-    // request that is already in flight instead of sending its own.
-    const fullKey = key(true);
-    const pending =
-      this.readRequests.has(fullKey) && !this.hasRequestData(request, 'refresh')
-        ? this.readRequests.join(fullKey, options.signal)
-        : undefined;
-    if (!pending) {
-      return run();
+    if (!this.readRequests.has(fullKey) || this.hasRequestData(request, 'refresh')) {
+      return run(key);
     }
-    // Afterwards, read whatever is still missing. If the full read failed, it
-    // failed for its own caller, so this read tries once on its own. An aborted
-    // signal makes that attempt reject with the abort reason.
-    return pending.then(run, run);
+    // Join with this reader's boundaries. After the full read, retry only
+    // missing data and account for invalidations that arrived while waiting.
+    const retry = () => run(this.readRequestKey(request, options.persist?.maxAge));
+    return run(fullKey).then(retry, retry);
   }
 
   private async executeRequestWork(
     request: RequestDescriptor,
     options: { fetchAll?: boolean; persist?: { maxAge: number } } = {},
     signal?: AbortSignal,
+    sources?: Map<string, SelectionPlan>,
   ) {
     const fetchAll = options.fetchAll ?? false;
     type GroupKey = string;
@@ -6133,7 +6435,7 @@ export class FateClient<
       {
         fields: ReadonlySet<string>;
         ids: Array<string | number>;
-        plan?: SelectionPlan;
+        plan: SelectionPlan;
         type: string;
       }
     >();
@@ -6145,10 +6447,7 @@ export class FateClient<
     for (const item of request.items) {
       if (item.kind === 'node' || item.kind === 'nodes') {
         const fields = item.plan.paths;
-        const groupKey =
-          request.items.length === 1
-            ? item.type
-            : JSON.stringify([item.type, item.argsKey, [...fields].sort()]);
+        const groupKey = request.items.length === 1 ? item.type : selectionKey(item);
         let group = groups.get(groupKey);
         if (!group) {
           group = { fields, ids: [], plan: item.plan, type: item.type };
@@ -6158,6 +6457,8 @@ export class FateClient<
           }
         }
 
+        // Every item in a by-ID batch shares the first plan for recovery.
+        sources?.set(item.name, group.plan);
         const fetchedIds: Array<string | number> = [];
         for (const raw of item.ids) {
           const entityId = toEntityId(item.type, raw);
@@ -6175,6 +6476,7 @@ export class FateClient<
         }
         fetchedAll &&= fetchedIds.length === item.ids.length;
       } else {
+        sources?.set(item.name, item.plan);
         if (item.kind === 'value') {
           if (fetchAll || !this.rootValues.has(item.queryKey)) {
             promises.push(this.fetchValue(item, signal));
@@ -6235,7 +6537,7 @@ export class FateClient<
               group.plan,
               null,
               signal,
-              group.plan?.args.size ? batch : undefined,
+              group.plan.args.size ? batch : undefined,
               fetchAll,
             )
           : Promise.resolve(),
@@ -6425,7 +6727,23 @@ export class FateClient<
       return this.stableRefWithViewNames(type, id, item.refViewNames);
     }
     if (item.kind === 'value') {
-      return this.rootValues.get(item.queryKey);
+      const source = this.rootValues.get(item.queryKey);
+      if (!item.plan.boundaries && !this.hasFieldFailures) {
+        return source;
+      }
+      const cached = cache.requestItemResults.get(item);
+      if (cached && Object.is(cached.source, source)) {
+        return cached.value;
+      }
+      if (!item.plan.boundaries) {
+        const error = findFieldFailure(source);
+        if (error) {
+          throw error;
+        }
+      }
+      const value = projectFields(source, item.plan);
+      cache.requestItemResults.set(item, { source, value });
+      return value;
     }
     if (item.kind === 'list' && this.rootValues.has(`list:${item.listKey}`)) {
       return null;
@@ -6441,7 +6759,12 @@ export class FateClient<
         : undefined;
     // These containers depend only on immutable descriptor IDs or normalized list
     // state. Entity field changes are observed by views through their stable refs.
-    const source = item.kind === 'nodes' ? item.ids : listState;
+    const source =
+      item.kind === 'nodes'
+        ? item.ids
+        : item.plan.boundaries?.has('*')
+          ? this.requestRevision
+          : listState;
     const cached = cache.requestItemResults.get(item);
     if (cached && Object.is(cached.source, source)) {
       return cached.value;
@@ -6452,9 +6775,12 @@ export class FateClient<
       value = item.ids.map((id) => this.stableRefWithViewNames(item.type, id, item.refViewNames));
     } else if (item.kind === 'list') {
       const entries = getListEntries(listState);
+      const rowPlan =
+        item.plan.boundaries?.has('*') && this.clientState.fieldErrorPlan(item.type, item.plan);
       const nodes = entries.map(({ id }) => {
         const { id: rawId, type } = parseEntityId(id);
-        return this.stableRefWithViewNames(type, rawId, item.nodeRefViewNames);
+        const ref = this.stableRefWithViewNames(type, rawId, item.nodeRefViewNames);
+        return rowPlan ? this.listNodeResult(id, ref, rowPlan, item.viewSignature) : ref;
       });
       if (item.hasItems) {
         const connection: AnyRecord = {
@@ -6490,7 +6816,7 @@ export class FateClient<
     return value;
   }
 
-  private readonly entityRefetches = new SharedReads<EntityFetchResult>();
+  private readonly entityRefetches = new SharedReads<EntityFetchResult, string, SelectionPlan>();
   private readonly scalarEntityReads = new SharedReads<void, ScalarEntityRead>();
   private readonly scalarEntityReadsById = new Map<EntityId, Set<ScalarEntityRead>>();
 
@@ -6508,18 +6834,22 @@ export class FateClient<
     const fieldArgs = this.clientState.remoteArgs(type, args, undefined, plan);
     if (!config.refetch) {
       const context = normalizationReadContext(this.transport, signal ? { signal } : undefined);
-      const records = await abortable(
-        this.transport.fetchById(type, ids, selection, fieldArgs, ...(context ? [context] : [])),
-        signal,
-      );
+      let records: Array<unknown>;
+      try {
+        records = await abortable(
+          this.transport.fetchById(type, ids, selection, fieldArgs, ...(context ? [context] : [])),
+          signal,
+        );
+      } catch (error) {
+        records = this.recoverResponse(error, plan, type);
+      }
       return records.map((record) => ({ generation, record }));
     }
     const recipe = config.refetch;
     if (!this.transport.fetchQuery) {
       throw new Error(`fate: Refetching '${type}' requires transport.fetchQuery.`);
     }
-    const selectionSignature = JSON.stringify([...selection].sort());
-    const fieldArgsSignature = fieldArgs ? hashArgs(fieldArgs) : '';
+    const signature = keyPart(fieldArgs && hashArgs(fieldArgs)) + keyParts([...selection].sort());
     return Promise.all(
       ids.map(async (id) => {
         const entityId = toEntityId(type, id);
@@ -6539,28 +6869,29 @@ export class FateClient<
           }
         }
         const requestArgs = { ...fieldArgs, ...locator };
-        const key = JSON.stringify([
-          entityId,
-          recipe.root,
-          hashArgs(locator),
-          fieldArgsSignature,
-          selectionSignature,
-        ]);
-        return this.entityRefetches.run(
+        const key =
+          keyPart(entityId) + keyPart(recipe.root) + keyPart(hashArgs(locator)) + signature;
+        const owner = plan?.boundaries && this.entityRefetches.metadata(key);
+        const pending = this.entityRefetches.run(
           key,
           async (signal) => {
-            const record = await abortable(
-              this.transport.fetchQuery!(
-                recipe.root,
-                selection,
-                requestArgs,
-                normalizationReadContext(this.transport, {
-                  refetch: type,
-                  signal,
-                }),
-              ),
-              signal,
-            );
+            let record: unknown;
+            try {
+              record = await abortable(
+                this.transport.fetchQuery!(
+                  recipe.root,
+                  selection,
+                  requestArgs,
+                  normalizationReadContext(this.transport, {
+                    refetch: type,
+                    signal,
+                  }),
+                ),
+                signal,
+              );
+            } catch (error) {
+              record = this.recoverResponse(error, plan, type);
+            }
             throwIfAborted(signal);
             this.assertPersistenceActive();
             if (record == null) {
@@ -6582,7 +6913,9 @@ export class FateClient<
             return { generation, record };
           },
           signal,
+          plan,
         );
+        return owner && plan ? this.shareBoundaries(pending, owner, plan) : pending;
       }),
     );
   }
@@ -6643,6 +6976,20 @@ export class FateClient<
             (record && this.getTypeConfig(child.type).getId(record)) ??
             this.clientState.savedReferences.get(childId)?.id ??
             record?.id;
+          // A client edge starts a new wire selection at the child. Keep
+          // boundaries below the edge and rebase any enclosing boundary.
+          const boundaries = plan?.boundaries && new Map<string, BoundaryMode>();
+          if (boundaries && plan?.boundaries) {
+            const enclosing = boundaryFor(path, plan.boundaries);
+            if (enclosing) {
+              boundaries.set('*', plan.boundaries.get(enclosing)!);
+            }
+            for (const [key, mode] of plan.boundaries) {
+              if (key.startsWith(path + '.')) {
+                boundaries.set(key.slice(path.length + 1), mode);
+              }
+            }
+          }
           const childPlan: SelectionPlan = {
             ...plan,
             args: new Map(
@@ -6650,6 +6997,7 @@ export class FateClient<
                 key.startsWith(`${path}.`) ? [[key.slice(path.length + 1), value] as const] : [],
               ),
             ),
+            boundaries: boundaries?.size ? boundaries : undefined,
             live: new Map(),
             paths: new Set([tail.join('.')]),
           };
@@ -6808,7 +7156,10 @@ export class FateClient<
       ) {
         const pending = this.scalarEntityReads.join(candidate, signal);
         if (pending) {
-          const completed = await pending.then(
+          const work = plan.boundaries
+            ? this.shareBoundaries(pending, candidate.plan, plan)
+            : pending;
+          const completed = await work.then(
             () => true,
             () => false,
           );
@@ -6831,7 +7182,7 @@ export class FateClient<
       }
     }
 
-    const pendingRead = { ...read, generation: ++this.writeGeneration };
+    const pendingRead = { ...read, generation: ++this.writeGeneration, plan };
     const entityIds = ids.map((id) => toEntityId(type, id));
     return this.scalarEntityReads.run(
       pendingRead,
@@ -6900,20 +7251,25 @@ export class FateClient<
     const generation = ++this.writeGeneration;
     const context = normalizationReadContext(this.transport, signal ? { signal } : undefined);
     await this.trackPendingRequest(async () => {
-      const record = await abortable(
-        this.transport.fetchQuery!(
-          item.procedure,
-          this.remoteSelection(item.type, item.plan.paths, item.plan),
-          this.clientState.remoteArgs(
-            item.type,
-            item.argsPayload,
-            new Set(item.plan.args.keys()),
-            item.plan,
+      let record: unknown;
+      try {
+        record = await abortable(
+          this.transport.fetchQuery!(
+            item.procedure,
+            this.remoteSelection(item.type, item.plan.paths, item.plan),
+            this.clientState.remoteArgs(
+              item.type,
+              item.argsPayload,
+              new Set(item.plan.args.keys()),
+              item.plan,
+            ),
+            ...(context ? [context] : []),
           ),
-          ...(context ? [context] : []),
-        ),
-        signal,
-      );
+          signal,
+        );
+      } catch (error) {
+        record = this.recoverResponse(error, item.plan, item.type);
+      }
       throwIfAborted(signal);
       this.assertPersistenceActive();
       const acceptRoot = () => {
@@ -6949,20 +7305,25 @@ export class FateClient<
     }
     const generation = ++this.writeGeneration;
     await this.trackPendingRequest(async () => {
-      const value = await abortable(
-        this.transport.fetchQuery!(
-          item.procedure,
-          this.remoteSelection(item.type, item.plan.paths, item.plan),
-          this.clientState.remoteArgs(
-            item.type,
-            item.argsPayload,
-            new Set(item.plan.args.keys()),
-            item.plan,
+      let value: unknown;
+      try {
+        value = await abortable(
+          this.transport.fetchQuery!(
+            item.procedure,
+            this.remoteSelection(item.type, item.plan.paths, item.plan),
+            this.clientState.remoteArgs(
+              item.type,
+              item.argsPayload,
+              new Set(item.plan.args.keys()),
+              item.plan,
+            ),
+            ...(signal ? [{ signal }] : []),
           ),
-          ...(signal ? [{ signal }] : []),
-        ),
-        signal,
-      );
+          signal,
+        );
+      } catch (error) {
+        value = this.recoverResponse(error, item.plan, item.type);
+      }
       throwIfAborted(signal);
       this.assertPersistenceActive();
       if (this.acceptWrite(`root:${item.queryKey}`, generation)) {
@@ -6986,20 +7347,25 @@ export class FateClient<
     const generation = ++this.writeGeneration;
     const context = normalizationReadContext(this.transport, signal ? { signal } : undefined);
     await this.trackPendingRequest(async () => {
-      const connection = await abortable(
-        this.transport.fetchList!(
-          item.procedure,
-          this.remoteSelection(item.type, item.plan.paths, item.plan),
-          this.clientState.remoteArgs(
-            item.type,
-            item.argsPayload,
-            new Set(item.plan.args.keys()),
-            item.plan,
+      let connection: Awaited<ReturnType<NonNullable<Transport['fetchList']>>>;
+      try {
+        connection = await abortable(
+          this.transport.fetchList!(
+            item.procedure,
+            this.remoteSelection(item.type, item.plan.paths, item.plan),
+            this.clientState.remoteArgs(
+              item.type,
+              item.argsPayload,
+              new Set(item.plan.args.keys()),
+              item.plan,
+            ),
+            ...(context ? [context] : []),
           ),
-          ...(context ? [context] : []),
-        ),
-        signal,
-      );
+          signal,
+        );
+      } catch (error) {
+        connection = this.recoverResponse(error, item.plan, item.type);
+      }
       throwIfAborted(signal);
       this.assertPersistenceActive();
       const acceptList = this.acceptWrite(`list:${item.listKey}`, generation);
@@ -7068,7 +7434,7 @@ export class FateClient<
   private normalizeEmbedded(
     value: unknown,
     previous: unknown,
-    selection: EmbeddedSelection,
+    selection: SelectionTree,
     plan: SelectionPlan | undefined,
     prefix: string,
     storagePrefix: string,
@@ -7091,7 +7457,10 @@ export class FateClient<
         acceptPath,
       );
     }
-    if (selection.size === 0) {
+    if (isFieldFailure(value)) {
+      this.hasFieldFailures = true;
+    }
+    if (selection.size === 0 || isFieldFailure(value)) {
       if (acceptPath && !acceptPath(storagePrefix, true)) {
         return previous;
       }
@@ -7134,7 +7503,7 @@ export class FateClient<
     if (acceptPath && !acceptPath(storagePrefix, false, false)) {
       return previous;
     }
-    const existing = isRecord(previous) ? previous : undefined;
+    const existing = isRecord(previous) && !isFieldFailure(previous) ? previous : undefined;
     if (!existing) {
       replacedPaths.add(storagePrefix);
     }
@@ -7159,7 +7528,7 @@ export class FateClient<
             ? value[key]
             : undefined,
         existing && Object.hasOwn(existing, storageKey) ? existing[storageKey] : undefined,
-        selection.get(key) ?? emptyEmbeddedSelection,
+        selection.get(key) ?? emptySelectionTree,
         plan,
         path,
         `${storagePrefix}.${storageKey}`,
@@ -7402,7 +7771,12 @@ export class FateClient<
       const acceptField = acceptReconciled
         ? acceptReconciled(storageKey)
         : this.acceptFieldWrite(entityId, storageKey, generation);
-      if (relationDescriptor === 'scalar') {
+      if (isFieldFailure(value)) {
+        this.hasFieldFailures = true;
+        if (acceptField) {
+          setRecordValue(result, storageKey, value);
+        }
+      } else if (relationDescriptor === 'scalar') {
         if (!acceptField) {
           continue;
         }
@@ -7701,7 +8075,7 @@ export class FateClient<
         if (acceptField) {
           let embedded = normalized.embedded.get(key);
           if (!embedded) {
-            embedded = compileEmbeddedSelection(selectionTree.get(key) ?? emptySet);
+            embedded = compileSelectionTree(selectionTree.get(key) ?? emptySet);
             normalized.embedded.set(key, embedded);
           }
           const previousSize = writtenEmbeddedPaths;
@@ -7975,6 +8349,12 @@ export class FateClient<
     };
     let coverageById = new ViewCoverageBuilder();
     const getWindowScope = () => (windowScope ??= getViewSignature(viewComposition));
+    const boundaryPlan =
+      plan.boundaries &&
+      this.clientState.fieldErrorPlan(
+        ref.__typename,
+        getSelectionPlan(viewComposition, ref, { includeNestedViews: true }),
+      );
 
     const getViewTags = (target: ViewResult, parentId: EntityId) => {
       if (!target[ViewsTag]) {
@@ -7985,7 +8365,7 @@ export class FateClient<
       return target[ViewsTag]!;
     };
 
-    const argsKey = JSON.stringify([...plan.args].map(([path, args]) => [path, args.hash]));
+    let argsKey: string | undefined;
     const previousState = this.viewDataCache.previousState(entityId, viewComposition, ref);
     const previousCoverage = previousState && new Map(previousState.coverage);
     const flatSelections = new WeakMap<object, Map<string, boolean>>();
@@ -8047,6 +8427,12 @@ export class FateClient<
         const node = { __typename: parsed.type, id: parsed.id };
         walk(selection, record, node, id, prefix, before, tag, localPath);
         return finishNode(node, before);
+      }
+      if (argsKey === undefined) {
+        argsKey = '';
+        for (const [path, args] of plan.args) {
+          argsKey += keyPart(path) + keyPart(args.hash);
+        }
       }
       const cached = before && this.subtreeResults.get(before);
       const cacheOnly = this.cacheOnlyRefs.has(ref);
@@ -8179,7 +8565,7 @@ export class FateClient<
             selection: getDeferredSelection(selectionKind),
             type,
           });
-          this.deferredTargets.set(deferred, JSON.stringify([getWindowScope(), fieldPath]));
+          this.deferredTargets.set(deferred, nestedWindowScope(getWindowScope(), fieldPath));
           const ownerRef = parentId === entityId ? ref : this.ownerRef(parentId);
           this.optimisticRefOwners.set(
             deferred,
@@ -8191,6 +8577,48 @@ export class FateClient<
 
         cover(storageKey);
 
+        if (boundaryPlan && isBoundary(selectionKind)) {
+          const mode = boundaryMode(selectionKind);
+          let errors: ReadonlyArray<FieldError> | undefined = selectedErrors(
+            record,
+            boundaryPlan,
+            this.store,
+            parentId,
+            getWindowScope(),
+            fieldPath,
+            coverageById,
+            prefix ?? '',
+          );
+          let value;
+          if (!errors) {
+            try {
+              const inner: ViewResult = {};
+              const selected = selectionKind.selection;
+              walk(
+                { [key]: field === key ? selected : alias(field, selected) },
+                record,
+                inner,
+                parentId,
+                prefix,
+                undefined,
+                viewTag,
+                viewPath,
+              );
+              finishChildren(inner);
+              value = inner[key];
+            } catch (error) {
+              if (!isFieldFailure(error)) {
+                throw error;
+              }
+              errors = error.errors;
+            }
+          }
+          setRecordValue(target, key, fieldResult(mode, value, errors));
+          continue;
+        }
+        if (this.hasFieldFailures && isFieldFailure(record[storageKey])) {
+          throw record[storageKey];
+        }
         const selectionType = typeof selectionKind;
         if (selectionType === 'boolean' && selectionKind) {
           const value = this.clientState.isComputed(parentType, field)
@@ -8253,7 +8681,7 @@ export class FateClient<
               const listState = getListWindow(
                 this.store.getListState(listKey),
                 fieldArgs?.value,
-                getListWindowKey(fieldArgs?.value, JSON.stringify([getWindowScope(), fieldPath])),
+                nestedWindowKey(fieldArgs?.value, getWindowScope(), fieldPath),
               );
               const entries = listState
                 ? getListEntries(listState)
@@ -8272,17 +8700,36 @@ export class FateClient<
                   return itemResult;
                 }
 
-                const itemResult: AnyRecord = {
-                  node: readChild(
+                const boundary =
+                  boundaryPlan && isBoundary(selection.node) ? selection.node : undefined;
+                const child = boundary && this.store.read(entityId);
+                const errors =
+                  child &&
+                  boundaryPlan &&
+                  selectedErrors(
+                    child,
+                    boundaryPlan,
+                    this.store,
                     entityId,
-                    selection.node as object,
+                    getWindowScope(),
+                    fieldPath + '.*',
+                    coverageById,
                     fieldPath,
-                    (previousValue?.items as Array<AnyRecord> | undefined)?.[index]?.node as
-                      | AnyRecord
-                      | undefined,
-                    viewTag,
-                    localPath,
-                  ),
+                  );
+                const node = errors
+                  ? undefined
+                  : readChild(
+                      entityId,
+                      (boundary ? boundary.selection : selection.node) as object,
+                      fieldPath,
+                      (previousValue?.items as Array<AnyRecord> | undefined)?.[index]?.node as
+                        | AnyRecord
+                        | undefined,
+                      viewTag,
+                      localPath,
+                    );
+                const itemResult: AnyRecord = {
+                  node: boundary ? fieldResult(boundaryMode(boundary), node, errors) : node,
                 };
 
                 if (selection.cursor === true) {
@@ -8346,18 +8793,18 @@ export class FateClient<
               const items = value.map((item, index) => {
                 const entityId = isNodeRef(item) ? getNodeRefId(item) : null;
 
+                const before = previousValue?.[index] as AnyRecord | undefined;
                 if (!entityId) {
-                  return item;
+                  if ((!plan.boundaries && !this.hasFieldFailures) || !isRecord(item)) {
+                    return item;
+                  }
+                  const node: ViewResult = {};
+                  walk(nextSelection, item, node, parentId, fieldPath, before, viewTag, localPath);
+                  finishChildren(node);
+                  return recycleViewResult(node, before);
                 }
 
-                return readChild(
-                  entityId,
-                  nextSelection,
-                  fieldPath,
-                  previousValue?.[index] as AnyRecord | undefined,
-                  viewTag,
-                  localPath,
-                );
+                return readChild(entityId, nextSelection, fieldPath, before, viewTag, localPath);
               });
               const metadata = this.nestedListMetadata(
                 parentId,
@@ -8469,6 +8916,9 @@ export class FateClient<
         return `${typeof value}:${String(value)}`;
       }
 
+      if (isBoundary(value)) {
+        return `boundary:${boundaryMode(value)}:${serialize(value.selection)}`;
+      }
       if (seen.has(value)) {
         return '[Circular]';
       }
@@ -8502,7 +8952,8 @@ export class FateClient<
 
     const fieldArgs = plan.args.get(field);
     // A confirmed null relation has no list state and needs no page fetch.
-    if (this.store.read(owner)?.[argumentFieldKey(field, fieldArgs?.hash)] === null) {
+    const stored = this.store.read(owner)?.[argumentFieldKey(field, fieldArgs?.hash)];
+    if (stored === null || isFieldFailure(stored)) {
       return false;
     }
     const listState = this.store.getListState(getListKey(owner, field, fieldArgs?.hash));
@@ -8519,13 +8970,15 @@ export class FateClient<
     return !hasConnectionPageCoverage(listState, args, paginationArgs.direction);
   }
 
-  private liveSubscriptionKey(entityId: EntityId, plan: SelectionPlan) {
+  private liveSelectionKey(plan: SelectionPlan) {
     const paths = [...plan.paths].sort().join('|');
     const args = [...plan.args.entries()]
       .map(([path, entry]) => `${path}:${entry.hash}`)
       .sort()
       .join('|');
-    return `${entityId}|${paths}|${args}`;
+    // Subscriptions recover the same paths for either fallback mode.
+    const boundaries = plan.boundaries ? [...plan.boundaries.keys()].sort().join('|') : '';
+    return `${paths}|${args}|${boundaries}`;
   }
 
   private liveConnectionSubscriptionKey(
@@ -8533,13 +8986,8 @@ export class FateClient<
     plan: SelectionPlan,
     args: Record<string, unknown> | undefined,
   ) {
-    const paths = [...plan.paths].sort().join('|');
-    const selectionArgs = [...plan.args.entries()]
-      .map(([path, entry]) => `${path}:${entry.hash}`)
-      .sort()
-      .join('|');
     const { append = 'edge', prepend = 'edge' } = connection.live ?? {};
-    return `connection|${connection.procedure}|${connection.type}|${append}|${prepend}|${hashArgs(args ?? {})}|${paths}|${selectionArgs}`;
+    return `connection|${connection.procedure}|${connection.type}|${append}|${prepend}|${hashArgs(args ?? {})}|${this.liveSelectionKey(plan)}`;
   }
 
   private releaseLiveSubscription(key: string) {

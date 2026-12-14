@@ -2,7 +2,9 @@ import { expect, test, vi } from 'vite-plus/test';
 import { alias } from '../alias.ts';
 import { createClient } from '../client.ts';
 import { defer, isDeferred } from '../defer.ts';
-import { createConnectionReader } from '../list.ts';
+import { errorBoundary } from '../error-boundary.ts';
+import { partialError } from '../field-errors.ts';
+import { createConnectionReader, getListWindow } from '../list.ts';
 import { mutation } from '../mutation.ts';
 import { clientRoot } from '../root.ts';
 import type { Transport } from '../transport.ts';
@@ -36,6 +38,23 @@ const setup = () => {
   const ids = (first: number) => read(first)?.items.map(({ node }) => node.id);
   return { client, fetchList, ids, mutate, read, request, subscribeConnection };
 };
+
+test('window projections distinguish missing, empty and delimited cursors', () => {
+  const list = {
+    cursors: ['a:b', 'c', 'a', 'b:c', ''],
+    ids: ['1', '2', '3', '4', '5'],
+    windows: {
+      empty: { size: 1, start: '' },
+      first: { end: 'c', size: 2, start: 'a:b' },
+      second: { end: 'b:c', size: 2, start: 'a' },
+      unbounded: { size: 1 },
+    },
+  };
+  expect(getListWindow(list, undefined, 'first')?.ids).toEqual(['1', '2']);
+  expect(getListWindow(list, undefined, 'second')?.ids).toEqual(['3', '4']);
+  expect(getListWindow(list, undefined, 'empty')?.ids).toEqual(['5']);
+  expect(getListWindow(list, undefined, 'unbounded')?.ids).toEqual(['1']);
+});
 
 test.each(['before', 'after'] as const)(
   'a confirmed %s insertion survives a first-page refresh',
@@ -512,6 +531,48 @@ test.each(['before', 'after'] as const)(
     await client.request(request(2), { mode: 'network-only' });
     expect(ids(2)).toEqual(['1', '2']);
     unsubscribe();
+  },
+);
+
+test.each([false, true])(
+  'pagination keeps the connection boundary when errors bubble to the list %s',
+  async (bubbled) => {
+    type Owner = { __typename: 'Owner'; id: string; items: Array<Item> };
+    const OwnerView = view<Owner>()({ items: errorBoundary({ ...Selection, args: { first: 1 } }) });
+    const second = {
+      ...page(['2'], false),
+      items: [{ cursor: '2', node: { id: '2', name: null } }],
+    };
+    const fetchById = vi.fn<Transport['fetchById']>().mockRejectedValueOnce(
+      partialError(new Error('offline'), {
+        data: [{ id: 'owner', items: bubbled ? null : second }],
+        errors: [{ message: 'offline', path: [0, 'items', 'items', 0, 'node', 'name'] }],
+      }),
+    );
+    const client = createClient({
+      roots: { owner: clientRoot('Owner') },
+      transport: {
+        fetchById,
+        fetchQuery: async () => ({ id: 'owner', items: page(['1']) }),
+        supportsFieldErrors: true,
+      },
+      types: [{ fields: { items: { listOf: 'Item' } }, type: 'Owner' }, { type: 'Item' }],
+    });
+    const { owner } = await client.request({ owner: { view: OwnerView } });
+    const read = async () => (await client.readView(OwnerView, owner!)).data.items;
+    const first = await read();
+    expect.assert(first.ok);
+    const metadata = windowMetadata(first.value);
+    const notify = vi.fn(() => client.peekView(OwnerView, owner!)?.data.items);
+    const stop = client.store.subscribe(metadata.owner, notify);
+    try {
+      await createConnectionReader(client, metadata).load(ItemView, 'forward');
+      expect(notify).toHaveLastReturnedWith(expect.objectContaining({ ok: false }));
+    } finally {
+      stop();
+    }
+    expect(await read()).toMatchObject({ errors: [{ message: 'offline' }], ok: false });
+    expect(fetchById).toHaveBeenCalledOnce();
   },
 );
 

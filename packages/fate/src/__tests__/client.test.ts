@@ -5,7 +5,7 @@ import { mutation } from '../mutation.ts';
 import { createNodeRef, getNodeRefId, isNodeRef } from '../node-ref.ts';
 import { FateRequestError } from '../protocol.ts';
 import { toEntityId } from '../ref.ts';
-import { createRequestDescriptor } from '../request-descriptor.ts';
+import { createRequestDescriptor, getReadKey } from '../request-descriptor.ts';
 import { clientRoot } from '../root.ts';
 import { getSelectionPlan } from '../selection.ts';
 import { arrayToConnection } from '../server/connection.ts';
@@ -4141,11 +4141,12 @@ test('keeps requests for different ID lists separate when IDs contain delimiters
 test('keeps numeric IDs separate from strings, including non-finite IDs', () => {
   const NoteView = view<{ __typename: 'Note'; id: string | number }>()({ id: true });
   const ids = [1, '1', Infinity, 'Infinity', -Infinity, '-Infinity', Number.NaN, 'NaN'];
-  const keys = ids.map(
-    (id) => createRequestDescriptor({ notes: { ids: [id], view: NoteView } }, () => 'Note').key,
+  const descriptors = ids.map((id) =>
+    createRequestDescriptor({ notes: { ids: [id], view: NoteView } }, () => 'Note'),
   );
 
-  expect(new Set(keys).size).toBe(ids.length);
+  expect(new Set(descriptors.map(({ key }) => key)).size).toBe(ids.length);
+  expect(new Set(descriptors.map(getReadKey)).size).toBe(ids.length);
 });
 
 test('preserves Date arguments and caches requests by timestamp', async () => {

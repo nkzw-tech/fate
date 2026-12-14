@@ -1,3 +1,4 @@
+import { FieldFailure, isFieldFailure, isFieldError, publicFieldError } from './field-errors.ts';
 import { createNodeRef, getNodeRefId, isNodeRef } from './node-ref.ts';
 import {
   isOptimisticFieldKey,
@@ -52,6 +53,7 @@ export type HydrationLimits = Readonly<{
 }>;
 
 export type ClientHydrationState = Readonly<{
+  hasFieldFailures?: true;
   rootLists: ReadonlyArray<readonly [string, ReadonlyArray<string>]>;
   rootRequests: ReadonlyArray<readonly [string, string | null]>;
   rootValues?: ReadonlyArray<readonly [string, unknown]>;
@@ -207,6 +209,9 @@ export const encodeHydrationValue = (
       throw error(path, `Received unsupported '${type}' value.`);
     }
 
+    if (isFieldFailure(entry)) {
+      return ['failure', encode(entry.errors, path, depth + 1)];
+    }
     if (isNodeRef(entry)) {
       const id = getNodeRefId(entry);
       if (id.length > resolvedLimits.maxStringLength) {
@@ -290,6 +295,7 @@ const tagLengths = {
   bigint: 2,
   boolean: 2,
   date: 2,
+  failure: 2,
   null: 1,
   number: 2,
   object: 2,
@@ -302,6 +308,7 @@ export const decodeHydrationValue = (
   value: FateSerializedValue,
   limits?: Partial<HydrationLimits>,
   compactOptimisticFields = false,
+  onFailure?: () => void,
 ): unknown => {
   const resolvedLimits = resolveHydrationLimits(limits);
   let nodes = 0;
@@ -314,6 +321,7 @@ export const decodeHydrationValue = (
     | number
     | bigint
     | Date
+    | FieldFailure
     | ReturnType<typeof createNodeRef>
     | Array<DecodedValue>
     | AnyRecord;
@@ -393,6 +401,14 @@ export const decodeHydrationValue = (
           throw invalidPayload(path);
         }
         return date;
+      }
+      case 'failure': {
+        const errors = decode(payload, path, depth + 1);
+        if (!Array.isArray(errors) || !errors.length || !errors.every(isFieldError)) {
+          throw invalidPayload(path);
+        }
+        onFailure?.();
+        return new FieldFailure(errors.map(publicFieldError));
       }
       case 'ref':
         if (typeof payload !== 'string' || payload.length > resolvedLimits.maxStringLength) {
@@ -584,7 +600,10 @@ export const decodeClientHydrationState = (
   limits?: Partial<HydrationLimits>,
   compactOptimisticFields = false,
 ): ClientHydrationState => {
-  const decoded = decodeHydrationValue(value, limits, compactOptimisticFields);
+  let hasFailures = false;
+  const decoded = decodeHydrationValue(value, limits, compactOptimisticFields, () => {
+    hasFailures = true;
+  });
   if (
     !isRecord(decoded) ||
     !hasOnlyKeys(decoded, clientStateKeys) ||
@@ -630,5 +649,8 @@ export const decodeClientHydrationState = (
     throw invalidPayload('data');
   }
 
+  if (hasFailures) {
+    decoded.hasFieldFailures = true;
+  }
   return decoded as ClientHydrationState;
 };

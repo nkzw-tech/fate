@@ -11,6 +11,7 @@ import type {
 } from './client-schema.ts';
 import type { FateClient } from './client.ts';
 import type { MemoField, MemoSelection } from './data-view.ts';
+import { isFieldFailure } from './field-errors.ts';
 import { getFieldKey } from './field-key.ts';
 import type { MutationOptions } from './mutation.ts';
 import { createNodeRef, getNodeRefId, isNodeRef } from './node-ref.ts';
@@ -392,6 +393,34 @@ export default class ClientState {
     return result;
   }
 
+  // Recovery and projection must both follow the dependencies of masked computations.
+  fieldErrorPlan(type: string, plan: SelectionPlan, remote = false): SelectionPlan {
+    if (!this.definitions.size || type === '__value__') {
+      return plan;
+    }
+    const expanded = { ...plan, args: new Map(plan.args) };
+    if (!plan.boundaries) {
+      return { ...expanded, paths: this.expand(type, plan.paths, remote, expanded) };
+    }
+    const paths = new Set<string>();
+    const boundaries = new Map(plan.boundaries);
+    for (const path of plan.paths) {
+      const mode = plan.boundaries.get(path);
+      for (const dependency of this.expand(type, [path], remote, expanded)) {
+        // A shared dependency needs a boundary for every use, regardless of selection order.
+        if (dependency !== path) {
+          if (!mode) {
+            boundaries.delete(dependency);
+          } else if (!paths.has(dependency) && !plan.paths.has(dependency)) {
+            boundaries.set(dependency, mode);
+          }
+        }
+        paths.add(dependency);
+      }
+    }
+    return { ...expanded, boundaries, paths };
+  }
+
   remoteSelection(type: string, paths: Iterable<string>, plan?: SelectionPlan): Iterable<string> {
     if (!this.definitions.size || type === '__value__') {
       return paths;
@@ -442,7 +471,7 @@ export default class ClientState {
   }
 
   sanitize(type: string, value: unknown): any {
-    if (!this.definitions.size || !isRecord(value) || isNodeRef(value)) {
+    if (!this.definitions.size || !isRecord(value) || isNodeRef(value) || isFieldFailure(value)) {
       return value;
     }
     const input = normalizationInput(value);
@@ -529,6 +558,9 @@ export default class ClientState {
       return readValue(value, segments, index + 1);
     };
     const readValue = (value: unknown, segments: Array<string>, index: number): unknown => {
+      if (isFieldFailure(value)) {
+        throw value;
+      }
       if (index === segments.length || value == null) {
         return value;
       }
@@ -541,26 +573,31 @@ export default class ClientState {
       return isRecord(value) ? readValue(value[segments[index]], segments, index + 1) : undefined;
     };
     const deps: AnyRecord = {};
-    for (const [name, dependency] of Object.entries(definition.select ?? {}) as Array<
-      [string, any]
-    >) {
-      dependencies = dependencyPlan(dependency, args);
-      const value = read(
-        id,
-        (dependency.kind === 'field' ? dependency.path : dependency.relation).split('.'),
-      );
-      deps[name] = dependency.kind === 'count' ? (Array.isArray(value) ? value.length : 0) : value;
-      if (Array.isArray(deps[name])) {
-        values.push(deps[name].length);
-        for (const value of deps[name]) {
-          values.push(value);
+    try {
+      for (const [name, dependency] of Object.entries(definition.select ?? {}) as Array<
+        [string, any]
+      >) {
+        dependencies = dependencyPlan(dependency, args);
+        const value = read(
+          id,
+          (dependency.kind === 'field' ? dependency.path : dependency.relation).split('.'),
+        );
+        deps[name] =
+          dependency.kind === 'count' ? (Array.isArray(value) ? value.length : 0) : value;
+        if (Array.isArray(deps[name])) {
+          values.push(deps[name].length);
+          for (const value of deps[name]) {
+            values.push(value);
+          }
+        } else {
+          values.push(deps[name]);
         }
-      } else {
-        values.push(deps[name]);
       }
-    }
-    if (track) {
-      mergeViewCoverage(coverage, computedCoverage);
+    } finally {
+      // A boundary that caught a failed dependency must also observe its recovery.
+      if (track) {
+        mergeViewCoverage(coverage, computedCoverage);
+      }
     }
     if (
       previous &&
@@ -737,7 +774,9 @@ export default class ClientState {
     const copyRecord = (record: AnyRecord | undefined, seen: Set<string>, result: AnyRecord) => {
       if (record) {
         for (const key of Object.keys(record)) {
-          setRecordValue(result, key, materialize(record[key], seen));
+          if (!isFieldFailure(record[key])) {
+            setRecordValue(result, key, materialize(record[key], seen));
+          }
         }
       }
       return result;

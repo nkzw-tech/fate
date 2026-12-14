@@ -1,3 +1,9 @@
+export {
+  errorBoundary,
+  type ErrorBoundary,
+  type FieldResult,
+  type FieldError,
+} from './error-boundary.ts';
 export { alias, type AliasedSelection, type AliasedView } from './alias.ts';
 /**
  * The fate core library.

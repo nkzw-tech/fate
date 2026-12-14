@@ -1,7 +1,31 @@
 import { getAbsentCursorKeys, hashArgs } from './args.ts';
 import type { FateClient } from './client.ts';
+import type { FieldResult } from './error-boundary.ts';
+import { keyPart } from './key.ts';
 import type { List } from './store.ts';
-import type { ConnectionMetadata, EntityId, View } from './types.ts';
+import type { Deferred, Pagination, ConnectionMetadata, EntityId, View } from './types.ts';
+
+export type ConnectionValue = { items?: ReadonlyArray<unknown>; pagination?: Pagination };
+type NullableConnection = ConnectionValue | null | undefined;
+export type ConnectionInput = NullableConnection | FieldResult<NullableConnection>;
+export type ListInput = ConnectionInput | Deferred<ConnectionInput>;
+export type ConnectionItems<C> =
+  C extends Deferred<infer V>
+    ? ConnectionItems<V>
+    : C extends { ok: false }
+      ? C
+      : C extends { ok: true; value: infer V }
+        ? Readonly<{ ok: true; value: ConnectionItems<V> }>
+        : C extends { items?: ReadonlyArray<infer Item> }
+          ? ReadonlyArray<Item> | Extract<C['items'], undefined>
+          : undefined;
+
+export const connectionValue = (input: ConnectionInput) =>
+  input && 'ok' in input ? (input.ok ? input.value : null) : input;
+export const connectionItems = (
+  input: ConnectionInput,
+  items: ReadonlyArray<unknown> | undefined,
+) => (input && 'ok' in input ? (input.ok ? { ok: true, value: items } : input) : items);
 
 export type ListEntry = Readonly<{ cursor?: string; id: EntityId }>;
 
@@ -37,7 +61,7 @@ export const getListWindowKey = (
   scope?: string,
 ): string => {
   if (!args) {
-    return scope ? `${scope.length}:${scope}|` : '';
+    return scope ? `${keyPart(scope)}|` : '';
   }
   let key = argumentKeys.get(args);
   if (key === undefined) {
@@ -45,8 +69,17 @@ export const getListWindowKey = (
     key = hashArgs(args, absent.length ? { ignoreKeys: new Set(absent) } : undefined);
     argumentKeys.set(args, key);
   }
-  return scope ? `${scope.length}:${scope}|${key}` : key;
+  return scope ? `${keyPart(scope)}|${key}` : key;
 };
+
+// Nested window scopes are also stored in hydration and persistence snapshots.
+export const nestedWindowScope = (scope: string, path: string) => JSON.stringify([scope, path]);
+
+export const nestedWindowKey = (
+  args: Record<string, unknown> | undefined,
+  scope: string | undefined,
+  path: string,
+) => getListWindowKey(args, scope === undefined ? undefined : nestedWindowScope(scope, path));
 
 const getInsertedIds = (list: List) =>
   list.insertedBeforeIds?.length || list.insertedAfterIds?.length
@@ -90,7 +123,10 @@ export const getListWindow = (
   ) {
     return list;
   }
-  const key = `${getListWindowKey(args)}|${JSON.stringify(window ?? null)}`;
+  const argsKey = getListWindowKey(args);
+  const key = window
+    ? `${window.size}:${keyPart(window.start)}${keyPart(window.end)}${argsKey}`
+    : argsKey;
   let cache = projectedLists.get(list);
   const cached = cache?.get(key);
   if (cached) {

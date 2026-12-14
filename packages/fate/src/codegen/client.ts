@@ -389,6 +389,7 @@ export const createFateClient = (options: {
   links: Parameters<typeof createTRPCProxyClient>[0]['links'];
 ${indentBlock(liveOptions.trim(), 2)}
   mutateDurably?: Parameters<typeof createTRPCTransport<AppRouter, typeof trpcMutations>>[0]['mutateDurably'];
+  onFieldError?: (error: import("@nkzw/fate").FieldError) => void;
   onLiveError?: (error: unknown) => void;
   persistence?: import("@nkzw/fate").Persistence;
 }) => {
@@ -408,6 +409,7 @@ ${liveTransportAssignment}
   return createClient<[GeneratedClientRoots, GeneratedClientMutations], typeof hydrationScope>({
     hydrationScope,
     mutations,
+    onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
     roots,
@@ -872,6 +874,7 @@ export const createFateClient = (options: {
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
   live?: Parameters<typeof createGraphQLTransport>[0]['live'];
   mutateDurably?: Parameters<typeof createGraphQLTransport<GraphQLTransportMutations>>[0]['mutateDurably'];
+  onFieldError?: (error: import("@nkzw/fate").FieldError) => void;
   onLiveError?: (error: unknown) => void;
   persistence?: import("@nkzw/fate").Persistence;
   streaming?: Parameters<typeof createGraphQLTransport>[0]['streaming'];
@@ -880,6 +883,7 @@ export const createFateClient = (options: {
   createClient<[GeneratedClientRoots, GeneratedClientMutations], typeof hydrationScope>({
     hydrationScope,
     mutations,
+    onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
     roots,
@@ -1065,6 +1069,7 @@ const createVoidFetch = (options: {
   livePath?: string;
   liveRetryMs?: number;
   liveUrl?: string | URL;
+  onFieldError?: (error: import("@nkzw/fate").FieldError) => void;
   onLiveError?: (error: unknown) => void;
   persistence?: import("@nkzw/fate").Persistence;
   origin?: string | URL;
@@ -1077,6 +1082,7 @@ const createVoidFetch = (options: {
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
   liveRetryMs?: number;
   liveUrl?: string | URL;
+  onFieldError?: (error: import("@nkzw/fate").FieldError) => void;
   onLiveError?: (error: unknown) => void;
   persistence?: import("@nkzw/fate").Persistence;
   url: string | URL;
@@ -1088,6 +1094,7 @@ const createVoidFetch = (options: {
   return createClient<[GeneratedClientRoots, GeneratedClientMutations], typeof hydrationScope>({
     hydrationScope,
     mutations,
+    onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
     roots,
@@ -1110,6 +1117,7 @@ ${mixedLists}      fetch: createVoidFetch(options),
   createClient<[GeneratedClientRoots, GeneratedClientMutations], typeof hydrationScope>({
     hydrationScope,
     mutations,
+    onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
     roots,

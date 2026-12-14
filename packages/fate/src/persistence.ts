@@ -4,6 +4,7 @@ import {
   type ClientStatePersistenceOptions,
 } from './client-state-migration.ts';
 import type { FateClient } from './client.ts';
+import { getPartial } from './field-errors.ts';
 import {
   decodeClientHydrationState,
   decodeHydrationValue,
@@ -529,7 +530,9 @@ class Session implements PersistenceRuntime {
           this.needsCheckpoint = true;
           const result =
             operation || this.waiters.has(entry.id)
-              ? decodeHydrationValue(entry.result)
+              ? decodeHydrationValue(entry.result, undefined, false, () =>
+                  this.client.noteFieldFailure(),
+                )
               : undefined;
           operation?.commit(result);
           if (entry.cacheUpdates && this.client.isPersistenceScopeCompatible(entry.scope)) {
@@ -1060,7 +1063,7 @@ class Session implements PersistenceRuntime {
         return this.connected;
       }
       const status = error instanceof Error ? getErrorStatusCode(error) : undefined;
-      if (isTerminalDeliveryError(status)) {
+      if (getPartial(error)?.committed || isTerminalDeliveryError(status)) {
         await this.fail(entry.id, error);
         return true;
       }

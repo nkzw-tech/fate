@@ -9,6 +9,7 @@ import {
   type ClientHydrationState,
   type FateDehydratedState,
 } from './hydration.ts';
+import { keyPart } from './key.ts';
 import { getListEntries } from './list.ts';
 import type { MutationCommand } from './mutation.ts';
 import { createNodeRef, getNodeRefId, isNodeRef } from './node-ref.ts';
@@ -1159,7 +1160,7 @@ export class PersistenceCache {
       const key = recordKey(id);
       const contexts = visited.get(plan) ?? new Map<string, Set<string>>();
       visited.set(plan, contexts);
-      const context = JSON.stringify([id, prefix]);
+      const context = keyPart(id) + prefix;
       const traversed = contexts.get(context);
       const needed = paths.filter((path) => !traversed?.has(path));
       if (traversed && !needed.length) {

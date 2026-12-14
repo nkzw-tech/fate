@@ -7,6 +7,8 @@ import {
 } from './alias.ts';
 import { cloneArgs, getConnectionWindowIgnoreKeys, hashArgs, hashConnectionArgs } from './args.ts';
 import { getDeferredSelection, isDeferredSelection } from './defer.ts';
+import { boundaryMode, isBoundary, type BoundaryMode } from './error-boundary.ts';
+import { keyPart } from './key.ts';
 import { isRecord } from './record.ts';
 import {
   AnyRecord,
@@ -32,7 +34,7 @@ export type DeferredRetention = Readonly<
 >;
 
 export const deferredRetentionKey = (viewTag: string, path: string, field: string) =>
-  JSON.stringify([viewTag, path, field]);
+  keyPart(viewTag) + keyPart(path) + field;
 
 /**
  * Representation of a composed selection including hashed args and the
@@ -44,6 +46,7 @@ export type SelectionPlan = {
     string,
     Readonly<{ hash: string; ignoreKeys?: ReadonlySet<string>; value: Readonly<AnyRecord> }>
   >;
+  readonly boundaries?: ReadonlyMap<string, BoundaryMode>;
   readonly deferred?: ReadonlyArray<DeferredRetention>;
   readonly hasTypeBranches?: true;
   readonly live: ReadonlyMap<string, ConnectionLivePolicy>;
@@ -112,6 +115,7 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
     string,
     { hash: string; ignoreKeys?: ReadonlySet<string>; value: AnyRecord }
   >();
+  let boundaries: Map<string, BoundaryMode> | undefined;
   const live = new Map<string, ConnectionLivePolicy>();
   const deferred: Array<DeferredRetention> = [];
   const paths = new Set<string>();
@@ -176,7 +180,9 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
         }
         continue;
       }
-      const value = isAliasedSelection(rawValue) ? rawValue.selection : rawValue;
+      const selected = isAliasedSelection(rawValue) ? rawValue.selection : rawValue;
+      const boundary = isBoundary(selected) ? selected : undefined;
+      const value = boundary ? boundary.selection : selected;
       const sourceField = isAliasedSelection(rawValue) ? rawValue.field : key;
       const resultField = isAliasedSelection(rawValue) ? aliasedField(key, sourceField) : key;
       // Alias the first schema field of each named fragment. Its children share the
@@ -195,6 +201,9 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
       const path = prefix ? `${prefix}.${field}` : field;
       const localPath = viewPath ? `${viewPath}.${key}` : key;
 
+      if (boundary) {
+        (boundaries ??= new Map()).set(path, boundaryMode(boundary));
+      }
       if (context === 'connection') {
         if (key === 'args' || key === 'live' || key === 'pagination') {
           continue;
@@ -202,7 +211,19 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
 
         if (key === 'items' && isRecord(value)) {
           if (isRecord(value.node)) {
-            walk(value.node, prefix, 'default', [], undefined, viewTag, viewPath);
+            const node = value.node;
+            if (isBoundary(node)) {
+              (boundaries ??= new Map()).set(prefix ? prefix + '.*' : '*', boundaryMode(node));
+            }
+            walk(
+              (isBoundary(node) ? node.selection : node) as AnyRecord,
+              prefix,
+              'default',
+              [],
+              undefined,
+              viewTag,
+              viewPath,
+            );
           }
           continue;
         }
@@ -303,6 +324,7 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
 
   return {
     args,
+    ...(boundaries && { boundaries }),
     ...(deferred.length ? { deferred } : null),
     ...(hasTypeBranches ? { hasTypeBranches } : null),
     live,
