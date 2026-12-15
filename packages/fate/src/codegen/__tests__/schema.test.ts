@@ -1,5 +1,5 @@
-import { expect, test } from 'vite-plus/test';
-import { dataView, list } from '../../server/dataView.ts';
+import { expect, expectTypeOf, test } from 'vite-plus/test';
+import { dataView, list, type DataViewResult } from '../../server/dataView.ts';
 import { createSchema, isDataView } from '../schema.ts';
 
 type User = { id: string; name: string };
@@ -227,4 +227,56 @@ test('rejects conflicting mixed list definitions with the same type name', () =>
       ),
     }).types,
   ).toContainEqual({ possibleTypes: ['Post', 'User'], type: 'SearchResult' });
+});
+
+test('infers owner lists even when the backing record has no relation column', () => {
+  const event = dataView<Event>('Event')({ id: true, title: true });
+  const user = dataView<User>('User')({ id: true, name: true });
+  const feed = list(
+    { Event: event, User: user },
+    {
+      queryByOwner: async () => new Map(),
+      typeName: 'FeedItem',
+    },
+  );
+  const viewer = dataView<User>('User')({ feed, id: true });
+  type Member = DataViewResult<typeof viewer>['feed'][number];
+  expectTypeOf<Member>().toEqualTypeOf<
+    | { __typename: 'Event'; id: string; title: string }
+    | { __typename: 'User'; id: string; name: string }
+  >();
+  const { types } = createSchema([], { viewer });
+  expect(types).toContainEqual({ possibleTypes: ['Event', 'User'], type: 'FeedItem' });
+  expect(types).toContainEqual({
+    fields: { feed: { listOf: 'FeedItem', possibleTypes: ['Event', 'User'] } },
+    type: 'User',
+  });
+  expect(() =>
+    createSchema([], {
+      feed: list({ Event: event }, { query: async () => [], typeName: 'FeedItem' }),
+      viewer,
+    }),
+  ).toThrow(/conflicting.*FeedItem/i);
+});
+
+test('merges a nested member view with its owner and rejects a conflicting list name', () => {
+  const team = dataView<{ id: string }>('Team')({ id: true });
+  const member = dataView<User>('User')({ id: true, team });
+  const options = { queryByOwner: async () => new Map(), typeName: 'Member' };
+  const viewer = dataView<User>('User')({ feed: list({ User: member }, options), id: true });
+  const schema = createSchema([], { viewer });
+  expect(schema.types).toContainEqual({
+    fields: { feed: { listOf: 'Member', possibleTypes: ['User'] }, team: { type: 'Team' } },
+    type: 'User',
+  });
+  const plain = dataView<User>('User')({ feed: list(team), id: true });
+  expect(() => createSchema([], { plain, viewer })).toThrow(/conflicting.*User.feed/i);
+  expect(() => createSchema([viewer], { plain })).toThrow(/conflicting.*User.feed/i);
+  const recursive = dataView<User>('User')({ feed: list({ User: plain }, options), id: true });
+  expect(() => createSchema([], { recursive })).toThrow(/conflicting.*User.feed/i);
+  const conflict = dataView<User>('User')({
+    feed: list({ Team: team }, { ...options, typeName: 'User' }),
+    id: true,
+  });
+  expect(() => createSchema([], { viewer: conflict })).toThrow(/conflicting.*User/i);
 });

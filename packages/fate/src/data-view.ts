@@ -121,6 +121,7 @@ export type DataField<Item extends AnyRecord> =
   | true
   | MemoField<Item, any, any, any>
   | DataView<AnyRecord>
+  | OwnerList
   | ResolverField<Item, any, any>;
 
 /**
@@ -154,6 +155,7 @@ export type ContextView<Context> = DataView<AnyRecord> & {
     string,
     | true
     | ContextView<Context>
+    | OwnerList<Record<string, ContextView<Context>>, Context>
     | { kind: 'resolver'; resolve: (item: never, ctx: Context) => unknown }
     | { kind: 'computed'; resolve: (item: never, deps: never, ctx: Context) => unknown }
   >;
@@ -237,6 +239,26 @@ export type PolymorphicList<
   Context = any,
 > = PolymorphicListOptions<Views, Context> & { kind: 'list'; views: Views };
 
+interface OwnerQueryOptions<Context> extends ListQueryOptions<Context> {
+  ownerIds: ReadonlyArray<string>;
+}
+
+type OwnerListOptions<Views extends ListViews, Context> = {
+  /** Return up to take ordered identities per owner. Omitted owners get an empty page. */
+  queryByOwner: (
+    options: OwnerQueryOptions<Context>,
+  ) => Promise<ReadonlyMap<string, ReadonlyArray<ListEntry<Extract<keyof Views, string>>>>>;
+  typeName: string;
+};
+
+export type OwnerList<Views extends ListViews = ListViews, Context = any> = OwnerListOptions<
+  Views,
+  Context
+> & { kind: 'list'; views: Views };
+
+export const isOwnerList = (value: unknown): value is OwnerList =>
+  isRecord(value) && value.kind === 'list' && typeof value.queryByOwner === 'function';
+
 export type DefinedDataViewList<V extends DataView<any>> = V &
   DataViewInternals<any> & { kind: 'list' };
 
@@ -250,16 +272,24 @@ export function list<const Views extends ListViews, Context>(
   views: Views,
   options: PolymorphicListOptions<Views, Context>,
 ): PolymorphicList<Views, Context>;
+// A nested page query runs once across the selected owners of this field.
+export function list<const Views extends ListViews, Context>(
+  views: Views,
+  options: OwnerListOptions<Views, Context>,
+): OwnerList<Views, NoInfer<Context>>;
 export function list(
   view: DataView<any> | ListViews,
-  options?: DataViewListOptions | PolymorphicListOptions<any, any>,
-): (DataView<any> & DataViewInternals<any> & { kind: 'list' }) | PolymorphicList<any> {
+  options?: DataViewListOptions | PolymorphicListOptions<any, any> | OwnerListOptions<any, any>,
+):
+  | (DataView<any> & DataViewInternals<any> & { kind: 'list' })
+  | PolymorphicList<any>
+  | OwnerList<any> {
   // oxlint-disable-next-line quality/no-known-value-widening -- Validate the runtime view tag before handling a polymorphic list.
   if (isDataView(view)) {
     return {
       ...view,
       [dataViewBaseKey]: getBaseDataView(view),
-      ...(options && !('query' in options) ? { [dataViewListOptionsKey]: options } : null),
+      ...(options && !('typeName' in options) ? { [dataViewListOptionsKey]: options } : null),
       kind: 'list' as const,
     };
   }
@@ -267,8 +297,8 @@ export function list(
   const entries = Object.entries(view);
   if (
     !options ||
-    !('query' in options) ||
-    typeof options.query !== 'function' ||
+    !('typeName' in options) ||
+    typeof ('queryByOwner' in options ? options.queryByOwner : options.query) !== 'function' ||
     !options.typeName ||
     !entries.length ||
     Object.hasOwn(view, options.typeName)
@@ -283,7 +313,10 @@ export function list(
     }
   }
 
-  return { kind: 'list' as const, query: options.query, typeName: options.typeName, views: view };
+  const base = { kind: 'list' as const, typeName: options.typeName, views: view };
+  return 'queryByOwner' in options
+    ? { ...base, queryByOwner: options.queryByOwner }
+    : { ...base, query: options.query };
 }
 
 /**
@@ -398,15 +431,21 @@ type RawFieldResult<
   ? Key extends keyof Item
     ? Item[Key]
     : never
-  : Field extends DataView<any>
-    ? Key extends keyof Item
-      ? RelationResult<Item[Key], Field>
-      : never
-    : Field extends MemoField<Item, any, any, any>
-      ? MemoResult<Field>
-      : Field extends ResolverField<Item, any, any>
-        ? ResolverResult<Field>
-        : never;
+  : Field extends OwnerList<infer Views>
+    ? Array<
+        {
+          [Name in keyof Views]: RawDataViewResult<Views[Name]> & { __typename: Name };
+        }[keyof Views]
+      >
+    : Field extends DataView<any>
+      ? Key extends keyof Item
+        ? RelationResult<Item[Key], Field>
+        : never
+      : Field extends MemoField<Item, any, any, any>
+        ? MemoResult<Field>
+        : Field extends ResolverField<Item, any, any>
+          ? ResolverResult<Field>
+          : never;
 
 /** @internal Resolved values before transport serialization. */
 export type RawDataViewResult<V extends DataView<AnyRecord>> =

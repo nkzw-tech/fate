@@ -11,6 +11,8 @@
 export type {
   DefinedDataView,
   DefinedDataViewList,
+  OwnerList,
+  PolymorphicList,
   MemoDeps,
   MemoSelectInput,
   NormalizeMemoSelect,

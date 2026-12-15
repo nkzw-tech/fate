@@ -92,6 +92,13 @@ const formatMixedLists = ({ roots, types }: ReturnType<typeof createSchema>) => 
   const lists = Object.entries(roots).flatMap(([name, root]) =>
     root.kind === 'list' && mixedTypes.has(root.type) ? [name] : [],
   );
+  for (const { fields, type } of types) {
+    for (const [name, field] of Object.entries(fields ?? {})) {
+      if ('listOf' in field && field.possibleTypes) {
+        lists.push(`${type}.${name}`);
+      }
+    }
+  }
   return lists.length ? `    mixedLists: ${JSON.stringify(lists)},\n` : '';
 };
 

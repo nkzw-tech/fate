@@ -1,9 +1,11 @@
-import type { DataView, PolymorphicList } from '../server/dataView.ts';
+import { isOwnerList, type DataView, type PolymorphicList, type ListViews } from '../data-view.ts';
 
 type AnyRecord = Record<string, unknown>;
 type AnyDataView = DataView<any>;
 
-type RelationDescriptor = { listOf: string } | { type: string };
+type RelationDescriptor =
+  | { listOf: string; possibleTypes?: ReadonlyArray<string> }
+  | { type: string };
 
 type FateTypeConfig = {
   fields?: Record<string, RelationDescriptor>;
@@ -48,7 +50,28 @@ export const createSchema = (
     }
   > = {};
   const fateTypes = new Map<string, FateTypeConfig>();
-  const processing = new Set<string>();
+  const visited = new Set<AnyDataView>();
+  const ownerLists = new Map<string, string | undefined>();
+  const concrete = new Map<string, Record<string, RelationDescriptor>>();
+
+  const ensureMixedType = (type: string, views: ListViews): ReadonlyArray<string> => {
+    if (concrete.has(type)) {
+      throw conflictingType(type);
+    }
+    const possibleTypes = Object.values(views).map(ensureType).sort();
+    const existing = fateTypes.get(type);
+    if (existing) {
+      if (
+        existing.possibleTypes?.length !== possibleTypes.length ||
+        !existing.possibleTypes.every((member, index) => member === possibleTypes[index])
+      ) {
+        throw conflictingType(type);
+      }
+    } else {
+      fateTypes.set(type, { possibleTypes, type });
+    }
+    return possibleTypes;
+  };
 
   const ensureType = (view: DataView<AnyRecord>): string => {
     const typeName = view.typeName;
@@ -58,16 +81,28 @@ export const createSchema = (
       throw conflictingType(typeName);
     }
 
-    if (processing.has(typeName)) {
+    if (visited.has(view)) {
       return typeName;
     }
 
-    processing.add(typeName);
+    visited.add(view);
 
-    const fields: FateTypeConfig['fields'] = existing?.fields ?? {};
+    const fields = concrete.get(typeName) ?? {};
+    concrete.set(typeName, fields);
 
     for (const [field, child] of Object.entries(view.fields)) {
-      if (isDataView(child)) {
+      const key = `${typeName}.${field}`;
+      const ownerList = isOwnerList(child) ? child : undefined;
+      if (ownerLists.has(key) && ownerLists.get(key) !== ownerList?.typeName) {
+        throw conflictingType(key);
+      }
+      ownerLists.set(key, ownerList?.typeName);
+      if (ownerList) {
+        fields[field] = {
+          listOf: ownerList.typeName,
+          possibleTypes: ensureMixedType(ownerList.typeName, ownerList.views),
+        };
+      } else if (isDataView(child)) {
         const relationType = ensureType(child);
         fields[field] = child.kind === 'list' ? { listOf: relationType } : { type: relationType };
       }
@@ -80,8 +115,6 @@ export const createSchema = (
 
     fateTypes.set(typeName, descriptor);
 
-    processing.delete(typeName);
-
     return typeName;
   };
 
@@ -91,9 +124,6 @@ export const createSchema = (
     if (!typeName) {
       throw new Error('Data view is missing a type name.');
     }
-  }
-
-  for (const view of dataViews) {
     ensureType(view);
   }
 
@@ -105,20 +135,11 @@ export const createSchema = (
       throw new Error(`Root "${name}" is missing a data view.`);
     }
 
-    const type = 'views' in view ? view.typeName : ensureType(view);
+    const type = view.typeName;
     if ('views' in view) {
-      const possibleTypes = Object.values(view.views).map(ensureType).sort();
-      const existing = fateTypes.get(type);
-      if (existing) {
-        if (
-          existing.possibleTypes?.length !== possibleTypes.length ||
-          !existing.possibleTypes.every((member, index) => member === possibleTypes[index])
-        ) {
-          throw conflictingType(type);
-        }
-      } else {
-        fateTypes.set(type, { possibleTypes, type });
-      }
+      ensureMixedType(type, view.views);
+    } else {
+      ensureType(view);
     }
     const isList = view.kind === 'list';
 
@@ -134,10 +155,6 @@ export const createSchema = (
       router,
       type,
     };
-  }
-
-  for (const view of dataViews) {
-    ensureType(view);
   }
 
   return {
