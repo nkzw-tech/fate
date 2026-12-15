@@ -305,6 +305,33 @@ Reading a snapshot does not start a request. The first subscription starts an en
 
 `observer.getSnapshot().refetch()` returns a promise and requires an enabled request that isn't cache-only. Handle its rejected promise in the calling code.
 
+## Observing network activity
+
+Use `fate.onOperation` to drive a loading indicator across the client. Register the listener when you create the client. Return a callback to run when that operation finishes.
+
+```ts
+let pending = 0;
+const unsubscribe = fate.onOperation(({ kind, name }) => {
+  if (++pending === 1) {
+    loading.show();
+  }
+  const start = performance.now();
+
+  return ({ error }) => {
+    if (--pending === 0) {
+      loading.hide();
+    }
+    metrics.record({ kind, name, duration: performance.now() - start, error });
+  };
+});
+```
+
+The listener runs in a microtask for each call fate makes to the transport. For `byId`, `name` is the entity type. For `query`, `list` and `mutation`, it's the procedure name. Two components sharing a read produce one notification. Two operations in one HTTP batch produce two. A transport that needs separate reads for different aliases produces a notification for each read.
+
+Cache hits, local mutations and live subscriptions don't trigger the listener. Background refreshes and retries do. A canceled caller only ends shared work when it's the last reader. The callback receives `{}` on success or `{ error }` on failure or cancellation. This reflects the transport outcome, even when an error boundary recovers part of the result.
+
+Call `unsubscribe()` to stop observing new operations. Completion callbacks for operations already started still run.
+
 ## Aliases
 
 Use `alias(sourceField, selection)` to select one schema field under multiple
