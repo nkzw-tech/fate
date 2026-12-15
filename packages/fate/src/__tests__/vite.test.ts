@@ -2,7 +2,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildSchema, graphql } from 'graphql';
-import { createServer, type RunnableDevEnvironment } from 'vite';
+import { createServer, type Plugin, type RunnableDevEnvironment } from 'vite';
 import { expect, test, vi } from 'vite-plus/test';
 import { fate } from '../vite.ts';
 
@@ -540,6 +540,80 @@ test('refreshes the generated client in every environment when the server module
         expect(code).toContain(change);
       }
     }
+  } finally {
+    await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+// A server module that imports a package installed as a copy in node_modules
+// whose JavaScript entry loads TypeScript source, like a workspace package
+// installed with `file:`. The app lists it in `ssr.noExternal`, using a RegExp,
+// so its SSR transforms the package instead of handing it to Node.
+const createNoExternalApp = async (root: string, plugins: Array<Plugin>) => {
+  const sharedPackage = path.join(root, 'node_modules/@acme/shared');
+  await mkdir(path.join(sharedPackage, 'src'), { recursive: true });
+  await writeFile(
+    path.join(sharedPackage, 'package.json'),
+    JSON.stringify({ exports: './index.js', name: '@acme/shared', type: 'module' }),
+  );
+  await writeFile(path.join(sharedPackage, 'index.js'), `export * from './src/format.ts';`);
+  await writeFile(
+    path.join(sharedPackage, 'src/format.ts'),
+    'export const formatPrice = (amount: number): string => `$${amount}`;',
+  );
+  await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+  await writeFile(
+    path.join(root, 'graphql.ts'),
+    `import { formatPrice } from '@acme/shared';
+    export const format = formatPrice;
+    export const fateGraphQL = {
+      schema: 'type Query { prices: Price! } type Price { amount: Int! }',
+      roots: { prices: { embedded: true, type: 'Price' } },
+    };`,
+  );
+  return createServer({
+    configFile: false,
+    logLevel: 'silent',
+    plugins,
+    resolve: {
+      alias: [
+        { find: /^@nkzw\/fate$/, replacement: path.resolve(import.meta.dirname, '../index.ts') },
+      ],
+    },
+    root,
+    server: { middlewareMode: true },
+    ssr: { noExternal: [/^@acme\//] },
+  });
+};
+
+test('loads a server module with a noExternal TypeScript package in SSR', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-no-external-')));
+  let server: Awaited<ReturnType<typeof createServer>> | undefined;
+  try {
+    server = await createNoExternalApp(root, []);
+    const ssr = (server.environments.ssr as RunnableDevEnvironment).runner;
+    expect((await ssr.import('/graphql.ts')).format(7)).toBe('$7');
+  } finally {
+    await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+// Without the SSR exclusion, Node refuses to strip types under node_modules.
+test('generates the client from a server module with a noExternal TypeScript package', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-no-external-')));
+  let server: Awaited<ReturnType<typeof createServer>> | undefined;
+  try {
+    server = await createNoExternalApp(root, [
+      fate({ module: './graphql.ts', transport: 'graphql' }),
+    ]);
+    const ssr = (server.environments.ssr as RunnableDevEnvironment).runner;
+    const generated = await ssr.import('@nkzw/fate/client');
+    expect(generated.createFateClient).toBeTypeOf('function');
+    expect(await readFile(path.join(root, '.fate/client.generated.ts'), 'utf8')).toContain(
+      'prices',
+    );
   } finally {
     await server?.close();
     await rm(root, { force: true, recursive: true });

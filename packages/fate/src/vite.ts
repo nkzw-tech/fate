@@ -169,6 +169,7 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       resolve: {
         alias: config.resolve.alias,
         conditions: config.resolve.conditions,
+        noExternal: config.ssr.noExternal,
       },
       root: config.root,
     };
