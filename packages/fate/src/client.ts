@@ -206,6 +206,7 @@ import {
   type View,
   type ViewData,
   type ViewRef,
+  type PartialViewSnapshot,
   type ViewSnapshot,
   type ViewEntity,
   type ViewEntityName,
@@ -3128,11 +3129,19 @@ export class FateClient<
     view: V,
     ref: ViewRef<T['__typename']>,
   ): ViewSnapshot<T, S> | undefined;
+  /** Include incomplete snapshots without fetching the missing fields. */
+  peekView<V extends View<any, any>>(
+    view: V,
+    ref: ViewRef<ViewEntityName<V>>,
+    options: { partial: true },
+  ): PartialViewSnapshot<ViewEntity<V>, ViewSelection<V>> | undefined;
   peekView<T extends Entity, S extends Selection<T>, V extends View<T, S>>(
     view: V,
     ref: ViewRef<T['__typename']>,
-  ): ViewSnapshot<T, S> | undefined {
-    return this.readViewInternal<T, S, V>(view, ref, undefined, true)?.value;
+    options?: { partial: true },
+  ): ViewSnapshot<T, S> | PartialViewSnapshot<T, S> | undefined {
+    return this.readViewInternal<T, S, V>(view, ref, undefined, options?.partial ? 'partial' : true)
+      ?.value;
   }
 
   /** @internal Keeps failures stable across discarded React render attempts. */
@@ -3189,14 +3198,14 @@ export class FateClient<
     view: V,
     ref: ViewRef<T['__typename']>,
     renderScope: object | null | undefined,
-    cacheOnly: boolean,
-  ): FateThenable<ViewSnapshot<T, S>> | undefined;
+    cacheOnly: boolean | 'partial',
+  ): Pick<FateThenable<ViewSnapshot<T, S>>, 'value'> | undefined;
   private readViewInternal<T extends Entity, S extends Selection<T>, V extends View<T, S>>(
     view: V,
     ref: ViewRef<T['__typename']>,
     renderScope: object | null | undefined,
-    cacheOnly = false,
-  ): FateThenable<ViewSnapshot<T, S>> | undefined {
+    cacheOnly: boolean | 'partial' = false,
+  ): Pick<FateThenable<ViewSnapshot<T, S>>, 'value'> | undefined {
     view = resolveView(view, ref);
     const persistence = this.persistence;
     const status = persistence?.getSnapshot().status;
@@ -3284,10 +3293,20 @@ export class FateClient<
       ) as FateThenable<ViewSnapshot<T, S>>;
     }
     if (cacheOnly) {
-      // Ordinary reads can cache incomplete snapshots after a stalled fetch.
-      // A synchronous peek promises a complete snapshot, even on a cache hit.
-      if (!this.store.read(entityId) || missing.size > 0) {
+      if (!this.store.read(entityId)) {
         return undefined;
+      }
+      // Even a cached snapshot may be incomplete after a stalled fetch.
+      // Keep partial previews out of the complete snapshot cache.
+      if (missing.size) {
+        if (cacheOnly !== 'partial') {
+          return undefined;
+        }
+        const value = this.readViewSelection<T, S>(view, ref, entityId, plan, true);
+        if (this.cacheOnlyRefs.has(ref)) {
+          this.markCacheOnly(value.data);
+        }
+        return { value };
       }
       if (cached) {
         return cached as FateThenable<ViewSnapshot<T, S>>;
@@ -3488,7 +3507,7 @@ export class FateClient<
         cacheOnly ? this.cacheOnlyResult(ownerRef) : ownerRef,
         resolvedOwner,
         plan,
-        null,
+        undefined,
         this.deferredTargets.get(deferred),
       );
       const resolved = {
@@ -8458,7 +8477,7 @@ export class FateClient<
     ref: ViewRef<T['__typename']>,
     entityId: EntityId,
     plan: SelectionPlan,
-    pathPrefix: string | null = null,
+    partial = false,
     windowScope?: string,
   ): ViewSnapshot<T, S> {
     const cached = this.store.read(entityId);
@@ -8623,7 +8642,7 @@ export class FateClient<
         walk(selection, record, node, id, prefix, before, tag, localPath);
         finishChildren(node);
         const result = finishNode(node, before);
-        const dependencies = this.viewDataCache.capture(coverageById);
+        const dependencies = !partial && this.viewDataCache.capture(coverageById);
         if (dependencies) {
           this.subtreeResults.set(result, {
             argsKey,
@@ -8653,16 +8672,17 @@ export class FateClient<
       before?: AnyRecord,
       viewTag?: string,
       viewPath = '',
+      embedded = false,
     ) => {
       let entries = selectionEntries.get(viewPayload);
       if (!entries) {
         entries = Object.entries(viewPayload);
         selectionEntries.set(viewPayload, entries);
       }
-      const parentType = parseEntityId(parentId).type;
+      const parentType = embedded ? undefined : parseEntityId(parentId).type;
       let parentCoverage: Set<string> | undefined;
       const cover = (storageKey: string) =>
-        (parentCoverage ??= coverageById.own(parentId)).add(storageKey);
+        !embedded && (parentCoverage ??= coverageById.own(parentId)).add(storageKey);
       for (const [key, conditionalSelection] of entries) {
         const previousValue = before?.[key] as AnyRecord | undefined;
         const rawSelection = resolveConditionalSelection(conditionalSelection);
@@ -8734,6 +8754,20 @@ export class FateClient<
 
         cover(storageKey);
 
+        const computed = parentType !== undefined && this.clientState.isComputed(parentType, field);
+        if (partial && computed) {
+          // A missing path in a list may belong to a different row.
+          const args = plan.args.get(fieldPath);
+          const local = {
+            args: new Map(args ? [[pathField, args]] : []),
+            live: plan.live,
+            paths: new Set([pathField]),
+          };
+          if (this.missingForSelection(parentId, local.paths, local).size) {
+            setRecordValue(target, key, undefined);
+            continue;
+          }
+        }
         if (boundaryPlan && isBoundary(selectionKind)) {
           const mode = boundaryMode(selectionKind);
           let errors: ReadonlyArray<FieldError> | undefined = selectedErrors(
@@ -8760,6 +8794,7 @@ export class FateClient<
                 undefined,
                 viewTag,
                 viewPath,
+                embedded,
               );
               finishChildren(inner);
               value = inner[key];
@@ -8770,63 +8805,47 @@ export class FateClient<
               errors = error.errors;
             }
           }
-          setRecordValue(target, key, fieldResult(mode, value, errors));
+          setRecordValue(
+            target,
+            key,
+            partial && value === undefined && !errors
+              ? undefined
+              : fieldResult(mode, value, errors),
+          );
           continue;
         }
         if (this.hasFieldFailures && isFieldFailure(record[storageKey])) {
           throw record[storageKey];
         }
-        const selectionType = typeof selectionKind;
-        if (selectionType === 'boolean' && selectionKind) {
-          const value = this.clientState.isComputed(parentType, field)
-            ? this.clientState.readField(parentId, field, plan, fieldPath, coverageById)
-            : Object.hasOwn(record, storageKey)
-              ? record[storageKey]
-              : undefined;
-          const metadata = Array.isArray(value)
+        if (!selectionKind || (selectionKind !== true && typeof selectionKind !== 'object')) {
+          continue;
+        }
+        const value = computed
+          ? this.clientState.readField(parentId, field, plan, fieldPath, coverageById)
+          : Object.hasOwn(record, storageKey)
+            ? record[storageKey]
+            : undefined;
+        const metadata =
+          !embedded && Array.isArray(value)
             ? this.nestedListMetadata(parentId, field, plan, fieldPath, getWindowScope())
             : undefined;
+        const nested =
+          selectionKind === true ? undefined : getNestedSelection(selectionKind as AnyRecord);
+        if (!nested || nested.hasArgsOnly) {
           setRecordValue(
             target,
             key,
             metadata && Array.isArray(value) ? this.exposeListTarget([...value], metadata) : value,
           );
-        } else if (selectionKind && selectionType === 'object') {
-          const selectionValue = selectionKind as AnyRecord;
-          const { hasArgsOnly, nextSelection } = getNestedSelection(selectionValue);
-
-          if (hasArgsOnly) {
-            const value = this.clientState.isComputed(parentType, field)
-              ? this.clientState.readField(parentId, field, plan, fieldPath, coverageById)
-              : Object.hasOwn(record, storageKey)
-                ? record[storageKey]
-                : undefined;
-            const metadata = Array.isArray(value)
-              ? this.nestedListMetadata(parentId, field, plan, fieldPath, getWindowScope())
-              : undefined;
-            setRecordValue(
-              target,
-              key,
-              metadata && Array.isArray(value)
-                ? this.exposeListTarget([...value], metadata)
-                : value,
-            );
-            continue;
-          }
-
+        } else {
+          const { nextSelection } = nested;
           const localPath = viewPath ? `${viewPath}.${key}` : key;
           if (!Object.hasOwn(target, key)) {
             setRecordValue(target, key, {});
           }
 
-          const value = this.clientState.isComputed(parentType, field)
-            ? this.clientState.readField(parentId, field, plan, fieldPath, coverageById)
-            : Object.hasOwn(record, storageKey)
-              ? record[storageKey]
-              : undefined;
-
           if (value == null) {
-            setRecordValue(target, key, null);
+            setRecordValue(target, key, partial ? value : null);
             continue;
           }
 
@@ -8836,7 +8855,7 @@ export class FateClient<
               const fieldArgs = plan.args.get(fieldPath);
               const listKey = getListKey(parentId, field, fieldArgs?.hash);
               const listState = getListWindow(
-                this.store.getListState(listKey),
+                embedded ? undefined : this.store.getListState(listKey),
                 fieldArgs?.value,
                 nestedWindowKey(fieldArgs?.value, getWindowScope(), fieldPath),
               );
@@ -8931,13 +8950,6 @@ export class FateClient<
                   connection.pagination = undefined;
                 }
               }
-              const metadata = this.nestedListMetadata(
-                parentId,
-                field,
-                plan,
-                fieldPath,
-                getWindowScope(),
-              );
               setRecordValue(
                 target,
                 key,
@@ -8952,24 +8964,27 @@ export class FateClient<
 
                 const before = previousValue?.[index] as AnyRecord | undefined;
                 if (!entityId) {
-                  if ((!plan.boundaries && !this.hasFieldFailures) || !isRecord(item)) {
+                  if (!isRecord(item)) {
                     return item;
                   }
                   const node: ViewResult = {};
-                  walk(nextSelection, item, node, parentId, fieldPath, before, viewTag, localPath);
+                  walk(
+                    nextSelection,
+                    item,
+                    node,
+                    parentId,
+                    fieldPath,
+                    before,
+                    viewTag,
+                    localPath,
+                    true,
+                  );
                   finishChildren(node);
                   return recycleViewResult(node, before);
                 }
 
                 return readChild(entityId, nextSelection, fieldPath, before, viewTag, localPath);
               });
-              const metadata = this.nestedListMetadata(
-                parentId,
-                field,
-                plan,
-                fieldPath,
-                getWindowScope(),
-              );
               setRecordValue(
                 target,
                 key,
@@ -9000,6 +9015,7 @@ export class FateClient<
               previousValue,
               viewTag,
               localPath,
+              childId === undefined,
             );
             let children = childObjects.get(target);
             if (!children) {
@@ -9020,11 +9036,11 @@ export class FateClient<
     for (const [tag, payload] of getViewPayloadEntries(resolveView(viewComposition, ref))) {
       if (ref[ViewsTag]?.has(tag)) {
         matched = true;
-        walk(payload.select, record, data, entityId, pathPrefix, previous, tag);
+        walk(payload.select, record, data, entityId, null, previous, tag);
       }
     }
     if (!matched && isRecord(viewComposition)) {
-      walk(viewComposition, record, data, entityId, pathPrefix, previous);
+      walk(viewComposition, record, data, entityId, null, previous);
     }
     finishChildren(data);
 

@@ -46,6 +46,7 @@ export type {
   ViewEntityName,
   ViewRef,
   ViewSelection,
+  PartialViewSnapshot,
   ViewSnapshot,
   ViewTag,
   ValueItem,

@@ -1,5 +1,5 @@
 import type { AliasedSelection, AliasedView } from './alias.ts';
-import type { BoundaryMode, ErrorBoundary, BoundaryValue } from './error-boundary.ts';
+import type { BoundaryMode, ErrorBoundary, BoundaryValue, FieldResult } from './error-boundary.ts';
 import type { SelectedGraphQLResult, GraphQLSelectedResult } from './graphql-types.ts';
 import { FateMutations } from './mutation.ts';
 import type { RefetchConfig } from './refetch.ts';
@@ -357,6 +357,33 @@ export type ViewData<T extends Entity, S extends Selection<T>> = Readonly<
 export type ViewSnapshot<T extends Entity, S extends Selection<T>> = Readonly<{
   coverage: ReadonlyArray<readonly [id: EntityId, paths: ReadonlySet<string>]>;
   data: ViewData<T, S>;
+}>;
+
+type PreviewData<T> = T extends
+  | string
+  | number
+  | boolean
+  | bigint
+  | symbol
+  | Deferred<unknown>
+  | Date
+  ? T
+  : T extends FieldResult<unknown>
+    ? T extends { ok: true; value: infer Value }
+      ? Readonly<{ ok: true; value: PreviewData<Value> }>
+      : T
+    : T extends ReadonlyArray<infer Item>
+      ? ReadonlyArray<PreviewData<Item>>
+      : T extends object
+        ? { [Key in keyof T]?: PreviewData<T[Key]> } & Pick<
+            T,
+            Extract<keyof T, T extends ViewRef<string> ? keyof ViewRef<string> : typeof ViewsTag>
+          >
+        : T;
+
+export type PartialViewSnapshot<T extends Entity, S extends Selection<T>> = Readonly<{
+  coverage: ViewSnapshot<T, S>['coverage'];
+  data: PreviewData<ViewData<T, S>>;
 }>;
 
 type ConnectionLikeSelection = {
