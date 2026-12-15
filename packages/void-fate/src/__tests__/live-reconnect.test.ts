@@ -4,6 +4,7 @@ import { connectLiveStream } from 'void/live/client';
 
 type Post = { __typename: 'Post'; id: string; title: string };
 type Operation = { id: string; kind: string; resume?: string; topic: string };
+const TitleView = view<Post>()({ title: true });
 const PostView = view<Post>()({ id: true, title: true });
 const liveUrl = 'http://local/fate-live';
 const topic = 'entity:Post:post-1';
@@ -30,7 +31,7 @@ const setup = (cursors = true) => {
   let version = 0;
   let denied = false;
   const cursor = () => `epoch:${version}`;
-  const read = vi.fn(() => [{ ...post }]);
+  const read = vi.fn(async () => [{ ...post }]);
   const onLiveError = vi.fn();
   const transport = createHTTPTransport({
     eventSource: TestEventSource,
@@ -61,8 +62,9 @@ const setup = (cursors = true) => {
           ),
         });
       }
+      const data = await read();
       return Response.json({
-        results: operations.map(({ id }: Operation) => ({ data: read(), id, ok: true })),
+        results: operations.map(({ id }: Operation) => ({ data, id, ok: true })),
         version: 1,
       });
     },
@@ -73,6 +75,7 @@ const setup = (cursors = true) => {
   });
   const client = createClient({ onLiveError, roots: {}, transport, types: [{ type: 'Post' }] });
   return {
+    client,
     controls,
     drop: () => source!.dispatchEvent(new Event('error')),
     onLiveError,
@@ -94,7 +97,7 @@ const setup = (cursors = true) => {
     setDenied: (value: boolean) => {
       denied = value;
     },
-    setTitle(title: string, deliver = true) {
+    setTitle(title: string, deliver = true, subscriptionId = '1') {
       post.title = title;
       version++;
       if (deliver) {
@@ -102,7 +105,7 @@ const setup = (cursors = true) => {
           ...(cursors && { cursor: cursor() }),
           data: { changed: ['title'], id: post.id },
           eventId: `event-${version}`,
-          subscriptionId: '1',
+          subscriptionId,
           topic,
           type: 'update',
         });
@@ -110,7 +113,8 @@ const setup = (cursors = true) => {
     },
     title: () => client.store.read('Post:post-1')?.title,
     transport,
-    watch: () => client.subscribeLiveView(PostView, client.ref<Post>('Post', 'post-1', PostView)),
+    watch: (selection: typeof TitleView = PostView) =>
+      client.subscribeLiveView(selection, client.ref<Post>('Post', 'post-1', selection)),
   };
 };
 
@@ -143,6 +147,63 @@ test.each([true, false])(
     dispose();
   },
 );
+
+test.each(['write', 'delete', 'stale miss', 'live update'])(
+  'a delayed recovery respects a newer change (%s)',
+  async (change) => {
+    const server = setup();
+    const dispose = server.watch();
+    const snapshot = Promise.withResolvers<Array<Post>>();
+    let second: (() => void) | undefined;
+    try {
+      await server.open();
+      server.setTitle('Initial');
+      await waitFor(() => expect(server.title()).toBe('Initial'));
+      server.drop();
+      server.setTitle('Snapshot', false);
+      server.read.mockReturnValueOnce(snapshot.promise);
+      await server.open();
+      await waitFor(() => expect(server.read).toHaveBeenCalledTimes(2));
+
+      if (change === 'live update') {
+        second = server.watch(TitleView);
+        await waitFor(() => expect(server.controls.at(-1)?.id).toBe('2'));
+        server.setTitle('Newer', true, '2');
+        await waitFor(() => expect(server.title()).toBe('Newer'));
+      } else if (change === 'delete') {
+        server.client.deleteRecord('Post', 'post-1');
+      } else {
+        server.client.write('Post', { id: 'post-1', title: 'Newer' }, new Set(['title']));
+      }
+      snapshot.resolve(
+        change === 'stale miss' ? [] : [{ __typename: 'Post', id: 'post-1', title: 'Snapshot' }],
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(server.title()).toBe(change === 'delete' ? undefined : 'Newer');
+    } finally {
+      second?.();
+      dispose();
+    }
+  },
+);
+
+test('a missing record on recovery ends the subscription', async () => {
+  const server = setup();
+  const dispose = server.watch();
+  try {
+    await server.open();
+    server.setTitle('Initial');
+    await waitFor(() => expect(server.title()).toBe('Initial'));
+    server.drop();
+    server.setTitle('Deleted', false);
+    server.read.mockResolvedValueOnce([]);
+    await server.open();
+    await waitFor(() => expect(server.controls.at(-1)?.kind).toBe('unsubscribe'));
+    expect(server.title()).toBeUndefined();
+  } finally {
+    dispose();
+  }
+});
 
 test('a clean reconnect needs no reads and two missed list topics need one recovery', async () => {
   const server = setup();

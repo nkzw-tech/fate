@@ -888,9 +888,10 @@ export class FateClient<
     }
   }
 
-  private withResponseWrite<T>(generation: number, apply: () => T): T {
+  private withResponseWrite<T>(generation: number | 'live', apply: () => T): T {
     this.remoteWriteDepth++;
     const previous = this.uncontendedWriteGeneration;
+    // A live event never owns the pending request. Its writes must win over that response.
     if (
       this.pendingNetworkRequests === 1 &&
       generation === this.writeGeneration &&
@@ -900,7 +901,8 @@ export class FateClient<
       this.uncontendedWriteGeneration = generation;
     }
     try {
-      return this.store.batch(() => this.withWriteGeneration(generation, apply));
+      const version = generation === 'live' ? ++this.writeGeneration : generation;
+      return this.store.batch(() => this.withWriteGeneration(version, apply));
     } finally {
       this.remoteWriteDepth--;
       this.uncontendedWriteGeneration = previous;
@@ -3792,7 +3794,7 @@ export class FateClient<
             }
             const select = new Set(liveSelect ?? plan.paths);
 
-            this.withResponseWrite(++this.writeGeneration, () =>
+            this.withResponseWrite('live', () =>
               this.write(type, record as AnyRecord, select, plan, 'none'),
             );
           },
@@ -3826,6 +3828,40 @@ export class FateClient<
               close();
             }
           },
+          onRecover: (signal) =>
+            this.trackPendingRequest(async () => {
+              const generation = ++this.writeGeneration;
+              const [result] = await this.fetchEntities(
+                type,
+                [id],
+                plan.paths,
+                generation,
+                args,
+                signal,
+                plan,
+              );
+              if (!active() || signal.aborted) {
+                return;
+              }
+              if (result?.record != null) {
+                this.withResponseWrite(result.generation, () =>
+                  this.write(type, result.record as AnyRecord, plan.paths, plan, 'none'),
+                );
+                return;
+              }
+              // A miss deletes the whole record, so any newer field wins.
+              for (const version of this.fieldWriteVersions.get(entityId)?.values() ?? []) {
+                if (version > generation) {
+                  return;
+                }
+              }
+              if (this.acceptWrite(`record:${entityId}`, generation)) {
+                this.store.batch(() => {
+                  this.deleteRecord(type, id);
+                  close();
+                });
+              }
+            }),
         },
       );
       if (!active()) {
@@ -4011,7 +4047,7 @@ export class FateClient<
         return;
       }
 
-      const entityId = this.withResponseWrite(++this.writeGeneration, () =>
+      const entityId = this.withResponseWrite('live', () =>
         this.write(nodeType, nodeRecord, plan.paths, plan, 'none'),
       );
       if (!this.canReferenceEntity(entityId, nodeRecord)) {

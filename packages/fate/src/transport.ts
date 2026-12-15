@@ -33,6 +33,8 @@ type LiveEventHandlers = Readonly<{
   ) => void;
   onDelete?: (id?: string | number, revision?: number) => void;
   onError?: (error: unknown) => void;
+  /** Refresh the selected record after a gap in live events. */
+  onRecover?: (signal: AbortSignal) => Promise<void>;
 }>;
 
 type LiveConnectionEvent =

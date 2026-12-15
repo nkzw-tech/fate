@@ -1096,7 +1096,7 @@ export function createHTTPTransport<
       const subscription: LiveSubscription = {
         args,
         handlers,
-        recover: (signal) => fetchAndDeliver(subscription.select, signal),
+        recover: handlers.onRecover ?? ((signal) => fetchAndDeliver(subscription.select, signal)),
         select: [...select],
         targetId: id,
         type,
