@@ -28,6 +28,8 @@ import {
 import type { SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveSourceByIds, resolveSourceConnection } from './executor.ts';
 import type { MutationIdempotency } from './idempotency-types.ts';
+import { createLiveAuthorization, type LiveAuthorization } from './live-authorization.ts';
+import { parseLiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import {
@@ -226,9 +228,11 @@ type MutationDefinition<Context, Input = unknown, Output = unknown> = {
   type: string;
 };
 
-type LiveConfig =
+type LiveConfig<Context> =
   | LiveEventBus
   | {
+      /** Decide once for each subscription and resubscription. */
+      authorize?: LiveAuthorization<Context>;
       bus: LiveEventBus;
       maxQueueSize?: number;
     };
@@ -327,7 +331,7 @@ type FateServerOptions<
   fieldErrors?: boolean;
   idempotency?: MutationIdempotency<Context>;
   lists?: ContextualDefinitions<Lists, ListDefinition<Context, any, any>>;
-  live?: false | LiveConfig;
+  live?: false | LiveConfig<Context>;
   /** Maximum bytes per native HTTP or live control POST. Defaults to 1 MiB. */
   maxBodyBytes?: number;
   /** Maximum operations per native HTTP or live control POST. Defaults to 250. */
@@ -420,6 +424,8 @@ export type NativeFateAPI<
 
 export type FateServer<API, AdapterContext = unknown> = {
   readonly __api?: API;
+  /** Apply this server's live policy to a connector topic. Denies access without a policy. */
+  authorizeTopic(options: ContextOptions<AdapterContext> & { topic: string }): Promise<boolean>;
   handleLiveRequest(request: Request, adapterContext?: AdapterContext): Promise<Response>;
   handleRequest(request: Request, adapterContext?: AdapterContext): Promise<Response>;
   readonly manifest: FateServerManifest;
@@ -448,31 +454,6 @@ const normalizeRootConfig = (root: RootConfig): { procedure?: string; view: Serv
 
 const rootProcedureName = (name: string, _root: RootConfig): string => {
   return name;
-};
-
-const getLiveBus = (live: false | LiveConfig | undefined): LiveEventBus | null => {
-  if (!live) {
-    return null;
-  }
-
-  if ('subscribe' in live) {
-    return live;
-  }
-
-  return live.bus;
-};
-
-const defaultLiveMaxQueueSize = 1000;
-
-const getLiveMaxQueueSize = (live: false | LiveConfig | undefined): number => {
-  if (!live || 'subscribe' in live) {
-    return defaultLiveMaxQueueSize;
-  }
-
-  const value = live.maxQueueSize;
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? Math.floor(value)
-    : defaultLiveMaxQueueSize;
 };
 
 const compactLiveQueue = <Context>(connection: LiveConnection<Context>) => {
@@ -922,6 +903,13 @@ export function createFateServer<
     }
   };
 
+  const liveConfig = live && ('subscribe' in live ? { bus: live } : live);
+  const { authorize, bus: liveBus, maxQueueSize } = liveConfig || {};
+  const liveMaxQueueSize =
+    typeof maxQueueSize === 'number' && Number.isFinite(maxQueueSize) && maxQueueSize >= 0
+      ? Math.floor(maxQueueSize)
+      : 1000;
+  const nested = authorize ? new Map<string, string>() : undefined;
   const visitedViews = new Set<DataView<AnyRecord>>();
   const visit = (view: DataView<AnyRecord>) => {
     if (visitedViews.has(view)) {
@@ -931,8 +919,11 @@ export function createFateServer<
     const source = sources.getSource(view);
     registerSourceByType(source);
 
-    for (const field of Object.values(view.fields)) {
+    for (const [name, field] of Object.entries(view.fields)) {
       if (isDataView(field)) {
+        if (field.kind === 'list') {
+          nested?.set(`${view.typeName}.${name}`, view.typeName);
+        }
         visit(field);
       }
     }
@@ -970,8 +961,6 @@ export function createFateServer<
     }
   }
 
-  const liveBus = getLiveBus(live);
-  const liveMaxQueueSize = getLiveMaxQueueSize(live);
   const getContext = async (request: Request, adapterContext?: AdapterContext): Promise<Context> =>
     context ? await context({ adapterContext, request }) : (undefined as Context);
 
@@ -1153,6 +1142,25 @@ export function createFateServer<
       [...sourcesByType.keys()].sort().map((type) => [type, true] as const),
     ),
   };
+
+  const policy =
+    authorize && nested
+      ? (ctx: Context) =>
+          createLiveAuthorization<SourceContext, Context>(
+            authorize,
+            sources.registry,
+            sourcesByType,
+            nested,
+            manifest.lists,
+            ctx,
+          )
+      : undefined;
+  const controls = policy
+    ? new WeakMap<
+        Request,
+        { adapterContext?: AdapterContext; check: Promise<ReturnType<typeof policy>> }
+      >()
+    : undefined;
 
   const liveConnections = new Map<string, LiveConnection<Context>>();
   const encoder = new TextEncoder();
@@ -1586,6 +1594,21 @@ export function createFateServer<
   };
 
   const server: FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext> = {
+    async authorizeTopic({ adapterContext, request, topic }) {
+      if (!policy || !controls) {
+        return false;
+      }
+      const target = parseLiveTopic(topic);
+      if (!target) {
+        return false;
+      }
+      let control = controls.get(request);
+      if (!control || control.adapterContext !== adapterContext) {
+        control = { adapterContext, check: getContext(request, adapterContext).then(policy) };
+        controls.set(request, control);
+      }
+      return (await control.check)(target);
+    },
     async handleLiveRequest(request, adapterContext) {
       try {
         if (!liveBus) {

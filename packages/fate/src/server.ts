@@ -101,3 +101,5 @@ export {
   hasNestedSelection,
 } from './server/source.ts';
 export { createFateServerTypes } from './server/context.ts';
+
+export type { LiveTopic } from './server/live-topic.ts';
