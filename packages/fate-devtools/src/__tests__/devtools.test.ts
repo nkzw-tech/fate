@@ -124,6 +124,9 @@ test(`'connectFateDevtools' answers discovery and sends snapshots to watching pa
 
 test(`'connectFateDevtools' records network operations and the cache they produce`, async () => {
   const { client, transport } = createPostClient();
+  Object.freeze(transport);
+  const finish = vi.fn();
+  client.onOperation(() => finish);
   const { panel } = await connect(client);
   await panel.snapshot();
 
@@ -133,6 +136,7 @@ test(`'connectFateDevtools' records network operations and the cache they produc
   );
 
   expect(transport.fetchById).toHaveBeenCalledTimes(1);
+  expect(finish).toHaveBeenCalledExactlyOnceWith({});
   expect(snapshot.operations).toEqual([
     expect.objectContaining({
       input: { ids: ['1'] },
@@ -309,4 +313,40 @@ test(`'connectFateDevtools' preserves transport calls with uninspectable inputs`
     operations.some(({ status }) => status === 'error'),
   );
   expect(snapshot.operations[0]).toMatchObject({ error: 'Nope.', input: '[Unserializable]' });
+});
+
+test('DevTools and operation listeners share the result of a lazy aliased mutation', async () => {
+  const { client, transport } = createPostClient();
+  const send = vi.fn(async () => {
+    throw new Error('offline');
+  });
+  transport.mutate.mockReturnValue({
+    catch: (fail) => send().catch(fail),
+    finally: (done) => send().finally(done),
+    [Symbol.toStringTag]: 'Promise',
+    then: (ok, fail) => send().then(ok, fail),
+  });
+  await connect(client);
+  const finish = vi.fn();
+  client.onOperation(() => finish);
+  await expect(
+    client.executeMutation('edit', { id: '1' }, new Set(['display:title'])),
+  ).rejects.toThrow('offline');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(finish).toHaveBeenCalledTimes(1);
+});
+
+test('DevTools preserves the receiver of unobserved transport methods', async () => {
+  const transport = {
+    closed: false,
+    closeLiveSubscriptions() {
+      this.closed = true;
+    },
+    fetchById: vi.fn(),
+    supportsAliases: true,
+  };
+  const client = createClient({ roots: { post: clientRoot('Post') }, transport });
+  await connect(client);
+  client.closeLiveSubscriptions();
+  expect(transport.closed).toBe(true);
 });

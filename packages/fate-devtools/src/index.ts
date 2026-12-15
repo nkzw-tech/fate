@@ -270,21 +270,28 @@ function attach(client: InspectableClient, options: FateDevtoolsOptions): () => 
   const originalTransport = client.transport;
   if (originalTransport) {
     const wrapped = new Map<PropertyKey, AnyFn>();
-    client.transport = new Proxy(originalTransport, {
-      get(target, property, receiver) {
-        // oxlint-disable-next-line quality/no-reflect-get -- Forward the original receiver to transport getters in this proxy trap.
-        const value = Reflect.get(target, property, receiver);
-        if (typeof value !== 'function' || !operationKinds.has(property as OperationKind)) {
-          return value;
-        }
-        let fn = wrapped.get(property);
-        if (!fn) {
-          fn = instrument(property as OperationKind, value.bind(target));
-          wrapped.set(property, fn);
-        }
-        return fn;
+    // A frozen transport cannot serve as the proxy target when methods are wrapped.
+    client.transport = new Proxy(
+      {},
+      {
+        get(_target, property) {
+          // oxlint-disable-next-line quality/no-reflect-get -- Preserve the transport receiver for getters.
+          const value = Reflect.get(originalTransport, property);
+          if (typeof value !== 'function') {
+            return value;
+          }
+          let fn = wrapped.get(property);
+          if (!fn) {
+            const bound: AnyFn = value.bind(originalTransport);
+            fn = operationKinds.has(property as OperationKind)
+              ? instrument(property as OperationKind, bound)
+              : bound;
+            wrapped.set(property, fn);
+          }
+          return fn;
+        },
       },
-    });
+    );
   }
 
   function instrument(kind: OperationKind, fn: AnyFn): AnyFn {
@@ -347,8 +354,8 @@ function attach(client: InspectableClient, options: FateDevtoolsOptions): () => 
       }
 
       try {
-        const result = fn(...args);
-        Promise.resolve(result).then(
+        const result = Promise.resolve(fn(...args));
+        result.then(
           (value) => settle('success', value),
           (error) => settle('error', error),
         );
