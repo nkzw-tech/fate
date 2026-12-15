@@ -1,4 +1,10 @@
-import { isOwnerList, type DataView, type PolymorphicList, type ListViews } from '../data-view.ts';
+import {
+  isReference,
+  isOwnerList,
+  type DataView,
+  type PolymorphicList,
+  type ListViews,
+} from '../data-view.ts';
 
 type AnyRecord = Record<string, unknown>;
 type AnyDataView = DataView<any>;
@@ -102,6 +108,8 @@ export const createSchema = (
           listOf: ownerList.typeName,
           possibleTypes: ensureMixedType(ownerList.typeName, ownerList.views),
         };
+      } else if (isReference(child)) {
+        fields[field] = { type: ensureType(child.view) };
       } else if (isDataView(child)) {
         const relationType = ensureType(child);
         fields[field] = child.kind === 'list' ? { listOf: relationType } : { type: relationType };

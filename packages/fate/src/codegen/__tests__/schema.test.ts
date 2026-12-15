@@ -1,5 +1,5 @@
 import { expect, expectTypeOf, test } from 'vite-plus/test';
-import { dataView, list, type DataViewResult } from '../../server/dataView.ts';
+import { dataView, reference, list, type DataViewResult } from '../../server/dataView.ts';
 import { createSchema, isDataView } from '../schema.ts';
 
 type User = { id: string; name: string };
@@ -279,4 +279,27 @@ test('merges a nested member view with its owner and rejects a conflicting list 
     id: true,
   });
   expect(() => createSchema([], { viewer: conflict })).toThrow(/conflicting.*User/i);
+});
+
+test('reference fields infer the nullable target independently of the stored key', () => {
+  const user = dataView<User>('User')({ id: true, name: true });
+  const post = dataView<{ author: { id: string }; editorId: number | null; id: string }>('Post')({
+    author: reference(user),
+    editor: reference(user, { from: 'editorId' }),
+    id: true,
+  });
+  expectTypeOf<DataViewResult<typeof post>>().toEqualTypeOf<{
+    author: User | null;
+    editor: User | null;
+    id: string;
+  }>();
+  expectTypeOf(reference(user, { from: 'typo' })).not.toExtend<(typeof post.fields)[string]>();
+  const schema = createSchema([], { posts: list(post) });
+  expect(schema.types).toContainEqual({
+    fields: { author: { type: 'User' }, editor: { type: 'User' } },
+    type: 'Post',
+  });
+  expect(schema.types).toContainEqual({ type: 'User' });
+  expect(() => reference(list(user))).toThrow(/single/);
+  expect(() => reference(dataView<User>('User')({ name: true }))).toThrow(/id/);
 });

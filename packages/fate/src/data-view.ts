@@ -122,6 +122,7 @@ export type DataField<Item extends AnyRecord> =
   | MemoField<Item, any, any, any>
   | DataView<AnyRecord>
   | OwnerList
+  | ReferenceField<DataView<AnyRecord>, Item extends unknown ? keyof Item & string : never>
   | ResolverField<Item, any, any>;
 
 /**
@@ -155,6 +156,7 @@ export type ContextView<Context> = DataView<AnyRecord> & {
     string,
     | true
     | ContextView<Context>
+    | ReferenceField<ContextView<Context>>
     | OwnerList<Record<string, ContextView<Context>>, Context>
     | { kind: 'resolver'; resolve: (item: never, ctx: Context) => unknown }
     | { kind: 'computed'; resolve: (item: never, deps: never, ctx: Context) => unknown }
@@ -210,6 +212,29 @@ export function dataView<Item extends AnyRecord>(typeName: string) {
     };
   };
 }
+
+export type ReferenceField<
+  V extends DataView<AnyRecord> = DataView<AnyRecord>,
+  Key extends string = string,
+> = {
+  from?: Key;
+  kind: 'reference';
+  view: V;
+};
+
+/** Load a single related record by its nested id or a local foreign key. */
+export function reference<V extends DataView<AnyRecord>, const Key extends string = never>(
+  view: V,
+  options?: { from: Key },
+): ReferenceField<V, Key> {
+  if (view.kind === 'list' || view.fields.id !== true) {
+    throw new Error('fate: A reference requires a single data view with id selected.');
+  }
+  return { from: options?.from, kind: 'reference', view };
+}
+
+export const isReference = (field: unknown): field is ReferenceField =>
+  isRecord(field) && field.kind === 'reference';
 
 export type ListViews = Record<string, DataView<AnyRecord>>;
 
@@ -431,21 +456,23 @@ type RawFieldResult<
   ? Key extends keyof Item
     ? Item[Key]
     : never
-  : Field extends OwnerList<infer Views>
-    ? Array<
-        {
-          [Name in keyof Views]: RawDataViewResult<Views[Name]> & { __typename: Name };
-        }[keyof Views]
-      >
-    : Field extends DataView<any>
-      ? Key extends keyof Item
-        ? RelationResult<Item[Key], Field>
-        : never
-      : Field extends MemoField<Item, any, any, any>
-        ? MemoResult<Field>
-        : Field extends ResolverField<Item, any, any>
-          ? ResolverResult<Field>
-          : never;
+  : Field extends ReferenceField<infer V>
+    ? RawDataViewResult<V> | null
+    : Field extends OwnerList<infer Views>
+      ? Array<
+          {
+            [Name in keyof Views]: RawDataViewResult<Views[Name]> & { __typename: Name };
+          }[keyof Views]
+        >
+      : Field extends DataView<any>
+        ? Key extends keyof Item
+          ? RelationResult<Item[Key], Field>
+          : never
+        : Field extends MemoField<Item, any, any, any>
+          ? MemoResult<Field>
+          : Field extends ResolverField<Item, any, any>
+            ? ResolverResult<Field>
+            : never;
 
 /** @internal Resolved values before transport serialization. */
 export type RawDataViewResult<V extends DataView<AnyRecord>> =

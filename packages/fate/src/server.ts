@@ -12,6 +12,7 @@ export type {
   DefinedDataView,
   DefinedDataViewList,
   OwnerList,
+  ReferenceField,
   PolymorphicList,
   MemoDeps,
   MemoSelectInput,
@@ -73,6 +74,7 @@ export {
   dataView,
   field,
   list,
+  reference,
   resolver,
 } from './server/dataView.ts';
 export { withConnection, connectionArgs } from './server/connection.ts';
