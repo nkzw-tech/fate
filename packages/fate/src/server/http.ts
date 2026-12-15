@@ -696,6 +696,7 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
         typeof operation.type !== 'string' ||
         !isProtocolId(operation.entityId) ||
         ('args' in operation && operation.args !== undefined && !isRecord(operation.args)) ||
+        (operation.resume !== undefined && operation.resume !== true) ||
         ('lastEventId' in operation &&
           operation.lastEventId !== undefined &&
           typeof operation.lastEventId !== 'string') ||
@@ -714,6 +715,7 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
         ('selectionArgs' in operation &&
           operation.selectionArgs !== undefined &&
           !isRecord(operation.selectionArgs)) ||
+        (operation.resume !== undefined && operation.resume !== true) ||
         ('lastEventId' in operation &&
           operation.lastEventId !== undefined &&
           typeof operation.lastEventId !== 'string') ||
@@ -1634,7 +1636,8 @@ export function createFateServer<
           if (signal.aborted) {
             subscription.unsubscribe?.();
           }
-          return { data: null, id, ok: true };
+          const data = operation.resume && liveBus?.recoverOnReconnect ? { missed: true } : null;
+          return { data, id, ok: true };
         } catch (error) {
           if (subscription && !subscription.controller.signal.aborted) {
             connection.subscriptions.delete(id);

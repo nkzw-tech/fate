@@ -92,6 +92,7 @@ export type FateLiveSubscribeOperation = Readonly<{
   id: string;
   kind: 'subscribe';
   lastEventId?: string;
+  resume?: true;
   select: Array<string>;
   type: string;
 }>;
@@ -103,6 +104,7 @@ export type FateLiveConnectionSubscribeOperation = Readonly<{
   kind: 'subscribeConnection';
   lastEventId?: string;
   procedure: string;
+  resume?: true;
   select: Array<string>;
   selectionArgs?: Record<string, unknown>;
   type: string;

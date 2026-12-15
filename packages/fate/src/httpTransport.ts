@@ -90,7 +90,9 @@ type LiveSubscription = {
   handlers:
     | Parameters<NonNullable<Transport['subscribeById']>>[4]
     | Parameters<NonNullable<Transport['subscribeConnection']>>[5];
+  nativeQueue?: ReturnType<typeof createLiveEventQueue<FateLiveMessage>>;
   procedure?: string;
+  recover: (signal: AbortSignal) => Promise<void> | void;
   reset?: () => void;
   select: Array<string>;
   selectionArgs?: Record<string, unknown> | undefined;
@@ -113,6 +115,43 @@ type VoidLiveClientEvent<Data = unknown> = {
   subscriptionId: string;
   topic: string;
   type?: string;
+};
+
+const deliverNativeMessage = (subscription: LiveSubscription, message: FateLiveMessage) => {
+  if (message.kind === 'error') {
+    const ErrorType = 'onData' in subscription.handlers ? FateEntityError : FateRequestError;
+    const { code, issues, message: reason } = message.error;
+    reportSubscriptionError(subscription, new ErrorType(code, reason, { issues }));
+    return;
+  }
+
+  if (message.kind === 'connection') {
+    if ('onEvent' in subscription.handlers) {
+      subscription.handlers.onEvent(message.event);
+    }
+    return;
+  }
+
+  if ('delete' in message.event && message.event.delete) {
+    if ('onDelete' in subscription.handlers) {
+      const id = message.event.id ?? subscription.targetId!;
+      if (message.event.revision === undefined) {
+        subscription.handlers.onDelete?.(id);
+      } else {
+        subscription.handlers.onDelete?.(id, message.event.revision);
+      }
+    }
+    return;
+  }
+
+  if ('onData' in subscription.handlers) {
+    notifyLiveData(
+      subscription.handlers,
+      message.event.data,
+      message.event.select,
+      message.event.fieldErrors,
+    );
+  }
 };
 
 const liveMaxPendingEvents = 1000;
@@ -178,6 +217,9 @@ const createLiveEventQueue = <Event>(
     queueMicrotask(() => void drain(controller));
   };
   return {
+    get busy() {
+      return !!current;
+    },
     push(event: Event) {
       if (pending.length === liveMaxPendingEvents) {
         pending.length = 0;
@@ -785,7 +827,7 @@ export function createHTTPTransport<
         const { signal } = controlController;
         const isCurrentConnection = () =>
           !closed && !signal.aborted && connected && connectionGeneration === generation;
-        let registrations: Array<string> | undefined;
+        let registrations: Set<string> | undefined;
 
         try {
           const controlHeaders = await abortable(
@@ -802,10 +844,10 @@ export function createHTTPTransport<
             return;
           }
 
-          registrations = [];
+          registrations = new Set();
           for (const { id, kind } of activeOperations) {
             if (kind !== 'unsubscribe') {
-              registrations.push(id);
+              registrations.add(id);
               registering.set(id, (registering.get(id) ?? 0) + 1);
             }
           }
@@ -839,11 +881,23 @@ export function createHTTPTransport<
 
           const payload = assertProtocolResponse(await abortable(response.json(), signal));
           for (const result of payload.results) {
-            if (!result.ok && isCurrentConnection() && registrations.includes(result.id)) {
-              const subscription = liveSubscriptions.get(result.id);
-              if (subscription) {
-                reportRegistrationFailure(subscription, result.error);
-              }
+            if (!isCurrentConnection() || !registrations.has(result.id)) {
+              continue;
+            }
+            const subscription = liveSubscriptions.get(result.id);
+            if (!subscription) {
+              continue;
+            }
+            if (!result.ok) {
+              reportRegistrationFailure(subscription, result.error);
+            } else if (isRecord(result.data) && result.data.missed === true) {
+              // Native events already contain data. Only allocate a queue on a gap.
+              const queue = (subscription.nativeQueue ??= createLiveEventQueue<FateLiveMessage>(
+                (message) => deliverNativeMessage(subscription, message),
+                subscription.recover,
+                (error) => reportSubscriptionError(subscription, error),
+              ));
+              queue.recover();
             }
           }
         } catch (error) {
@@ -868,15 +922,6 @@ export function createHTTPTransport<
         }
       };
 
-      const withLastEventId = <
-        Operation extends FateLiveConnectionSubscribeOperation | FateLiveSubscribeOperation,
-      >(
-        operation: Operation,
-      ): Operation => {
-        const lastEventId = lastEventIds.get(operation.id);
-        return lastEventId ? { ...operation, lastEventId } : operation;
-      };
-
       const handleOpen = () => {
         if (closed) {
           return;
@@ -891,7 +936,11 @@ export function createHTTPTransport<
           return;
         }
 
-        const resubscribe = [...operations.values()].map(withLastEventId);
+        const resubscribe = Array.from(operations.values(), (operation) => ({
+          ...operation,
+          lastEventId: lastEventIds.get(operation.id),
+          resume: true as const,
+        }));
         if (resubscribe.length > 0) {
           void control(resubscribe).catch(reportError);
         }
@@ -908,42 +957,17 @@ export function createHTTPTransport<
           lastEventIds.set(message.id, lastEventId);
         }
 
-        if (message.kind === 'error') {
-          const ErrorType = 'onData' in subscription.handlers ? FateEntityError : FateRequestError;
-          const { code, issues, message: reason } = message.error;
-          reportSubscriptionError(subscription, new ErrorType(code, reason, { issues }));
-          return;
-        }
-
-        if (message.kind === 'connection') {
-          if ('onEvent' in subscription.handlers) {
-            subscription.handlers.onEvent(message.event);
+        const queue = subscription.nativeQueue;
+        if (queue?.busy) {
+          if (message.kind === 'next' && message.event.delete) {
+            queue.reset();
+          } else if (message.kind !== 'error') {
+            queue.push(message);
+            return;
           }
-          return;
         }
-
-        if ('delete' in message.event && message.event.delete) {
-          if ('onDelete' in subscription.handlers) {
-            const id = message.event.id ?? subscription.targetId!;
-            if (message.event.revision === undefined) {
-              subscription.handlers.onDelete?.(id);
-            } else {
-              subscription.handlers.onDelete?.(id, message.event.revision);
-            }
-          }
-          return;
-        }
-
-        if ('onData' in subscription.handlers) {
-          notifyLiveData(
-            subscription.handlers,
-            message.event.data,
-            message.event.select,
-            message.event.fieldErrors,
-          );
-        }
+        deliverNativeMessage(subscription, message);
       };
-
       const handleError = (event: Event) => {
         if (closed) {
           return;
@@ -979,6 +1003,12 @@ export function createHTTPTransport<
           void control([operation]).catch(reportError);
         },
         remove(id) {
+          const subscription = liveSubscriptions.get(id);
+          if (!subscription) {
+            return;
+          }
+          liveSubscriptions.delete(id);
+          subscription.nativeQueue?.reset();
           operations.delete(id);
           lastEventIds.delete(id);
           if (operations.size === 0) {
@@ -1046,33 +1076,6 @@ export function createHTTPTransport<
 
     transport.subscribeById = (type, id, select, args, handlers) => {
       const liveId = String(++liveNextId);
-      const subscription: LiveSubscription = {
-        args,
-        handlers,
-        select: [...select],
-        targetId: id,
-        type,
-      };
-      liveSubscriptions.set(liveId, subscription);
-      if (!liveConnector) {
-        getNativeLiveClient().add({
-          args,
-          entityId: id,
-          id: liveId,
-          ...(handlers.fieldErrors && { fieldErrors: true }),
-          kind: 'subscribe',
-          select: [...select],
-          type,
-        });
-
-        return () => {
-          if (!liveSubscriptions.delete(liveId)) {
-            return;
-          }
-          getNativeLiveClient().remove(liveId);
-        };
-      }
-
       const fetchAndDeliver = async (select: ReadonlyArray<string> | null, signal: AbortSignal) => {
         const { errors, record } = await fetchLiveRecord(
           subscription,
@@ -1090,6 +1093,29 @@ export function createHTTPTransport<
           }
         }
       };
+      const subscription: LiveSubscription = {
+        args,
+        handlers,
+        recover: (signal) => fetchAndDeliver(subscription.select, signal),
+        select: [...select],
+        targetId: id,
+        type,
+      };
+      liveSubscriptions.set(liveId, subscription);
+      if (!liveConnector) {
+        getNativeLiveClient().add({
+          args,
+          entityId: id,
+          id: liveId,
+          ...(handlers.fieldErrors && { fieldErrors: true }),
+          kind: 'subscribe',
+          select: subscription.select,
+          type,
+        });
+
+        return () => nativeLiveClient?.remove(liveId);
+      }
+
       const updates = createLiveEventQueue(
         (
           { data, select }: { data: LiveEntityPayload; select: ReadonlyArray<string> | null },
@@ -1101,7 +1127,7 @@ export function createHTTPTransport<
           }
           return fetchAndDeliver(select, signal);
         },
-        (signal) => fetchAndDeliver(subscription.select, signal),
+        subscription.recover,
         (error) => reportSubscriptionError(subscription, error),
       );
       return subscribeTopics<LiveEntityPayload>(
@@ -1141,11 +1167,31 @@ export function createHTTPTransport<
         args,
         handlers,
         procedure,
+        recover: (signal) =>
+          handlers.onRecover
+            ? handlers.onRecover(signal)
+            : handlers.onEvent({ type: 'invalidate' }),
         select: [...select],
         selectionArgs,
         type,
       };
       const isActive = () => liveSubscriptions.has(liveId);
+      liveSubscriptions.set(liveId, subscription);
+      if (!liveConnector) {
+        getNativeLiveClient().add({
+          args,
+          id: liveId,
+          ...(handlers.fieldErrors && { fieldErrors: true }),
+          kind: 'subscribeConnection',
+          procedure,
+          select: subscription.select,
+          selectionArgs,
+          type,
+        });
+
+        return () => nativeLiveClient?.remove(liveId);
+      }
+
       const deliverEvent = (event: VoidLiveClientEvent, signal: AbortSignal) => {
         if (!isActive()) {
           return;
@@ -1223,40 +1269,14 @@ export function createHTTPTransport<
           }
         });
       };
-      const events = createLiveEventQueue(
-        deliverEvent,
-        (signal) =>
-          handlers.onRecover
-            ? handlers.onRecover(signal)
-            : handlers.onEvent({ type: 'invalidate' }),
-        (error) => reportSubscriptionError(subscription, error),
+      const events = createLiveEventQueue(deliverEvent, subscription.recover, (error) =>
+        reportSubscriptionError(subscription, error),
       );
       const handleEvent = (event: VoidLiveClientEvent) => {
         if (isActive()) {
           events.push(event);
         }
       };
-
-      liveSubscriptions.set(liveId, subscription);
-      if (!liveConnector) {
-        getNativeLiveClient().add({
-          args,
-          id: liveId,
-          ...(handlers.fieldErrors && { fieldErrors: true }),
-          kind: 'subscribeConnection',
-          procedure,
-          select: [...select],
-          selectionArgs,
-          type,
-        });
-
-        return () => {
-          if (!liveSubscriptions.delete(liveId)) {
-            return;
-          }
-          getNativeLiveClient().remove(liveId);
-        };
-      }
 
       return subscribeTopics(
         liveId,

@@ -106,6 +106,8 @@ export type LiveEventBus = Readonly<{
   ) => () => void;
   /** Register only this exact list. Required when a live policy refuses global events. */
   listenScopedConnection?: LiveEventBus['listenConnection'];
+  /** Request a fresh snapshot after a native SSE reconnect when the bus cannot replay. */
+  recoverOnReconnect?: boolean;
   subscribe: (
     type: string,
     id: string | number,
@@ -308,6 +310,7 @@ export function createLiveEventBus(): LiveEventBus {
         options?.signal,
       );
     },
+    recoverOnReconnect: true,
     subscribe(type, id, options) {
       return on(emitter, liveEntityTopic(type, id), {
         signal: options?.signal,

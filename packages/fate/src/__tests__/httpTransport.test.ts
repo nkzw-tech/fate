@@ -1620,3 +1620,56 @@ test('canceling a pending topic stops connector retries without a live error', a
   await Promise.resolve();
   expect(onError).not.toHaveBeenCalled();
 });
+
+test('native recovery orders new events after the snapshot and cancels on delete or disposal', async () => {
+  const first = Promise.withResolvers<Response>();
+  const next = Promise.withResolvers<Response>();
+  const reads: Array<AbortSignal> = [];
+  const transport = createHTTPTransport({
+    eventSource: resetMockEventSource(),
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/live')) {
+        const { operations } = JSON.parse(String(init?.body));
+        return jsonResponse({
+          results: operations.map(({ id, resume }: { id: string; resume?: true }) => ({
+            data: resume ? { missed: true } : null,
+            id,
+            ok: true,
+          })),
+          version: 1,
+        });
+      }
+      reads.push(init!.signal!);
+      return reads.length === 1 ? first.promise : next.promise;
+    },
+    url: 'http://local/fate',
+  });
+  const onData = vi.fn();
+  const onDelete = vi.fn();
+  const dispose = transport.subscribeById!('Post', '1', ['title'], undefined, { onData, onDelete });
+  const source = await openLiveStream();
+  try {
+    source.emit('open');
+    await waitFor(() => expect(reads).toHaveLength(1));
+    source.message({ event: { data: { title: 'Newer' } }, id: '1', kind: 'next' });
+    expect(onData).not.toHaveBeenCalled();
+    first.resolve(
+      jsonResponse({ results: [{ data: [{ title: 'Snapshot' }], id: '1', ok: true }], version: 1 }),
+    );
+    await waitFor(() =>
+      expect(onData.mock.calls.map(([data]) => data.title)).toEqual(['Snapshot', 'Newer']),
+    );
+    source.emit('open');
+    await waitFor(() => expect(reads).toHaveLength(2));
+    source.message({ event: { delete: true }, id: '1', kind: 'next' });
+    expect(onDelete).toHaveBeenCalledWith('1');
+    expect(reads[1].aborted).toBe(true);
+    source.emit('open');
+    await waitFor(() => expect(reads).toHaveLength(3));
+    dispose();
+    expect(reads[2].aborted).toBe(true);
+  } finally {
+    dispose();
+    next.resolve(jsonResponse({ results: [], version: 1 }));
+  }
+});
