@@ -620,6 +620,38 @@ test('generates the client from a server module with a noExternal TypeScript pac
   }
 });
 
+test('client generation keeps the app SSR rules when a test runner inlines all dependencies', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-no-external-')));
+  let server: Awaited<ReturnType<typeof createServer>> | undefined;
+  try {
+    const dependency = path.join(root, 'node_modules/commonjs');
+    await mkdir(dependency, { recursive: true });
+    await writeFile(path.join(dependency, 'package.json'), '{"exports":"./index.cjs"}');
+    await writeFile(path.join(dependency, 'index.cjs'), "require('node:path');");
+    await writeFile(
+      path.join(root, 'server.ts'),
+      "import 'commonjs'; export * from './graphql.ts';",
+    );
+    server = await createNoExternalApp(root, [
+      fate({ module: './server.ts', transport: 'graphql' }),
+      {
+        configEnvironment: {
+          handler: (name) => (name === 'ssr' ? { resolve: { noExternal: true } } : undefined),
+          order: 'post',
+        },
+        name: 'test-runner',
+      },
+    ]);
+    expect(server.config.ssr.noExternal).toBe(true);
+    expect(await readFile(path.join(root, '.fate/client.generated.ts'), 'utf8')).toContain(
+      'prices',
+    );
+  } finally {
+    await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
 test('registers the page prefetch context only for React with the Void transport', () => {
   const module = './server.ts';
   const plugin = fate({ clientModule: 'react-fate', module, transport: 'void' });

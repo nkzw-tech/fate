@@ -106,6 +106,7 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
   const clientModule = `${options.clientModule ?? defaultClientRuntime}/client`;
   const clientModules = new Set([defaultClientModule, clientModule]);
   let config: ResolvedConfig;
+  let noExternal: ResolvedConfig['ssr']['noExternal'];
   let dependencies = new Set<string>();
   let generatedSource: string | null = null;
   let generationPromise: Promise<string> | null = null;
@@ -169,7 +170,7 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       resolve: {
         alias: config.resolve.alias,
         conditions: config.resolve.conditions,
-        noExternal: config.ssr.noExternal,
+        noExternal,
       },
       root: config.root,
     };
@@ -248,6 +249,12 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       };
     },
     configEnvironment: (name, environment) => {
+      // Vitest later sets noExternal to true for its own runner. Keep the
+      // app's SSR rules for the separate Node runner used by codegen.
+      if (name === 'ssr') {
+        noExternal = environment.resolve?.noExternal;
+      }
+
       if (options.transport !== 'void') {
         return;
       }
