@@ -73,11 +73,13 @@ from a single server-only module.
 
 ```ts
 // src/fate/live.ts
+import { createVoidFateSubscriptionHandler } from 'void-fate/server';
 import { defineLiveStream } from 'void/live';
+import { fateServer } from './server.ts';
 
 export const fateStream = defineLiveStream({
-  allowAnonymousControl: true,
   id: 'fate',
+  onSubscribe: createVoidFateSubscriptionHandler(fateServer),
 });
 ```
 
@@ -89,12 +91,21 @@ import { createVoidFateLive } from 'void-fate/server';
 export const fateLive = createVoidFateLive();
 
 export const fateServer = createFateServer({
-  live: fateLive.live,
+  live: {
+    bus: fateLive.live,
+    authorize({ canRead, topic }) {
+      return topic.kind === 'entity'
+        ? topic.type === 'Post' && canRead()
+        : topic.kind === 'connection' && topic.procedure === 'Post.comments' && canRead();
+    },
+  },
   // context,
   // roots,
   // sources,
 });
 ```
+
+Void handles subscriptions separately from fate RPCs. Install `onSubscribe` to enforce `live.authorize` on the stream. Without a policy the hook denies every topic. The example checks that the viewer can read the post before subscribing to it or its comments. It refuses procedure-wide broadcasts. Only enable `allowAnonymousControl` for public streams.
 
 ## Routes
 

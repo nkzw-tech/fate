@@ -9,7 +9,8 @@ import {
   liveEntityTopic,
   liveGlobalConnectionTopic,
 } from '@nkzw/fate/server';
-import { defineHandler } from 'void';
+import { defineHandler, type CloudContext } from 'void';
+import type { LiveSubscribeHookContext } from 'void/live';
 
 type VoidEnv = Record<string, unknown>;
 type MaybePromiseLike = PromiseLike<unknown>;
@@ -258,10 +259,33 @@ export function defineVoidFateRoute<AdapterContext>(
   };
 }
 
+// Void passes the same Request to each onSubscribe hook in a control batch.
+const liveContexts = new WeakMap<Request, CloudContext>();
+
+/** Use as the Void stream's onSubscribe hook to enforce the server's live policy. */
+export function createVoidFateSubscriptionHandler(server: FateServer<unknown, CloudContext>) {
+  return async ({ request, topic }: LiveSubscribeHookContext) => {
+    try {
+      if (
+        await server.authorizeTopic({ adapterContext: liveContexts.get(request), request, topic })
+      ) {
+        return;
+      }
+    } catch {
+      // Refuse just this topic. Never forward a policy or source error to the subscriber.
+    }
+    // Void forwards the body to the connector without the HTTP status.
+    return new Response('FATE_LIVE_FORBIDDEN', { status: 403 });
+  };
+}
+
 export function defineVoidFateLiveRoute(stream: VoidFateLiveStream) {
   return {
     GET: defineHandler((context) => stream.connect(context)),
-    POST: defineHandler((context) => stream.control(context)),
+    POST: defineHandler((context) => {
+      liveContexts.set(context.req.raw, context);
+      return stream.control(context);
+    }),
   };
 }
 

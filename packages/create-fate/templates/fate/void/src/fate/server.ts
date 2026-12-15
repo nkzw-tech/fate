@@ -101,7 +101,14 @@ export const fateServer = createFateServer({
       type: 'Comment',
     },
   },
-  live,
+  live: {
+    // Posts and their comments are public. Other topics are private by default.
+    authorize: ({ topic }) =>
+      topic.kind === 'entity'
+        ? topic.type === 'Post'
+        : topic.procedure === 'posts' || topic.procedure === 'Post.comments',
+    bus: live,
+  },
   mutations: {
     'comment.add': {
       input: z.object({

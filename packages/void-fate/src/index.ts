@@ -1,6 +1,7 @@
 export {
   createVoidFateLive,
   createVoidFatePublisher,
+  createVoidFateSubscriptionHandler,
   createVoidIdempotencyStore,
   createVoidMutationIdempotency,
   defaultVoidFateLivePath,
