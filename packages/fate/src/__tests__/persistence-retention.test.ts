@@ -121,6 +121,90 @@ test('restores a persisted null root connection without fetching again', async (
   expect(fetchList).toHaveBeenCalledTimes(1);
 });
 
+test('unrelated restores finish independently while writers wait for the shared read lock', async () => {
+  const first = setup();
+  const { storage } = first;
+  await first.client.request(request('slow'));
+  await first.client.request(request('fast'));
+  await first.session.flush();
+  first.session.dispose();
+
+  const next = setup({ offline: true, storage });
+  await next.session.ready;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const read = storage.read;
+  vi.spyOn(storage, 'read').mockImplementation(async (key) => {
+    if (key.endsWith(':node:r:Note:slow')) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return read(key);
+  });
+  const slow = next.client.request(request('slow'));
+  await entered.promise;
+  const fast = next.client.request(request('fast'));
+  const write = vi.fn(async () => {});
+  const writer = storage.exclusive('retention:write', write);
+  try {
+    await vi.waitFor(() => expect(next.client.store.read('Note:fast')?.title).toBe('Saved'));
+    await fast;
+    expect(write).not.toHaveBeenCalled();
+  } finally {
+    resume.resolve();
+    await slow;
+    await writer;
+  }
+  expect(write).toHaveBeenCalledOnce();
+  expect(next.fetchById).not.toHaveBeenCalled();
+});
+
+test('a warm reload reads each root once including the follow-up LRU update', async () => {
+  const { client, session, storage } = setup();
+  const requests = ['1', '2', '3'].map(request);
+  await Promise.all(requests.map((request) => client.request(request)));
+  await session.flush();
+  session.dispose();
+  const next = setup({ offline: true, storage });
+  await next.session.ready;
+  const read = vi.spyOn(storage, 'read');
+  await Promise.all(requests.map((request) => next.client.request(request)));
+  await next.session.flush();
+  const roots = read.mock.calls.map(([key]) => key).filter((key) => key.includes(':root:'));
+  expect(roots).toHaveLength(requests.length);
+  expect(new Set(roots).size).toBe(requests.length);
+});
+
+test('hydrating saved records skips unchanged writes and per-record expiry scans', async () => {
+  const ids = Array.from({ length: 90 }, (_, index) => String(index));
+  const first = setup();
+  const request = { note: { ids, view: Title } };
+  const retained = first.client.retain(request);
+  await first.client.request(request);
+  await first.session.flush();
+  const snapshot = first.client.dehydrate();
+  retained.dispose();
+  first.session.dispose();
+
+  const next = setup({ storage: first.storage });
+  await next.session.ready;
+  const scan = vi.spyOn(first.storage, 'scan');
+  const write = vi.spyOn(first.storage, 'writeBatch');
+  next.client.hydrate(snapshot);
+  expect(next.client.store.dehydrate().records).toHaveLength(ids.length);
+  await next.session.flush();
+
+  expect(
+    scan.mock.calls.filter(([prefix]) => prefix.endsWith(':expiry:')).length,
+  ).toBeLessThanOrEqual(2);
+  const recordWrites = () =>
+    write.mock.calls.flatMap(([entries]) => entries).filter(([key]) => key.includes(':node:r:'));
+  expect(recordWrites()).toHaveLength(0);
+  next.client.write('Note', { id: '1', title: 'Other' }, new Set(['title']));
+  await next.session.flush();
+  expect(recordWrites()).toHaveLength(1);
+});
+
 test('disk survives memory GC and startup does not restore unrelated records', async () => {
   const first = setup();
   await first.client.request(request('1'));

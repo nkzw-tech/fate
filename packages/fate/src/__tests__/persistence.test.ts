@@ -1641,7 +1641,7 @@ test('keeps previously queued mutations when the adapter stops supporting them',
 
 test('concurrent readers of one cached root share a single restore', async () => {
   const request = { note: { id: '1', view: NoteView } };
-  const countRootReads = async (shared: boolean) => {
+  const countNodeReads = async (shared: boolean) => {
     const original = setup();
     await original.client.request(request);
     await original.session.flush();
@@ -1665,12 +1665,12 @@ test('concurrent readers of one cached root share a single restore', async () =>
       stop();
     }
     expect(fetchById).not.toHaveBeenCalled();
-    return read.mock.calls.filter(([key]) => key.includes(':root:')).length;
+    return read.mock.calls.filter(([key]) => key.includes(':node:r:')).length;
   };
 
-  const single = await countRootReads(false);
+  const single = await countNodeReads(false);
   expect(single).toBeGreaterThan(0);
-  expect(await countRootReads(true)).toBe(single);
+  expect(await countNodeReads(true)).toBe(single);
 });
 
 test('cache-only observers restore saved requests without fetching on a miss', async () => {

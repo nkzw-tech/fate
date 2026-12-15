@@ -130,7 +130,8 @@ const withStoredSize = (key: string, value: unknown): StoredValue<unknown> => {
     item.bytes = bytes;
   }
 };
-const stamp = (time: number) => String(time).padStart(16, '0');
+const stampWidth = 16;
+const stamp = (time: number) => String(time).padStart(stampWidth, '0');
 const recordKey = (id: string) => `r:${id}`;
 const listKey = (id: string) => `l:${id}`;
 const queryKey = (id: string) => `q:${id}`;
@@ -496,6 +497,8 @@ export class PersistenceCache {
   private disposed = false;
   private work = 0;
   private journalBytes = 0;
+  private readonly touches = new Map<string, string>();
+  private reads?: { active: number; count: number; ready: Promise<boolean>; release: () => void };
   private policies = new WeakMap<RequestDescriptor, number>();
   private compactRequests = new WeakMap<RequestDescriptor, Promise<RequestDescriptor>>();
 
@@ -1261,11 +1264,30 @@ export class PersistenceCache {
     return { complete, fetchedAt, nodes };
   }
 
+  // Share one storage lock across concurrent read-only walks. Each reader
+  // finishes independently. Bound the group so queued writers get a turn.
   async restore(request: RequestDescriptor) {
     const legacyKey = request.key;
     request = await this.compactRequest(request);
-    await this.storage.exclusive(`${this.key}:write`, async () => {
-      if (!(await this.active())) {
+    let reads = this.reads;
+    if (!reads) {
+      const ready = Promise.withResolvers<boolean>();
+      const done = Promise.withResolvers<void>();
+      void this.storage
+        .exclusive(`${this.key}:write`, async () => {
+          ready.resolve(await this.active());
+          await done.promise;
+        })
+        .catch(ready.reject);
+      reads = { active: 0, count: 0, ready: ready.promise, release: done.resolve };
+      this.reads = reads;
+    }
+    reads.active++;
+    if (++reads.count === persistencePageSize) {
+      this.reads = undefined;
+    }
+    try {
+      if (!(await reads.ready)) {
         return;
       }
       const { complete, nodes } = await this.collect(request, 'disk');
@@ -1314,24 +1336,25 @@ export class PersistenceCache {
           await this.step();
         }
       }
-      let rootId = request.key;
-      let root = await this.read<Root>(this.rootKey(rootId));
-      if (!root && legacyKey !== rootId) {
-        rootId = legacyKey;
-        root = await this.read<Root>(this.rootKey(rootId));
+      // Update LRU metadata under the next write lock, once per restored root.
+      this.touches.set(request.key, legacyKey);
+      return true;
+    } finally {
+      if (--reads.active === 0) {
+        if (this.reads === reads) {
+          this.reads = undefined;
+        }
+        reads.release();
       }
-      if (root && root.fetchedAt + root.maxAge > Date.now()) {
-        await this.touch(rootId, root);
-      }
-    });
+    }
   }
 
-  private async touch(rootId: string, root: Root) {
+  private async touch(rootId: string, { bytes, value: root }: StoredValue<Root>) {
     const old = `${this.prefix}lru:${stamp(root.usedAt)}:${rootId}`;
     root.usedAt = Date.now();
     await this.put([
       [old, undefined],
-      [this.rootKey(rootId), root],
+      [this.rootKey(rootId), root, bytes],
       [`${this.prefix}lru:${stamp(root.usedAt)}:${rootId}`, rootId],
     ]);
   }
@@ -1542,9 +1565,13 @@ export class PersistenceCache {
   /** Called under the shared write lock. Expiry/LRU indexes avoid whole-cache scans. */
   async prune(journalBytes: number) {
     this.journalBytes = journalBytes;
+    const prefix = `${this.prefix}expiry:`;
     while (true) {
-      const [entry] = await this.storage.scan(`${this.prefix}expiry:`, undefined, 1);
-      if (!entry) {
+      const [entry] = await this.storage.scan(prefix, undefined, 1);
+      if (
+        !entry ||
+        entry.key.slice(prefix.length, prefix.length + stampWidth) > stamp(Date.now())
+      ) {
         break;
       }
       const id = decodeStoredValue<string>(entry.value)!.value;
@@ -1641,6 +1668,21 @@ export class PersistenceCache {
       for (const { request } of pending.values()) {
         pendingIds.add((await this.compactRequest(request)).key);
       }
+      for (const [key, legacyKey] of this.touches) {
+        if (pendingIds.has(key)) {
+          continue;
+        }
+        const stored = await this.readStored<Root>(this.rootKey(key));
+        if (stored) {
+          await this.touch(key, stored);
+        } else if (legacyKey !== key) {
+          const legacy = await this.readStored<Root>(this.rootKey(legacyKey));
+          if (legacy) {
+            await this.touch(legacyKey, legacy);
+          }
+        }
+      }
+      this.touches.clear();
       const affected = new Map<string, Root>();
       for (const key of this.flushingNodes.values.keys()) {
         const node = await this.node(key);
@@ -1652,20 +1694,28 @@ export class PersistenceCache {
           !this.flushingNodes.referenceChanges.has(key)
         ) {
           const before = this.decodeCacheValue(node.value) as RecordValue;
-          const after = applyRecordUpdate(
-            before,
-            incoming as RecordValue,
-            this.flushingNodes.recordFields.get(key),
-          );
+          const fields = this.flushingNodes.recordFields.get(key);
+          const after = applyRecordUpdate(before, incoming as RecordValue, fields);
           const value = this.encodeCacheValue(
             projectRecord(
               after,
               Object.values(node.claims).flatMap((claim) => claim.paths),
             ),
           );
+          // Full snapshots can match disk exactly. Skip the write without
+          // comparing whole records for ordinary field patches.
+          if (!fields && areHydrationValuesEqual(node.value, value)) {
+            await this.step();
+            continue;
+          }
           const next = { ...node, value };
           const beforeSize = (await this.readStored(this.nodeKey(key)))!.bytes;
-          const growth = Math.max(0, withStoredSize(this.nodeKey(key), next).bytes - beforeSize);
+          const growth = withStoredSize(this.nodeKey(key), next).bytes - beforeSize;
+          // The initial prune already made room for the journal.
+          if (growth <= 0) {
+            await this.put([[this.nodeKey(key), next, beforeSize]]);
+            continue;
+          }
           await this.prune(journalBytes + growth);
           const retained = await this.node(key);
           if (retained) {
@@ -1712,7 +1762,7 @@ export class PersistenceCache {
           }
           continue;
         }
-        const existing = await this.read<Root>(this.rootKey(request.key));
+        const stored = await this.readStored<Root>(this.rootKey(request.key));
         // Without client state or node updates, an exact, fresh claim with the
         // same policy needs only an LRU touch. Client relationships and query
         // roots can change the graph without producing remote node updates,
@@ -1720,16 +1770,16 @@ export class PersistenceCache {
         if (
           !this.client.hasClientState() &&
           updates.size === 0 &&
-          existing?.maxAge === maxAge &&
-          existing.fetchedAt + maxAge > Date.now()
+          stored?.value.maxAge === maxAge &&
+          stored.value.fetchedAt + maxAge > Date.now()
         ) {
-          await this.touch(request.key, existing);
+          await this.touch(request.key, stored);
           continue;
         }
         const cached = await this.collect(request, 'disk');
         if (cached.complete && Number.isFinite(cached.fetchedAt)) {
           const root =
-            existing ??
+            stored?.value ??
             (request.key !== original.key
               ? await this.read<Root>(this.rootKey(original.key))
               : undefined);
@@ -1813,6 +1863,7 @@ export class PersistenceCache {
 
   private reset() {
     this.compactRequests = new WeakMap();
+    this.touches.clear();
     this.recoveryUpdates.clear();
     this.policies = new WeakMap();
     for (const entry of this.pendingRequests.values()) {
