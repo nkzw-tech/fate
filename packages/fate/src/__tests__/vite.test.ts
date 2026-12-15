@@ -688,6 +688,20 @@ const generateWithImport = async (source: string, plugins: Array<Plugin> = []) =
   }
 };
 
+test('codegen uses the module hooks returned for the SSR environment', async () => {
+  const generated = await generateWithImport(
+    `import { env } from 'virtual:app-env';
+    if (env.DB !== 'db') throw new Error('Wrong environment');`,
+    [
+      {
+        applyToEnvironment: (environment) => environment.name === 'ssr' && virtualEnvPlugin,
+        name: 'app-environments',
+      },
+    ],
+  );
+  expect(generated).toContain('prices');
+});
+
 test('codegen allows static Workers imports used inside handlers', async () => {
   const generated = await generateWithImport(`
     import { env, waitUntil } from 'cloudflare:workers';
