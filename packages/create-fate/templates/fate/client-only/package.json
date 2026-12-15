@@ -19,12 +19,12 @@
   "dependencies": {
     "@nkzw/fate": "latest",
     "@nkzw/fate-indexeddb": "latest",
-    "@void/react": "^1.15.0",
+    "@void/react": "^1.16.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",
     "react-fate": "latest",
-    "void": "^1.15.0",
+    "void": "^1.16.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

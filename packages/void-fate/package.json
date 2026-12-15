@@ -70,7 +70,7 @@
     "@electric-sql/pglite": "^0.6.3",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "@void/react": "^1.15.0",
+    "@void/react": "^1.16.0",
     "drizzle-orm": "^0.45.4",
     "happy-dom": "^21.0.4",
     "miniflare": "5.20261208.1",
@@ -78,14 +78,14 @@
     "react-dom": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
-    "void": "^1.15.0"
+    "void": "^1.16.0"
   },
   "peerDependencies": {
     "@nkzw/fate": "^2.0.0",
-    "@void/react": "^1.15.0",
+    "@void/react": "^1.16.0",
     "react": "^19.2.0",
     "react-fate": "^2.0.0",
-    "void": ">=1.15.0"
+    "void": ">=1.16.0"
   },
   "peerDependenciesMeta": {
     "@void/react": {

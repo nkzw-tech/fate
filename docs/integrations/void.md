@@ -18,7 +18,7 @@ vp create fate -- --template void --framework vue
 
 ## Existing Project
 
-For an existing Void project, add the packages directly:
+`void-fate` requires Void 1.16.0 or later. Use the same version of `void` and your framework adapter (`@void/react` or `@void/vue`).
 
 ::: code-group
 
@@ -503,8 +503,6 @@ Pass `available={false}` to show `unavailable` for any status, for example while
 
 ### Prefetching client navigations
 
-Page prefetching requires matching versions of `void` and `@void/react` starting with 1.15.0.
-
 For React pages that read from fate in the browser, use `prefetchPage` in the loader. It runs the same callback as `prefetch` on a full load and returns `null` for a client navigation or link prefetch. Keep any authorization checks outside the callback.
 
 ```ts
@@ -632,7 +630,7 @@ Make sure your route filenames match the paths passed to the client.
 
 Void distributes live updates across requests and connected clients. It tracks a cursor per topic without storing event history.
 
-When a subscription resumes, fate refreshes the record or loaded list window if Void reports missed events. This requires a `void/live/client` version with subscription `onStatus` support. With an older server that cannot compare topic cursors, the client requests a refresh on every successful resubscription.
+When a subscription resumes, fate uses Void 1.16's `onStatus` callback to refresh the record or loaded list window if Void reports missed events. With an older server that cannot compare topic cursors, the client requests a refresh on every successful resubscription.
 
 If the server revokes access, fate stops the affected subscription and reports `FORBIDDEN` through `onLiveError`. A list can keep receiving scoped updates if it loses access only to the shared broadcast topic.
 
