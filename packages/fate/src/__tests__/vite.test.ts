@@ -2,7 +2,13 @@ import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildSchema, graphql } from 'graphql';
-import { createServer, type Plugin, type RunnableDevEnvironment } from 'vite';
+import {
+  build,
+  createServer,
+  type Plugin,
+  type RunnableDevEnvironment,
+  type UserConfig,
+} from 'vite';
 import { expect, test, vi } from 'vite-plus/test';
 import { fate } from '../vite.ts';
 
@@ -29,7 +35,7 @@ const getSsrNoExternal = (clientModule?: '@nkzw/fate' | 'react-fate') => {
     module: './server.ts',
   });
 
-  return (plugin.config as () => { ssr?: { noExternal?: Array<string> } })().ssr?.noExternal;
+  return (plugin.config as (config: UserConfig) => UserConfig)({}).ssr?.noExternal;
 };
 
 test('resolves the core client entry to the generated Vite module', () => {
@@ -542,6 +548,114 @@ test('refreshes the generated client in every environment when the server module
     }
   } finally {
     await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+const virtualEnvModule = 'virtual:app-env';
+const resolvedVirtualEnvModule = `\0${virtualEnvModule}`;
+const virtualEnvPlugin: Plugin = {
+  load: (id) => (id === resolvedVirtualEnvModule ? `export const env = { DB: 'db' };` : undefined),
+  name: 'app-env',
+  resolveId: (id) => (id === virtualEnvModule ? resolvedVirtualEnvModule : undefined),
+};
+
+const createVirtualImportApp = async (root: string, plugins: Array<Plugin>) => {
+  await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+  await writeFile(
+    path.join(root, 'graphql.ts'),
+    `import { env } from '${virtualEnvModule}';
+    export const getDatabase = () => env.DB;
+    export const fateGraphQL = {
+      schema: 'type Query { prices: Price! } type Price { amount: Int! }',
+      roots: { prices: { embedded: true, type: 'Price' } },
+    };`,
+  );
+  return createServer({
+    configFile: false,
+    environments: { worker: {} },
+    logLevel: 'silent',
+    plugins: [virtualEnvPlugin, ...plugins],
+    resolve: {
+      alias: [
+        { find: /^@nkzw\/fate$/, replacement: path.resolve(import.meta.dirname, '../index.ts') },
+      ],
+    },
+    root,
+    server: { middlewareMode: true },
+  });
+};
+
+test('loads a server module with plugin-resolved imports in the app environments', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-virtual-import-')));
+  let server: Awaited<ReturnType<typeof createServer>> | undefined;
+  try {
+    server = await createVirtualImportApp(root, []);
+    const worker = (server.environments.worker as RunnableDevEnvironment).runner;
+    expect((await worker.import('/graphql.ts')).getDatabase()).toBe('db');
+  } finally {
+    await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test('generates the client from a server module with plugin-resolved imports', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-virtual-import-')));
+  let server: Awaited<ReturnType<typeof createServer>> | undefined;
+  try {
+    server = await createVirtualImportApp(root, [
+      fate({ module: './graphql.ts', transport: 'graphql' }),
+    ]);
+    const worker = (server.environments.worker as RunnableDevEnvironment).runner;
+    const generated = await worker.import('@nkzw/fate/client');
+    expect(generated.createFateClient).toBeTypeOf('function');
+    expect(await readFile(path.join(root, '.fate/client.generated.ts'), 'utf8')).toContain(
+      'prices',
+    );
+  } finally {
+    await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test('build codegen uses the app plugin without restarting it', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-virtual-build-')));
+  const start = vi.fn();
+  const configured = vi.fn();
+  try {
+    await writeFile(path.join(root, 'entry.ts'), 'export const main = true;');
+    await writeFile(
+      path.join(root, 'graphql.ts'),
+      `import { env } from 'virtual:app-env';
+      export const fateGraphQL = {
+        schema: 'type Query { ' + env.DB + ': Price! } type Price { amount: Int! }',
+        roots: { [env.DB]: { embedded:true,type:'Price' } },
+      };`,
+    );
+    await build({
+      build: {
+        lib: { entry: path.join(root, 'entry.ts'), fileName: 'app', formats: ['es'] },
+        write: false,
+      },
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        fate({ module: './graphql.ts', transport: 'graphql' }),
+        {
+          ...virtualEnvPlugin,
+          applyToEnvironment: (environment) => environment.config.consumer === 'client',
+          load: (id) =>
+            id === resolvedVirtualEnvModule ? "throw new Error('client-only module')" : undefined,
+          name: 'client-only-env',
+        },
+        [Promise.resolve({ ...virtualEnvPlugin, buildStart: start, configResolved: configured })],
+      ],
+      root,
+    });
+    expect(await readFile(path.join(root, '.fate/client.generated.ts'), 'utf8')).toContain('db');
+    expect(start).toHaveBeenCalledOnce();
+    expect(configured).toHaveBeenCalledOnce();
+  } finally {
     await rm(root, { force: true, recursive: true });
   }
 });

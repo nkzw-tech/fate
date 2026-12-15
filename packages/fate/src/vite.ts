@@ -6,6 +6,7 @@ import {
   transformWithOxc,
   type InlineConfig,
   type Plugin,
+  type PluginOption,
   type ResolvedConfig,
   type ViteDevServer,
 } from 'vite';
@@ -100,12 +101,24 @@ const removeIfExists = async (file: string) => {
   }
 };
 
+const collectPlugins = async (options: Array<PluginOption>, plugins = new Set<Plugin>()) => {
+  for (const plugin of await Promise.all(options)) {
+    if (Array.isArray(plugin)) {
+      await collectPlugins(plugin, plugins);
+    } else if (plugin) {
+      plugins.add(plugin);
+    }
+  }
+  return plugins;
+};
+
 export const fate = (options: FateVitePluginOptions): Plugin => {
   const voidPages = options.transport === 'void' && options.clientModule === 'react-fate';
   const api: VoidPluginApi = {};
   const clientModule = `${options.clientModule ?? defaultClientRuntime}/client`;
   const clientModules = new Set([defaultClientModule, clientModule]);
   let config: ResolvedConfig;
+  let appPlugins: Promise<Set<Plugin>>;
   let noExternal: ResolvedConfig['ssr']['noExternal'];
   let dependencies = new Set<string>();
   let generatedSource: string | null = null;
@@ -164,9 +177,20 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
   };
 
   const importServerModule = async () => {
+    // Reuse only module hooks from active app plugins. Starting the app's
+    // plugins again would also run fate recursively inside its own runner.
+    const plugins = await appPlugins;
     const inlineConfig: InlineConfig = {
       configFile: false,
       mode: config.mode,
+      plugins: (config.environments.ssr?.plugins ?? config.plugins)
+        .filter(
+          (plugin) =>
+            plugins.has(plugin) &&
+            plugin.name !== '@nkzw/fate' &&
+            (plugin.resolveId || plugin.load),
+        )
+        .map(({ enforce, load, name, resolveId }) => ({ enforce, load, name, resolveId })),
       resolve: {
         alias: config.resolve.alias,
         conditions: config.resolve.conditions,
@@ -176,7 +200,10 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
     };
 
     const result = await runnerImport<ModuleExports>(options.module, inlineConfig);
-    dependencies = new Set(result.dependencies.map((dependency) => path.normalize(dependency)));
+    // The runner includes virtual modules which cannot be watched as files.
+    dependencies = new Set(
+      result.dependencies.filter(path.isAbsolute).map((file) => path.normalize(file)),
+    );
     // `runnerImport` does not list the entry module itself.
     if (serverModuleFile) {
       dependencies.add(serverModuleFile);
@@ -217,7 +244,7 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       await ensureGenerated();
 
       const resolvedServerModule = await this.resolve(options.module);
-      if (resolvedServerModule) {
+      if (resolvedServerModule && path.isAbsolute(resolvedServerModule.id)) {
         serverModuleFile = path.normalize(resolvedServerModule.id);
         dependencies.add(serverModuleFile);
       }
@@ -227,6 +254,7 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       }
     },
     config: (userConfig) => {
+      appPlugins = collectPlugins(userConfig.plugins ?? []);
       if (voidPages) {
         // Void emits a static import specifier, even for apps without a page
         // prefetch. Check the app's adapter before advertising the entry.
