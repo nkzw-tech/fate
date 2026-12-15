@@ -331,6 +331,8 @@ export default defineConfig({
 
 :::
 
+Client generation runs the server module in Node. It uses your Vite aliases, `ssr.noExternal` rules, and the `resolveId` and `load` hooks of active app plugins to load virtual modules. Keep runtime-only work such as [accessing Worker bindings](/integrations/cloudflare#worker-bindings-during-client-generation) inside request handlers.
+
 With the native transport, the Vite plugin handles the HTTP transport setup. If you need to create a client manually, use `createFateClient` with the same route:
 
 ::: code-group

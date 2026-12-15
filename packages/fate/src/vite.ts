@@ -101,6 +101,30 @@ const removeIfExists = async (file: string) => {
   }
 };
 
+// Only the Node codegen runner needs this fallback. App plugins get first
+// choice, and the Worker still imports the real bindings at runtime.
+const workersModule = '\0@nkzw/fate/cloudflare-workers';
+const workersBindings: Plugin = {
+  enforce: 'post',
+  load(id) {
+    if (id === workersModule) {
+      return `
+        function unavailable() {
+          throw new Error('fate: cloudflare:workers is unavailable during client generation. Access bindings inside a request handler.');
+        }
+        export const env = new Proxy({}, {
+          get: unavailable,
+          has: unavailable,
+          ownKeys: unavailable,
+        });
+        export { env as exports, unavailable as waitUntil };
+      `;
+    }
+  },
+  name: '@nkzw/fate:workers-bindings',
+  resolveId: (id) => (id === 'cloudflare:workers' ? workersModule : undefined),
+};
+
 const collectPlugins = async (options: Array<PluginOption>, plugins = new Set<Plugin>()) => {
   for (const plugin of await Promise.all(options)) {
     if (Array.isArray(plugin)) {
@@ -183,14 +207,17 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
     const inlineConfig: InlineConfig = {
       configFile: false,
       mode: config.mode,
-      plugins: (config.environments.ssr?.plugins ?? config.plugins)
-        .filter(
-          (plugin) =>
-            plugins.has(plugin) &&
-            plugin.name !== '@nkzw/fate' &&
-            (plugin.resolveId || plugin.load),
-        )
-        .map(({ enforce, load, name, resolveId }) => ({ enforce, load, name, resolveId })),
+      plugins: [
+        ...(config.environments.ssr?.plugins ?? config.plugins)
+          .filter(
+            (plugin) =>
+              plugins.has(plugin) &&
+              plugin.name !== '@nkzw/fate' &&
+              (plugin.resolveId || plugin.load),
+          )
+          .map(({ enforce, load, name, resolveId }) => ({ enforce, load, name, resolveId })),
+        workersBindings,
+      ],
       resolve: {
         alias: config.resolve.alias,
         conditions: config.resolve.conditions,

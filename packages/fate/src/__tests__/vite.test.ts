@@ -5,6 +5,7 @@ import { buildSchema, graphql } from 'graphql';
 import {
   build,
   createServer,
+  resolveConfig,
   type Plugin,
   type RunnableDevEnvironment,
   type UserConfig,
@@ -658,6 +659,71 @@ test('build codegen uses the app plugin without restarting it', async () => {
   } finally {
     await rm(root, { force: true, recursive: true });
   }
+});
+
+const generateWithImport = async (source: string, plugins: Array<Plugin> = []) => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-platform-')));
+  try {
+    await writeFile(path.join(root, 'bindings.ts'), source);
+    await writeFile(
+      path.join(root, 'graphql.ts'),
+      `
+      export * from './bindings.ts';
+      export const fateGraphQL = {
+        schema: 'type Query { prices: Price! } type Price { amount: Int! }',
+        roots: { prices: { embedded: true, type: 'Price' } },
+      };`,
+    );
+    const plugin = fate({ module: './graphql.ts', transport: 'graphql' });
+    // Like 'fate generate', load the plugin without starting a dev server.
+    await resolveConfig(
+      { configFile: false, logLevel: 'silent', plugins: [plugin, ...plugins], root },
+      'serve',
+    );
+    const load = plugin.load as (id: string) => Promise<unknown>;
+    await load('\0@nkzw/fate/client.ts');
+    return await readFile(path.join(root, '.fate/client.generated.ts'), 'utf8');
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+};
+
+test('codegen allows static Workers imports used inside handlers', async () => {
+  const generated = await generateWithImport(`
+    import { env, waitUntil } from 'cloudflare:workers';
+    export const handle = () => waitUntil(env.DB.exec('SELECT 1'));
+  `);
+  expect(generated).toContain('prices');
+  expect(generated).not.toContain('cloudflare:workers');
+});
+
+test('codegen fails if module initialization needs a live binding', async () => {
+  await expect(
+    generateWithImport(`
+    import { env } from 'cloudflare:workers';
+    export const db = env.DB;
+  `),
+  ).rejects.toThrow(/cloudflare:workers.*request handler/);
+});
+
+test('codegen honors an app-provided Workers module', async () => {
+  const generated = await generateWithImport(
+    `
+    import { env } from 'cloudflare:workers';
+    if (env.DB !== 'db') throw new Error('Wrong module');
+  `,
+    [
+      {
+        ...virtualEnvPlugin,
+        resolveId: (id) => (id === 'cloudflare:workers' ? resolvedVirtualEnvModule : undefined),
+      },
+    ],
+  );
+  expect(generated).toContain('prices');
+});
+
+test('codegen still rejects unresolved imports', async () => {
+  await expect(generateWithImport("import 'virtual:typo';")).rejects.toThrow(/virtual:typo/);
 });
 
 // A server module that imports a package installed as a copy in node_modules

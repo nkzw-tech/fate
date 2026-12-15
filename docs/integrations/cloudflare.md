@@ -13,6 +13,20 @@ vp run dev
 
 Add `--framework vue` to the create command to use Vue instead of React.
 
+## Worker bindings during client generation
+
+You can import `env`, `exports`, and `waitUntil` from `cloudflare:workers` at the top of a server module. Read bindings inside a resolver or request handler, when the Worker is running.
+
+```ts
+import { env } from 'cloudflare:workers';
+
+export function getDatabase() {
+  return env.DB;
+}
+```
+
+fate evaluates the server module in Node to generate the client. If your Vite plugins supply `cloudflare:workers`, fate uses that module. Otherwise, the generation runner allows these imports and throws if you access a binding during initialization. For example, a top-level `const db = env.DB` would fail. The deployed Worker uses Cloudflare's module.
+
 ## Deploy
 
 From the project root:
