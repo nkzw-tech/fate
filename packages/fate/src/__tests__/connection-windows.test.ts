@@ -879,3 +879,26 @@ test('connector recovery refreshes the full loaded window', async () => {
     dispose();
   }
 });
+
+test('an aborted recovery settles pending list activity even if the transport ignores the signal', async () => {
+  const { client, fetchList, read, subscribeConnection } = setup();
+  fetchList.mockResolvedValueOnce(page(['1']));
+  await client.request(request(1));
+  const pending = Promise.withResolvers<ReturnType<typeof page>>();
+  fetchList.mockReturnValueOnce(pending.promise);
+  const finish = vi.fn();
+  const start = vi.fn(() => finish);
+  client.onOperation(start);
+  const dispose = client.subscribeLiveListView(ItemView, windowMetadata(read(1)));
+  const controller = new AbortController();
+  try {
+    const recovery = subscribeConnection.mock.calls[0][5].onRecover!(controller.signal);
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    controller.abort();
+    pending.resolve(page(['2']));
+    await expect(recovery).rejects.toBe(controller.signal.reason);
+    expect(finish).toHaveBeenCalledExactlyOnceWith({ error: controller.signal.reason });
+  } finally {
+    dispose();
+  }
+});

@@ -119,6 +119,7 @@ export type { GraphQLArgumentSchema } from './graphqlSchema.ts';
 
 export { GraphQLRequestError, type GraphQLErrorPayload } from './graphql-error.ts';
 
+export type { OperationListener } from './operation-observer.ts';
 export type { RequestObserver, RequestState, RequestStateOptions } from './request-observer.ts';
 
 export { when, type ConditionalSelection } from './when.ts';

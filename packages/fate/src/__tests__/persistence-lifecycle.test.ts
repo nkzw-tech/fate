@@ -202,6 +202,8 @@ test.each(['node', 'list'] as const)(
   'disposal rejects an in-flight %s and ignores its late response',
   async (kind) => {
     const { client, fetchById, session } = setup();
+    const finish = vi.fn();
+    client.onOperation(() => finish);
     await session.ready;
     let complete!: (value: Awaited<ReturnType<typeof fetchById>>) => void;
     fetchById.mockImplementationOnce(
@@ -219,6 +221,7 @@ test.each(['node', 'list'] as const)(
     await vi.waitFor(() => expect(fetchById).toHaveBeenCalled());
     session.dispose();
     await rejected;
+    expect(finish).toHaveBeenCalledExactlyOnceWith({ error: expect.anything() });
     complete([
       {
         __typename: 'Post',
@@ -228,6 +231,7 @@ test.each(['node', 'list'] as const)(
       },
     ]);
     await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(finish).toHaveBeenCalledTimes(1);
     expect(client.store.dehydrate().records).toEqual([]);
     expect(client.store.dehydrate().lists).toEqual([]);
   },

@@ -99,6 +99,7 @@ import {
   type NormalizationInput,
 } from './normalization-input.ts';
 import OperationLifetime, { type RetainHandle } from './operation-lifetime.ts';
+import { observeTransport, type OperationListener } from './operation-observer.ts';
 import {
   hasNewerOptimisticDescendant,
   isOptimisticFieldKey,
@@ -1189,6 +1190,13 @@ export class FateClient<
   private readonly clientState = new ClientState(this, this.viewDataCache);
   private remoteWriteDepth = 0;
   private readonly transport: Transport<MutationMapFromDefinitions<Mutations>>;
+  private readonly aliases?: Transport<MutationMapFromDefinitions<Mutations>>;
+  private observer?: ReturnType<typeof observeTransport<MutationMapFromDefinitions<Mutations>>>;
+
+  private get dispatch() {
+    return this.aliases ?? this.observer?.transport ?? this.transport;
+  }
+
   // Weak keys ensure cached selections do not keep unmounted results alive.
   private readonly subtreeResults = new WeakMap<
     object,
@@ -1236,14 +1244,18 @@ export class FateClient<
     this.types = new Map(
       (options.types ?? []).map((entity) => [entity.type, { getId, ...entity }]),
     );
-    this.transport = withAliasSupport(
-      options.transport ?? {
-        fetchById: async (type) => {
-          throw new Error(`fate: No transport configured for '${type}'.`);
-        },
+    this.transport = options.transport ?? {
+      fetchById: async (type) => {
+        throw new Error(`fate: No transport configured for '${type}'.`);
       },
-      { mutations: this.mutationEntities, roots: this.roots, types: this.types },
-    );
+    };
+    if (!this.transport.supportsAliases) {
+      this.aliases = withAliasSupport(
+        this.transport,
+        { mutations: this.mutationEntities, roots: this.roots, types: this.types },
+        () => this.observer?.transport ?? this.transport,
+      );
+    }
 
     for (const config of this.types.values()) {
       if (config.refetch) {
@@ -2712,26 +2724,26 @@ export class FateClient<
       result = await this.trackPendingRequest(() =>
         options.identity
           ? separateSelectionArgs
-            ? this.transport.mutateDurably!(
+            ? this.dispatch.mutateDurably!(
                 key as any,
                 requestInput as any,
                 select,
                 options.identity,
                 argsPayload,
               )
-            : this.transport.mutateDurably!(
+            : this.dispatch.mutateDurably!(
                 key as any,
                 requestInput as any,
                 select,
                 options.identity,
               )
           : options.mutationId
-            ? this.transport.mutate!(key as any, requestInput as any, select, argsPayload, {
+            ? this.dispatch.mutate!(key as any, requestInput as any, select, argsPayload, {
                 mutationId: options.mutationId,
               })
             : separateSelectionArgs
-              ? this.transport.mutate!(key as any, requestInput as any, select, argsPayload)
-              : this.transport.mutate!(key as any, requestInput as any, select),
+              ? this.dispatch.mutate!(key as any, requestInput as any, select, argsPayload)
+              : this.dispatch.mutate!(key as any, requestInput as any, select),
       );
     } catch (error) {
       result = this.recoverResponse(error, options.plan, entity);
@@ -3754,7 +3766,7 @@ export class FateClient<
       }
     };
     try {
-      subscription.unsubscribe = this.transport.subscribeById!(
+      subscription.unsubscribe = this.dispatch.subscribeById!(
         type,
         id,
         remotePaths,
@@ -3900,7 +3912,7 @@ export class FateClient<
 
     let unsubscribe: () => void;
     try {
-      unsubscribe = this.transport.subscribeConnection!(
+      unsubscribe = this.dispatch.subscribeConnection!(
         connection.procedure,
         connection.type,
         connectionArgs,
@@ -4833,7 +4845,7 @@ export class FateClient<
       );
       let connectionResult;
       try {
-        connectionResult = await this.transport.fetchList(
+        connectionResult = await this.dispatch.fetchList!(
           connection.field,
           this.remoteSelection(connection.type, plan.paths, plan),
           this.clientState.remoteArgs(
@@ -5280,6 +5292,26 @@ export class FateClient<
     );
     this.cacheOnlyCopies.set(data, copy);
     return copy as T;
+  }
+
+  /**
+   * Observe reads and mutations after deduplication and alias expansion. The name is
+   * the entity type for by-ID reads and the procedure name for other operations.
+   * Listeners run in microtasks. Unsubscribing stops new notifications and allows
+   * completion callbacks for operations already started to run.
+   */
+  onOperation(listener: OperationListener): () => void {
+    const observer = (this.observer ??= observeTransport(
+      () => this.transport,
+      this.persistenceDisposal?.signal,
+    ));
+    const notify: OperationListener = (operation) => listener(operation);
+    observer.listeners.add(notify);
+    return () => {
+      if (observer.listeners.delete(notify) && !observer.listeners.size) {
+        this.observer = undefined;
+      }
+    };
   }
 
   /** Observes complete request results without throwing or suspending on a cache miss. */
@@ -7151,7 +7183,7 @@ export class FateClient<
       let records: Array<unknown>;
       try {
         records = await abortable(
-          this.transport.fetchById(type, ids, selection, fieldArgs, ...(context ? [context] : [])),
+          this.dispatch.fetchById(type, ids, selection, fieldArgs, ...(context ? [context] : [])),
           signal,
         );
       } catch (error) {
@@ -7192,7 +7224,7 @@ export class FateClient<
             let record: unknown;
             try {
               record = await abortable(
-                this.transport.fetchQuery!(
+                this.dispatch.fetchQuery!(
                   recipe.root,
                   selection,
                   requestArgs,
@@ -7566,7 +7598,7 @@ export class FateClient<
       let record: unknown;
       try {
         record = await abortable(
-          this.transport.fetchQuery!(
+          this.dispatch.fetchQuery!(
             item.procedure,
             this.remoteSelection(item.type, item.plan.paths, item.plan),
             this.clientState.remoteArgs(
@@ -7620,7 +7652,7 @@ export class FateClient<
       let value: unknown;
       try {
         value = await abortable(
-          this.transport.fetchQuery!(
+          this.dispatch.fetchQuery!(
             item.procedure,
             this.remoteSelection(item.type, item.plan.paths, item.plan),
             this.clientState.remoteArgs(
@@ -7662,7 +7694,7 @@ export class FateClient<
       let connection: Awaited<ReturnType<NonNullable<Transport['fetchList']>>>;
       try {
         connection = await abortable(
-          this.transport.fetchList!(
+          this.dispatch.fetchList!(
             item.procedure,
             this.remoteSelection(item.type, item.plan.paths, item.plan),
             this.clientState.remoteArgs(
