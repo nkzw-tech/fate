@@ -192,11 +192,11 @@ const operationResult = (
 };
 
 type QueryResolver<Context, Args = Record<string, unknown> | undefined, Output = unknown> = (
-  options: ResolverContext<Context, SourceInput<Args>>,
+  options: ResolverContext<Context, SourceInput<Args> & { select: Array<string> }>,
 ) => MaybePromise<Output>;
 
 type ListResolver<Context, Args = Record<string, unknown> | undefined, Output = unknown> = (
-  options: ResolverContext<Context, SourceInput<Args>>,
+  options: ResolverContext<Context, SourceInput<Args> & { select: Array<string> }>,
 ) => MaybePromise<ConnectionResult<Output> | PartialData<ConnectionResult<Output>>>;
 
 type MutationResolver<Context, Input = unknown, Output = unknown> = (
@@ -279,6 +279,10 @@ type LiveQueueItem =
 
 type WaitUntil = (promise: Promise<unknown>) => void;
 
+// Contextually type inline callbacks while retaining each operation's signature and metadata.
+type ContextualDefinitions<Definitions, Definition> = Definitions &
+  Record<string, Definition | (Definition & AnyRecord)>;
+
 type FateServerOptions<
   Context,
   Roots extends RootMap,
@@ -286,21 +290,25 @@ type FateServerOptions<
   Lists extends Record<string, ListDefinition<Context, any, any>>,
   Mutations extends Record<string, MutationDefinition<Context, any, any>>,
   AdapterContext,
+  SourceContext,
 > = {
-  context?: (options: ContextOptions<AdapterContext>) => MaybePromise<Context>;
+  // The callback supplies ctx. The adapter only constrains what that callback must return.
+  context?: (
+    options: ContextOptions<AdapterContext>,
+  ) => MaybePromise<Context & NoInfer<SourceContext>>;
   /** Collect sanitized resolver failures in native reads. Authorization and source failures stay fatal. */
   fieldErrors?: boolean;
   idempotency?: MutationIdempotency<Context>;
-  lists?: Lists;
+  lists?: ContextualDefinitions<Lists, ListDefinition<Context, any, any>>;
   live?: false | LiveConfig;
   /** Maximum bytes per native HTTP or live control POST. Defaults to 1 MiB. */
   maxBodyBytes?: number;
   /** Maximum operations per native HTTP or live control POST. Defaults to 250. */
   maxOperations?: number;
-  mutations?: Mutations;
-  queries?: Queries;
+  mutations?: ContextualDefinitions<Mutations, MutationDefinition<Context, any, any>>;
+  queries?: ContextualDefinitions<Queries, QueryDefinition<Context, any, any>>;
   roots: Roots;
-  sources: SourceResolver<Context>;
+  sources: SourceResolver<SourceContext>;
 };
 
 type RootView<Root> = Root extends ServerRootView
@@ -832,12 +840,16 @@ const sourceScore = (source: SourceDefinition<AnyRecord>) =>
   Object.keys(source.view.fields).length + Object.keys(source.relations ?? {}).length;
 
 export function createFateServer<
-  Context = unknown,
+  RequestContext = unknown,
   Roots extends RootMap = RootMap,
-  Queries extends Record<string, QueryDefinition<Context, any, any>> = Record<never, never>,
-  Lists extends Record<string, ListDefinition<Context, any, any>> = Record<never, never>,
-  Mutations extends Record<string, MutationDefinition<Context, any, any>> = Record<never, never>,
+  Queries extends Record<string, QueryDefinition<RequestContext, any, any>> = Record<never, never>,
+  Lists extends Record<string, ListDefinition<RequestContext, any, any>> = Record<never, never>,
+  Mutations extends Record<string, MutationDefinition<RequestContext, any, any>> = Record<
+    never,
+    never
+  >,
   AdapterContext = unknown,
+  SourceContext = RequestContext,
 >({
   context,
   fieldErrors,
@@ -850,10 +862,16 @@ export function createFateServer<
   queries,
   roots,
   sources,
-}: FateServerOptions<Context, Roots, Queries, Lists, Mutations, AdapterContext>): FateServer<
-  NativeFateAPI<Roots, Queries, Lists, Mutations>,
-  AdapterContext
-> {
+}: FateServerOptions<
+  RequestContext,
+  Roots,
+  Queries,
+  Lists,
+  Mutations,
+  AdapterContext,
+  SourceContext
+>): FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext> {
+  type Context = RequestContext & SourceContext;
   for (const [name, limit] of Object.entries({ maxBodyBytes, maxOperations })) {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
       throw new Error(`fate: ${name} must be a positive safe integer.`);
