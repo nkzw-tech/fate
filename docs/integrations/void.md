@@ -630,7 +630,11 @@ Make sure your route filenames match the paths passed to the client.
 
 ## Live Transport
 
-Void distributes live updates across requests and connected clients. Missed events are not replayed after a reconnect.
+Void distributes live updates across requests and connected clients. It tracks a cursor per topic without storing event history.
+
+When a subscription resumes, fate refreshes the record or loaded list window if Void reports missed events. This requires a `void/live/client` version with subscription `onStatus` support. With an older server that cannot compare topic cursors, the client requests a refresh on every successful resubscription.
+
+If the server revokes access, fate stops the affected subscription and reports `FORBIDDEN` through `onLiveError`. A list can keep receiving scoped updates if it loses access only to the shared broadcast topic.
 
 ## Cloudflare Deployment
 

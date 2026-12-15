@@ -250,7 +250,11 @@ If deleting the object also changes another object, emit an update for that obje
 live.update('Post', postId, { changed: ['commentCount', 'comments'] });
 ```
 
-You can pass an `eventId` when emitting. fate sends it on the native SSE event and includes the last received event ID when it resubscribes after a reconnect:
+## Reconnecting
+
+After a disconnect, the default native SSE bus asks fate to refresh each active view once the server accepts its subscription again. fate reads the selected fields for a record or refreshes the loaded pages of a list. It does this even if the stream disconnected before the first event arrived.
+
+A refresh restores the current data. If you need every intermediate event, use a custom bus that replays events from `lastEventId`. Pass an `eventId` when emitting so fate can send the last received ID when it resubscribes.
 
 ```tsx
 live.update('Post', input.id, {
@@ -259,7 +263,9 @@ live.update('Post', input.id, {
 });
 ```
 
-The default event bus doesn't replay missed events after a disconnect. For that, provide a custom live bus that resumes from `lastEventId`.
+Custom buses can opt into the same refresh by setting `recoverOnReconnect: true`. If your bus replays events, leave this option unset or set it to `false` when extending `createLiveEventBus()`.
+
+[Void subscriptions](/integrations/void#live-transport) use topic cursors to skip refreshes when no events were missed.
 
 ## Error Handling
 
