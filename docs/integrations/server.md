@@ -213,6 +213,39 @@ const viewer = {
 
 Publish changes with `live.connection('User.threads', { id: userId }).invalidate()`. Even an edge event refreshes the list through the subscriber's query. [Authorize the scoped topic](/guide/live-views#authorizing-subscriptions) separately from broadcasts. The generated transport marks the list as mixed automatically. For a hand-written transport, include `mixedLists: ['User.threads']`.
 
+### References between custom sources
+
+If a post stores its author's ID and another API serves the user, declare `author` as a `reference`. The client selects `author.name` like any other nested field.
+
+```ts
+import { dataView, reference, type SourceRegistry } from '@nkzw/fate/server';
+
+const user = dataView<{ id: string; name: string }>('User')({ id: true, name: true });
+const post = dataView<{ authorId: string | null; id: string; title: string }>('Post')({
+  author: reference(user, { from: 'authorId' }),
+  id: true,
+  title: true,
+});
+
+const posts = { id: 'id', view: post };
+const users = { id: 'id', view: user };
+const registry: SourceRegistry<AppContext> = new Map();
+registry.set(posts, {
+  byIds: ({ ctx, ids }) => ctx.api.posts(ids),
+});
+registry.set(users, {
+  byIds: ({ ctx, ids, plan }) => ctx.api.visibleUsers(ids, plan.root.selectedFields),
+});
+```
+
+For a row like `{ id: 'p1', author: { id: 'u1' } }`, use `author: reference(user)`. If the post already includes the user data, keep using `author: user`. For a list of related records, see [custom lists on a record](#custom-lists-on-a-record).
+
+Register exactly one source with the referenced view and a `byIds` handler in the same registry. Return rows with an `id` in any order. Enforce access in the handler and omit records the viewer can't read. A missing key or omitted row resolves to `null`. Even a selection of just `author.id` goes through the handler. Declaring a reference alone doesn't expose the user as a top-level by-ID or live operation.
+
+fate batches distinct IDs from the visible page at each level. A source that chooses columns can read `plan.root.selectedFields` for local fields like `authorId`. The user source receives its own selection and arguments. Forward the full resolver `input` so compatible reads can share rows within a read-only native request. Each selection still runs its own field checks.
+
+A server `memo` can select a field through a chain of references, such as `field('author.team.name')`. Select a specific field, including `id` if that's all you need. Paths that mix references with embedded relations or lists aren't supported as memo dependencies.
+
 ## Native fate protocol
 
 Create a source adapter for your ORM, pass it to `createFateServer`, and add a route for the HTTP handler:
