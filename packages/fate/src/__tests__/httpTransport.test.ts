@@ -1600,3 +1600,23 @@ test('a transient list registration failure retries on reconnect', async () => {
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
   dispose();
 });
+
+test('canceling a pending topic stops connector retries without a live error', async () => {
+  let pending: AbortSignal | undefined;
+  const onError = vi.fn();
+  const transport = createHTTPTransport({
+    live: () => ({
+      subscribe({ signal }) {
+        pending = signal;
+        return new Promise((_, reject) =>
+          signal?.addEventListener('abort', () => reject(signal.reason)),
+        );
+      },
+    }),
+    url: 'http://local/fate',
+  });
+  transport.subscribeById!('Post', '1', ['id'], undefined, { onData: vi.fn(), onError })();
+  expect(pending?.aborted).toBe(true);
+  await Promise.resolve();
+  expect(onError).not.toHaveBeenCalled();
+});

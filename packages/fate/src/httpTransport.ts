@@ -59,13 +59,19 @@ type LiveConnectorOptions = {
   withCredentials?: boolean;
 };
 
+type LiveSubscriptionStatus =
+  | { state: 'connecting' | 'paused' | 'retrying' }
+  | { missed: boolean; state: 'live' }
+  | { error: Error; state: 'refused' };
+
 type LiveConnectorClient = {
   close?(): void;
   subscribe<Data = unknown>(options: {
     id: string;
     lastEventId?: string;
     onEvent?: (event: VoidLiveClientEvent<Data>) => void;
-    onStatus?: (status: { missed?: boolean; state: string }) => void;
+    onStatus?: (status: LiveSubscriptionStatus) => void;
+    signal?: AbortSignal;
     topic: string;
   }): Promise<() => Promise<void> | void>;
 };
@@ -196,7 +202,9 @@ const reportSubscriptionError = (subscription: LiveSubscription, error: unknown)
 // Void 1.15 forwards only the response body as Error.message. The subscription
 // hook uses a fixed wire code so unrelated connector errors keep their semantics.
 const isLiveRefusal = (error: unknown) =>
-  error instanceof Error && error.message === 'FATE_LIVE_FORBIDDEN';
+  error instanceof Error &&
+  (error.message === 'FATE_LIVE_FORBIDDEN' ||
+    ('code' in error && (error.code === 'FORBIDDEN' || error.code === 'REVOKED')));
 
 const liveRefusal = { code: 'FORBIDDEN', message: 'Live subscription refused.' } as const;
 
@@ -650,6 +658,81 @@ export function createHTTPTransport<
       }
     };
 
+    const subscribeTopics = <Data>(
+      liveId: string,
+      subscription: LiveSubscription,
+      queue: { recover(): void; reset(): void },
+      onEvent: (event: VoidLiveClientEvent<Data>) => void,
+      topic: string,
+      globalTopic?: string,
+    ) => {
+      const { client, controller } = getLiveClient();
+      const pending = new AbortController();
+      const unsubscribers: Array<() => Promise<void> | void> = [];
+      const active = () => liveSubscriptions.has(liveId);
+      const reset = () => {
+        pending.abort();
+        queue.reset();
+      };
+      subscription.reset = reset;
+      const dispose = () => {
+        if (liveSubscriptions.delete(liveId)) {
+          reset();
+          for (const unsubscribe of unsubscribers) {
+            void unsubscribeTopic(subscription, controller.signal, unsubscribe);
+          }
+        }
+      };
+      const subscribe = async (id: string, topic: string) => {
+        const fail = (error: unknown) => {
+          if (!active()) {
+            return;
+          }
+          // A scoped list can keep receiving updates without its broadcast topic.
+          if (id === liveId) {
+            dispose();
+          }
+          if (!isLiveRefusal(error)) {
+            reportSubscriptionError(subscription, error);
+          } else if (id === liveId) {
+            reportRegistrationFailure(subscription);
+          }
+        };
+        let refused = false;
+        try {
+          const unsubscribe = await client.subscribe<Data>({
+            id,
+            onEvent,
+            onStatus(status) {
+              if (status.state === 'live' && status.missed && active()) {
+                queue.recover();
+              } else if (status.state === 'refused') {
+                refused = true;
+                fail(status.error);
+              }
+            },
+            signal: pending.signal,
+            topic,
+          });
+          if (active()) {
+            unsubscribers.push(unsubscribe);
+          } else {
+            await unsubscribeTopic(subscription, controller.signal, unsubscribe);
+          }
+        } catch (error) {
+          // The first refusal also rejects subscribe(). Later ones only emit a status.
+          if (!refused) {
+            fail(error);
+          }
+        }
+      };
+      void subscribe(liveId, topic);
+      if (globalTopic && active()) {
+        void subscribe(`${liveId}:global`, globalTopic);
+      }
+      return dispose;
+    };
+
     const getNativeLiveClient = () => {
       if (nativeLiveClient) {
         return nativeLiveClient;
@@ -1021,68 +1104,39 @@ export function createHTTPTransport<
         (signal) => fetchAndDeliver(subscription.select, signal),
         (error) => reportSubscriptionError(subscription, error),
       );
-      const { client, controller } = getLiveClient();
-      subscription.reset = updates.reset;
-      const unsubscribePromise = client
-        .subscribe<LiveEntityPayload>({
-          id: liveId,
-          onEvent(event) {
-            if (!liveSubscriptions.has(liveId)) {
-              return;
-            }
-            if (event.type === 'delete') {
-              updates.reset();
-              if (event.data.revision === undefined) {
-                handlers.onDelete?.(event.data.id ?? id);
-              } else {
-                handlers.onDelete?.(event.data.id ?? id, event.data.revision);
-              }
-              return;
-            }
-
-            const explicitSelect = Array.isArray(event.data.select) ? event.data.select : null;
-            const liveSelect =
-              explicitSelect ?? filterLiveSelection(subscription.select, event.data.changed);
-            if (liveSelect?.length === 0) {
-              return;
-            }
-
-            updates.push({ data: event.data, select: liveSelect });
-          },
-          onStatus(status) {
-            if (status.state === 'live' && status.missed && liveSubscriptions.has(liveId)) {
-              updates.recover();
-            }
-          },
-          topic: liveEntityTopic(type, id),
-        })
-        .catch((error) => {
-          updates.reset();
-          liveSubscriptions.delete(liveId);
-          if (!controller.signal.aborted) {
-            if (isLiveRefusal(error)) {
-              reportRegistrationFailure(subscription);
-            } else {
-              reportSubscriptionError(subscription, error);
-            }
+      return subscribeTopics<LiveEntityPayload>(
+        liveId,
+        subscription,
+        updates,
+        (event) => {
+          if (!liveSubscriptions.has(liveId)) {
+            return;
           }
-          return null;
-        });
+          if (event.type === 'delete') {
+            updates.reset();
+            if (event.data.revision === undefined) {
+              handlers.onDelete?.(event.data.id ?? id);
+            } else {
+              handlers.onDelete?.(event.data.id ?? id, event.data.revision);
+            }
+            return;
+          }
 
-      return () => {
-        if (!liveSubscriptions.delete(liveId)) {
-          return;
-        }
-        updates.reset();
-        void unsubscribePromise.then((unsubscribe) =>
-          unsubscribeTopic(subscription, controller.signal, unsubscribe),
-        );
-      };
+          const explicitSelect = Array.isArray(event.data.select) ? event.data.select : null;
+          const liveSelect =
+            explicitSelect ?? filterLiveSelection(subscription.select, event.data.changed);
+          if (liveSelect?.length === 0) {
+            return;
+          }
+
+          updates.push({ data: event.data, select: liveSelect });
+        },
+        liveEntityTopic(type, id),
+      );
     };
 
     transport.subscribeConnection = (procedure, type, args, select, selectionArgs, handlers) => {
       const liveId = String(++liveNextId);
-      const globalLiveId = `${liveId}:global`;
       const subscription: LiveSubscription = {
         args,
         handlers,
@@ -1204,52 +1258,14 @@ export function createHTTPTransport<
         };
       }
 
-      const { client, controller } = getLiveClient();
-      subscription.reset = events.reset;
-      const unsubscribers: Array<() => Promise<void> | void> = [];
-      const dispose = () => {
-        if (!liveSubscriptions.delete(liveId)) {
-          return;
-        }
-        events.reset();
-        for (const unsubscribe of unsubscribers.splice(0)) {
-          void unsubscribeTopic(subscription, controller.signal, unsubscribe);
-        }
-      };
-      const subscribeTopic = async (id: string, topic: string) => {
-        try {
-          const unsubscribe = await client.subscribe({
-            id,
-            onEvent: handleEvent,
-            onStatus(status) {
-              if (status.state === 'live' && status.missed && isActive()) {
-                events.recover();
-              }
-            },
-            topic,
-          });
-          if (isActive()) {
-            unsubscribers.push(unsubscribe);
-          } else {
-            await unsubscribeTopic(subscription, controller.signal, unsubscribe);
-          }
-        } catch (error) {
-          if (isActive()) {
-            // A list can still receive scoped events without the shared topic.
-            if (id === liveId) {
-              dispose();
-            }
-            if (!isLiveRefusal(error)) {
-              reportSubscriptionError(subscription, error);
-            } else if (id === liveId) {
-              reportRegistrationFailure(subscription);
-            }
-          }
-        }
-      };
-      void subscribeTopic(liveId, liveConnectionTopic(procedure, args));
-      void subscribeTopic(globalLiveId, liveGlobalConnectionTopic(procedure));
-      return dispose;
+      return subscribeTopics(
+        liveId,
+        subscription,
+        events,
+        handleEvent,
+        liveConnectionTopic(procedure, args),
+        liveGlobalConnectionTopic(procedure),
+      );
     };
   }
 

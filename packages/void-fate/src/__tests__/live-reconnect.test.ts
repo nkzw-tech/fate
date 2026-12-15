@@ -3,7 +3,7 @@ import { expect, test, vi } from 'vite-plus/test';
 import { connectLiveStream } from 'void/live/client';
 
 type Post = { __typename: 'Post'; id: string; title: string };
-type Operation = { id: string; kind: string; resume?: string };
+type Operation = { id: string; kind: string; resume?: string; topic: string };
 const PostView = view<Post>()({ id: true, title: true });
 const liveUrl = 'http://local/fate-live';
 const topic = 'entity:Post:post-1';
@@ -28,6 +28,7 @@ const setup = (cursors = true) => {
   const post: Post = { __typename: 'Post', id: 'post-1', title: 'Draft' };
   const controls: Array<Operation> = [];
   let version = 0;
+  let denied = false;
   const cursor = () => `epoch:${version}`;
   const read = vi.fn(() => [{ ...post }]);
   const onLiveError = vi.fn();
@@ -40,15 +41,24 @@ const setup = (cursors = true) => {
         return Response.json({
           accepted: true,
           connectionId,
-          results: operations.map(({ id, kind, resume }: Operation) => ({
-            id,
-            kind,
-            ok: true,
-            ...(cursors && {
-              cursor: cursor(),
-              missed: resume !== undefined && resume !== cursor(),
-            }),
-          })),
+          results: operations.map(({ id, kind, resume }: Operation) =>
+            denied
+              ? {
+                  error: { code: 'FORBIDDEN', message: 'Forbidden' },
+                  id,
+                  kind,
+                  ok: false,
+                }
+              : {
+                  id,
+                  kind,
+                  ok: true,
+                  ...(cursors && {
+                    cursor: cursor(),
+                    missed: resume !== undefined && resume !== cursor(),
+                  }),
+                },
+          ),
         });
       }
       return Response.json({
@@ -76,6 +86,14 @@ const setup = (cursors = true) => {
       await new Promise<void>((resolve) => setImmediate(resolve));
     },
     read,
+    revoke: (id = '1') =>
+      send('revoked', {
+        subscriptionId: id,
+        topic: controls.find((operation) => operation.id === id)?.topic,
+      }),
+    setDenied: (value: boolean) => {
+      denied = value;
+    },
     setTitle(title: string, deliver = true) {
       post.title = title;
       version++;
@@ -146,5 +164,64 @@ test('a clean reconnect needs no reads and two missed list topics need one recov
   await server.open();
   await waitFor(() => expect(onRecover).toHaveBeenCalledOnce());
   expect(server.controls).toHaveLength(6);
+  dispose();
+});
+
+test.each(['initial', 'reconnect', 'revoked'])(
+  'reports a refused subscription once and allows a new reader (%s)',
+  async (when) => {
+    const server = setup();
+    if (when === 'initial') {
+      server.setDenied(true);
+    }
+    const dispose = server.watch();
+    await server.open();
+    if (when === 'reconnect') {
+      server.drop();
+      server.setTitle('Inaccessible', false);
+      server.setDenied(true);
+      await server.open();
+    } else if (when === 'revoked') {
+      server.revoke();
+    }
+    await waitFor(() =>
+      expect(server.onLiveError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'FORBIDDEN' }),
+      ),
+    );
+    expect(server.onLiveError).toHaveBeenCalledTimes(when === 'reconnect' ? 2 : 1);
+    expect(server.read).not.toHaveBeenCalled();
+    server.setDenied(false);
+    const next = server.watch();
+    dispose();
+    await server.open();
+    expect(server.controls.at(-1)?.id).toBe('2');
+    next();
+  },
+);
+
+test('losing the broadcast topic keeps the scoped list live until its own access is revoked', async () => {
+  const server = setup();
+  const onError = vi.fn();
+  const onRecover = vi.fn();
+  const dispose = server.transport.subscribeConnection!(
+    'posts',
+    'Post',
+    undefined,
+    ['title'],
+    undefined,
+    { onError, onEvent: vi.fn(), onRecover },
+  );
+  await server.open();
+  server.revoke('1:global');
+  expect(onError).not.toHaveBeenCalled();
+  server.drop();
+  server.setTitle('Changed', false);
+  await server.open();
+  expect(server.controls.map(({ id }) => id)).toEqual(['1', '1:global', '1']);
+  expect(onRecover).toHaveBeenCalledOnce();
+  onError.mockClear();
+  server.revoke();
+  expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'FORBIDDEN' }));
   dispose();
 });
