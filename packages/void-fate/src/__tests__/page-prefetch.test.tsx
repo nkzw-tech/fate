@@ -78,6 +78,74 @@ afterEach(() => {
   act(() => root.unmount());
 });
 
+function NestedSection() {
+  const { post } = usePageRequest(request);
+  return <p>{useView(Detail, post).body}</p>;
+}
+
+test.each([
+  ['inherited', false],
+  ['inherited', true],
+  ['explicit', false],
+  ['explicit', true],
+  ['outside', false],
+  ['outside', true],
+] as const)('reads with the %s page mode (prefetch = %s)', async (mode, prefetch) => {
+  await setup();
+  if (!prefetch) {
+    router.prefetchSignal = undefined;
+  }
+  client.write('Post', { ...post, body: 'stale' }, new Set(['title', 'body']));
+  await act(async () => {
+    root.render(
+      <VoidFateClient userId="a">
+        {mode === 'outside' ? (
+          <NestedSection />
+        ) : (
+          <FatePage
+            missing={null}
+            preview="loading"
+            record="1"
+            status="navigated"
+            unavailable={null}
+          >
+            <section>
+              {mode === 'inherited' ? <NestedSection /> : <PostBody mode="cache-first" />}
+            </section>
+          </FatePage>
+        )}
+      </VoidFateClient>,
+    );
+  });
+  expect(fetchById).toHaveBeenCalledTimes(mode === 'inherited' ? 1 : 0);
+  expect(container.textContent).toBe(mode === 'inherited' ? 'fresh' : 'stale');
+});
+
+test.each(['prefetch', 'page'])(
+  'shares a cache-first miss when the %s starts first',
+  async (first) => {
+    const { signal } = await setup();
+    const response = Promise.withResolvers<Array<typeof post>>();
+    fetchById.mockReturnValueOnce(response.promise);
+    const prefetch = () => context.fate.request(signal, request);
+    const pending = first === 'prefetch' ? prefetch() : undefined;
+    await act(async () => {
+      root.render(
+        <VoidFateClient userId="a">
+          <PostBody mode="cache-first" />
+        </VoidFateClient>,
+      );
+    });
+    const done = pending ?? prefetch();
+    await act(async () => {
+      response.resolve([post]);
+      await done;
+    });
+    expect(container.textContent).toBe('fresh');
+    expect(fetchById).toHaveBeenCalledOnce();
+  },
+);
+
 test('a visit shares a pending prefetch and takes ownership of its data', async () => {
   const controller = await setup();
   const response = Promise.withResolvers<Array<typeof post>>();
@@ -332,30 +400,40 @@ test('changing the query without a matching prefetch still refreshes the page', 
   expect(fetchById).toHaveBeenCalledTimes(2);
 });
 
-test('a late prefetch revalidates a hydrated page when only the query changes', async () => {
-  router.prefetchSignal = undefined;
-  router.url = new URL('https://example.com/post/1');
-  client = makeClient(0);
-  fetchById.mockResolvedValueOnce([{ ...post, body: 'SSR' }]);
-  await client.request(request);
-  const snapshot = { ...client.dehydrate(), id: crypto.randomUUID() };
-  const tree = <VoidFateClient userId="a">{page(snapshot)}</VoidFateClient>;
-  container.innerHTML = renderToString(tree);
-  client = makeClient(0);
-  fetchById.mockClear();
-  await act(async () => {
-    root = hydrateRoot(container, tree);
-  });
-  expect(container.textContent).toBe('SSR');
-  expect(fetchById).not.toHaveBeenCalled();
-  const next = new AbortController();
-  router.prefetchSignal = next.signal;
-  router.url = new URL('https://example.com/post/1?view=full');
-  await render();
-  await act(() => context.fate.request(next.signal, request));
-  expect(fetchById).toHaveBeenCalledOnce();
-  expect(container.textContent).toBe('fresh');
-});
+test.each(['late', 'partial'])(
+  'a %s prefetch revalidates a hydrated page when only the query changes',
+  async (kind) => {
+    router.prefetchSignal = undefined;
+    router.url = new URL('https://example.com/post/1');
+    client = makeClient(0);
+    fetchById.mockResolvedValueOnce([{ ...post, body: 'SSR' }]);
+    await client.request(request);
+    const snapshot = { ...client.dehydrate(), id: crypto.randomUUID() };
+    const tree = <VoidFateClient userId="a">{page(snapshot)}</VoidFateClient>;
+    container.innerHTML = renderToString(tree);
+    client = makeClient(0);
+    fetchById.mockClear();
+    await act(async () => {
+      root = hydrateRoot(container, tree);
+    });
+    expect(container.textContent).toBe('SSR');
+    expect(fetchById).not.toHaveBeenCalled();
+    const next = new AbortController();
+    router.prefetchSignal = next.signal;
+    router.url = new URL('https://example.com/post/1?view=full');
+    if (kind === 'partial') {
+      fetchById.mockResolvedValueOnce([{ id: '1', title: 'New' }]);
+      await act(() => context.fate.request(next.signal, { post: { id: '1', view: Summary } }));
+      await render();
+      expect(fetchById).toHaveBeenCalledTimes(2);
+    } else {
+      await render();
+      await act(() => context.fate.request(next.signal, request));
+      expect(fetchById).toHaveBeenCalledOnce();
+    }
+    expect(container.textContent).toBe('fresh');
+  },
+);
 
 test.each([true, false])(
   'computes one request key per render with prefetch = %s',

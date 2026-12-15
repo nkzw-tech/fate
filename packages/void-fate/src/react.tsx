@@ -16,9 +16,11 @@ import {
 import { useRouter } from '@void/react';
 import {
   Component,
+  createContext,
   type ReactNode,
   Suspense,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -215,22 +217,29 @@ function usePageVisit() {
   return prefetchSignal;
 }
 
-/** Read the page's exact request, sharing any matching work started by Void. */
+const PageMode = createContext<FatePageMode | undefined>(undefined);
+
+/** Share Void's prefetch and inherit the closest FatePage's mode by default. */
 export function usePageRequest<const R extends Request>(
   request: CheckedRequest<PageRoots, R>,
-  options: Pick<RequestOptions, 'persist'> & { mode: FatePageMode },
+  options?: { mode?: FatePageMode | undefined; persist?: RequestOptions['persist'] },
 ): RequestResult<PageRoots, R> {
   const client = useFateClient();
+  const pageMode = useContext(PageMode);
+  const mode = options?.mode ?? pageMode ?? 'cache-first';
   const signal = usePageVisit();
-  const maxAge = options.persist?.maxAge;
+  const maxAge = options?.persist?.maxAge;
   const revalidated = useMemo(
     () => (signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined),
     [client, signal, maxAge],
   );
-  return useRequest<R, PageRoots>(
-    request,
-    revalidated ? { ...options, mode: 'stale-while-revalidate', revalidated } : options,
-  );
+  return useRequest<R, PageRoots>(request, {
+    // A query-only navigation can reuse a hydrated page and its original
+    // cache-first mode, including when forwarded through the render prop.
+    mode: revalidated && pageMode === 'cache-first' ? 'stale-while-revalidate' : mode,
+    persist: options?.persist,
+    revalidated,
+  });
 }
 
 export type FateHydrateProps = Readonly<{
@@ -321,8 +330,8 @@ type FatePageBaseProps = Readonly<{
    * `unavailable` is shown. Defaults to `true`.
    */
   available?: boolean | undefined;
-  /** Renders the page with the request mode to pass to `useRequest`. */
-  children: (mode: FatePageMode) => ReactNode;
+  /** Page content or a render function that passes the mode to plain `useRequest` calls. */
+  children: ReactNode | ((mode: FatePageMode) => ReactNode);
   /** Shown while `preview` suspends. Without it, the nearest `Suspense` boundary is used. */
   fallback?: ReactNode;
   /** Shown when the record doesn't exist. */
@@ -343,7 +352,7 @@ type FatePageRecord = string | number;
 function PageContent({
   children,
   status,
-}: Readonly<{ children: (mode: FatePageMode) => ReactNode; status: FatePageStatus }>) {
+}: Readonly<{ children: FatePageBaseProps['children']; status: FatePageStatus }>) {
   // This sits inside the page's Suspense boundary: if it sat above, the
   // re-render once React hydrates would reach the boundary before it hydrates,
   // and React would replace the server HTML with the preview.
@@ -351,7 +360,12 @@ function PageContent({
   const [mode] = useState(() => getFatePageMode(status, hydrating));
   // Finishing hydration changes the flag, but the mode stays fixed. Keep the
   // same children so nested Suspense boundaries can hydrate at their own pace.
-  return useMemo(() => children(mode), [children, mode]);
+  return useMemo(
+    () => (
+      <PageMode value={mode}>{typeof children === 'function' ? children(mode) : children}</PageMode>
+    ),
+    [children, mode],
+  );
 }
 
 export type FatePageProps = FatePageBaseProps &

@@ -508,7 +508,7 @@ Use the same request in the page's `prefetch` export and in `usePageRequest`. Th
 
 ```tsx
 // pages/post/[id].tsx
-import { FatePage, type FatePageMode, usePageRequest } from 'void-fate/react';
+import { FatePage, usePageRequest } from 'void-fate/react';
 import type { PageClientProps, PagePrefetch } from 'void/routes';
 import { PostCard, PostView } from '../../src/ui/PostCard.tsx';
 import type { Props } from './[id].server.ts';
@@ -524,8 +524,8 @@ export const clientProps: PageClientProps<'/post/[id]'> = ({ params }) => ({
   status: 'navigated',
 });
 
-function Post({ id, mode }: { id: string; mode: FatePageMode }) {
-  const { post } = usePageRequest(postRequest(id), { mode });
+function Post({ id }: { id: string }) {
+  const { post } = usePageRequest(postRequest(id));
   return <PostCard detail post={post} />;
 }
 
@@ -538,11 +538,13 @@ export default function PostPage(props: Props) {
       record={props.id}
       unavailable={<SignIn />}
     >
-      {(mode) => <Post id={props.id} mode={mode} />}
+      <Post id={props.id} />
     </FatePage>
   );
 }
 ```
+
+`usePageRequest` inherits the nearest `FatePage` mode and defaults to `cache-first` outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook still shares the visit's revalidation. Plain `useRequest` keeps its own defaults.
 
 The optional `clientProps` export lets Void skip the page loader on a visit. Omit it when you need a server redirect, permissions check or other loader data. Always enforce permissions in the fate server.
 
