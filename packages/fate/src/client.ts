@@ -121,7 +121,12 @@ import type {
   PersistenceSession,
   RequestPersistenceOptions,
 } from './persistence-types.ts';
-import { FateEntityError, FateRequestError, type FateLiveConnectionEvent } from './protocol.ts';
+import {
+  FateEntityError,
+  FateLiveListError,
+  FateRequestError,
+  type FateLiveConnectionEvent,
+} from './protocol.ts';
 import {
   abortable,
   readControl,
@@ -323,6 +328,10 @@ type ScalarEntityRead = Readonly<{
   plan: SelectionPlan;
 }>;
 type EntityResolution = { id: EntityId; next?: EntityResolution };
+
+const isAccessRefusal = (error: FateRequestError) =>
+  error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND';
+
 type LiveConnectionTarget = {
   connection: ConnectionMetadata;
   pageLimit: number | null;
@@ -3800,10 +3809,7 @@ export class FateClient<
               return;
             }
             this.reportLiveError(error);
-            if (
-              error instanceof FateEntityError &&
-              (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')
-            ) {
+            if (error instanceof FateEntityError && isAccessRefusal(error)) {
               close();
             }
           },
@@ -3903,6 +3909,15 @@ export class FateClient<
           onError: (error) => {
             if (!this.persistenceDisposal?.signal.aborted) {
               this.reportLiveError(error);
+              if (error instanceof FateLiveListError && isAccessRefusal(error)) {
+                const current = this.liveSubscriptions.get(key);
+                if (current?.connections === connections) {
+                  // Old disposers must never release a subsequent subscription.
+                  connections.clear();
+                  this.liveSubscriptions.delete(key);
+                  current.unsubscribe();
+                }
+              }
             }
           },
           ...(plan.boundaries && { fieldErrors: true }),

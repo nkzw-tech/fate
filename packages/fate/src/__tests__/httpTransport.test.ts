@@ -2,6 +2,7 @@ import { expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
+import { FateEntityError } from '../protocol.ts';
 import { view } from '../view.ts';
 import waitFor from './waitFor.ts';
 
@@ -1381,7 +1382,7 @@ test('a native entity refusal ends only its view, and shared control errors end 
   const fetch = liveControlFetch();
   const error = { code: 'NOT_FOUND', message: 'Missing.' };
   fetch.mockResolvedValueOnce(
-    jsonResponse({ results: [{ error, id: '1', ok: false }], version: 1 }),
+    Response.json({ results: [{ error, id: 'live', ok: false }], version: 1 }, { status: 404 }),
   );
   const onLiveError = vi.fn();
   const client = createClient({
@@ -1523,4 +1524,79 @@ test('splits oversized native reconnect batches and preserves replay cursors', a
     disposeA();
     disposeB();
   }
+});
+
+test('a native control refusal on reconnect reaches only the denied subscription', async () => {
+  const denied = vi.fn();
+  const allowed = { onData: vi.fn(), onError: vi.fn() };
+  const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+    const { operations } = JSON.parse(String(init?.body));
+    return jsonResponse({
+      results: operations.map(({ id }: { id: string }) =>
+        operations.length === 2 && id === '1'
+          ? { error: { code: 'FORBIDDEN', message: 'Refused' }, id, ok: false }
+          : { data: null, id, ok: true },
+      ),
+      version: 1,
+    });
+  });
+  const transport = createHTTPTransport({
+    eventSource: resetMockEventSource(),
+    fetch,
+    url: 'http://local/fate',
+  });
+  const first = transport.subscribeById!('Post', 'a', new Set(['id']), undefined, {
+    onData: vi.fn(),
+    onError: denied,
+  });
+  const second = transport.subscribeById!('Post', 'b', new Set(['id']), undefined, allowed);
+  const source = await openLiveStream();
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  source.emit('open');
+  await waitFor(() => expect(denied).toHaveBeenCalledOnce());
+  expect(denied.mock.calls[0][0]).toBeInstanceOf(FateEntityError);
+  expect(denied.mock.calls[0][0]).toMatchObject({ code: 'FORBIDDEN' });
+  expect(allowed.onError).not.toHaveBeenCalled();
+  source.message({ event: { data: { id: 'b' }, type: 'update' }, id: '2', kind: 'next' }, 'next');
+  expect(allowed.onData).toHaveBeenCalledWith({ id: 'b' });
+  first();
+  second();
+});
+
+test('a transient list registration failure retries on reconnect', async () => {
+  const fetch = liveControlFetch();
+  fetch.mockResolvedValueOnce(
+    jsonResponse({
+      results: [{ error: { code: 'INTERNAL_ERROR', message: 'Unavailable' }, id: '1', ok: false }],
+      version: 1,
+    }),
+  );
+  const onLiveError = vi.fn();
+  const client = createClient({
+    onLiveError,
+    roots: {},
+    transport: createHTTPTransport({
+      eventSource: resetMockEventSource(),
+      fetch,
+      url: 'http://local/fate',
+    }),
+    types: [{ type: 'Post' }],
+  });
+  const dispose = client.subscribeLiveListView(
+    view<{ __typename: 'Post'; id: string; title: string }>()({ title: true }),
+    {
+      field: 'posts',
+      key: 'posts',
+      owner: 'posts',
+      procedure: 'posts',
+      root: true,
+      type: 'Post',
+    },
+  );
+  const source = await openLiveStream();
+  await waitFor(() => expect(onLiveError).toHaveBeenCalledOnce());
+  expect(source.closed).toBe(false);
+  source.emit('open');
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  dispose();
 });

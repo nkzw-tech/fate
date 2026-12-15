@@ -9,10 +9,16 @@ import type {
   FateLiveControlRequest,
   FateLiveMessage,
   FateLiveSubscribeOperation,
+  FateProtocolError,
   FateProtocolRequest,
   FateProtocolResponse,
 } from './protocol.ts';
-import { errorCodeFromStatus, FateEntityError, FateRequestError } from './protocol.ts';
+import {
+  errorCodeFromStatus,
+  FateEntityError,
+  FateLiveListError,
+  FateRequestError,
+} from './protocol.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isRecord } from './record.ts';
 import type { Transport } from './transport.ts';
@@ -174,6 +180,21 @@ const createLiveEventQueue = <Event>(
 
 const reportSubscriptionError = (subscription: LiveSubscription, error: unknown) => {
   subscription.handlers.onError?.(error);
+};
+
+// Void 1.15 forwards only the response body as Error.message. The subscription
+// hook uses a fixed wire code so unrelated connector errors keep their semantics.
+const isLiveRefusal = (error: unknown) =>
+  error instanceof Error && error.message === 'FATE_LIVE_FORBIDDEN';
+
+const liveRefusal = { code: 'FORBIDDEN', message: 'Live subscription refused.' } as const;
+
+const reportRegistrationFailure = (
+  subscription: LiveSubscription,
+  { code, issues, message }: FateProtocolError = liveRefusal,
+) => {
+  const ErrorType = 'onData' in subscription.handlers ? FateEntityError : FateLiveListError;
+  reportSubscriptionError(subscription, new ErrorType(code, message, { issues }));
 };
 
 const notifyLiveData = (
@@ -587,7 +608,12 @@ export function createHTTPTransport<
         headers,
         onError(error) {
           if (!signal.aborted) {
-            reportError(error);
+            // Reconnect errors have no subscription ID. Keep surviving readers active.
+            reportError(
+              isLiveRefusal(error)
+                ? new FateRequestError(liveRefusal.code, liveRefusal.message)
+                : error,
+            );
           }
         },
         retryDelay: liveRetryMs,
@@ -719,7 +745,12 @@ export function createHTTPTransport<
 
           const payload = assertProtocolResponse(await abortable(response.json(), signal));
           for (const result of payload.results) {
-            resultValue(result);
+            if (!result.ok && isCurrentConnection() && registrations.includes(result.id)) {
+              const subscription = liveSubscriptions.get(result.id);
+              if (subscription) {
+                reportRegistrationFailure(subscription, result.error);
+              }
+            }
           }
         } catch (error) {
           // Requests already in flight can fail after shutdown; their errors
@@ -1013,7 +1044,11 @@ export function createHTTPTransport<
           updates.reset();
           liveSubscriptions.delete(liveId);
           if (!controller.signal.aborted) {
-            reportSubscriptionError(subscription, error);
+            if (isLiveRefusal(error)) {
+              reportRegistrationFailure(subscription);
+            } else {
+              reportSubscriptionError(subscription, error);
+            }
           }
           return null;
         });
@@ -1179,7 +1214,11 @@ export function createHTTPTransport<
             if (id === liveId) {
               dispose();
             }
-            reportSubscriptionError(subscription, error);
+            if (!isLiveRefusal(error)) {
+              reportSubscriptionError(subscription, error);
+            } else if (id === liveId) {
+              reportRegistrationFailure(subscription);
+            }
           }
         }
       };
