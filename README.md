@@ -427,7 +427,17 @@ Two components can share the same request and handle a field differently. A comp
 
 GraphQL uses the response's `data` and `errors[].path`. The server must return enough data to identify the record and locate the failed field. If null propagation removes the record, a boundary inside that record can't recover it. Network errors, operation errors without a matching path, and exceptions in your component still propagate normally.
 
-For native HTTP, enable `fieldErrors: true` on `createFateServer` to handle exceptions from selected source resolvers and computed fields. The server replaces the failed field with `null` and sends a generic message. Access checks and `FateRequestError` still fail the operation. Custom resolvers can return a partial response with an explicitly public message.
+For native HTTP, enable `fieldErrors: true` on `createFateServer` to handle exceptions from selected source resolvers and computed fields. The server replaces the failed field with `null` and sends a generic message. Access checks and `FateRequestError` still fail the operation.
+
+To give the UI a specific recovery action, throw a `FateFieldError` from a source resolver or memo. Its code and message are public. A boundary can check `errors[0].code` to decide whether to show a connection prompt.
+
+```ts
+import { FateFieldError } from '@nkzw/fate/server';
+
+throw new FateFieldError('NEEDS_CONNECTION', 'Connect your account to see this feed.');
+```
+
+Custom resolvers can return a partial response with an explicitly public message.
 
 ```ts
 import { partial } from '@nkzw/fate/server';
@@ -667,6 +677,7 @@ Lists with different filters or sorting arguments stay separate. Loading another
 
 - `cache-first` (_default_): Returns data from the cache when available and fresh. Fetches missing data and data marked stale by [list invalidation](/docs/guide/actions.md#invalidating-lists) or [record invalidation](/docs/guide/actions.md#invalidating-records).
 - `stale-while-revalidate`: Returns data from the cache and simultaneously fetches fresh data from the network.
+- `{ staleAfter: 60_000 }` returns complete cached data immediately and refreshes it in the background once its last full fetch is at least 60 seconds old.
 - `network-only`: Always fetches data from the network, bypassing the cache.
 - `cache-only` (React): Observes cached data without fetching or suspending. Returns `undefined` when the selection is missing.
 
@@ -686,6 +697,19 @@ const { posts } = useRequest(
 When another component mounts with the same `network-only` or `stale-while-revalidate` request, it shares a request that's still in flight or starts a fresh one.
 
 A `cache-first` request that's missing data also waits for a `network-only` or `stale-while-revalidate` request that's in flight, if it has the same selection, args and persist `maxAge`. If that request fails, the `cache-first` request fetches once on its own.
+
+To limit background refreshes, pass a duration in milliseconds as the mode itself. For example, keep a saved request for a day and reuse a fresh result for a minute.
+
+```ts
+await fate.request(request, {
+  mode: { staleAfter: 60_000 },
+  persist: { maxAge: 86_400_000 },
+});
+```
+
+The duration is a non-negative integer. Zero behaves like `stale-while-revalidate`. Missing data still waits for a fetch, and explicit invalidation takes precedence. Age is checked on a new read or mount. There is no timer or polling.
+
+fate tracks the last full fetch of that request. A different selection, a mutation, a live event or a local write can update the displayed fields without renewing the whole request. Restoring a saved request preserves its fetch time. Data with unknown age, including an SSR snapshot, renders immediately and refreshes in the background. The default `cache-first` mode continues to ignore age.
 
 For screens that also work offline, switch the same hook to `cache-only`:
 
@@ -877,6 +901,33 @@ Reading a snapshot does not start a request. The first subscription starts an en
 
 `observer.getSnapshot().refetch()` returns a promise and requires an enabled request that isn't cache-only. Handle its rejected promise in the calling code.
 
+### Observing network activity
+
+Use `fate.onOperation` to drive a loading indicator across the client. Register the listener when you create the client. Return a callback to run when that operation finishes.
+
+```ts
+let pending = 0;
+const unsubscribe = fate.onOperation(({ kind, name }) => {
+  if (++pending === 1) {
+    loading.show();
+  }
+  const start = performance.now();
+
+  return ({ error }) => {
+    if (--pending === 0) {
+      loading.hide();
+    }
+    metrics.record({ kind, name, duration: performance.now() - start, error });
+  };
+});
+```
+
+The listener runs in a microtask for each call fate makes to the transport. For `byId`, `name` is the entity type. For `query`, `list` and `mutation`, it's the procedure name. Two components sharing a read produce one notification. Two operations in one HTTP batch produce two. A transport that needs separate reads for different aliases produces a notification for each read.
+
+Cache hits, local mutations and live subscriptions don't trigger the listener. Background refreshes and retries do. A canceled caller only ends shared work when it's the last reader. The callback receives `{}` on success or `{ error }` on failure or cancellation. This reflects the transport outcome, even when an error boundary recovers part of the result.
+
+Call `unsubscribe()` to stop observing new operations. Completion callbacks for operations already started still run.
+
 ### Aliases
 
 Use `alias(sourceField, selection)` to select one schema field under multiple
@@ -963,6 +1014,20 @@ function PostComments({
 `title` and `content` are available when `useView(PostView, postRef)` returns. Reading the comments with `useListView` loads any missing data and suspends only `PostComments`.
 
 `useView` and `useLiveListView` can read deferred values too. This works with every transport. GraphQL currently fetches deferred fields with separate queries, rather than streaming `@defer` responses.
+
+### Prefetching deferred fields
+
+A loader or prefetch can request all deferred fields up front, including nested selections. This lets you warm the cache before navigation while keeping the same view and component boundaries.
+
+```ts
+await fate.request({ post: { id, view: PostView } }, { deferred: 'include' });
+```
+
+The request waits for the comments too. `post.comments` is still a deferred value, and opening it reads the cached data. Without this option, the comments load when the component first reads them.
+
+In a Void page prefetch, pass the same option to `context.fate.request(signal, request, { deferred: 'include' })`. When managing the cache lifetime yourself, pass the option to `fate.retain(request, { deferred: 'include' })` too.
+
+### GraphQL streaming
 
 For GraphQL servers with incremental delivery enabled, [streaming batched reads](/docs/integrations/graphql.md#streaming-batched-reads) allows deferred follow-up requests to resolve independently within one HTTP response. This does not change when a deferred field is read or require different React hooks.
 
@@ -1163,6 +1228,40 @@ export const fate = createFateServer<AppContext>({
 
 Once this is in place, components can switch from `useView` to `useLiveView` without changing their view definitions or return types.
 
+### Authorizing subscriptions
+
+Even when a viewer cannot read a row, a live event can reveal that it changed or that an ID left a list. Use `live.authorize` to decide who may receive those events. Passing a bare bus leaves access unrestricted.
+
+```ts
+export const fate = createFateServer({
+  context: ({ request }) => createContext({ request }),
+  live: {
+    bus: live,
+    authorize({ canRead, ctx, topic }) {
+      if (topic.kind === 'entity') {
+        return topic.type === 'Post' && canRead();
+      }
+      if (topic.kind === 'connection') {
+        return topic.procedure === 'User.threads' && topic.args.id === ctx.userId;
+      }
+      return false;
+    },
+  },
+  roots: Root,
+  sources,
+});
+```
+
+- `entity` carries a type and string ID. `canRead()` requests just the ID through the viewer's source.
+- `connection` carries the procedure and its arguments without pagination. For a nested list, `canRead()` checks its owner. Check any additional filters or list permissions yourself. Root lists have no owner, so `canRead()` returns false.
+- `global` covers broadcasts such as `live.connection('posts').invalidate()`. Authorize them separately from a specific list, including `live.connection('posts', {})`. A broadcast can reach every filter of that procedure. `canRead()` returns false.
+
+Only an explicit `true` grants access. Unknown topics and failed checks are refused. The built-in bus can deliver a scoped list without broadcasts. A custom native bus must implement `listenScopedConnection` for this case or fate refuses the subscription.
+
+fate checks subscriptions on registration and reconnect. Source checks are lazy and shared for the same record within one control request. Events incur no additional policy calls. Keep enforcing read access in your sources. If permissions change, close affected streams to stop metadata delivery immediately.
+
+For Void, [install the stream hook](/docs/integrations/void.md#routes) as well.
+
 ### Live List Views
 
 `useLiveListView` mirrors `useListView`, but subscribes to live connection events for the connection it receives:
@@ -1289,7 +1388,11 @@ If deleting the object also changes another object, emit an update for that obje
 live.update('Post', postId, { changed: ['commentCount', 'comments'] });
 ```
 
-You can pass an `eventId` when emitting. fate sends it on the native SSE event and includes the last received event ID when it resubscribes after a reconnect:
+### Reconnecting
+
+After a disconnect, the default native SSE bus asks fate to refresh each active view once the server accepts its subscription again. fate reads the selected fields for a record or refreshes the loaded pages of a list. It does this even if the stream disconnected before the first event arrived.
+
+A refresh restores the current data. If you need every intermediate event, use a custom bus that replays events from `lastEventId`. Pass an `eventId` when emitting so fate can send the last received ID when it resubscribes.
 
 ```tsx
 live.update('Post', input.id, {
@@ -1298,7 +1401,9 @@ live.update('Post', input.id, {
 });
 ```
 
-The default event bus doesn't replay missed events after a disconnect. For that, provide a custom live bus that resumes from `lastEventId`.
+Custom buses can opt into the same refresh by setting `recoverOnReconnect: true`. If your bus replays events, leave this option unset or set it to `false` when extending `createLiveEventBus()`.
+
+[Void subscriptions](/docs/integrations/void.md#live-transport) use topic cursors to skip refreshes when no events were missed.
 
 ### Error Handling
 
@@ -3044,12 +3149,92 @@ To use a different router name, set `router` on the entry in `Root`, for example
 
 Live membership events refresh mixed lists through the same scoped query. This applies the subscriber’s access rules and reloads the fields selected by each view.
 
+#### Custom lists on a record
+
+A viewer's open threads belong on the viewer. Use `queryByOwner` when an ordinary relation cannot express the membership or ordering. The client can request `viewer.threads` without knowing the viewer's ID.
+
+```tsx
+import { dataView, list } from '@nkzw/fate/server';
+
+const members = { Thread: threadDataView };
+
+export const userDataView = dataView<User>('User')({
+  id: true,
+  threads: list<typeof members, AppContext>(members, {
+    typeName: 'ThreadItem',
+    async queryByOwner({ ctx, cursor, direction, ownerIds, take }) {
+      // A public User record can still have private threads.
+      if (!ownerIds.includes(ctx.userId)) {
+        return new Map();
+      }
+
+      const rows = await findOpenThreads(ctx.userId, { cursor, direction, take });
+      const entries = rows.map(({ cursor, id }) => ({
+        __typename: 'Thread' as const,
+        cursor,
+        id: String(id),
+      }));
+      return new Map([[ctx.userId, entries]]);
+    },
+  }),
+});
+```
+
+fate calls the query once per selected field in a source plan, with distinct string `ownerIds`, the field's `args`, and the same pagination window for each owner. Return a map of owner IDs to entries in display order. Apply `take` **per owner**, including the extra entry for pagination. An omitted owner gets an empty list. For a list spanning several owners, batch the membership lookup across the authorized IDs. fate batches the visible members by type across owners using the registered sources. Provide `byIds` when writing a custom source to avoid individual reads.
+
+Forward the full resolver input so the viewer query receives pagination arguments and field errors. Subsequent pages and live refreshes read the owner by ID, so enforce access in `queryByOwner` on every read. Register a by-ID procedure for the owner when using tRPC.
+
+```tsx
+import type { SourceInput } from '@nkzw/fate/server';
+
+const viewer = {
+  type: 'User',
+  resolve: ({ ctx, input }: { ctx: AppContext; input: SourceInput }) =>
+    sources.resolveById({ ctx, id: ctx.userId, input, view: userDataView }),
+};
+```
+
+Publish changes with `live.connection('User.threads', { id: userId }).invalidate()`. Even an edge event refreshes the list through the subscriber's query. [Authorize the scoped topic](/docs/guide/live-views.md#authorizing-subscriptions) separately from broadcasts. The generated transport marks the list as mixed automatically. For a hand-written transport, include `mixedLists: ['User.threads']`.
+
+#### References between custom sources
+
+If a post stores its author's ID and another API serves the user, declare `author` as a `reference`. The client selects `author.name` like any other nested field.
+
+```ts
+import { dataView, reference, type SourceRegistry } from '@nkzw/fate/server';
+
+const user = dataView<{ id: string; name: string }>('User')({ id: true, name: true });
+const post = dataView<{ authorId: string | null; id: string; title: string }>('Post')({
+  author: reference(user, { from: 'authorId' }),
+  id: true,
+  title: true,
+});
+
+const posts = { id: 'id', view: post };
+const users = { id: 'id', view: user };
+const registry: SourceRegistry<AppContext> = new Map();
+registry.set(posts, {
+  byIds: ({ ctx, ids }) => ctx.api.posts(ids),
+});
+registry.set(users, {
+  byIds: ({ ctx, ids, plan }) => ctx.api.visibleUsers(ids, plan.root.selectedFields),
+});
+```
+
+For a row like `{ id: 'p1', author: { id: 'u1' } }`, use `author: reference(user)`. If the post already includes the user data, keep using `author: user`. For a list of related records, see [custom lists on a record](#custom-lists-on-a-record).
+
+Register exactly one source with the referenced view and a `byIds` handler in the same registry. Return rows with an `id` in any order. Enforce access in the handler and omit records the viewer can't read. A missing key or omitted row resolves to `null`. Even a selection of just `author.id` goes through the handler. Declaring a reference alone doesn't expose the user as a top-level by-ID or live operation.
+
+fate batches distinct IDs from the visible page at each level. A source that chooses columns can read `plan.root.selectedFields` for local fields like `authorId`. The user source receives its own selection and arguments. Forward the full resolver `input` so compatible reads can share rows within a read-only native request. Each selection still runs its own field checks.
+
+A server `memo` can select a field through a chain of references, such as `field('author.team.name')`. Select a specific field, including `id` if that's all you need. Paths that mix references with embedded relations or lists aren't supported as memo dependencies.
+
 ### Native fate protocol
 
 Create a source adapter for your ORM, pass it to `createFateServer`, and add a route for the HTTP handler:
 
 ```tsx
-import { createFateServer, createHonoFateHandler } from '@nkzw/fate/server';
+import { createFateServer, createHonoFateHandler, type SourceInput } from '@nkzw/fate/server';
 import { createPrismaSourceAdapter } from '@nkzw/fate/server/prisma';
 import { Hono } from 'hono';
 import type { AppContext } from './context.ts';
@@ -3071,11 +3256,11 @@ export const fate = createFateServer({
   }),
   queries: {
     viewer: {
-      resolve: ({ ctx, select }) =>
+      resolve: ({ ctx, input }: { ctx: AppContext; input: SourceInput }) =>
         sources.resolveById({
           ctx,
           id: ctx.sessionUser.id,
-          input: { select },
+          input,
           view: userDataView,
         }),
     },
@@ -3090,6 +3275,8 @@ const handler = createHonoFateHandler(fate);
 app.post('/fate', handler);
 app.all('/fate/live', handler);
 ```
+
+By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The client batches requests made in the same turn, so size the limits for your busiest page.
 
 Configure the Vite plugin with the native transport:
 
@@ -3127,6 +3314,8 @@ export default defineConfig({
 
 :::
 
+Client generation runs the server module in Node. It uses your Vite aliases, `ssr.noExternal` rules, and the `resolveId` and `load` hooks of active app plugins to load virtual modules. Keep runtime-only work such as [accessing Worker bindings](/docs/integrations/cloudflare.md#worker-bindings-during-client-generation) inside request handlers.
+
 With the native transport, the Vite plugin handles the HTTP transport setup. If you need to create a client manually, use `createFateClient` with the same route:
 
 ::: code-group
@@ -3151,9 +3340,54 @@ const client = createFateClient({
 
 Calls made together are batched into one HTTP request. The `/fate/live` route is used for [Live Views](/docs/guide/live-views.md).
 
+#### Sharing a server context
+
+Inline query, list and mutation resolvers infer `ctx` from the server's `context` callback. To use the same required context in data views defined in other modules, export a set of helpers for that server.
+
+```ts
+import { createFateServerTypes } from '@nkzw/fate/server';
+
+type Context = { viewer: { id: string } };
+export const { createFateServer, dataView, memo, resolver } = createFateServerTypes<Context>();
+
+export const user = dataView<{ id: string }>('User')({
+  id: true,
+  isViewer: resolver<{ id: string }, boolean>({
+    resolve: (user, ctx) => user.id === ctx.viewer.id,
+  }),
+});
+```
+
+Use the returned `createFateServer` to require a matching `context` callback. When calling `createResolver` or `createSourcePlan` directly, pass `ctx` too. A bound callback throws if the context is missing. The regular helpers still support context-free data views.
+
 #### Custom Queries
 
 The `viewer` query above needs a resolver because only your app knows which user is signed in. Use `sources.resolveById` to return that user's selected fields.
+
+For custom queries and lists, forward the resolver's `input` to the source adapter. It carries the selection, arguments and, when `fieldErrors: true` is enabled, the handler for [field errors](/docs/guide/views.md#handling-field-errors). If you construct `{ select }` yourself, a failed field will reject the entire read.
+
+##### Reusing a lookup
+
+A query can include its `view`. This lets the same declaration supply both the root for code generation and the resolver for the server. A lookup by name first finds the canonical ID, then the source loads the selection.
+
+```ts
+const queries = {
+  emojiByName: {
+    view: emojiView,
+    async resolve({ ctx, input }: { ctx: AppContext; input: SourceInput<{ name: string }> }) {
+      const id = input.args && (await ctx.emojiId(input.args.name));
+      return id == null ? null : sources.resolveById({ ctx, id, input, view: emojiView });
+    },
+  },
+};
+
+export const Root = { ...queries, posts: list(postView) };
+export const fate = createFateServer({ context, queries, roots: Root, sources });
+```
+
+The [working example](https://github.com/nkzw-tech/fate/blob/main/packages/fate/src/server/__tests__/server-wiring.test.ts) factors this pattern into a `byKey` helper, combines a custom source with Prisma and reads back selected mutation results explicitly. A viewer lookup can get its ID directly from `ctx`.
+
+A type used only in a mixed list or returned only by a mutation does not automatically get a by-ID endpoint. Declare a regular root with the appropriate access checks if the client needs to read that type independently.
 
 #### Row-Level Read Access
 
@@ -3456,6 +3690,8 @@ export const commentRouter = router({
 For Prisma, pass Prisma query options such as `{ where: { ... } }` in `extra` instead of a Drizzle SQL expression.
 
 ### Data View Resolvers
+
+Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other selected fields. Memos run after resolvers, and independent memos can run together.
 
 Data views can define computed fields with their own data dependencies. Let's say we want to show a user's email only to that user, and include a comment count on each post. We can define both fields with `memo`:
 
@@ -3763,7 +3999,14 @@ export const { live } = fateLive;
 
 export const fateServer = createFateServer({
   context: ({ request }) => createContext({ request }),
-  live,
+  live: {
+    bus: live,
+    authorize({ canRead, topic }) {
+      return topic.kind === 'entity'
+        ? topic.type === 'Post' && canRead()
+        : topic.kind === 'connection' && topic.procedure === 'Post.comments' && canRead();
+    },
+  },
   roots: Root,
   sources,
 });
@@ -3788,13 +4031,17 @@ Define a live stream once in a server-only module:
 
 ```ts
 // src/fate/live.ts
+import { createVoidFateSubscriptionHandler } from 'void-fate/server';
 import { defineLiveStream } from 'void/live';
+import { fateServer } from './server.ts';
 
 export const fateStream = defineLiveStream({
-  allowAnonymousControl: true,
   id: 'fate',
+  onSubscribe: createVoidFateSubscriptionHandler(fateServer),
 });
 ```
+
+Void handles subscriptions separately from fate RPCs. Install `onSubscribe` to enforce `live.authorize` on the stream. Without a policy the hook denies every topic. The example checks that the viewer can read the post before subscribing to it or its comments. It refuses procedure-wide broadcasts. Only enable `allowAnonymousControl` for public streams. See [Authorizing subscriptions](/docs/guide/live-views.md#authorizing-subscriptions) for root lists and broadcasts.
 
 Add one route for fate RPC requests:
 
@@ -3818,6 +4065,23 @@ import { fateStream } from '../src/fate/live.ts';
 
 export const { GET, POST } = defineVoidFateLiveRoute(fateStream);
 ```
+
+#### Publishing outside a fate route
+
+In a webhook or background job, use `createVoidFatePublisher` with the same stream as the live route. Await each publish to handle failures. If your runtime supplies an explicit environment, pass `fateStream.withEnv(env)`.
+
+```ts
+import { createVoidFatePublisher } from 'void-fate/server';
+import { fateStream } from './live.ts';
+
+const publisher = createVoidFatePublisher(fateStream);
+
+export async function notifyPostChanged(id: string) {
+  await publisher.update('Post', id, { changed: ['likes'] });
+}
+```
+
+Keep using `live` from `createVoidFateLive()` in mutations. The route waits for pending publishes and preserves the mutation result if a publish fails. Calling `live` outside a route or `withContext` drops the update and logs an error once per instance.
 
 ### Layout
 
@@ -4166,7 +4430,7 @@ Use the same request in the page's `prefetch` export and in `usePageRequest`. Th
 
 ```tsx
 // pages/post/[id].tsx
-import { FatePage, type FatePageMode, usePageRequest } from 'void-fate/react';
+import { FatePage, usePageRequest } from 'void-fate/react';
 import type { PageClientProps, PagePrefetch } from 'void/routes';
 import { PostCard, PostView } from '../../src/ui/PostCard.tsx';
 import type { Props } from './[id].server.ts';
@@ -4182,8 +4446,8 @@ export const clientProps: PageClientProps<'/post/[id]'> = ({ params }) => ({
   status: 'navigated',
 });
 
-function Post({ id, mode }: { id: string; mode: FatePageMode }) {
-  const { post } = usePageRequest(postRequest(id), { mode });
+function Post({ id }: { id: string }) {
+  const { post } = usePageRequest(postRequest(id));
   return <PostCard detail post={post} />;
 }
 
@@ -4196,11 +4460,15 @@ export default function PostPage(props: Props) {
       record={props.id}
       unavailable={<SignIn />}
     >
-      {(mode) => <Post id={props.id} mode={mode} />}
+      <Post id={props.id} />
     </FatePage>
   );
 }
 ```
+
+`usePageRequest` inherits the nearest `FatePage` mode and defaults to `cache-first` outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook still shares the visit's revalidation. Plain `useRequest` keeps its own defaults.
+
+A new prefetch normally makes a network request. To reuse a recent result, pass `{ mode: { staleAfter: 30_000 } }` as the third argument to `context.fate.request`. Each visit checks the age on its first read. If the data needs refreshing, the prefetch waits for the refresh while `usePageRequest` can display cached data.
 
 The optional `clientProps` export lets Void skip the page loader on a visit. Omit it when you need a server redirect, permissions check or other loader data. Always enforce permissions in the fate server.
 
@@ -4286,6 +4554,20 @@ vp run dev
 ```
 
 Add `--framework vue` to the create command to use Vue instead of React.
+
+### Worker bindings during client generation
+
+You can import `env`, `exports`, and `waitUntil` from `cloudflare:workers` at the top of a server module. Read bindings inside a resolver or request handler, when the Worker is running.
+
+```ts
+import { env } from 'cloudflare:workers';
+
+export function getDatabase() {
+  return env.DB;
+}
+```
+
+fate evaluates the server module in Node to generate the client. If your Vite plugins supply `cloudflare:workers`, fate uses that module. Otherwise, the generation runner allows these imports and throws if you access a binding during initialization. For example, a top-level `const db = env.DB` would fail. The deployed Worker uses Cloudflare's module.
 
 ### Deploy
 
