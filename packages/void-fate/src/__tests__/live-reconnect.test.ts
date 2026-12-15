@@ -205,6 +205,46 @@ test('a missing record on recovery ends the subscription', async () => {
   }
 });
 
+test.each(['record', 'list'])(
+  'a failed %s refresh retries on the next clean reconnect until it succeeds',
+  async (kind) => {
+    const server = setup();
+    const recover = vi.fn(async () => {});
+    const list = kind === 'list';
+    const dispose = list
+      ? server.transport.subscribeConnection!('posts', 'Post', undefined, ['title'], undefined, {
+          onError: server.onLiveError,
+          onEvent: vi.fn(),
+          onRecover: recover,
+        })
+      : server.watch();
+    const refresh = list ? recover : server.read;
+    try {
+      await server.open();
+      server.drop();
+      server.setTitle('Missed', false);
+      const error = new Error('Temporary failure');
+      refresh.mockRejectedValueOnce(error);
+      await server.open();
+      await waitFor(() => expect(server.onLiveError).toHaveBeenCalledWith(error));
+      expect(refresh).toHaveBeenCalledOnce();
+
+      server.drop();
+      await server.open();
+      expect(refresh).toHaveBeenCalledTimes(2);
+      if (!list) {
+        expect(server.title()).toBe('Missed');
+      }
+
+      server.drop();
+      await server.open();
+      expect(refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      dispose();
+    }
+  },
+);
+
 test('a clean reconnect needs no reads and two missed list topics need one recovery', async () => {
   const server = setup();
   const onRecover = vi.fn();

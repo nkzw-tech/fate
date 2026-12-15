@@ -169,24 +169,23 @@ const createLiveEventQueue = <Event>(
 ) => {
   let pending: Array<Event> = [];
   let recoveryPending = false;
+  let recoveryFailed = false;
   let current: AbortController | undefined;
   const drain = async (controller: AbortController) => {
     const { signal } = controller;
     try {
       while (!signal.aborted && (recoveryPending || pending.length)) {
+        const recovering = recoveryPending;
+        recoveryPending = false;
         try {
-          let result;
-          if (recoveryPending) {
-            recoveryPending = false;
-            result = recover(signal);
-          } else {
-            result = deliver(pending.shift()!, signal);
-          }
+          const result = recovering ? recover(signal) : deliver(pending.shift()!, signal);
           if (result) {
             await result;
           }
         } catch (error) {
           if (!signal.aborted) {
+            // The connector has already advanced its cursor, even if the refresh failed.
+            recoveryFailed ||= recovering;
             onError(error);
           }
         }
@@ -200,6 +199,7 @@ const createLiveEventQueue = <Event>(
   const reset = () => {
     pending = [];
     recoveryPending = false;
+    recoveryFailed = false;
     const previous = current;
     current = undefined;
     previous?.abort();
@@ -232,7 +232,11 @@ const createLiveEventQueue = <Event>(
         void drain(current);
       }
     },
-    recover: scheduleRecovery,
+    recover(missed = true) {
+      if (missed || recoveryFailed) {
+        scheduleRecovery();
+      }
+    },
     reset,
   };
 };
@@ -703,7 +707,7 @@ export function createHTTPTransport<
     const subscribeTopics = <Data>(
       liveId: string,
       subscription: LiveSubscription,
-      queue: { recover(): void; reset(): void },
+      queue: { recover(missed: boolean): void; reset(): void },
       onEvent: (event: VoidLiveClientEvent<Data>) => void,
       topic: string,
       globalTopic?: string,
@@ -746,8 +750,8 @@ export function createHTTPTransport<
             id,
             onEvent,
             onStatus(status) {
-              if (status.state === 'live' && status.missed && active()) {
-                queue.recover();
+              if (status.state === 'live' && active()) {
+                queue.recover(status.missed);
               } else if (status.state === 'refused') {
                 refused = true;
                 fail(status.error);
