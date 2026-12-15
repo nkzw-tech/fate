@@ -58,6 +58,7 @@ export type HydrationLimitOptions = {
 
 export type ClientHydrationState = Readonly<{
   hasFieldFailures?: true;
+  missingIds?: ReadonlyArray<readonly [string, string | number]>;
   rootLists: ReadonlyArray<readonly [string, ReadonlyArray<string>]>;
   rootRequests: ReadonlyArray<readonly [string, string | null]>;
   rootValues?: ReadonlyArray<readonly [string, unknown]>;
@@ -524,7 +525,7 @@ const listKeys = new Set([
   'windows',
 ]);
 const paginationKeys = new Set(['hasNext', 'hasPrevious', 'nextCursor', 'previousCursor']);
-const clientStateKeys = new Set(['rootLists', 'rootRequests', 'rootValues', 'store']);
+const clientStateKeys = new Set(['missingIds', 'rootLists', 'rootRequests', 'rootValues', 'store']);
 const storeStateKeys = new Set(['coverage', 'lists', 'records', 'stale']);
 
 const isEntry = (value: unknown): value is [string, unknown] =>
@@ -608,6 +609,12 @@ export const decodeClientHydrationState = (
   if (
     !isRecord(decoded) ||
     !hasOnlyKeys(decoded, clientStateKeys) ||
+    (decoded.missingIds !== undefined &&
+      (!Array.isArray(decoded.missingIds) ||
+        decoded.missingIds.some(
+          (entry) =>
+            !isEntry(entry) || (typeof entry[1] !== 'string' && typeof entry[1] !== 'number'),
+        ))) ||
     !Array.isArray(decoded.rootLists) ||
     !Array.isArray(decoded.rootRequests) ||
     (decoded.rootValues !== undefined && !Array.isArray(decoded.rootValues)) ||

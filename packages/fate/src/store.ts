@@ -1105,6 +1105,8 @@ export class Store {
         fields: (id: EntityId, record: AnyRecord) => ReadonlySet<string> | undefined;
         /** Whether `list`, the list the snapshot would replace, came from disk. */
         list: (key: string, list: List) => boolean;
+        /** Disk-only records the server found missing. */
+        missing?: ReadonlySet<EntityId>;
       }>;
     } = {},
   ) {
@@ -1152,6 +1154,14 @@ export class Store {
         : new Map([...previousCoverage].map(([id, mask]) => [id, cloneMask(mask)]));
     const lists = mode === 'replace' ? new Map<string, List>() : new Map(previousLists);
     const records = mode === 'replace' ? new Map<EntityId, AnyRecord>() : new Map(previousRecords);
+
+    if (options.restored?.missing) {
+      for (const id of options.restored.missing) {
+        records.delete(id);
+        coverage.delete(id);
+        this.stalePaths.delete(id);
+      }
+    }
 
     const incomingCoverage = new Map(state.coverage);
     for (const [id, incoming] of state.records) {

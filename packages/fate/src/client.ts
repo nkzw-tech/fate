@@ -1109,7 +1109,10 @@ export class FateClient<
         }
       }
       if (change.kind === 'record') {
-        this.missingIds?.delete(change.key);
+        // Replacement hydration can remove a record and install a known miss.
+        if (this.missingIds && (!change.hydrated || this.store.confirmedRecord(change.key))) {
+          this.missingIds.delete(change.key);
+        }
         this.viewDataCache.invalidate(change.key, change.paths);
       } else {
         const owner = listOwner === undefined ? parseListKey(change.key) : listOwner;
@@ -1466,9 +1469,22 @@ export class FateClient<
       throw new Error(`fate: Cannot dehydrate while requests are pending.`);
     }
 
+    // The normalized key alone cannot distinguish a numeric ID from its string form.
+    let missingIds: Array<[string, string | number]> | undefined;
+    if (this.missingIds?.size) {
+      missingIds = [];
+      for (const [id, variants] of this.missingIds) {
+        const { type } = parseEntityId(id);
+        for (const raw of variants) {
+          missingIds.push([type, raw]);
+        }
+      }
+    }
+
     return {
       data: encodeHydrationValue(
         {
+          ...(missingIds && { missingIds }),
           rootLists: [...this.rootLists].map(([type, keys]) => [type, [...keys]]),
           rootRequests: [...this.rootRequests],
           rootValues: [...this.rootValues],
@@ -1570,6 +1586,25 @@ export class FateClient<
       }
     }
 
+    // Only a record still supplied entirely by disk can yield to a server miss.
+    let missing: Set<EntityId> | undefined;
+    if (decoded.missingIds && this.restoredFields.size) {
+      for (const [type, raw] of decoded.missingIds) {
+        const id = toEntityId(type, raw);
+        const record = this.store.confirmedRecord(id);
+        const fields = record && this.getRestoredFields(id, record);
+        if (
+          record &&
+          fields &&
+          this.getTypeConfig(type).getId(record) === raw &&
+          Object.keys(record).every((key) => key === '__typename' || fields.has(key))
+        ) {
+          (missing ??= new Set()).add(id);
+          this.restoredFields.delete(id);
+        }
+      }
+    }
+
     const notify = this.store.hydrate(decoded.store, mode, {
       deferNotifications: true,
       initialRecords: this.clientState.initialRecords,
@@ -1577,9 +1612,18 @@ export class FateClient<
       restored: {
         fields: (id, record) => this.getRestoredFields(id, record),
         list: (key, list) => this.isRestored(this.restoredLists, key, list),
+        missing,
       },
     });
 
+    if (decoded.missingIds) {
+      for (const [type, raw] of decoded.missingIds) {
+        const id = toEntityId(type, raw);
+        if (!this.store.confirmedRecord(id)) {
+          this.markMissingById(id, raw);
+        }
+      }
+    }
     this.stalledRequests.clear();
     this.viewDataCache.clear();
     this.requestRevision++;
@@ -1960,6 +2004,10 @@ export class FateClient<
           this.deleteRecords(new Set([id]), savedDeletion);
           continue;
         }
+        // The normalized key alone cannot distinguish a numeric and a string ID.
+        if (this.missingIds?.get(id)?.has(this.getTypeConfig(type).getId(saved))) {
+          continue;
+        }
         const deleted = this.store.deletionRevision(id);
         if (deleted !== undefined && (latestOptimisticRevision(saved) ?? -1) <= deleted) {
           continue;
@@ -1985,7 +2033,6 @@ export class FateClient<
         const merged = existing ? mergePreservingExisting(record, existing) : record;
         const restoredFields = Object.keys(record).filter(
           (field) =>
-            field !== 'id' &&
             field !== '__typename' &&
             !isOptimisticFieldKey(field) &&
             !(existing && Object.hasOwn(existing, field)),
@@ -3274,7 +3321,7 @@ export class FateClient<
     }
 
     if (missing.size > 0) {
-      if (this.isHydrationReader) {
+      if (this.isHydrationReader && !this.isMissingById(entityId, id)) {
         throw new Error(`fate: The server hydration snapshot is missing data for '${entityId}'.`);
       }
       if (this.cacheOnlyRefs.has(ref)) {
@@ -6676,6 +6723,12 @@ export class FateClient<
     return complete;
   }
 
+  private markMissingById(id: EntityId, raw: string | number) {
+    const misses = (this.missingIds ??= new Map());
+    const variants = misses.get(id) ?? new Set<string | number>();
+    misses.set(id, variants.add(raw));
+  }
+
   private isMissingById(id: EntityId, raw: string | number) {
     return this.missingIds?.get(id)?.has(raw) && !this.store.read(id);
   }
@@ -6712,6 +6765,7 @@ export class FateClient<
     onMissing?: MissingSelection,
   ): boolean {
     const revalidate = mode !== 'read';
+    const acceptMiss = mode === 'cache-first' || this.isHydrationReader;
     for (const item of items) {
       if (item.kind === 'node' || item.kind === 'nodes') {
         const fields = item.plan.paths;
@@ -6725,7 +6779,7 @@ export class FateClient<
             revalidate,
           );
           // A miss skips a new fetch, but still waits for a matching refresh in flight.
-          if (missing.size > 0 && !(mode === 'cache-first' && this.isMissingById(entityId, raw))) {
+          if (missing.size > 0 && !(acceptMiss && this.isMissingById(entityId, raw))) {
             onMissing?.(entityId, missing);
             return false;
           }
@@ -7215,9 +7269,7 @@ export class FateClient<
           for (const raw of ids) {
             const id = toEntityId(type, raw);
             if (!this.store.confirmedRecord(id) && this.acceptWrite(`record:${id}`, generation)) {
-              const misses = (this.missingIds ??= new Map());
-              const variants = misses.get(id) ?? new Set<string | number>();
-              misses.set(id, variants.add(raw));
+              this.markMissingById(id, raw);
             }
           }
           this.requestRevision++;

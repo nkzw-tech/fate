@@ -1854,6 +1854,10 @@ test('rejects malformed snapshots atomically', () => {
     new Set(['id', 'title']),
   );
 
+  expect(() =>
+    browser.hydrate(hydrationState({ ...emptyHydrationState(), missingIds: [['User', null]] })),
+  ).toThrow(/Invalid hydration payload/);
+
   const malformed = emptyHydrationState();
   malformed.store.lists.push([
     'posts',

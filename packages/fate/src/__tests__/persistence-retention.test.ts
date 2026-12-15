@@ -887,3 +887,61 @@ test('a later tab saving another view of a record keeps the coverage of earlier 
   expect(third.fetchById).not.toHaveBeenCalled();
   expect(third.client.store.read('Note:1')).toMatchObject({ body: 'Body 1', title: 'Saved' });
 });
+
+const setupHydratedMiss = async (id: string | number = '1') => {
+  const first = setup();
+  await first.client.request(request('1'));
+  await first.session.flush();
+  first.session.dispose();
+
+  const server = setup();
+  server.fetchById.mockResolvedValueOnce([]);
+  await server.client.request({ note: { id, view: Title } });
+  const next = setup({ storage: first.storage });
+  return { ...next, hydrate: () => next.client.hydrate(server.client.dehydrate()) };
+};
+
+test.each(['before', 'after'] as const)(
+  'a disk read %s hydration respects a newer by-ID miss',
+  async (order) => {
+    const { client, fetchById, hydrate } = await setupHydratedMiss();
+    if (order === 'before') {
+      const { note } = await client.request(request('1'));
+      expect(client.peekView(Title, note)?.data.title).toBe('Saved');
+    }
+    hydrate();
+    const { note } = await client.request(request('1'));
+    expect(() => client.readView(Title, note)).toThrow(
+      expect.objectContaining({ code: 'NOT_FOUND' }),
+    );
+    expect(fetchById).not.toHaveBeenCalled();
+
+    await client.request(request('1'), { mode: 'network-only' });
+    expect(client.peekView(Title, note)?.data.title).toBe('Saved');
+    expect(fetchById).toHaveBeenCalledOnce();
+  },
+);
+
+test('a hydrated miss preserves a newer write to a restored record', async () => {
+  const { client, fetchById, hydrate } = await setupHydratedMiss();
+  const { note } = await client.request(request('1'));
+  client.write('Note', { id: '1', title: 'Edited' }, new Set(['id', 'title']));
+  hydrate();
+  expect(client.peekView(Title, note)?.data.title).toBe('Edited');
+  expect(fetchById).not.toHaveBeenCalled();
+});
+
+test.each(['before', 'after'] as const)(
+  'a numeric miss allows a string ID to restore %s hydration',
+  async (order) => {
+    const { client, fetchById, hydrate } = await setupHydratedMiss(1);
+    fetchById.mockRejectedValue(new TypeError('Offline'));
+    if (order === 'before') {
+      await client.request(request('1'));
+    }
+    hydrate();
+    const { note } = await client.request(request('1'));
+    expect(client.peekView(Title, note)?.data.title).toBe('Saved');
+    expect(fetchById).not.toHaveBeenCalled();
+  },
+);
