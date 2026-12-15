@@ -213,6 +213,8 @@ app.post('/fate', handler);
 app.all('/fate/live', handler);
 ```
 
+By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The client batches requests made in the same turn, so size the limits for your busiest page.
+
 Configure the Vite plugin with the native transport:
 
 ::: code-group

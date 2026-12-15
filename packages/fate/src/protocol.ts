@@ -202,7 +202,7 @@ export const statusFromErrorCode = (code: FateProtocolErrorCode): number => {
 };
 
 export const errorCodeFromStatus = (status: number): FateProtocolErrorCode => {
-  if (status === 400) {
+  if (status === 400 || status === 413) {
     return 'BAD_REQUEST';
   }
   if (status === 401) {

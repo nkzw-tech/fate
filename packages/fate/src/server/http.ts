@@ -272,6 +272,10 @@ type FateServerOptions<
   idempotency?: MutationIdempotency<Context>;
   lists?: Lists;
   live?: false | LiveConfig;
+  /** Maximum bytes per native HTTP or live control POST. Defaults to 1 MiB. */
+  maxBodyBytes?: number;
+  /** Maximum operations per native HTTP or live control POST. Defaults to 250. */
+  maxOperations?: number;
   mutations?: Mutations;
   queries?: Queries;
   roots: Roots;
@@ -465,12 +469,50 @@ const getWaitUntil = <AdapterContext>(adapterContext?: AdapterContext): WaitUnti
   }
 };
 
-const parseJSON = async (request: Request): Promise<unknown> => {
+const tooLarge = (message: string) => new FateRequestError('BAD_REQUEST', message, { status: 413 });
+
+const parseJSON = async (request: Request, maxBodyBytes: number, maxOperations: number) => {
+  let value: unknown;
   try {
-    return await request.json();
-  } catch {
+    const reader = request.body?.getReader();
+    if (!reader) {
+      throw new Error();
+    }
+    try {
+      const decoder = new TextDecoder();
+      let text = '';
+      let bytes = 0;
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          break;
+        }
+        bytes += chunk.value.byteLength;
+        if (bytes > maxBodyBytes) {
+          // A slow producer must not delay the rejection.
+          void reader.cancel().catch(() => {});
+          throw tooLarge(`Request body exceeds ${maxBodyBytes} bytes.`);
+        }
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      value = JSON.parse(text + decoder.decode());
+    } finally {
+      reader.releaseLock();
+    }
+  } catch (error) {
+    if (error instanceof FateRequestError) {
+      throw error;
+    }
     throw new FateRequestError('BAD_REQUEST', 'Request body must be valid JSON.');
   }
+  if (
+    isRecord(value) &&
+    Array.isArray(value.operations) &&
+    value.operations.length > maxOperations
+  ) {
+    throw tooLarge(`Request exceeds ${maxOperations} operations.`);
+  }
+  return value;
 };
 
 const validationError = (issues?: unknown) =>
@@ -781,6 +823,8 @@ export function createFateServer<
   idempotency,
   lists,
   live,
+  maxBodyBytes = 1024 * 1024,
+  maxOperations = 250,
   mutations,
   queries,
   roots,
@@ -789,6 +833,12 @@ export function createFateServer<
   NativeFateAPI<Roots, Queries, Lists, Mutations>,
   AdapterContext
 > {
+  for (const [name, limit] of Object.entries({ maxBodyBytes, maxOperations })) {
+    if (!Number.isSafeInteger(limit) || limit <= 0) {
+      throw new Error(`fate: ${name} must be a positive safe integer.`);
+    }
+  }
+
   const rootLists = new Map<
     string,
     | { orderBy?: SourceOrder; source: SourceDefinition<AnyRecord>; typeName: string }
@@ -1441,7 +1491,7 @@ export function createFateServer<
     request: Request,
     adapterContext?: AdapterContext,
   ): Promise<FateProtocolResponse> => {
-    const body = assertLiveControlRequest(await parseJSON(request));
+    const body = assertLiveControlRequest(await parseJSON(request, maxBodyBytes, maxOperations));
     const connection = liveConnections.get(body.connectionId);
     if (!connection || connection.closed) {
       throw new FateRequestError('NOT_FOUND', 'Live connection not found.');
@@ -1555,7 +1605,7 @@ export function createFateServer<
     },
     async handleRequest(request, adapterContext) {
       try {
-        const body = assertProtocolRequest(await parseJSON(request));
+        const body = assertProtocolRequest(await parseJSON(request, maxBodyBytes, maxOperations));
         const ctx = await getContext(request, adapterContext);
         const results = await Promise.all(
           body.operations.map(async (operation) =>

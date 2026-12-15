@@ -1486,3 +1486,41 @@ test.each(['entity', 'connection'])(
     }
   },
 );
+
+test('splits oversized native reconnect batches and preserves replay cursors', async () => {
+  const fetch = liveControlFetch();
+  const transport = createHTTPTransport({
+    eventSource: resetMockEventSource(),
+    fetch,
+    url: 'http://local/fate',
+  });
+  const handlers = { onData: vi.fn(), onError: vi.fn() };
+  const disposeA = transport.subscribeById!('Post', '1', new Set(['id']), undefined, handlers);
+  const disposeB = transport.subscribeById!('Post', '2', new Set(['id']), undefined, handlers);
+  const source = await openLiveStream();
+  try {
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    source.emit(
+      'next',
+      new MessageEvent('next', {
+        data: JSON.stringify({ event: { data: { id: '1' } }, id: '1', kind: 'next' }),
+        lastEventId: 'cursor',
+      }),
+    );
+    fetch.mockResolvedValueOnce(new Response(null, { status: 413 }));
+    source.emit('open');
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
+    const batches = fetch.mock.calls
+      .slice(2)
+      .map(([, init]) => JSON.parse(String(init?.body)).operations);
+    expect(batches).toMatchObject([
+      [{ id: '1' }, { id: '2' }],
+      [{ id: '1', lastEventId: 'cursor' }],
+      [{ id: '2' }],
+    ]);
+    expect(handlers.onError).not.toHaveBeenCalled();
+  } finally {
+    disposeA();
+    disposeB();
+  }
+});
