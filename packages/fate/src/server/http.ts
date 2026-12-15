@@ -27,7 +27,7 @@ import {
   type PolymorphicList,
 } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
-import { resolveSourceById, resolveSourceByIds, resolveSourceConnection } from './executor.ts';
+import { resolveSourceById, resolveSourceByIds, resolveSourcePage } from './executor.ts';
 import type { MutationIdempotency } from './idempotency-types.ts';
 import { createLiveAuthorization, type LiveAuthorization } from './live-authorization.ts';
 import { parseLiveTopic } from './live-topic.ts';
@@ -1044,7 +1044,7 @@ export function createFateServer<
               ctx,
               input,
               query: ({ ctx, cursor, direction, input, skip, take }) =>
-                resolveSourceConnection({
+                resolveSourcePage({
                   ctx,
                   cursor,
                   direction,

@@ -145,7 +145,7 @@ export function connectionWindow(args?: AnyRecord, defaultSize = 20) {
   return { cursor, direction, take: pageSize + 1 };
 }
 
-type Window = ReturnType<typeof connectionWindow>;
+type Window = Pick<ReturnType<typeof connectionWindow>, 'direction' | 'take'> & { cursor?: string };
 
 export function limitPage<T>(items: ReadonlyArray<T>, { direction, take }: Window) {
   return direction === 'backward' ? items.slice(1 - take) : items.slice(0, take - 1);

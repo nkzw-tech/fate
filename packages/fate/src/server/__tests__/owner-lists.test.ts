@@ -1,0 +1,361 @@
+import { initTRPC } from '@trpc/server';
+import { expect, test, vi } from 'vite-plus/test';
+import { createClient } from '../../client.ts';
+import { createSchema } from '../../codegen/schema.ts';
+import { createHTTPTransport } from '../../httpTransport.ts';
+import { liveConnectionTopic } from '../../liveTopics.ts';
+import { clientRoot } from '../../root.ts';
+import { ConnectionTag, type ConnectionMetadata } from '../../types.ts';
+import { view } from '../../view.ts';
+import { dataView, resolver, list, type DataView } from '../dataView.ts';
+import { resolveSourcePage, resolveSourceByIds, createSourceRegistry } from '../executor.ts';
+import { createFateServer } from '../http.ts';
+import { createPrismaFate, createPrismaSourceAdapter } from '../prisma.ts';
+
+type ThreadRow = { id: string; ownerId: string; title: string };
+type UserRow = { id: string; name: string };
+type Thread = { __typename: 'Thread'; id: string; title: string };
+type User = { __typename: 'User'; id: string; threads: Array<Thread> };
+type ViewerContext = { prisma: typeof prisma; userId: string };
+
+const users: Array<UserRow> = [
+  { id: 'ada', name: 'Ada' },
+  { id: 'bea', name: 'Bea' },
+];
+const threads: Array<ThreadRow> = [
+  { id: 'ada-1', ownerId: 'ada', title: 'Ada one' },
+  { id: 'ada-2', ownerId: 'ada', title: 'Ada two' },
+  { id: 'ada-3', ownerId: 'ada', title: 'Ada three' },
+  { id: 'bea-1', ownerId: 'bea', title: 'Bea one' },
+];
+
+// One user's threads, newest first, as an app-defined cursor query.
+const queryThreads = (
+  ownerId: string,
+  { cursor, direction, take }: { cursor?: string; direction: string; take: number },
+) => {
+  expect(direction).toBe('forward');
+  const own = threads.filter((thread) => thread.ownerId === ownerId).toReversed();
+  const start = cursor ? own.findIndex(({ id }) => id === cursor) + 1 : 0;
+  return Promise.resolve(
+    own.slice(start, start + take).map(({ id }) => ({
+      __typename: 'Thread' as const,
+      cursor: id,
+      id,
+    })),
+  );
+};
+
+// A minimal Prisma stand-in that returns rows by id, with each user's threads.
+const byIds = <Row extends { id: string }>(
+  rows: Array<Row>,
+  where?: { id?: { in?: Array<string> } },
+) => rows.filter(({ id }) => where?.id?.in?.includes(id) ?? true);
+const prisma = {
+  thread: {
+    findMany: async ({ where }: { where?: { id?: { in?: Array<string> } } }) =>
+      byIds(threads, where),
+  },
+  user: {
+    findMany: async ({ where }: { where?: { id?: { in?: Array<string> } } }) =>
+      byIds(users, where).map((user) => ({
+        ...user,
+        threads: threads.filter(({ ownerId }) => ownerId === user.id),
+      })),
+  },
+};
+
+const threadView = dataView<ThreadRow>('Thread')({ id: true, title: true });
+const ThreadView = view<Thread>()({ id: true, title: true });
+
+// A native fate server that signs requests in by their `authorization` header.
+const createViewerServer = (userView: DataView<UserRow>) => {
+  const sources = createPrismaSourceAdapter<ViewerContext>({ views: { threadView, userView } });
+  const server = createFateServer({
+    context: ({ request }): ViewerContext => ({
+      prisma,
+      userId: request.headers.get('authorization')!,
+    }),
+    queries: {
+      viewer: {
+        resolve: ({ ctx, input }) =>
+          sources.resolveById({ ctx, id: ctx.userId, input, view: userView }),
+        type: 'User',
+      },
+    },
+    roots: { viewer: userView },
+    sources,
+  });
+  return { server, types: createSchema([], { viewer: userView }).types };
+};
+
+// A client signed in as `userId` that records the live topics it subscribes to.
+const signIn = (
+  setup: ReturnType<typeof createViewerServer>,
+  userId: string,
+  roots: typeof viewerRoots,
+) => {
+  const topics: Array<string> = [];
+  const client = createClient({
+    roots,
+    transport: createHTTPTransport({
+      fetch: (input, init) => {
+        const request = new Request(input, init);
+        request.headers.set('authorization', userId);
+        return setup.server.handleRequest(request);
+      },
+      live: () => ({
+        async subscribe({ topic }) {
+          topics.push(topic);
+          return () => {};
+        },
+      }),
+      mixedLists: ['User.threads'],
+      url: 'http://test.local/fate',
+    }),
+    types: setup.types,
+  });
+  return { client, topics };
+};
+
+const connectionOf = (value: unknown) =>
+  (value as { [ConnectionTag]: ConnectionMetadata })[ConnectionTag];
+
+const ViewerView = view<User>()({
+  id: true,
+  threads: { args: { first: 2 }, items: { node: ThreadView }, pagination: { nextCursor: true } },
+});
+const viewerRoots = { viewer: clientRoot<User, 'User'>('User') };
+
+// Loads `viewer { threads }`, subscribes to it live and returns the thread ids
+// and topics, plus a way to load the next page.
+const loadViewerThreads = async (setup: ReturnType<typeof createViewerServer>, userId: string) => {
+  const { client, topics } = signIn(setup, userId, viewerRoots);
+  const request = { viewer: { view: ViewerView } };
+  await client.request(request);
+  const read = async () =>
+    (await client.readView(ViewerView, client.getRequestResult(request).viewer)).data.threads;
+  const connection = await read();
+  client.subscribeLiveListView(ThreadView, connectionOf(connection));
+  await vi.waitFor(() => expect(topics).not.toEqual([]));
+  return {
+    ids: connection.items.map(({ node }) => node.id),
+    loadNext: async () => {
+      await client.loadConnection(ThreadView, connectionOf(connection), {
+        after: connection.pagination.nextCursor,
+        first: 2,
+      });
+      return (await read()).items.map(({ node }) => node.id);
+    },
+    topics,
+  };
+};
+
+test('an argument-free list nested under the viewer already gets a live topic per user', async () => {
+  const server = createViewerServer(
+    dataView<UserRow>('User')({ id: true, name: true, threads: list(threadView) }),
+  );
+  const ada = await loadViewerThreads(server, 'ada');
+  const bea = await loadViewerThreads(server, 'bea');
+
+  // A nested list's topic includes its owner's id, so each viewer has their own.
+  expect(ada.topics).toContain(liveConnectionTopic('User.threads', { id: 'ada' }));
+  expect(bea.topics).toContain(liveConnectionTopic('User.threads', { id: 'bea' }));
+});
+
+test('a custom-query list nested under a record pages by its cursor ordering', async () => {
+  const server = createViewerServer(
+    dataView<UserRow>('User')({
+      id: true,
+      name: true,
+      threads: list(
+        { Thread: threadView },
+        {
+          async queryByOwner({ ownerIds, ...page }) {
+            expect(ownerIds).toHaveLength(1);
+            const [id] = ownerIds;
+            return new Map([[id, await queryThreads(id, page)]]);
+          },
+          typeName: 'ThreadItem',
+        },
+      ),
+    }),
+  );
+
+  // The nested list should load its first page in the query's order and page by its cursors…
+  const ada = await loadViewerThreads(server, 'ada');
+  expect(ada.ids).toEqual(['ada-3', 'ada-2']);
+  expect(await ada.loadNext()).toEqual(['ada-3', 'ada-2', 'ada-1']);
+
+  // …and, as a nested list, get a live topic keyed by its owner.
+  const bea = await loadViewerThreads(server, 'bea');
+  expect(bea.ids).toEqual(['bea-1']);
+  expect(ada.topics).toContain(liveConnectionTopic('User.threads', { id: 'ada' }));
+  expect(bea.topics).toContain(liveConnectionTopic('User.threads', { id: 'bea' }));
+});
+
+const entry = (id: string) => ({
+  __typename: 'Thread' as const,
+  cursor: 'c-' + id,
+  id,
+});
+
+test.each(['forward', 'backward'])(
+  'batch membership and selected rows across owners, %s',
+  async (direction) => {
+    const query = vi.fn();
+    const queryView = dataView<UserRow>('User')({
+      id: true,
+      threads: list(
+        { Thread: threadView },
+        {
+          async queryByOwner(page) {
+            query(page);
+            return new Map(
+              page.ownerIds
+                .filter((id) => id !== 'empty')
+                .map((id) => {
+                  const entries = [entry('shared'), entry(id), entry('extra')];
+                  return [id, direction === 'forward' ? entries : entries.toReversed()];
+                }),
+            );
+          },
+          typeName: 'ThreadItem',
+        },
+      ),
+    });
+    const user = { id: 'id', view: queryView };
+    const thread = { id: 'id', view: threadView };
+    const byIds = vi.fn(async ({ ids }: { ids: Array<string> }) =>
+      ids.toReversed().map((id) => ({ id, private: true, title: id })),
+    );
+    const registry = createSourceRegistry([
+      [user, { byIds: async ({ ids }) => ids.map((id) => ({ id })) }],
+      [
+        { id: 'id', view: dataView<ThreadRow>('Unrelated')(threadView.fields) },
+        { byIds: async () => [] },
+      ],
+      [thread, { byIds }],
+    ]);
+    const read = (select: Array<string>) =>
+      resolveSourceByIds({
+        ctx: { tenant: 'tenant' },
+        ids: ['a', 'b', 'empty'],
+        input: {
+          args: {
+            threads:
+              direction === 'forward'
+                ? { after: 'cursor', first: 2 }
+                : { before: 'cursor', last: 2 },
+          },
+          select,
+        },
+        registry,
+        source: user,
+      });
+    await read(['id']);
+    expect(query).not.toHaveBeenCalled();
+    const result = await read(['threads.title']);
+    expect(query).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        ctx: { tenant: 'tenant' },
+        cursor: 'cursor',
+        direction,
+        ownerIds: ['a', 'b', 'empty'],
+        take: 3,
+      }),
+    );
+    expect(byIds).toHaveBeenCalledOnce();
+    expect(byIds.mock.calls[0][0].ids.toSorted()).toEqual(['a', 'b', 'shared']);
+    for (const [index, id] of ['a', 'b', 'empty'].entries()) {
+      const ids = id === 'empty' ? [] : ['shared', id];
+      expect(result[index].threads).toMatchObject({
+        items: (direction === 'forward' ? ids : ids.toReversed()).map((id) => ({
+          cursor: 'c-' + id,
+          node: { __typename: 'Thread', id, title: id },
+        })),
+        pagination: { [direction === 'forward' ? 'hasNext' : 'hasPrevious']: id !== 'empty' },
+      });
+    }
+    expect(result[0]).not.toHaveProperty('threads.items.0.node.private');
+    registry.set({ ...thread }, { byIds: async () => [] });
+    await expect(read(['threads.title'])).rejects.toThrow(/Multiple sources/);
+  },
+);
+
+test('only visible owners participate and member authorization failures abort the request', async () => {
+  const member = dataView<ThreadRow>('Thread')({
+    id: true,
+    title: resolver({
+      authorize: () => {
+        throw new Error('denied');
+      },
+      resolve: () => 'private',
+    }),
+  });
+  const query = vi.fn();
+  const view = dataView<UserRow>('User')({
+    id: true,
+    threads: list(
+      { Thread: member },
+      {
+        async queryByOwner({ ownerIds }) {
+          query(ownerIds);
+          return new Map([['ada', [entry('1')]]]);
+        },
+        typeName: 'ThreadItem',
+      },
+    ),
+  });
+  const source = { id: 'id', view };
+  const registry = createSourceRegistry([
+    [source, { connection: async () => users }],
+    [{ id: 'id', view: member }, { byIds: async () => [{ id: '1' }] }],
+  ]);
+  await expect(
+    resolveSourcePage({
+      ctx: {},
+      direction: 'forward',
+      input: { fieldFailure: () => null, select: ['threads.title'] },
+      registry,
+      source,
+      take: 2,
+    }),
+  ).rejects.toThrow('denied');
+  expect(query).toHaveBeenCalledExactlyOnceWith(['ada']);
+});
+
+test('tRPC procedures and custom source plans share list hydration below a relation', async () => {
+  const owners = vi.fn();
+  const user = dataView<UserRow>('User')({
+    id: true,
+    threads: list(
+      { Thread: threadView },
+      {
+        async queryByOwner({ ownerIds }) {
+          owners(ownerIds);
+          return new Map(ownerIds.map((id) => [id, [entry(id + '-1')]]));
+        },
+        typeName: 'ThreadItem',
+      },
+    ),
+  });
+  const team = dataView<{ id: string; users: Array<UserRow> }>('Team')({
+    id: true,
+    users: list(user),
+  });
+  const t = initTRPC.create();
+  const fate = createPrismaFate({ procedure: t.procedure, views: { team } });
+  const ctx = { prisma };
+  const input = { args: { users: { first: 1 } }, select: ['users.threads.title'] };
+  const plan = fate.createPlan({ ...input, ctx, view: team });
+  const result = await plan.resolve({ id: 'team', users });
+  expect(result).toMatchObject({
+    users: { items: [{ node: { threads: { items: [{ node: { title: 'Ada one' } }] } } }] },
+  });
+  const caller = t.router(fate.procedures(list(user))).createCaller(ctx);
+  expect(await caller.list({ args: { first: 1 }, select: ['threads.title'] })).toMatchObject({
+    items: [{ node: { threads: { items: [{ node: { title: 'Ada one' } }] } } }],
+  });
+  expect(owners.mock.calls).toEqual([[['ada']], [['ada']]]);
+});

@@ -1957,6 +1957,7 @@ export function createDrizzleFate<Context, Procedure extends ProcedureLike>({
       createSourcePlan({
         ...input,
         ctx,
+        registry: adapter.registry,
         source: adapter.getSource(view),
       }),
     procedures,

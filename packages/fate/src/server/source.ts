@@ -1,5 +1,6 @@
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
+import { limitPage } from './connection.ts';
 import {
   createViewPlan,
   getBaseDataView,
@@ -11,6 +12,8 @@ import {
   type ViewPlan,
   type ViewPlanNode,
 } from './dataView.ts';
+import type { SourceRegistry } from './executor.ts';
+import { resolveOwnerLists } from './owner-lists.ts';
 import { getScopedArgs } from './queryArgs.ts';
 
 /** Forward the read resolver's input to preserve its selection, arguments and field errors. */
@@ -409,18 +412,16 @@ const attachSourceNode = <Context, Adapter = unknown>(
   };
 };
 
-export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adapter = unknown>({
-  args,
-  ctx,
-  fieldFailure,
-  orderBy,
-  select,
-  source,
-}: SourceInput & {
-  ctx?: Context;
-  orderBy?: SourceOrder;
-  source: SourceDefinition<Item, Adapter>;
-}) {
+export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adapter = unknown>(
+  options: SourceInput & {
+    ctx?: Context;
+    orderBy?: SourceOrder;
+    registry?: SourceRegistry<Context>;
+    source: SourceDefinition<Item, Adapter>;
+  },
+  window?: Parameters<typeof limitPage>[1],
+) {
+  const { args, ctx, fieldFailure, orderBy, registry, select, source } = options;
   const plan = createViewPlan({
     args,
     ctx,
@@ -429,12 +430,32 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
     select,
     view: source.view,
   });
-
-  return {
+  const result = {
     ...plan,
     root: attachSourceNode(plan.root, source, orderBy),
     source,
   } satisfies SourcePlan<Item, Context, Adapter>;
+  const { ownerLists } = plan.root;
+  if (ownerLists) {
+    if (!registry) {
+      throw new Error('fate: queryByOwner requires a source registry.');
+    }
+    // Batch after projection so only visible owners participate, including
+    // those reached through ordinary nested connections.
+    result.resolveMany = async (items) => {
+      const rows = await plan.resolveMany(items);
+      await resolveOwnerLists(
+        ctx as Context,
+        options,
+        registry,
+        ownerLists,
+        window ? limitPage(rows, window) : rows,
+      );
+      return rows;
+    };
+    result.resolve = async (item) => (await result.resolveMany([item]))[0];
+  }
+  return result;
 }
 
 export function createNestedSourcePlan<
@@ -445,16 +466,19 @@ export function createNestedSourcePlan<
   ctx,
   field,
   input,
+  registry,
   source,
 }: {
   ctx?: Context;
   field: string;
   input: SourceInput;
+  registry?: SourceRegistry<Context>;
   source: SourceDefinition<Item, Adapter>;
 }) {
   return createSourcePlan({
     ...getNestedSourceInput(input, field),
     ctx,
+    registry,
     source,
   });
 }

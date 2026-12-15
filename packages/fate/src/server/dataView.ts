@@ -1,3 +1,4 @@
+import { isOwnerList, type OwnerList } from '../data-view.ts';
 import type { MemoField, MemoSelection, DataField, DataView, ResolverField } from '../data-view.ts';
 import { optimisticSnapshotKey } from '../optimistic-snapshot.ts';
 import { FateRequestError } from '../protocol.ts';
@@ -15,6 +16,7 @@ type SelectedViewNode<Context> = {
   args?: AnyRecord;
   batches?: Array<FieldBatch<Context>>;
   computeds: Map<string, MemoField<AnyRecord, any, Context>>;
+  ownerLists?: Map<string, { list: OwnerList; select: Set<string> }>;
   path: string | null;
   relations: Map<string, SelectedViewNode<Context>>;
   resolvers: Map<string, ResolverField<AnyRecord, any, Context>>;
@@ -222,6 +224,7 @@ const assignPath = <Context>(
   args: AnyRecord | undefined,
   selectedPaths: Set<string>,
   view: DataView<AnyRecord>,
+  root = node,
 ) => {
   if (segments.length === 0) {
     return;
@@ -261,6 +264,20 @@ const assignPath = <Context>(
     return;
   }
 
+  if (isOwnerList(field)) {
+    // These fields come from the page query, never a column or ORM relation.
+    const lists = (root.ownerLists ??= new Map());
+    let selection = lists.get(nextPath);
+    if (!selection) {
+      selection = { list: field, select: new Set() };
+      lists.set(nextPath, selection);
+    }
+    if (rest.length) {
+      selection.select.add(rest.join('.'));
+    }
+    return;
+  }
+
   if (isDataViewField(field)) {
     let relationNode = node.relations.get(segment);
     if (!relationNode) {
@@ -278,7 +295,7 @@ const assignPath = <Context>(
       return;
     }
 
-    assignPath(relationNode, rest, nextPath, args, selectedPaths, field);
+    assignPath(relationNode, rest, nextPath, args, selectedPaths, field, root);
     return;
   }
 
@@ -501,6 +518,9 @@ export function createResolver<Item extends AnyRecord, Context = unknown>({
   view: DataView<Item>;
 }) {
   const plan = createViewPlan({ args, ctx, select, view });
+  if (plan.root.ownerLists) {
+    throw new Error('fate: Use createSourcePlan with a registry for queryByOwner.');
+  }
 
   return {
     resolve: plan.resolve,

@@ -3,7 +3,7 @@ import type { AnyRecord } from '../types.ts';
 import { connectionInput, type ConnectionInput, type ConnectionProcedure } from './connection.ts';
 import type { DataView, ListViews, PolymorphicList } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
-import { resolveSourceByIds, resolveSourceConnection } from './executor.ts';
+import { resolveSourceByIds, resolveSourcePage } from './executor.ts';
 import { byIdInput } from './input.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import { getDataViewSourceConfig, type SourceDefinition, type SourceOrder } from './source.ts';
@@ -166,7 +166,7 @@ export function createSourceProcedures<
     procedures.list = createConnectionProcedure({
       defaultSize: listConfig?.defaultSize,
       query: async ({ ctx, cursor, direction, input, skip, take }) =>
-        resolveSourceConnection({
+        resolveSourcePage({
           ctx: ctx as Context,
           cursor,
           direction,

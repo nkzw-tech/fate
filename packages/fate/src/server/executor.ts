@@ -82,16 +82,6 @@ const getSourceExecutor = <Context, Item extends AnyRecord>({
   return executor;
 };
 
-const createPlan = <Context, Item extends AnyRecord>({
-  ctx,
-  input,
-  source,
-}: {
-  ctx: Context;
-  input: SourceInput;
-  source: SourceDefinition<Item, unknown>;
-}) => createSourcePlan({ ...input, ctx, source });
-
 export const resolveSourceByIds = async <Context, Item extends AnyRecord>({
   ctx,
   extra,
@@ -107,7 +97,7 @@ export const resolveSourceByIds = async <Context, Item extends AnyRecord>({
   registry: SourceRegistry<Context>;
   source: SourceDefinition<Item, unknown>;
 }) => {
-  const plan = createPlan({ ctx, input, source });
+  const plan = createSourcePlan({ ...input, ctx, registry, source });
   const executor = getSourceExecutor({ plan, registry });
   const planRecord = plan as SourcePlan<AnyRecord, Context>;
 
@@ -140,7 +130,7 @@ export const resolveSourceById = async <Context, Item extends AnyRecord>({
   registry: SourceRegistry<Context>;
   source: SourceDefinition<Item, unknown>;
 }) => {
-  const plan = createPlan({ ctx, input, source });
+  const plan = createSourcePlan({ ...input, ctx, registry, source });
   const executor = getSourceExecutor({ plan, registry });
   const planRecord = plan as SourcePlan<AnyRecord, Context>;
 
@@ -157,18 +147,7 @@ export const resolveSourceById = async <Context, Item extends AnyRecord>({
   return items[0] ? plan.resolve(items[0] as Item) : null;
 };
 
-export const resolveSourceConnection = async <Context, Item extends AnyRecord>({
-  ctx,
-  cursor,
-  direction,
-  extra,
-  input,
-  orderBy,
-  registry,
-  skip,
-  source,
-  take,
-}: {
+type SourceConnectionOptions<Context, Item extends AnyRecord> = {
   ctx: Context;
   cursor?: string;
   direction: 'backward' | 'forward';
@@ -179,8 +158,26 @@ export const resolveSourceConnection = async <Context, Item extends AnyRecord>({
   skip?: number;
   source: SourceDefinition<Item, unknown>;
   take: number;
-}) => {
-  const plan = createSourcePlan({ ...input, ctx, orderBy, source });
+};
+
+export const resolveSourceConnection = <Context, Item extends AnyRecord>(
+  options: SourceConnectionOptions<Context, Item>,
+) => readConnection(options, false);
+
+// The built-in pagination helpers request one extra record to establish hasMore.
+export const resolveSourcePage = <Context, Item extends AnyRecord>(
+  options: SourceConnectionOptions<Context, Item>,
+) => readConnection(options, true);
+
+async function readConnection<Context, Item extends AnyRecord>(
+  options: SourceConnectionOptions<Context, Item>,
+  lookahead: boolean,
+) {
+  const { ctx, cursor, direction, extra, input, orderBy, registry, skip, source, take } = options;
+  const plan = createSourcePlan(
+    { ...input, ctx, orderBy, registry, source },
+    lookahead ? options : undefined,
+  );
   const executor = getSourceExecutor({ plan, registry });
   const planRecord = plan as SourcePlan<AnyRecord, Context>;
 
@@ -199,7 +196,7 @@ export const resolveSourceConnection = async <Context, Item extends AnyRecord>({
       take,
     }),
   );
-};
+}
 
 export const refetchSourceById = async <Context, Item extends AnyRecord>({
   ctx,
