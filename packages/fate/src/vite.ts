@@ -104,6 +104,7 @@ const removeIfExists = async (file: string) => {
 // Only the Node codegen runner needs this fallback. App plugins get first
 // choice, and the Worker still imports the real bindings at runtime.
 const workersModule = '\0@nkzw/fate/cloudflare-workers';
+const workersImport = 'cloudflare:workers';
 const workersBindings: Plugin = {
   enforce: 'post',
   load(id) {
@@ -122,7 +123,21 @@ const workersBindings: Plugin = {
     }
   },
   name: '@nkzw/fate:workers-bindings',
-  resolveId: (id) => (id === 'cloudflare:workers' ? workersModule : undefined),
+  resolveId(id, importer) {
+    if (id === workersImport && importer && this.getModuleInfo(importer)?.meta.fateWorkers) {
+      return workersModule;
+    }
+  },
+  transform(code) {
+    // Only static imports need a stand-in. Optional import() calls must still
+    // reject in Node so the app can use its own fallback.
+    if (
+      code.includes(workersImport) &&
+      this.parse(code).body.some((node) => 'source' in node && node.source?.value === workersImport)
+    ) {
+      return { meta: { fateWorkers: true } };
+    }
+  },
 };
 
 const collectPlugins = async (options: Array<PluginOption>, plugins = new Set<Plugin>()) => {

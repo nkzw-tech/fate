@@ -711,6 +711,14 @@ test('codegen allows static Workers imports used inside handlers', async () => {
   expect(generated).not.toContain('cloudflare:workers');
 });
 
+test('codegen preserves the fallback for an optional Workers import', async () => {
+  const generated = await generateWithImport(`
+    const workers = await import('cloudflare:workers').catch(() => null);
+    export const db = workers?.env.DB;
+  `);
+  expect(generated).toContain('prices');
+});
+
 test('codegen fails if module initialization needs a live binding', async () => {
   await expect(
     generateWithImport(`
