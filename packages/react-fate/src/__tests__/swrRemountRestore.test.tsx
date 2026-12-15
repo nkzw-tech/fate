@@ -4,7 +4,7 @@
 
 import { clientRoot, createClient, view } from '@nkzw/fate';
 import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
-import { act, Suspense } from 'react';
+import { act, Suspense, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { FateClient, useRequest, useView } from '../index.tsx';
@@ -87,8 +87,11 @@ const setup = (persistence: 'none' | 'ready' | 'restoring') => {
   const root = createRoot(container);
   const fallbacks: Array<string> = [];
 
+  // Records each fallback that reaches the screen, not renders React discards.
   function Fallback() {
-    fallbacks.push(client.persistence?.getSnapshot().status ?? 'no persistence');
+    useLayoutEffect(() => {
+      fallbacks.push(client.persistence?.getSnapshot().status ?? 'no persistence');
+    }, []);
     return 'loading';
   }
 
@@ -220,7 +223,7 @@ test.fails('a stale-while-revalidate remount renders hydrated data while persist
     await client.persistence!.ready;
     await flushAsync();
   });
-  expect(fetchById).toHaveBeenCalled();
+  expect(fetchById).toHaveBeenCalledTimes(1);
   await respond('Banana');
   expect(fallbacks).toEqual([]);
   expect(container.textContent).toBe('Banana');
