@@ -199,6 +199,7 @@ export function createPersistence({
 class Session implements PersistenceRuntime {
   private connection: 'initial' | 'connected' | 'disconnected';
   private restoration?: Promise<void>;
+  private readonly pendingRestores = new Map<string, Promise<void>>();
   private snapshot: PersistenceSnapshot = { mutations: [], status: 'restoring' };
   private listeners = new Set<() => void>();
   private commands = new Map<
@@ -726,7 +727,17 @@ class Session implements PersistenceRuntime {
     return this.clientState.mutate(run);
   }
 
-  async restoreRequest(request: RequestDescriptor) {
+  restoreRequest(request: RequestDescriptor) {
+    const { key } = request;
+    let pending = this.pendingRestores.get(key);
+    if (!pending) {
+      pending = this.restoreFromCache(request).finally(() => this.pendingRestores.delete(key));
+      this.pendingRestores.set(key, pending);
+    }
+    return pending;
+  }
+
+  private async restoreFromCache(request: RequestDescriptor) {
     await this.ready;
     this.assertActive();
     try {

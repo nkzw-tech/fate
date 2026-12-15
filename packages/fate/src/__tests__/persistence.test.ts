@@ -1639,6 +1639,40 @@ test('keeps previously queued mutations when the adapter stops supporting them',
   expect(restored.session.getSnapshot().mutations).toHaveLength(1);
 });
 
+test('concurrent readers of one cached root share a single restore', async () => {
+  const request = { note: { id: '1', view: NoteView } };
+  const countRootReads = async (shared: boolean) => {
+    const original = setup();
+    await original.client.request(request);
+    await original.session.flush();
+    original.session.dispose();
+
+    const read = vi.spyOn(original.storage, 'read');
+    const { client, fetchById } = setup({ storage: original.storage });
+    const observers = Array.from({ length: shared ? 3 : 1 }, () =>
+      client.observeRequest(request, { mode: 'cache-only' }),
+    );
+    const unsubscribe = observers.map((observer) => observer.subscribe(() => {}));
+    if (shared) {
+      await client.request(request);
+    }
+    await waitFor(() => {
+      for (const observer of observers) {
+        expect(observer.getSnapshot()).toMatchObject({ isFetching: false, status: 'ready' });
+      }
+    });
+    for (const stop of unsubscribe) {
+      stop();
+    }
+    expect(fetchById).not.toHaveBeenCalled();
+    return read.mock.calls.filter(([key]) => key.includes(':root:')).length;
+  };
+
+  const single = await countRootReads(false);
+  expect(single).toBeGreaterThan(0);
+  expect(await countRootReads(true)).toBe(single);
+});
+
 test('cache-only observers restore saved requests without fetching on a miss', async () => {
   const original = setup();
   const request = { note: { id: '1', view: NoteView } };
