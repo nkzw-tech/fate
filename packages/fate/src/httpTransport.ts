@@ -65,6 +65,7 @@ type LiveConnectorClient = {
     id: string;
     lastEventId?: string;
     onEvent?: (event: VoidLiveClientEvent<Data>) => void;
+    onStatus?: (status: { missed?: boolean; state: string }) => void;
     topic: string;
   }): Promise<() => Promise<void> | void>;
 };
@@ -1048,6 +1049,11 @@ export function createHTTPTransport<
 
             updates.push({ data: event.data, select: liveSelect });
           },
+          onStatus(status) {
+            if (status.state === 'live' && status.missed && liveSubscriptions.has(liveId)) {
+              updates.recover();
+            }
+          },
           topic: liveEntityTopic(type, id),
         })
         .catch((error) => {
@@ -1212,7 +1218,16 @@ export function createHTTPTransport<
       };
       const subscribeTopic = async (id: string, topic: string) => {
         try {
-          const unsubscribe = await client.subscribe({ id, onEvent: handleEvent, topic });
+          const unsubscribe = await client.subscribe({
+            id,
+            onEvent: handleEvent,
+            onStatus(status) {
+              if (status.state === 'live' && status.missed && isActive()) {
+                events.recover();
+              }
+            },
+            topic,
+          });
           if (isActive()) {
             unsubscribers.push(unsubscribe);
           } else {

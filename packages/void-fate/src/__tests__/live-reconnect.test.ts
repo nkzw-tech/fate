@@ -1,0 +1,150 @@
+import { createClient, createHTTPTransport, view } from '@nkzw/fate';
+import { expect, test, vi } from 'vite-plus/test';
+import { connectLiveStream } from 'void/live/client';
+
+type Post = { __typename: 'Post'; id: string; title: string };
+type Operation = { id: string; kind: string; resume?: string };
+const PostView = view<Post>()({ id: true, title: true });
+const liveUrl = 'http://local/fate-live';
+const topic = 'entity:Post:post-1';
+
+const waitFor = <T>(assertion: () => T) => vi.waitFor(assertion, { interval: 2 });
+
+const setup = (cursors = true) => {
+  let source: EventTarget | undefined;
+  class TestEventSource extends EventTarget {
+    constructor() {
+      super();
+      source = this;
+    }
+    close() {
+      if (source === this) {
+        source = undefined;
+      }
+    }
+  }
+  const send = (type: string, data?: unknown) =>
+    source!.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }));
+  const post: Post = { __typename: 'Post', id: 'post-1', title: 'Draft' };
+  const controls: Array<Operation> = [];
+  let version = 0;
+  const cursor = () => `epoch:${version}`;
+  const read = vi.fn(() => [{ ...post }]);
+  const onLiveError = vi.fn();
+  const transport = createHTTPTransport({
+    eventSource: TestEventSource,
+    fetch: async (input, init) => {
+      const { connectionId, operations } = JSON.parse(String(init?.body));
+      if (String(input) === liveUrl) {
+        controls.push(...operations);
+        return Response.json({
+          accepted: true,
+          connectionId,
+          results: operations.map(({ id, kind, resume }: Operation) => ({
+            id,
+            kind,
+            ok: true,
+            ...(cursors && {
+              cursor: cursor(),
+              missed: resume !== undefined && resume !== cursor(),
+            }),
+          })),
+        });
+      }
+      return Response.json({
+        results: operations.map(({ id }: Operation) => ({ data: read(), id, ok: true })),
+        version: 1,
+      });
+    },
+    live: (url, options) => connectLiveStream(new URL(url), options),
+    liveRetryMs: 5,
+    liveUrl,
+    url: 'http://local/fate',
+  });
+  const client = createClient({ onLiveError, roots: {}, transport, types: [{ type: 'Post' }] });
+  return {
+    controls,
+    drop: () => source!.dispatchEvent(new Event('error')),
+    onLiveError,
+    open: async () => {
+      const count = controls.length;
+      await waitFor(() => expect(source).toBeDefined());
+      send('open');
+      send('ready', { maxOperationsPerControlRequest: 100 });
+      await waitFor(() => expect(controls.length).toBeGreaterThan(count));
+      // Let the connector process the registration response before a simulated drop.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    },
+    read,
+    setTitle(title: string, deliver = true) {
+      post.title = title;
+      version++;
+      if (deliver) {
+        send('message', {
+          ...(cursors && { cursor: cursor() }),
+          data: { changed: ['title'], id: post.id },
+          eventId: `event-${version}`,
+          subscriptionId: '1',
+          topic,
+          type: 'update',
+        });
+      }
+    },
+    title: () => client.store.read('Post:post-1')?.title,
+    transport,
+    watch: () => client.subscribeLiveView(PostView, client.ref<Post>('Post', 'post-1', PostView)),
+  };
+};
+
+test.each([true, false])(
+  'a live view catches up without a subsequent event (cursors: %s)',
+  async (cursors) => {
+    const server = setup(cursors);
+    const dispose = server.watch();
+    await server.open();
+    expect(server.read).not.toHaveBeenCalled();
+    server.setTitle('Published while connected');
+    await waitFor(() => expect(server.title()).toBe('Published while connected'));
+
+    server.drop();
+    await waitFor(() => expect(server.onLiveError).toHaveBeenCalledOnce());
+    server.setTitle('Published during the gap', false);
+    await server.open();
+    expect(server.controls).toEqual([
+      { id: '1', kind: 'subscribe', topic },
+      {
+        id: '1',
+        kind: 'subscribe',
+        lastEventId: 'event-1',
+        topic,
+        ...(cursors && { resume: 'epoch:1' }),
+      },
+    ]);
+    await waitFor(() => expect(server.title()).toBe('Published during the gap'));
+    expect(server.read).toHaveBeenCalledTimes(2);
+    dispose();
+  },
+);
+
+test('a clean reconnect needs no reads and two missed list topics need one recovery', async () => {
+  const server = setup();
+  const onRecover = vi.fn();
+  const dispose = server.transport.subscribeConnection!(
+    'posts',
+    'Post',
+    undefined,
+    ['title'],
+    undefined,
+    { onEvent: vi.fn(), onRecover },
+  );
+  await server.open();
+  server.drop();
+  await server.open();
+  expect(onRecover).not.toHaveBeenCalled();
+  server.drop();
+  server.setTitle('Changed', false);
+  await server.open();
+  await waitFor(() => expect(onRecover).toHaveBeenCalledOnce());
+  expect(server.controls).toHaveLength(6);
+  dispose();
+});
