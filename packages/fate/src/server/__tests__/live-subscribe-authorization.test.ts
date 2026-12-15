@@ -46,6 +46,7 @@ const createServer = (
     viewer: Viewer,
     canRead: () => Promise<boolean>,
   ) => boolean | Promise<boolean> = (_topic, _viewer, canRead) => canRead(),
+  maxQueueSize?: number,
 ) => {
   const bus = createLiveEventBus();
   // Each user can read only their own User row and their own threads.
@@ -57,7 +58,11 @@ const createServer = (
   );
   const server = createFateServer({
     context: ({ request }): Viewer => ({ userId: request.headers.get('x-user') ?? '' }),
-    live: { authorize: ({ canRead, ctx, topic }) => authorize(topic, ctx, canRead), bus },
+    live: {
+      authorize: ({ canRead, ctx, topic }) => authorize(topic, ctx, canRead),
+      bus,
+      maxQueueSize,
+    },
     roots: { users: list(userView) },
     sources: {
       getSource: (view) => sourcesByType.get(view.typeName)!,
@@ -195,4 +200,250 @@ test('an unrelated authorize method on a bare bus never enables connector access
     }),
   ).toBe(false);
   expect(bus.authorize).not.toHaveBeenCalled();
+});
+
+const openAs = async (server: ReturnType<typeof createServer>['server'], userId: string) => {
+  const headers = { 'content-type': 'application/json', 'x-user': userId };
+  const connectionId = `connection-${userId}`;
+  const stream = await server.handleLiveRequest(
+    new Request(`http://local/fate/live?connectionId=${connectionId}`, { headers }),
+  );
+  const reader = stream.body!.getReader();
+  // The first chunk opens the stream.
+  await reader.read();
+
+  const send = async (...operations: Array<Record<string, unknown>>) => {
+    const control = await server.handleLiveRequest(
+      new Request('http://local/fate/live', {
+        body: JSON.stringify({
+          connectionId,
+          operations,
+          version: 1,
+        }),
+        headers,
+        method: 'POST',
+      }),
+    );
+    const { results } = (await control.json()) as {
+      results: Array<{ error?: { code: string }; id: string; ok: boolean }>;
+    };
+
+    return results;
+  };
+  const next = async () => {
+    const result = await Promise.race([
+      reader.read(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 100)),
+    ]);
+    return result && !result.done ? new TextDecoder().decode(result.value) : null;
+  };
+
+  return { close: () => reader.cancel(), next, send };
+};
+
+const subscribeAs = async (
+  server: ReturnType<typeof createServer>['server'],
+  userId: string,
+  operation: Record<string, unknown>,
+) => {
+  const { close, next, send } = await openAs(server, userId);
+  const [result] = await send({ id: 's', ...operation });
+  return { close, next, result };
+};
+
+const refused = (result: { error?: { code: string }; ok: boolean }) =>
+  !result.ok && ['FORBIDDEN', 'NOT_FOUND'].includes(result.error?.code ?? '');
+
+test('the owner can subscribe to their own record and list', async () => {
+  const { bus, server } = createServer();
+
+  const entity = await subscribeAs(server, 'alice', {
+    entityId: 'alice',
+    kind: 'subscribe',
+    select: ['id', 'name'],
+    type: 'User',
+  });
+  expect(entity.result).toMatchObject({ ok: true });
+  bus.update('User', 'alice');
+  expect(await entity.next()).toContain('"kind":"next"');
+  await entity.close();
+
+  const connection = await subscribeAs(server, 'alice', {
+    args: { id: 'alice' },
+    kind: 'subscribeConnection',
+    procedure: 'User.threads',
+    select: ['id', 'title'],
+    type: 'Thread',
+  });
+  expect(connection.result).toMatchObject({ ok: true });
+  bus.connection('User.threads', { id: 'alice' }).deleteEdge('Thread', 'thread-1');
+  expect(await connection.next()).toContain('thread-1');
+  await connection.close();
+});
+
+test('refuses an entity subscription when the subscriber cannot read the record', async () => {
+  const { bus, server } = createServer();
+
+  // Bob can't read Alice's User row.
+  const { close, next, result } = await subscribeAs(server, 'bob', {
+    entityId: 'alice',
+    kind: 'subscribe',
+    select: ['id', 'name'],
+    type: 'User',
+  });
+
+  try {
+    expect(refused(result)).toBe(true);
+
+    bus.update('User', 'alice');
+    expect(await next()).toBeNull();
+  } finally {
+    await close();
+  }
+});
+
+test("refuses a nested list subscription when the subscriber cannot read the list's owner", async () => {
+  const { bus, server } = createServer();
+
+  // Bob can't read Alice's User row, so he shouldn't hear about her threads.
+  const { close, next, result } = await subscribeAs(server, 'bob', {
+    args: { id: 'alice' },
+    kind: 'subscribeConnection',
+    procedure: 'User.threads',
+    select: ['id', 'title'],
+    type: 'Thread',
+  });
+
+  try {
+    expect(refused(result)).toBe(true);
+
+    bus.connection('User.threads', { id: 'alice' }).deleteEdge('Thread', 'thread-1');
+    expect(await next()).toBeNull();
+  } finally {
+    await close();
+  }
+});
+
+const scoped = {
+  args: { id: 'alice' },
+  kind: 'subscribeConnection',
+  procedure: 'User.threads',
+  select: ['id', 'title'],
+  type: 'Thread',
+};
+
+test.each([true, false])(
+  'native live checks global access independently (allowed: %s)',
+  async (global) => {
+    const authorize = vi.fn((topic: LiveTopic) => topic.kind !== 'global' || global);
+    const { bus, readUsers, server } = createServer(authorize);
+    const sub = await subscribeAs(server, 'alice', scoped);
+    try {
+      expect(sub.result.ok).toBe(true);
+      bus.connection('User.threads').deleteEdge('Thread', 'shared');
+      bus.connection('User.threads', { id: 'bob' }).deleteEdge('Thread', 'other');
+      bus.connection('User.threads', { id: 'alice' }).deleteEdge('Thread', 'own');
+      if (global) {
+        expect(await sub.next()).toContain('shared');
+      }
+      expect(await sub.next()).toContain('own');
+      expect(authorize).toHaveBeenCalledTimes(2);
+      expect(readUsers).not.toHaveBeenCalled();
+    } finally {
+      await sub.close();
+    }
+  },
+);
+
+test('only authorizes at registration, including after a reconnect', async () => {
+  const authorize = vi.fn(() => true);
+  const { bus, readUsers, server } = createServer(authorize);
+  const target = bus.connection('User.threads', { id: 'alice' });
+  const sub = await subscribeAs(server, 'alice', scoped);
+  try {
+    for (let i = 0; i < 1000; i++) {
+      target.deleteEdge('Thread', String(i));
+      expect(await sub.next()).toContain('"deleteEdge"');
+    }
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(readUsers).not.toHaveBeenCalled();
+  } finally {
+    await sub.close();
+  }
+  authorize.mockReturnValue(false);
+  const retry = await subscribeAs(server, 'alice', scoped);
+  expect(refused(retry.result)).toBe(true);
+  await retry.close();
+});
+
+test('a pending policy cannot register after an unsubscribe or replacement', async () => {
+  const pending = Promise.withResolvers<boolean>();
+  const started = Promise.withResolvers<void>();
+  const authorize = vi.fn((topic: LiveTopic) => {
+    if (topic.kind === 'connection') {
+      started.resolve();
+      return pending.promise;
+    }
+    return true;
+  });
+  const { bus, server } = createServer(authorize);
+  const listen = vi.spyOn(bus, 'listenConnection');
+  const { close, next, send } = await openAs(server, 'alice');
+  try {
+    const control = send({ ...scoped, id: 'a' }, { ...scoped, id: 'b' });
+    await started.promise;
+    await send(
+      { id: 'a', kind: 'unsubscribe' },
+      { entityId: 'alice', id: 'b', kind: 'subscribe', select: ['id'], type: 'User' },
+    );
+    pending.resolve(true);
+    await control;
+    expect(listen).not.toHaveBeenCalled();
+    expect(authorize).toHaveBeenCalledTimes(3);
+    bus.delete('User', 'alice');
+    expect(await next()).toContain('"id":"b"');
+  } finally {
+    await close();
+  }
+});
+
+test('a policy exception refuses just that topic and never reveals its reason', async () => {
+  const { server } = createServer((topic) => {
+    if (topic.kind !== 'connection') {
+      throw new Error('private detail');
+    }
+    return true;
+  });
+  const { close, send } = await openAs(server, 'alice');
+  try {
+    expect(
+      await send(
+        { ...scoped, id: 'a' },
+        { entityId: 'alice', id: 'b', kind: 'subscribe', select: ['id'], type: 'User' },
+      ),
+    ).toMatchObject([
+      { id: 'a', ok: true },
+      { error: { code: 'FORBIDDEN', message: 'Live subscription refused.' }, id: 'b', ok: false },
+    ]);
+  } finally {
+    await close();
+  }
+});
+
+test('a custom bus receives the checked ID and late events cannot overflow the replacement', async () => {
+  const { bus, server } = createServer(() => true, 1);
+  const listen = vi
+    .spyOn(bus, 'listen')
+    .mockImplementationOnce((_type, id, handler) => () => handler({ id, type: 'delete' }));
+  const { close, next, send } = await openAs(server, 'alice');
+  try {
+    const operation = { entityId: 1, id: 's', kind: 'subscribe', select: ['id'], type: 'User' };
+    await send(operation);
+    expect(listen.mock.calls[0][1]).toBe('1');
+    await send({ ...operation, entityId: 'alice' });
+    bus.delete('User', 'alice');
+    expect(await next()).toContain('alice');
+  } finally {
+    await close();
+  }
 });

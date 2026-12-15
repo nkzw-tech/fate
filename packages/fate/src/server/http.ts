@@ -1,5 +1,6 @@
 import type { FieldError } from '../error-boundary.ts';
 import { isFieldError, publicFieldError } from '../field-errors.ts';
+import { normalizeConnectionArgs } from '../liveTopics.ts';
 import type {
   FateLiveControlRequest,
   FateLiveEvent,
@@ -243,10 +244,15 @@ type ContextOptions<AdapterContext> = {
 };
 
 type LiveServerSubscription = {
-  abort: () => void;
-  active: boolean;
   completed?: true;
+  controller: AbortController;
   pending: number;
+  unsubscribe?: () => void;
+};
+
+const abortSubscription = (subscription: LiveServerSubscription) => {
+  subscription.controller.abort();
+  subscription.unsubscribe?.();
 };
 
 type LiveConnection<Context> = {
@@ -1174,7 +1180,11 @@ export function createFateServer<
     connection.closed = true;
     liveConnections.delete(connectionId);
     for (const subscription of connection.subscriptions.values()) {
-      subscription.abort();
+      try {
+        abortSubscription(subscription);
+      } catch {
+        // A broken custom bus disposer must not strand the remaining listeners.
+      }
     }
     connection.subscriptions.clear();
     connection.queue = [];
@@ -1236,7 +1246,7 @@ export function createFateServer<
   };
 
   const enqueueLiveItem = (connection: LiveConnection<Context>, item: LiveQueueItem) => {
-    if (connection.closed) {
+    if (connection.closed || item.subscription.controller.signal.aborted) {
       return;
     }
 
@@ -1270,7 +1280,6 @@ export function createFateServer<
     }
 
     connection.draining = true;
-    let activeOperationId: string | null = null;
     try {
       let item: LiveQueueItem | null;
       while (
@@ -1279,9 +1288,8 @@ export function createFateServer<
         (item = dequeueLiveItem(connection))
       ) {
         try {
-          activeOperationId = item.operation.id;
           if (
-            !item.subscription.active ||
+            item.subscription.controller.signal.aborted ||
             connection.subscriptions.get(item.operation.id) !== item.subscription
           ) {
             continue;
@@ -1311,6 +1319,9 @@ export function createFateServer<
                     source,
                   });
 
+            if (item.subscription.controller.signal.aborted) {
+              continue;
+            }
             sendLiveMessage(
               connection,
               {
@@ -1359,6 +1370,9 @@ export function createFateServer<
                   })
                 : null;
 
+          if (item.subscription.controller.signal.aborted) {
+            continue;
+          }
           if (
             event.type !== 'invalidate' &&
             (!nodeType || (event.type !== 'deleteEdge' && node == null))
@@ -1378,6 +1392,14 @@ export function createFateServer<
             },
             event.eventId,
           );
+        } catch (error) {
+          if (!item.subscription.controller.signal.aborted) {
+            sendLiveMessage(connection, {
+              error: toProtocolError(error),
+              id: item.operation.id,
+              kind: 'error',
+            });
+          }
         } finally {
           item.subscription.pending--;
           finishLiveSubscription(connection, item.operation.id, item.subscription);
@@ -1389,12 +1411,6 @@ export function createFateServer<
         connection.lastHeartbeat = now;
         sendLiveComment(connection, 'heartbeat');
       }
-    } catch (error) {
-      sendLiveMessage(connection, {
-        error: toProtocolError(error),
-        id: activeOperationId ?? 'live',
-        kind: 'error',
-      });
     } finally {
       connection.draining = false;
     }
@@ -1414,30 +1430,15 @@ export function createFateServer<
   const subscribeLiveOperation = (
     connection: LiveConnection<Context>,
     operation: FateLiveSubscribeOperation,
+    subscription: LiveServerSubscription,
     waitUntil?: WaitUntil,
   ) => {
-    const source = sourcesByType.get(operation.type);
-    if (!source) {
-      throw new FateRequestError('NOT_FOUND', `No source registered for '${operation.type}'.`);
-    }
-
-    connection.subscriptions.get(operation.id)?.abort();
-
-    const subscriptionController = new AbortController();
-    const subscription: LiveServerSubscription = {
-      abort: () => {
-        subscription.active = false;
-        subscriptionController.abort();
-      },
-      active: true,
-      pending: 0,
-    };
-    connection.subscriptions.set(operation.id, subscription);
-
+    const entityId = policy ? String(operation.entityId) : operation.entityId;
+    const source = sourcesByType.get(operation.type)!;
     if (liveBus!.listen) {
-      const unsubscribe = liveBus!.listen(
+      subscription.unsubscribe = liveBus!.listen(
         operation.type,
-        operation.entityId,
+        entityId,
         (event) => {
           enqueueLiveItem(connection, {
             event,
@@ -1449,31 +1450,24 @@ export function createFateServer<
         },
         {
           lastEventId: operation.lastEventId,
-          signal: subscriptionController.signal,
+          signal: subscription.controller.signal,
         },
       );
-      const abort = () => {
-        subscription.active = false;
-        unsubscribe();
-        subscriptionController.abort();
-      };
-      subscription.abort = abort;
-      connection.subscriptions.set(operation.id, subscription);
       return;
     }
 
     const task = (async () => {
       try {
-        const iterable = liveBus!.subscribe(operation.type, operation.entityId, {
+        const iterable = liveBus!.subscribe(operation.type, entityId, {
           lastEventId: operation.lastEventId,
-          signal: subscriptionController.signal,
+          signal: subscription.controller.signal,
         });
 
         for await (const [event] of iterable) {
           enqueueLiveItem(connection, { event, kind: 'entity', operation, source, subscription });
         }
       } catch (error) {
-        if (!subscriptionController.signal.aborted) {
+        if (!subscription.controller.signal.aborted) {
           sendLiveMessage(connection, {
             error: toProtocolError(error),
             id: operation.id,
@@ -1491,23 +1485,18 @@ export function createFateServer<
   const subscribeLiveConnectionOperation = (
     connection: LiveConnection<Context>,
     operation: FateLiveConnectionSubscribeOperation,
+    subscription: LiveServerSubscription,
+    scopedOnly: boolean,
     waitUntil?: WaitUntil,
   ) => {
-    connection.subscriptions.get(operation.id)?.abort();
-
-    const subscriptionController = new AbortController();
-    const subscription: LiveServerSubscription = {
-      abort: () => {
-        subscription.active = false;
-        subscriptionController.abort();
-      },
-      active: true,
-      pending: 0,
-    };
-    connection.subscriptions.set(operation.id, subscription);
-
-    if (liveBus!.listenConnection) {
-      const unsubscribe = liveBus!.listenConnection(
+    const bus = liveBus!;
+    const listen = scopedOnly ? bus.listenScopedConnection : bus.listenConnection;
+    if (scopedOnly && !listen) {
+      throw new FateRequestError('FORBIDDEN', 'Live subscription refused.');
+    }
+    if (listen) {
+      subscription.unsubscribe = listen.call(
+        bus,
         { args: operation.args, procedure: operation.procedure },
         (event) => {
           enqueueLiveItem(connection, {
@@ -1519,16 +1508,9 @@ export function createFateServer<
         },
         {
           lastEventId: operation.lastEventId,
-          signal: subscriptionController.signal,
+          signal: subscription.controller.signal,
         },
       );
-      const abort = () => {
-        subscription.active = false;
-        unsubscribe();
-        subscriptionController.abort();
-      };
-      subscription.abort = abort;
-      connection.subscriptions.set(operation.id, subscription);
       return;
     }
 
@@ -1538,7 +1520,7 @@ export function createFateServer<
           { args: operation.args, procedure: operation.procedure },
           {
             lastEventId: operation.lastEventId,
-            signal: subscriptionController.signal,
+            signal: subscription.controller.signal,
           },
         );
 
@@ -1546,7 +1528,7 @@ export function createFateServer<
           enqueueLiveItem(connection, { event, kind: 'connection', operation, subscription });
         }
       } catch (error) {
-        if (!subscriptionController.signal.aborted) {
+        if (!subscription.controller.signal.aborted) {
           sendLiveMessage(connection, {
             error: toProtocolError(error),
             id: operation.id,
@@ -1571,25 +1553,85 @@ export function createFateServer<
       throw new FateRequestError('NOT_FOUND', 'Live connection not found.');
     }
 
-    const results: Array<FateOperationResult> = [];
+    const check = policy?.(connection.ctx);
     const waitUntil = getWaitUntil(adapterContext);
-    for (const operation of body.operations) {
-      try {
-        if (operation.kind === 'subscribe') {
-          subscribeLiveOperation(connection, operation, waitUntil);
-        } else if (operation.kind === 'subscribeConnection') {
-          subscribeLiveConnectionOperation(connection, operation, waitUntil);
-        } else {
-          connection.subscriptions.get(operation.id)?.abort();
-          connection.subscriptions.delete(operation.id);
+    const results = await Promise.all(
+      body.operations.map(async (operation): Promise<FateOperationResult> => {
+        const { id } = operation;
+        let subscription: LiveServerSubscription | undefined;
+        try {
+          if (connection.closed) {
+            throw new FateRequestError('NOT_FOUND', 'Live connection not found.');
+          }
+          if (operation.kind === 'subscribe' && !sourcesByType.has(operation.type)) {
+            throw new FateRequestError(
+              'NOT_FOUND',
+              `No source registered for '${operation.type}'.`,
+            );
+          }
+          const previous = connection.subscriptions.get(id);
+          if (previous) {
+            connection.subscriptions.delete(id);
+            abortSubscription(previous);
+          }
+          if (operation.kind === 'unsubscribe') {
+            return { data: null, id, ok: true };
+          }
+
+          // Reserve the ID before awaiting policy. A replacement, unsubscribe
+          // or disconnect while authorization is pending must win.
+          subscription = { controller: new AbortController(), pending: 0 };
+          connection.subscriptions.set(id, subscription);
+          const { signal } = subscription.controller;
+          if (operation.kind === 'subscribe') {
+            if (
+              check &&
+              !(await check({
+                id: String(operation.entityId),
+                kind: 'entity',
+                type: operation.type,
+              }))
+            ) {
+              throw new FateRequestError('FORBIDDEN', 'Live subscription refused.');
+            }
+            if (!signal.aborted) {
+              subscribeLiveOperation(connection, operation, subscription, waitUntil);
+            }
+          } else {
+            const { procedure } = operation;
+            let scopedOnly = false;
+            if (check) {
+              const args = normalizeConnectionArgs(operation.args) ?? {};
+              if (!(await check({ args, kind: 'connection', procedure }))) {
+                throw new FateRequestError('FORBIDDEN', 'Live subscription refused.');
+              }
+              operation = { ...operation, args };
+              scopedOnly = !signal.aborted && !(await check({ kind: 'global', procedure }));
+            }
+            if (!signal.aborted) {
+              subscribeLiveConnectionOperation(
+                connection,
+                operation,
+                subscription,
+                scopedOnly,
+                waitUntil,
+              );
+            }
+          }
+          // A custom bus may synchronously replay events and close the stream.
+          if (signal.aborted) {
+            subscription.unsubscribe?.();
+          }
+          return { data: null, id, ok: true };
+        } catch (error) {
+          if (subscription && !subscription.controller.signal.aborted) {
+            connection.subscriptions.delete(id);
+            abortSubscription(subscription);
+          }
+          return { error: toProtocolError(error), id, ok: false };
         }
-
-        results.push({ data: null, id: operation.id, ok: true });
-      } catch (error) {
-        results.push({ error: toProtocolError(error), id: operation.id, ok: false });
-      }
-    }
-
+      }),
+    );
     return { results, version: 1 };
   };
 
@@ -1641,9 +1683,7 @@ export function createFateServer<
         cleanupLiveConnection(connectionId);
 
         const stream = new ReadableStream<Uint8Array>({
-          cancel() {
-            cleanupLiveConnection(connectionId);
-          },
+          cancel: abortLive,
           pull() {
             const connection = liveConnections.get(connectionId);
             if (connection) {

@@ -1,6 +1,6 @@
 import { EventEmitter, on } from 'node:events';
-import { filterConnectionArgs, hashArgs } from '../args.ts';
 import type { FieldError } from '../error-boundary.ts';
+import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
 
 export type LiveEventType = 'delete' | 'update';
 
@@ -104,6 +104,8 @@ export type LiveEventBus = Readonly<{
     handler: (event: LiveConnectionSourceEvent) => void,
     options?: { lastEventId?: string; signal?: AbortSignal },
   ) => () => void;
+  /** Register only this exact list. Required when a live policy refuses global events. */
+  listenScopedConnection?: LiveEventBus['listenConnection'];
   subscribe: (
     type: string,
     id: string | number,
@@ -124,22 +126,6 @@ export type LiveEventBus = Readonly<{
     },
   ) => void;
 }>;
-
-const eventName = (type: string, id: string | number) => `${type}:${String(id)}`;
-const globalConnectionEventName = (procedure: string) => `connection:${procedure}:*`;
-const normalizeConnectionArgs = (args?: Record<string, unknown>) => {
-  const filtered = filterConnectionArgs(args);
-  if (!filtered) {
-    return undefined;
-  }
-
-  const id = filtered.id;
-  return typeof id === 'string' || typeof id === 'number'
-    ? { ...filtered, id: String(id) }
-    : filtered;
-};
-const connectionEventName = (procedure: string, args?: Record<string, unknown>) =>
-  `connection:${procedure}:${hashArgs(normalizeConnectionArgs(args) ?? {})}`;
 
 const mergeEvents = <T>(
   emitter: EventEmitter,
@@ -215,7 +201,7 @@ export function createLiveEventBus(): LiveEventBus {
   emitter.setMaxListeners(0);
 
   const emit: LiveEventBus['emit'] = (type, id, options = {}) => {
-    emitter.emit(eventName(type, id), {
+    emitter.emit(liveEntityTopic(type, id), {
       changed: options.changed,
       data: options.data,
       eventId: options.eventId,
@@ -264,9 +250,9 @@ export function createLiveEventBus(): LiveEventBus {
         } satisfies LiveConnectionSourceEvent;
 
         if (args) {
-          emitter.emit(connectionEventName(procedure, args), event);
+          emitter.emit(liveConnectionTopic(procedure, args), event);
         } else {
-          emitter.emit(globalConnectionEventName(procedure), event);
+          emitter.emit(liveGlobalConnectionTopic(procedure), event);
         }
       };
 
@@ -303,20 +289,27 @@ export function createLiveEventBus(): LiveEventBus {
     },
     emit,
     listen(type, id, handler, options) {
-      return listen<LiveSourceEvent>([eventName(type, id)], handler, options?.signal);
+      return listen<LiveSourceEvent>([liveEntityTopic(type, id)], handler, options?.signal);
     },
     listenConnection(target, handler, options) {
       return listen<LiveConnectionSourceEvent>(
         [
-          connectionEventName(target.procedure, target.args),
-          globalConnectionEventName(target.procedure),
+          liveConnectionTopic(target.procedure, target.args),
+          liveGlobalConnectionTopic(target.procedure),
         ],
         handler,
         options?.signal,
       );
     },
+    listenScopedConnection(target, handler, options) {
+      return listen<LiveConnectionSourceEvent>(
+        [liveConnectionTopic(target.procedure, target.args)],
+        handler,
+        options?.signal,
+      );
+    },
     subscribe(type, id, options) {
-      return on(emitter, eventName(type, id), {
+      return on(emitter, liveEntityTopic(type, id), {
         signal: options?.signal,
       }) as AsyncIterable<readonly [LiveSourceEvent]>;
     },
@@ -324,8 +317,8 @@ export function createLiveEventBus(): LiveEventBus {
       return mergeEvents<LiveConnectionSourceEvent>(
         emitter,
         [
-          connectionEventName(target.procedure, target.args),
-          globalConnectionEventName(target.procedure),
+          liveConnectionTopic(target.procedure, target.args),
+          liveGlobalConnectionTopic(target.procedure),
         ],
         options?.signal,
       );

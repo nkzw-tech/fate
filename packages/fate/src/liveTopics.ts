@@ -2,7 +2,7 @@ import { filterConnectionArgs, hashArgs } from './args.ts';
 
 const encodeTopicPart = (value: string | number): string => encodeURIComponent(String(value));
 
-const normalizeConnectionArgs = (args?: Record<string, unknown>) => {
+export const normalizeConnectionArgs = (args?: Record<string, unknown>) => {
   const filtered = filterConnectionArgs(args);
   if (!filtered) {
     return undefined;
