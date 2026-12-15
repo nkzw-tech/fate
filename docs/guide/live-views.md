@@ -90,6 +90,40 @@ export const fate = createFateServer<AppContext>({
 
 Once this is in place, components can switch from `useView` to `useLiveView` without changing their view definitions or return types.
 
+## Authorizing subscriptions
+
+Even when a viewer cannot read a row, a live event can reveal that it changed or that an ID left a list. Use `live.authorize` to decide who may receive those events. Passing a bare bus leaves access unrestricted.
+
+```ts
+export const fate = createFateServer({
+  context: ({ request }) => createContext({ request }),
+  live: {
+    bus: live,
+    authorize({ canRead, ctx, topic }) {
+      if (topic.kind === 'entity') {
+        return topic.type === 'Post' && canRead();
+      }
+      if (topic.kind === 'connection') {
+        return topic.procedure === 'User.threads' && topic.args.id === ctx.userId;
+      }
+      return false;
+    },
+  },
+  roots: Root,
+  sources,
+});
+```
+
+- `entity` carries a type and string ID. `canRead()` requests just the ID through the viewer's source.
+- `connection` carries the procedure and its arguments without pagination. For a nested list, `canRead()` checks its owner. Check any additional filters or list permissions yourself. Root lists have no owner, so `canRead()` returns false.
+- `global` covers broadcasts such as `live.connection('posts').invalidate()`. Authorize them separately from a specific list, including `live.connection('posts', {})`. A broadcast can reach every filter of that procedure. `canRead()` returns false.
+
+Only an explicit `true` grants access. Unknown topics and failed checks are refused. The built-in bus can deliver a scoped list without broadcasts. A custom native bus must implement `listenScopedConnection` for this case or fate refuses the subscription.
+
+fate checks subscriptions on registration and reconnect. Source checks are lazy and shared for the same record within one control request. Events incur no additional policy calls. Keep enforcing read access in your sources. If permissions change, close affected streams to stop metadata delivery immediately.
+
+For Void, [install the stream hook](/integrations/void#routes) as well.
+
 ## Live List Views
 
 `useLiveListView` mirrors `useListView`, but subscribes to live connection events for the connection it receives:
