@@ -3151,7 +3151,12 @@ export class FateClient<
   ): FateThenable<ViewSnapshot<T, S>> | undefined {
     view = resolveView(view, ref);
     const persistence = this.persistence;
-    if (persistence && persistence.getSnapshot().status !== 'ready') {
+    const status = persistence?.getSnapshot().status;
+    if (
+      persistence &&
+      status !== 'ready' &&
+      (status !== 'restoring' || cacheOnly || !this.cacheOnlyRefs.has(ref))
+    ) {
       if (cacheOnly) {
         return undefined;
       }
