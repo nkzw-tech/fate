@@ -166,6 +166,53 @@ To use a different router name, set `router` on the entry in `Root`, for example
 
 Live membership events refresh mixed lists through the same scoped query. This applies the subscriber’s access rules and reloads the fields selected by each view.
 
+### Custom lists on a record
+
+A viewer's open threads belong on the viewer. Use `queryByOwner` when an ordinary relation cannot express the membership or ordering. The client can request `viewer.threads` without knowing the viewer's ID.
+
+```tsx
+import { dataView, list } from '@nkzw/fate/server';
+
+const members = { Thread: threadDataView };
+
+export const userDataView = dataView<User>('User')({
+  id: true,
+  threads: list<typeof members, AppContext>(members, {
+    typeName: 'ThreadItem',
+    async queryByOwner({ ctx, cursor, direction, ownerIds, take }) {
+      // A public User record can still have private threads.
+      if (!ownerIds.includes(ctx.userId)) {
+        return new Map();
+      }
+
+      const rows = await findOpenThreads(ctx.userId, { cursor, direction, take });
+      const entries = rows.map(({ cursor, id }) => ({
+        __typename: 'Thread' as const,
+        cursor,
+        id: String(id),
+      }));
+      return new Map([[ctx.userId, entries]]);
+    },
+  }),
+});
+```
+
+fate calls the query once per selected field in a source plan, with distinct string `ownerIds`, the field's `args`, and the same pagination window for each owner. Return a map of owner IDs to entries in display order. Apply `take` **per owner**, including the extra entry for pagination. An omitted owner gets an empty list. For a list spanning several owners, batch the membership lookup across the authorized IDs. fate batches the visible members by type across owners using the registered sources. Provide `byIds` when writing a custom source to avoid individual reads.
+
+Forward the full resolver input so the viewer query receives pagination arguments and field errors. Subsequent pages and live refreshes read the owner by ID, so enforce access in `queryByOwner` on every read. Register a by-ID procedure for the owner when using tRPC.
+
+```tsx
+import type { SourceInput } from '@nkzw/fate/server';
+
+const viewer = {
+  type: 'User',
+  resolve: ({ ctx, input }: { ctx: AppContext; input: SourceInput }) =>
+    sources.resolveById({ ctx, id: ctx.userId, input, view: userDataView }),
+};
+```
+
+Publish changes with `live.connection('User.threads', { id: userId }).invalidate()`. Even an edge event refreshes the list through the subscriber's query. [Authorize the scoped topic](/guide/live-views#authorizing-subscriptions) separately from broadcasts. The generated transport marks the list as mixed automatically. For a hand-written transport, include `mixedLists: ['User.threads']`.
+
 ## Native fate protocol
 
 Create a source adapter for your ORM, pass it to `createFateServer`, and add a route for the HTTP handler:
