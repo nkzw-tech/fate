@@ -1349,6 +1349,24 @@ export class PersistenceCache {
     }
   }
 
+  private async flushTouches(pendingIds?: ReadonlySet<string>) {
+    for (const [key, legacyKey] of this.touches) {
+      if (pendingIds?.has(key)) {
+        continue;
+      }
+      const stored = await this.readStored<Root>(this.rootKey(key));
+      if (stored) {
+        await this.touch(key, stored);
+      } else if (legacyKey !== key) {
+        const legacy = await this.readStored<Root>(this.rootKey(legacyKey));
+        if (legacy) {
+          await this.touch(legacyKey, legacy);
+        }
+      }
+      this.touches.delete(key);
+    }
+  }
+
   private async touch(rootId: string, { bytes, value: root }: StoredValue<Root>) {
     const old = `${this.prefix}lru:${stamp(root.usedAt)}:${rootId}`;
     root.usedAt = Date.now();
@@ -1528,24 +1546,11 @@ export class PersistenceCache {
       if (used + added + this.journalBytes + this.overhead <= this.maxBytes) {
         break;
       }
-      // Keep both identities until migration commits. Three entries suffice to
-      // find an eviction candidate beyond the compact and legacy roots.
-      const candidates = await this.storage.scan(`${this.prefix}lru:`, undefined, 3);
-      const candidate = candidates.find((entry) => {
-        const id = decodeStoredValue<string>(entry.value)?.value;
-        return id !== request.key && id !== legacyKey;
-      });
-      if (!candidate) {
+      if (!(await this.evict(request.key, legacyKey))) {
         // Defer migration if its temporary growth cannot fit. The legacy root
         // must remain readable if this attempt is interrupted or abandoned.
         await this.remove(request.key);
         return;
-      }
-      const id = decodeStoredValue<string>(candidate.value)!.value;
-      if (await this.read(this.rootKey(id))) {
-        await this.remove(id);
-      } else {
-        await this.put([[candidate.key, undefined]]);
       }
       writes = await prepare();
     }
@@ -1555,11 +1560,38 @@ export class PersistenceCache {
       await yieldPersistenceTask();
     }
     await this.put([[this.rootKey(request.key), root]]);
+    this.touches.delete(request.key);
     // Migrate only after the new root and its claims have committed. Readers
     // continue to accept either format if a write is interrupted partway through.
     if (legacyKey !== request.key) {
       await this.remove(legacyKey);
     }
+  }
+
+  private async evict(key?: string, legacyKey?: string) {
+    // A restore can be waiting for its own save later in this flush.
+    // Apply those reads before consulting the LRU index.
+    await this.flushTouches();
+    // Keep both identities until migration commits. Three entries suffice to
+    // find an eviction candidate beyond the compact and legacy roots.
+    const entries = await this.storage.scan(
+      `${this.prefix}lru:`,
+      undefined,
+      key === undefined ? 1 : 3,
+    );
+    for (const entry of entries) {
+      const id = decodeStoredValue<string>(entry.value)!.value;
+      if (id === key || id === legacyKey) {
+        continue;
+      }
+      if (await this.read(this.rootKey(id))) {
+        await this.remove(id);
+      } else {
+        await this.put([[entry.key, undefined]]);
+      }
+      return true;
+    }
+    return false;
   }
 
   /** Called under the shared write lock. Expiry/LRU indexes avoid whole-cache scans. */
@@ -1592,15 +1624,8 @@ export class PersistenceCache {
         this.overhead >
       this.maxBytes
     ) {
-      const [entry] = await this.storage.scan(`${this.prefix}lru:`, undefined, 1);
-      if (!entry) {
+      if (!(await this.evict())) {
         break;
-      }
-      const id = decodeStoredValue<string>(entry.value)!.value;
-      if (await this.read(this.rootKey(id))) {
-        await this.remove(id);
-      } else {
-        await this.put([[entry.key, undefined]]);
       }
       await this.step();
     }
@@ -1668,21 +1693,8 @@ export class PersistenceCache {
       for (const { request } of pending.values()) {
         pendingIds.add((await this.compactRequest(request)).key);
       }
-      for (const [key, legacyKey] of this.touches) {
-        if (pendingIds.has(key)) {
-          continue;
-        }
-        const stored = await this.readStored<Root>(this.rootKey(key));
-        if (stored) {
-          await this.touch(key, stored);
-        } else if (legacyKey !== key) {
-          const legacy = await this.readStored<Root>(this.rootKey(legacyKey));
-          if (legacy) {
-            await this.touch(legacyKey, legacy);
-          }
-        }
-      }
-      this.touches.clear();
+      // Pending requests normally update their own LRU entry.
+      await this.flushTouches(pendingIds);
       const affected = new Map<string, Root>();
       for (const key of this.flushingNodes.values.keys()) {
         const node = await this.node(key);
@@ -1774,6 +1786,7 @@ export class PersistenceCache {
           stored.value.fetchedAt + maxAge > Date.now()
         ) {
           await this.touch(request.key, stored);
+          this.touches.delete(request.key);
           continue;
         }
         const cached = await this.collect(request, 'disk');
@@ -1788,6 +1801,7 @@ export class PersistenceCache {
           await this.save(original, root?.fetchedAt ?? cached.fetchedAt, maxAge);
         }
       }
+      this.touches.clear();
       this.flushingNodes.values.clear();
       await this.prune(journalBytes);
     } catch (error) {

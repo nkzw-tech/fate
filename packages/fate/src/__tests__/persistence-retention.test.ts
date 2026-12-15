@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import type { PersistenceSession } from '../persistence-types.ts';
+import { persistencePageSize } from '../persistence-utils.ts';
 import { createPersistence } from '../persistence.ts';
 import { clientRoot, clientValueRoot } from '../root.ts';
 import { view } from '../view.ts';
@@ -156,6 +157,66 @@ test('unrelated restores finish independently while writers wait for the shared 
     await writer;
   }
   expect(write).toHaveBeenCalledOnce();
+  expect(next.fetchById).not.toHaveBeenCalled();
+});
+
+test('a failed restore falls back to the network without disrupting the other reader', async () => {
+  const { client, session, storage } = setup();
+  await client.request({ note: { ids: ['1', '2'], view: Title } });
+  await session.flush();
+  session.dispose();
+
+  const next = setup({ autoConnect: false, storage, title: 'Network' });
+  await next.session.ready;
+  const read = storage.read;
+  const exclusive = vi.spyOn(storage, 'exclusive');
+  vi.spyOn(storage, 'read').mockImplementation(async (key) => {
+    if (key.endsWith(':node:r:Note:1')) {
+      throw new Error('Unreadable cache');
+    }
+    return read(key);
+  });
+  await Promise.all([next.client.request(request('1')), next.client.request(request('2'))]);
+  expect(exclusive).toHaveBeenCalledOnce();
+  expect(next.fetchById).toHaveBeenCalledOnce();
+  expect(next.client.store.read('Note:1')?.title).toBe('Network');
+  expect(next.client.store.read('Note:2')?.title).toBe('Saved');
+  expect(next.session.getSnapshot().error?.message).toBe('Unreadable cache');
+});
+
+test('a queued writer gets a turn before the next group of restores', async () => {
+  const { client, session, storage } = setup();
+  const ids = Array.from({ length: persistencePageSize + 1 }, (_, i) => String(i));
+  await client.request({ note: { ids, view: Title } });
+  await session.flush();
+  session.dispose();
+
+  const next = setup({ autoConnect: false, offline: true, storage });
+  await next.session.ready;
+  const read = storage.read;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let reads = 0;
+  vi.spyOn(storage, 'read').mockImplementation(async (key) => {
+    if (key.includes(':node:r:')) {
+      reads++;
+      entered.resolve();
+      await resume.promise;
+    }
+    return read(key);
+  });
+  const first = next.client.request(request(ids[0]));
+  await entered.promise;
+  const writer = storage.exclusive('retention:write', async () => reads);
+  const rest = ids.slice(1).map((id) => next.client.request(request(id)));
+  try {
+    await vi.waitFor(() => expect(reads).toBe(persistencePageSize));
+  } finally {
+    resume.resolve();
+  }
+  await Promise.all([first, ...rest]);
+  expect(await writer).toBe(persistencePageSize);
+  expect(reads).toBe(ids.length);
   expect(next.fetchById).not.toHaveBeenCalled();
 });
 
@@ -338,6 +399,37 @@ test('size pressure evicts the least recently used request', async () => {
   await next.client.request(request('2'));
   expect(next.fetchById).not.toHaveBeenCalled();
   await expect(next.client.request(request('1'))).rejects.toThrow('Offline');
+});
+
+test('restoring a root updates eviction order before saving another root in the same flush', async () => {
+  const advance = clock();
+  const options = {
+    autoConnect: false,
+    maxBytes: 11_000,
+    storage: memoryStorage(),
+    title: 'x'.repeat(2000),
+  };
+  const first = setup(options);
+  for (const id of ['A', 'B']) {
+    await first.client.request(request(id));
+    await first.session.flush();
+    advance(100);
+  }
+  first.session.dispose();
+
+  const next = setup(options);
+  await next.client.request(request('A'));
+  expect(next.fetchById).not.toHaveBeenCalled();
+  advance(100);
+  await next.client.request(request('C'));
+  await next.session.flush();
+  next.session.dispose();
+
+  const offline = setup({ ...options, offline: true });
+  await offline.client.request(request('A'));
+  await offline.client.request(request('C'));
+  expect(offline.fetchById).not.toHaveBeenCalled();
+  await expect(offline.client.request(request('B'))).rejects.toThrow('Offline');
 });
 
 test('confirmed updates and deletions are persisted without renewing request age', async () => {
