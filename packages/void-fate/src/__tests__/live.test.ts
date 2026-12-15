@@ -1,19 +1,23 @@
 import { createClient, createHTTPTransport, mutation, view, type InferFateAPI } from '@nkzw/fate';
-import { createFateServer } from '@nkzw/fate/server';
+import { createFateFetchHandler, createFateServer } from '@nkzw/fate/server';
 import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import {
   createVoidFateLive,
+  createVoidFatePublisher,
   defineVoidFateRoute,
   defineVoidFateLiveRoute,
   type VoidFateLiveStream,
 } from '../server.ts';
 
+// Like Void's own live stream, `publish` resolves the environment itself and
+// works outside a request, while `withEnv(env).publish` takes it explicitly.
 const createTestStream = (publish = vi.fn(() => Promise.resolve())) =>
   ({
     connect: vi.fn(() => Promise.resolve(new Response('live'))),
     control: vi.fn(() => Promise.resolve(new Response('control'))),
-    withEnv: vi.fn(() => ({ publish })),
-  }) satisfies VoidFateLiveStream;
+    publish,
+    withEnv: vi.fn((_env: unknown) => ({ publish })),
+  }) satisfies VoidFateLiveStream & { publish: typeof publish };
 
 test('creates publish facades without defining a void/live stream', () => {
   expect(() => {
@@ -22,17 +26,28 @@ test('creates publish facades without defining a void/live stream', () => {
   }).not.toThrow();
 });
 
-test('does not fail requests when live publishing is unavailable', async () => {
-  const stream = createTestStream(vi.fn(() => Promise.reject(new Error('unavailable'))));
-  const { live, withContext } = createVoidFateLive();
+test.each(['throw', 'reject'])(
+  'does not fail requests when stream publishers %s',
+  async (failure) => {
+    const stream = createTestStream(
+      vi.fn(() => {
+        const error = new Error('unavailable');
+        if (failure === 'throw') {
+          throw error;
+        }
+        return Promise.reject(error);
+      }),
+    );
+    const { live, withContext } = createVoidFateLive();
 
-  await expect(
-    withContext({ env: {}, stream }, async () => {
-      live.update('Post', 'post-1');
-      return 'ok';
-    }),
-  ).resolves.toBe('ok');
-});
+    await expect(
+      withContext({ env: {}, stream }, async () => {
+        live.update('Post', 'post-1');
+        return 'ok';
+      }),
+    ).resolves.toBe('ok');
+  },
+);
 
 test('publishes changed paths without broadcasting entity records', async () => {
   const publish = vi.fn(() => Promise.resolve());
@@ -154,4 +169,123 @@ test('bound actions retain selected result types through the Void RPC route', as
   }
   expect(response).toMatchObject({ error: undefined, result: { id: '1', title: 'Saved' } });
   expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ select: ['title'] }));
+});
+
+const createLikeApp = (useRoute = true) => {
+  const publish = vi.fn(() => Promise.resolve());
+  const stream = createTestStream(publish);
+  const fateLive = createVoidFateLive();
+  const server = createFateServer({
+    live: fateLive.live,
+    mutations: {
+      like: {
+        resolve: ({ input }: { input: { id: string } }) => {
+          fateLive.live.update('Post', input.id, { changed: ['likes'] });
+          return { id: input.id };
+        },
+        type: 'Post',
+      },
+    },
+    roots: {},
+    sources: {
+      getSource: () => {
+        throw new Error('This test only executes mutations.');
+      },
+      registry: new Map(),
+    },
+  });
+  type API = InferFateAPI<typeof server>;
+  const route = defineVoidFateRoute(server, fateLive, { stream });
+  const handle = useRoute
+    ? async (raw: Request) =>
+        (await route.POST({ env: {}, req: { raw } } as Parameters<
+          typeof route.POST
+        >[0])) as Response
+    : createFateFetchHandler(server);
+  const mutations = {
+    like: mutation<
+      { __typename: 'Post'; id: string },
+      { id: string },
+      API['mutations']['like']['output']
+    >('Post'),
+  };
+  const roots = {};
+  const client = createClient<[typeof roots, typeof mutations]>({
+    mutations,
+    roots,
+    transport: createHTTPTransport<API>({
+      fetch: (input, init) => handle(new Request(input, init)),
+      live: false,
+      url: 'http://test.local/fate',
+    }),
+    types: [{ type: 'Post' }],
+  });
+  return { client, live: fateLive.live, publish, stream };
+};
+
+test('delivers live updates published inside a fate request', async () => {
+  const { client, publish, stream } = createLikeApp();
+
+  await client.actions.like(null, { input: { id: 'post-1' } });
+  expect(stream.withEnv).toHaveBeenCalledOnce();
+
+  expect(publish).toHaveBeenCalledExactlyOnceWith(
+    'entity:Post:post-1',
+    { changed: ['likes'], id: 'post-1' },
+    { type: 'update' },
+  );
+});
+
+test('delivers live updates published outside a fate request', async () => {
+  const stream = createTestStream();
+  const publisher = createVoidFatePublisher(stream);
+  // @ts-expect-error The request-scoped API cannot configure a standalone publisher.
+  createVoidFateLive({ stream });
+  await publisher.update('Post', 'post-1', { changed: ['likes'] });
+  expect(stream.withEnv).not.toHaveBeenCalled();
+  expect(stream.publish).toHaveBeenCalledExactlyOnceWith(
+    'entity:Post:post-1',
+    { changed: ['likes'], id: 'post-1' },
+    { type: 'update' },
+  );
+});
+
+test('background publishers can await delivery and handle failures', async () => {
+  const delivery = Promise.withResolvers<void>();
+  const stream = createTestStream(vi.fn(() => delivery.promise));
+  const publisher = createVoidFatePublisher(stream.withEnv({}));
+  const pending = publisher.connection('posts').appendNode('Post', '1');
+  expectTypeOf(pending).toEqualTypeOf<Promise<void>>();
+  expect(stream.publish).toHaveBeenCalledWith(
+    'connection:posts:*',
+    { id: '1', nodeType: 'Post' },
+    { type: 'appendNode' },
+  );
+  delivery.reject(new Error('unavailable'));
+  await expect(pending).rejects.toThrow('unavailable');
+});
+
+test('a synchronous Void environment error rejects the publish promise', async () => {
+  const publisher = createVoidFatePublisher({
+    publish() {
+      throw new Error('missing environment');
+    },
+  });
+  await expect(publisher.delete('Post', '1')).rejects.toThrow('missing environment');
+});
+
+test('missing route context is reported once without failing the mutation', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const { client, live, publish } = createLikeApp(false);
+    const response = await client.actions.like(null, { input: { id: 'post-1' } });
+    expect(response.error).toBeUndefined();
+    live.delete('Post', '1');
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('createVoidFatePublisher'),
+    );
+    expect(publish).not.toHaveBeenCalled();
+  } finally {
+    error.mockRestore();
+  }
 });

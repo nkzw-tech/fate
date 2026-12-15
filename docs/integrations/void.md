@@ -159,6 +159,23 @@ import { fateStream } from '../src/fate/live.ts';
 export const { GET, POST } = defineVoidFateLiveRoute(fateStream);
 ```
 
+### Publishing outside a fate route
+
+In a webhook or background job, use `createVoidFatePublisher` with the same stream as the live route. Await each publish to handle failures. If your runtime supplies an explicit environment, pass `fateStream.withEnv(env)`.
+
+```ts
+import { createVoidFatePublisher } from 'void-fate/server';
+import { fateStream } from './live.ts';
+
+const publisher = createVoidFatePublisher(fateStream);
+
+export async function notifyPostChanged(id: string) {
+  await publisher.update('Post', id, { changed: ['likes'] });
+}
+```
+
+Keep using `live` from `createVoidFateLive()` in mutations. The route waits for pending publishes and preserves the mutation result if a publish fails. Calling `live` outside a route or `withContext` drops the update and logs an error once per instance.
+
 ## Layout
 
 Wrap your app with the Void fate client for your framework. It creates and

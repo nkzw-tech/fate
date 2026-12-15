@@ -14,17 +14,18 @@ import { defineHandler } from 'void';
 type VoidEnv = Record<string, unknown>;
 type MaybePromiseLike = PromiseLike<unknown>;
 
-type VoidFatePublishOptions = {
-  eventId?: string;
-  type?: string;
+type VoidPublisher = {
+  publish(
+    topic: string,
+    data: unknown,
+    options?: { eventId?: string; type?: string },
+  ): Promise<void>;
 };
 
 export type VoidFateLiveStream = {
   connect(context: unknown, options?: unknown): Promise<Response>;
   control(context: unknown, options?: unknown): Promise<Response>;
-  withEnv(env: unknown): {
-    publish(topic: string, data: unknown, options?: VoidFatePublishOptions): Promise<void>;
-  };
+  withEnv(env: unknown): VoidPublisher;
 };
 
 type FateLiveContext = {
@@ -32,6 +33,9 @@ type FateLiveContext = {
   pending: Array<Promise<void>>;
   stream: VoidFateLiveStream;
 };
+
+type EdgeOptions = { cursor?: string; eventId?: string };
+type UpdateOptions = { changed?: ReadonlyArray<string>; eventId?: string };
 
 type EntityPayload = Readonly<{
   changed?: ReadonlyArray<string>;
@@ -45,7 +49,7 @@ type ConnectionPayload = Readonly<{
   targetCursor?: string;
 }>;
 
-export type VoidFateLiveOptions = Record<never, never>;
+export type VoidFateLiveOptions = Record<string, never>;
 
 export type VoidFateRouteOptions = {
   stream: VoidFateLiveStream;
@@ -64,38 +68,20 @@ const isPromiseLike = (value: unknown): value is MaybePromiseLike =>
   value !== null &&
   typeof (value as { then?: unknown }).then === 'function';
 
-export function createVoidFateLive(_options: VoidFateLiveOptions = {}): VoidFateLive {
-  const contextStore = new AsyncLocalStorage<FateLiveContext>();
-
-  // Topics broadcast to multiple subscribers. Send metadata so each client
-  // fetches records with its own authorization.
-  const publish = (
+// Topics broadcast to multiple subscribers. Send metadata so each client
+// fetches records with its own authorization.
+function createPublisher<T>(
+  publish: (
     topic: string,
     data: EntityPayload | ConnectionPayload,
     options: { eventId?: string; type: LiveConnectionEventType | LiveEventType },
-  ) => {
-    const context = contextStore.getStore();
-    if (!context) {
-      return;
-    }
-
-    const promise = context.stream
-      .withEnv(context.env)
-      .publish(topic, data, options)
-      .catch(() => undefined);
-
-    context.pending.push(promise);
-  };
-
+  ) => T,
+) {
   const publishEntity = (
     type: string,
     id: string | number,
-    options: {
-      changed?: ReadonlyArray<string>;
-      eventId?: string;
-      type?: LiveEventType;
-    } = {},
-  ) => {
+    options: UpdateOptions & { type?: LiveEventType } = {},
+  ) =>
     publish(
       liveEntityTopic(type, id),
       {
@@ -107,25 +93,18 @@ export function createVoidFateLive(_options: VoidFateLiveOptions = {}): VoidFate
         type: options.type ?? 'update',
       },
     );
-  };
 
   const publishConnection = (
     procedure: string,
     args: Record<string, unknown> | undefined,
     type: LiveConnectionEventType,
-    options: {
-      cursor?: string;
-      eventId?: string;
-      id?: string | number;
-      nodeType?: string;
-      targetCursor?: string;
-    } = {},
+    options: ConnectionPayload & { eventId?: string } = {},
   ) => {
     const topic = args
       ? liveConnectionTopic(procedure, args)
       : liveGlobalConnectionTopic(procedure);
 
-    publish(
+    return publish(
       topic,
       {
         cursor: options.cursor,
@@ -136,6 +115,100 @@ export function createVoidFateLive(_options: VoidFateLiveOptions = {}): VoidFate
       { eventId: options.eventId, type },
     );
   };
+
+  return {
+    connection(procedure, args?) {
+      return {
+        appendEdge(nodeType, id, options?: EdgeOptions) {
+          return publishConnection(procedure, args, 'appendEdge', { ...options, id, nodeType });
+        },
+        appendNode(nodeType, id, options?: EdgeOptions) {
+          return publishConnection(procedure, args, 'appendNode', { ...options, id, nodeType });
+        },
+        deleteEdge(nodeType, id, options?) {
+          return publishConnection(procedure, args, 'deleteEdge', { ...options, id, nodeType });
+        },
+        emit(type, options?: ConnectionPayload & { eventId?: string }) {
+          if (
+            options &&
+            options.id === undefined &&
+            'node' in options &&
+            options.node !== undefined
+          ) {
+            return publishConnection(procedure, args, 'invalidate', { eventId: options.eventId });
+          }
+          return publishConnection(procedure, args, type, options);
+        },
+        insertEdgeAfter(nodeType, id, targetCursor, options?: EdgeOptions) {
+          return publishConnection(procedure, args, 'insertEdgeAfter', {
+            ...options,
+            id,
+            nodeType,
+            targetCursor,
+          });
+        },
+        insertEdgeBefore(nodeType, id, targetCursor, options?: EdgeOptions) {
+          return publishConnection(procedure, args, 'insertEdgeBefore', {
+            ...options,
+            id,
+            nodeType,
+            targetCursor,
+          });
+        },
+        invalidate(options?) {
+          return publishConnection(procedure, args, 'invalidate', options);
+        },
+        prependEdge(nodeType, id, options?: EdgeOptions) {
+          return publishConnection(procedure, args, 'prependEdge', { ...options, id, nodeType });
+        },
+        prependNode(nodeType, id, options?: EdgeOptions) {
+          return publishConnection(procedure, args, 'prependNode', { ...options, id, nodeType });
+        },
+      };
+    },
+    delete(type, id, options?: { eventId?: string }) {
+      return publishEntity(type, id, { ...options, type: 'delete' });
+    },
+    emit: publishEntity,
+    update(type, id, options?: UpdateOptions) {
+      return publishEntity(type, id, { ...options, type: 'update' });
+    },
+  } satisfies Pick<LiveEventBus, 'connection' | 'delete' | 'emit' | 'update'>;
+}
+
+/** Await live updates from webhooks, jobs and other code outside the fate route. */
+export function createVoidFatePublisher(stream: VoidPublisher) {
+  return createPublisher(async (topic, data, options) => stream.publish(topic, data, options));
+}
+
+export function createVoidFateLive(_options: VoidFateLiveOptions = {}): VoidFateLive {
+  const contextStore = new AsyncLocalStorage<FateLiveContext>();
+  let reportedMissingContext = false;
+  const publisher = createPublisher((topic, data, options) => {
+    const context = contextStore.getStore();
+    if (!context) {
+      if (!reportedMissingContext) {
+        reportedMissingContext = true;
+        // eslint-disable-next-line no-console -- A missing context must be visible without failing a completed write.
+        console.error(
+          'void-fate: Dropped a live update outside a fate route. Use createVoidFatePublisher(stream) or withContext().',
+        );
+      }
+      return;
+    }
+
+    // Delivery is best-effort after a write, including streams that throw
+    // before returning a promise.
+    try {
+      const promise = context.stream
+        .withEnv(context.env)
+        .publish(topic, data, options)
+        .catch(() => undefined);
+      context.pending.push(promise);
+    } catch {
+      return;
+    }
+  });
 
   const withContext: VoidFateLive['withContext'] = (context, callback) =>
     contextStore.run({ ...context, pending: [] }, () => {
@@ -154,71 +227,18 @@ export function createVoidFateLive(_options: VoidFateLiveOptions = {}): VoidFate
       return result;
     });
 
-  const live: VoidFateLive = {
+  return {
     live: {
-      connection(procedure, args) {
-        return {
-          appendEdge(nodeType, id, options) {
-            publishConnection(procedure, args, 'appendEdge', { ...options, id, nodeType });
-          },
-          appendNode(nodeType, id, options) {
-            publishConnection(procedure, args, 'appendNode', { ...options, id, nodeType });
-          },
-          deleteEdge(nodeType, id, options) {
-            publishConnection(procedure, args, 'deleteEdge', { ...options, id, nodeType });
-          },
-          emit(type, options) {
-            if (options?.id === undefined && options?.node !== undefined) {
-              publishConnection(procedure, args, 'invalidate', { eventId: options.eventId });
-              return;
-            }
-            publishConnection(procedure, args, type, options);
-          },
-          insertEdgeAfter(nodeType, id, targetCursor, options) {
-            publishConnection(procedure, args, 'insertEdgeAfter', {
-              ...options,
-              id,
-              nodeType,
-              targetCursor,
-            });
-          },
-          insertEdgeBefore(nodeType, id, targetCursor, options) {
-            publishConnection(procedure, args, 'insertEdgeBefore', {
-              ...options,
-              id,
-              nodeType,
-              targetCursor,
-            });
-          },
-          invalidate(options) {
-            publishConnection(procedure, args, 'invalidate', options);
-          },
-          prependEdge(nodeType, id, options) {
-            publishConnection(procedure, args, 'prependEdge', { ...options, id, nodeType });
-          },
-          prependNode(nodeType, id, options) {
-            publishConnection(procedure, args, 'prependNode', { ...options, id, nodeType });
-          },
-        };
-      },
-      delete(type, id, options) {
-        publishEntity(type, id, { ...options, type: 'delete' });
-      },
-      emit: publishEntity,
+      ...publisher,
       subscribe() {
         throw new Error('void-fate: direct live subscriptions are handled by void/live.');
       },
       subscribeConnection() {
         throw new Error('void-fate: direct live subscriptions are handled by void/live.');
       },
-      update(type, id, options) {
-        publishEntity(type, id, { ...options, type: 'update' });
-      },
     },
     withContext,
   };
-
-  return live;
 }
 
 export function defineVoidFateRoute<AdapterContext>(
