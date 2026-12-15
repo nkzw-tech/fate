@@ -22,11 +22,15 @@ export type Roots = [GeneratedFateClient] extends [never]
 type RenderOptions = RequestOptions & {
   /** @internal Requests already revalidated by this navigation, scoped to a client and persistence policy. */
   revalidated?:
-    | {
-        has(key: string): boolean;
+    | (Pick<ReadonlyMap<string, Promise<unknown> | undefined>, 'get' | 'has'> & {
         readonly signal: AbortSignal;
-        track(key: string, request: Request, pending: Promise<unknown>): void;
-      }
+        track(
+          key: string,
+          request: Request,
+          pending: Promise<unknown>,
+          options?: Pick<RequestOptions, 'deferred'>,
+        ): void;
+      })
     | undefined;
 };
 
@@ -60,13 +64,14 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
   const hydrationReader = useHydrationReader(client);
   const mode = options?.mode ?? 'cache-first';
   const cacheOnly = mode === 'cache-only';
-  const key = client.getRequestKey(request);
+  const key = client.getRequestKey(request, options);
   const timeout = options?.timeout;
   const signal = options?.signal;
   const maxAge = options?.persist?.maxAge;
-  const revalidated = mode === 'stale-while-revalidate' ? options?.revalidated : undefined;
+  const revalidated =
+    mode === 'stale-while-revalidate' || mode === 'cache-first' ? options?.revalidated : undefined;
   const observer = useMemo(
-    () => client.observeRequestForRender(request, hydrationReader, cacheOnly),
+    () => client.observeRequestForRender(request, hydrationReader, cacheOnly, options),
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [cacheOnly, client, hydrationReader, key, mode],
@@ -76,9 +81,13 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
       // Expiry leaves the mounted read alone. Check the visit's lifetime
       // here so a new request cannot reuse or extend an expired prefetch.
       const visit = revalidated?.signal.aborted ? undefined : revalidated;
+      const pending = visit?.get(key);
+      if (pending && !observer.isComplete('refresh')) {
+        return { mode: 'cache-first' as const, promise: pending, requestKey: key };
+      }
       const shared = visit?.has(key);
       const prepared = client.prepareRequestForRender(request, options as RequestOptions, shared);
-      if (shared) {
+      if (shared || mode === 'cache-first') {
         return prepared;
       }
       // Persistence may start the refresh asynchronously. Wait for the render
@@ -87,6 +96,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
         key,
         request,
         prepared.promise.then(() => prepared.promise.revalidation),
+        options,
       );
       return prepared;
     };
@@ -177,7 +187,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
         client,
         mode: preparedMode,
         requestPromise: promise,
-        retain: () => client.retain(request),
+        retain: () => client.retain(request, options),
         // A later imperative refresh must not reset the initial Suspense gate.
         promise: isFulfilledThenable(promise)
           ? fulfilledThenable(promise.value)

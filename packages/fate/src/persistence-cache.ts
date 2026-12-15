@@ -1317,7 +1317,7 @@ export class PersistenceCache {
               if (
                 item.kind === 'list' &&
                 item.listKey === id &&
-                !filterConnectionArgs(item.argsPayload)
+                !filterConnectionArgs(item.listArgs)
               ) {
                 (state.rootLists as Array<unknown>).push([item.type, [id]]);
               }

@@ -9,13 +9,14 @@ export function useRefetch<const R extends Request>(
   options?: Omit<RequestOptions, 'mode'>,
 ): () => Promise<RequestResult<Roots, R>> {
   const client = useFateClient();
-  const key = client.getRequestKey(request);
+  const key = client.getRequestKey(request, options);
   const maxAge = options?.persist?.maxAge;
   const timeout = options?.timeout;
   const signal = options?.signal;
   return useCallback(
     () =>
       client.request(request, {
+        deferred: options?.deferred,
         mode: 'network-only',
         persist: maxAge === undefined ? undefined : { maxAge },
         signal,

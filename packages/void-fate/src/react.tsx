@@ -222,7 +222,11 @@ const PageMode = createContext<FatePageMode | undefined>(undefined);
 /** Share Void's prefetch and inherit the closest FatePage's mode by default. */
 export function usePageRequest<const R extends Request>(
   request: CheckedRequest<PageRoots, R>,
-  options?: { mode?: FatePageMode | undefined; persist?: RequestOptions['persist'] },
+  options?: {
+    deferred?: RequestOptions['deferred'];
+    mode?: FatePageMode | undefined;
+    persist?: RequestOptions['persist'];
+  },
 ): RequestResult<PageRoots, R> {
   const client = useFateClient();
   const pageMode = useContext(PageMode);
@@ -234,6 +238,7 @@ export function usePageRequest<const R extends Request>(
     [client, signal, maxAge],
   );
   return useRequest<R, PageRoots>(request, {
+    deferred: options?.deferred,
     // A query-only navigation can reuse a hydrated page and its original
     // cache-first mode, including when forwarded through the render prop.
     mode: revalidated && pageMode === 'cache-first' ? 'stale-while-revalidate' : mode,

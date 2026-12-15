@@ -1120,3 +1120,16 @@ test('a deferred client relationship scopes the boundary to its remote fetch', a
   const { data } = await client.readView(Page, client.ref('Page', 'p', Page));
   expect((await client.readDeferred(data.selected)).data.bio).toMatchObject({ ok: false });
 });
+
+test('an eagerly fetched deferred field keeps its error boundary when opened', async () => {
+  const { client, fetch } = setup();
+  const Profile = view<User>()({ bio: defer(errorBoundary(true)), name: true });
+  const { viewer } = await client.request({ viewer: { view: Profile } }, { deferred: 'include' });
+  const { data } = await client.readView(Profile, viewer!);
+  expect(data.name).toBe('Ada');
+  expect((await client.readDeferred(data.bio)).data).toEqual({
+    errors: [{ code: 'UNAVAILABLE', message: 'Unavailable', path: ['bio'] }],
+    ok: false,
+  });
+  expect(fetch).toHaveBeenCalledOnce();
+});

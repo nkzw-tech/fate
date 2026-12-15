@@ -12,7 +12,7 @@ export type PageRoots =
   ClientDefinitionOf<VoidFatePrefetchClient> extends { roots: infer R extends FateRoots }
     ? R
     : FateRoots;
-type Options = Pick<RequestOptions, 'persist'>;
+type Options = Pick<RequestOptions, 'deferred' | 'persist'>;
 
 export default function prefetchContext(context: PrefetchContextOptions) {
   return {
@@ -25,9 +25,14 @@ export default function prefetchContext(context: PrefetchContextOptions) {
         signal.throwIfAborted();
         const client = getPageClient(context);
         const reads = requestsFor(client, signal, options?.persist?.maxAge);
-        const key = client.getRequestKey(request);
+        const key = client.getRequestKey(request, options);
         if (!reads.has(key)) {
-          reads.track(key, request, client.request(request, { ...options, mode: 'network-only' }));
+          reads.track(
+            key,
+            request,
+            client.request(request, { ...options, mode: 'network-only' }),
+            options,
+          );
         }
         await reads.get(key);
       },

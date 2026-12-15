@@ -280,6 +280,8 @@ export type RequestMode =
  * Request options that affect how requests are fetched and retained.
  */
 export type RequestOptions = Readonly<{
+  /** Fetch deferred fields with this request while preserving deferred references. */
+  deferred?: 'include';
   mode?: RequestMode;
   /** Override disk retention in milliseconds; only used with persistence. */
   persist?: RequestPersistenceOptions | undefined;
@@ -288,6 +290,8 @@ export type RequestOptions = Readonly<{
   /** Maximum read duration in milliseconds, including persistence initialization. Opt-in. */
   timeout?: number;
 }>;
+
+type RequestSelection = Pick<RequestOptions, 'deferred'>;
 
 export type DeferredSnapshot<T> = Readonly<{
   coverage: ReadonlyArray<readonly [id: EntityId, paths: ReadonlySet<string>]>;
@@ -564,15 +568,27 @@ const hasConnectionPageSize = (
   return hasMore === false || (page !== undefined && getListPageSize(page) >= limit);
 };
 
-const hasConnectionPageCoverage = (
-  listState: List,
-  args: AnyRecord | undefined,
-  direction: 'forward' | 'backward',
-) =>
-  !listState.unloaded &&
-  !(direction === 'forward' ? listState.pagination?.hasPrevious : listState.pagination?.hasNext) &&
-  hasConnectionCursorCoverage(listState, args, direction) &&
-  hasConnectionPageSize(listState, args, direction);
+const hasConnectionPageCoverage = (list: List, args?: AnyRecord) => {
+  if (list.unloaded) {
+    return false;
+  }
+  const { direction, hasCursorArg } = getPaginationArgsInfo(args);
+  if (hasCursorArg) {
+    const cursor = args?.after ?? args?.before;
+    const origin = args?.after != null ? list.afterCursor : list.beforeCursor;
+    return (
+      (cursor === origin || list.cursors?.includes(cursor as string)) &&
+      hasConnectionPageSize(list, args, direction, true)
+    );
+  }
+  return (
+    list.afterCursor === undefined &&
+    list.beforeCursor === undefined &&
+    !(direction === 'forward' ? list.pagination?.hasPrevious : list.pagination?.hasNext) &&
+    hasConnectionCursorCoverage(list, args, direction) &&
+    hasConnectionPageSize(list, args, direction)
+  );
+};
 
 const getPaginationMergeInfo = (args: AnyRecord | undefined) => {
   const paginationArgs = getPaginationArgsInfo(args);
@@ -5242,7 +5258,7 @@ export class FateClient<
     request: R,
     options: RequestStateOptions = {},
   ): RequestObserver<RequestResult<Roots, R>> {
-    const descriptor = this.createRequestDescriptor(request);
+    const descriptor = this.createRequestDescriptor(request, options);
     return createRequestObserver({
       options,
       read: () => {
@@ -5260,7 +5276,7 @@ export class FateClient<
             });
           }
         : undefined,
-      retain: () => this.retain(request),
+      retain: () => this.retain(request, options),
       start: (refresh) =>
         this.requestWithDescriptor(
           descriptor,
@@ -5323,8 +5339,9 @@ export class FateClient<
     request: R,
     reader: FateClient<Roots, Mutations> | null,
     cacheOnly: boolean,
+    options?: RequestSelection,
   ) {
-    const descriptor = this.createRequestDescriptor(request);
+    const descriptor = this.createRequestDescriptor(request, options);
     const read = (source: FateClient<Roots, Mutations>) => {
       if ((cacheOnly || source.isHydrationReader) && !source.hasRequestData(descriptor)) {
         if (cacheOnly) {
@@ -5339,16 +5356,17 @@ export class FateClient<
     return {
       getServerSnapshot: reader ? () => read(reader) : getSnapshot,
       getSnapshot,
-      isComplete: () => this.hasRequestData(descriptor),
+      isComplete: (mode?: CoverageMode) => this.hasRequestData(descriptor, mode),
       subscribe: cacheOnly
-        ? this.observeRequest(request, { mode: 'cache-only' }).subscribe
+        ? this.observeRequest(request, { deferred: options?.deferred, mode: 'cache-only' })
+            .subscribe
         : (listener: () => void) => this.subscribeRequestDescriptor(descriptor, listener),
     };
   }
 
   /** @internal Observes result identities without starting work or restricting view refs. */
-  observeRequestResult<R extends Request>(request: R) {
-    const descriptor = this.createRequestDescriptor(request);
+  observeRequestResult<R extends Request>(request: R, options?: RequestSelection) {
+    const descriptor = this.createRequestDescriptor(request, options);
     return {
       getSnapshot: () => {
         if (this.isHydrationReader && !this.hasRequestData(descriptor)) {
@@ -5366,7 +5384,7 @@ export class FateClient<
   ): Promise<RequestResult<Roots, R>> {
     const mode = options?.mode ?? 'cache-first';
     return this.requestWithDescriptor(
-      this.createRequestDescriptor(request),
+      this.createRequestDescriptor(request, options),
       mode,
       {
         revalidateExisting: true,
@@ -5387,7 +5405,7 @@ export class FateClient<
     options: RequestOptions | undefined,
     revalidated = false,
   ) {
-    const descriptor = this.createRequestDescriptor(request);
+    const descriptor = this.createRequestDescriptor(request, options);
     const requestKey = this.requestCacheKey(descriptor, options);
     // Keep a suspended reader's original gate until commit. Only a new
     // reader can skip a refresh that the current visit already started.
@@ -5458,7 +5476,7 @@ export class FateClient<
         for (const { id } of getListEntries(
           getListWindow(
             this.store.getListState(item.listKey),
-            item.argsPayload,
+            item.listArgs,
             getRootListWindowKey(item),
           ),
         )) {
@@ -5606,8 +5624,8 @@ export class FateClient<
     return handle as Promise<RequestResult<Roots, R>>;
   }
 
-  releaseRequest(request: Request, mode: RequestMode): void {
-    const key = this.createRequestDescriptor(request).key;
+  releaseRequest(request: Request, mode: RequestMode, options?: RequestSelection): void {
+    const key = this.createRequestDescriptor(request, options).key;
     this.releaseRequestKey(key, mode);
     for (const controlledKey of this.controlledRequestKeys.get(key) ?? []) {
       this.releaseRequestKey(controlledKey, mode);
@@ -5653,8 +5671,8 @@ export class FateClient<
    * Use it directly for non-React request lifetimes, tests, or preloaded data
    * that must survive manual garbage collection.
    */
-  retain(request: Request): RetainHandle {
-    return this.operationLifetime.retain(this.createRequestDescriptor(request), () =>
+  retain(request: Request, options?: RequestSelection): RetainHandle {
+    return this.operationLifetime.retain(this.createRequestDescriptor(request, options), () =>
       this.scheduleGarbageCollection(),
     );
   }
@@ -6329,8 +6347,8 @@ export class FateClient<
     return root.type;
   }
 
-  private createRequestDescriptor(request: Request): RequestDescriptor {
-    const descriptor = createRequestDescriptor(request, (name) => this.getRootType(name));
+  private createRequestDescriptor(request: Request, options?: RequestSelection): RequestDescriptor {
+    const descriptor = createRequestDescriptor(request, (name) => this.getRootType(name), options);
     if (!this.transport.supportsFieldErrors) {
       for (const item of descriptor.items) {
         this.assertBoundaries(item.plan);
@@ -6339,8 +6357,8 @@ export class FateClient<
     return descriptor;
   }
 
-  getRequestKey(request: Request): string {
-    return this.createRequestDescriptor(request).key;
+  getRequestKey(request: Request, options?: RequestSelection): string {
+    return this.createRequestDescriptor(request, options).key;
   }
 
   private missingForSelection(
@@ -6496,40 +6514,12 @@ export class FateClient<
       return false;
     }
 
-    const paginationArgs = getPaginationArgsInfo(item.argsPayload);
-    if (paginationArgs.hasCursorArg) {
-      const args = item.argsPayload;
-      const cursor = args?.after ?? args?.before;
-      const origin = args?.after != null ? listState.afterCursor : listState.beforeCursor;
-      if (cursor !== origin && !listState.cursors?.includes(cursor as string)) {
-        return false;
-      }
-      const selected = getListWindow(listState, args);
-      const limit = getConnectionPageLimit(args, paginationArgs.direction);
-      const hasMore =
-        paginationArgs.direction === 'forward'
-          ? selected?.pagination?.hasNext
-          : selected?.pagination?.hasPrevious;
-      if (
-        limit != null &&
-        (selected ? getListPageSize(selected) : 0) < limit &&
-        hasMore !== false
-      ) {
-        return false;
-      }
-    } else if (listState.afterCursor !== undefined || listState.beforeCursor !== undefined) {
-      return false;
-    }
-
-    if (
-      !paginationArgs.hasCursorArg &&
-      !hasConnectionPageCoverage(listState, item.argsPayload, paginationArgs.direction)
-    ) {
+    if (!hasConnectionPageCoverage(listState, item.listArgs)) {
       return false;
     }
 
     for (const { id } of getListEntries(
-      getListWindow(listState, item.argsPayload, getRootListWindowKey(item)),
+      getListWindow(listState, item.listArgs, getRootListWindowKey(item)),
     )) {
       const missing = this.missingForSelection(
         id,
@@ -6858,9 +6848,12 @@ export class FateClient<
     return true;
   }
 
-  getRequestResult<R extends Request>(request: R): RequestResult<Roots, R> {
+  getRequestResult<R extends Request>(
+    request: R,
+    options?: RequestSelection,
+  ): RequestResult<Roots, R> {
     return this.getRequestResultFromDescriptor(
-      this.createRequestDescriptor(request),
+      this.createRequestDescriptor(request, options),
     ) as RequestResult<Roots, R>;
   }
 
@@ -6931,7 +6924,7 @@ export class FateClient<
       item.kind === 'list'
         ? getListWindow(
             this.store.getListState(item.listKey),
-            item.argsPayload,
+            item.listArgs,
             getRootListWindowKey(item),
           )
         : undefined;
@@ -6966,7 +6959,7 @@ export class FateClient<
           pagination: listState?.pagination,
         };
         const metadata: ConnectionMetadata = {
-          args: item.argsPayload,
+          args: item.listArgs,
           field: item.procedure,
           key: item.listKey,
           live: item.plan.live.get(''),
@@ -6979,7 +6972,7 @@ export class FateClient<
         value = this.exposeListTarget(connection, metadata);
       } else {
         value = this.exposeListTarget(nodes, {
-          args: item.argsPayload,
+          args: item.listArgs,
           field: item.procedure,
           key: item.listKey,
           owner: item.name,
@@ -7547,7 +7540,7 @@ export class FateClient<
       const acceptList = this.acceptWrite(`list:${item.listKey}`, generation);
       if (connection === null) {
         const stale = this.store.getListState(item.listKey)?.stale;
-        if (acceptList && !(stale && getPaginationArgsInfo(item.argsPayload).hasCursorArg)) {
+        if (acceptList && !(stale && getPaginationArgsInfo(item.listArgs).hasCursorArg)) {
           this.rootValues.set(`list:${item.listKey}`, null);
           this.restoredRoots.delete(`value:list:${item.listKey}`);
           if (stale) {
@@ -7588,7 +7581,7 @@ export class FateClient<
           if (!acceptList) {
             return;
           }
-          if (!filterConnectionArgs(item.argsPayload)) {
+          if (!filterConnectionArgs(item.listArgs)) {
             this.registerRootList(item.type, item.listKey);
           }
 
@@ -7596,7 +7589,7 @@ export class FateClient<
           this.store.setList(
             item.listKey,
             this.mergeListState(previous, ids, cursors, pagination, {
-              ...getPaginationMergeInfo(item.argsPayload),
+              ...getPaginationMergeInfo(item.listArgs),
               refreshStale: true,
               replace: true,
             }),
@@ -9130,17 +9123,7 @@ export class FateClient<
       return false;
     }
     const listState = this.store.getListState(getListKey(owner, field, fieldArgs?.hash));
-    if (!listState) {
-      return true;
-    }
-
-    const args = fieldArgs?.value as AnyRecord | undefined;
-    const paginationArgs = getPaginationArgsInfo(args);
-    if (paginationArgs.hasCursorArg) {
-      return true;
-    }
-
-    return !hasConnectionPageCoverage(listState, args, paginationArgs.direction);
+    return !listState || !hasConnectionPageCoverage(listState, fieldArgs?.value);
   }
 
   private liveSelectionKey(plan: SelectionPlan) {

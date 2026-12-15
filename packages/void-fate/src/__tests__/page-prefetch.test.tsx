@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { clientRoot, createClient, view } from '@nkzw/fate';
+import { clientRoot, createClient, defer, toEntityId, view } from '@nkzw/fate';
 import { act } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
@@ -473,3 +473,85 @@ test('releasing a consumed prefetch does not refresh the mounted reader', async 
   await render();
   expect(fetchById).toHaveBeenCalledOnce();
 });
+
+test('a prefetch loads deferred fields when the request asks for them', async () => {
+  type Author = { __typename: 'User'; id: string; name: string };
+  const AuthorView = view<Author>()({ id: true, name: true });
+  const DeferredPost = view<Post & { author: Author }>()({
+    author: defer(AuthorView),
+    title: true,
+  });
+  const deferredRequest = { post: { id: '1', view: DeferredPost } };
+  const author = { __typename: 'User', id: '7', name: 'Ada' } as const;
+  // Returns the author only when a read selects it.
+  const fetchDeferred = vi.fn(
+    async (_type: string, _ids: Array<string | number>, select: Iterable<string>) => [
+      { ...post, ...(new Set(select).has('author.name') && { author }) },
+    ],
+  );
+  const { signal } = await setup(
+    createClient({
+      gcReleaseBufferSize: 0,
+      roots: { post: clientRoot('Post') },
+      transport: { fetchById: fetchDeferred },
+      types: [{ fields: { author: { type: 'User' } }, type: 'Post' }, { type: 'User' }],
+    }),
+  );
+  await context.fate.request(signal, deferredRequest, {
+    deferred: 'include',
+  });
+  expect(fetchDeferred).toHaveBeenCalledOnce();
+  client.gc();
+  await context.fate.request(signal, deferredRequest);
+  expect(fetchDeferred).toHaveBeenCalledOnce();
+  fetchDeferred.mockClear();
+  const { data } = await client.readView(DeferredPost, client.ref('Post', '1', DeferredPost));
+  const { data: ref } = await client.readDeferred(data.author);
+  expect((await client.readView(AuthorView, ref)).data.name).toBe('Ada');
+  expect(fetchDeferred).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['cache-first', false],
+  ['stale-while-revalidate', false],
+  ['stale-while-revalidate', true],
+] as const)(
+  'a %s page can join a pending prefetch that includes deferred fields (invalidated: %s)',
+  async (mode, invalidated) => {
+    const Profile = view<Post>()({ body: defer(true), title: true });
+    const query = { post: { view: Profile } };
+    const response = Promise.withResolvers<typeof post>();
+    const fetchQuery = vi.fn(() => response.promise);
+    const { signal } = await setup(
+      createClient({
+        roots: { post: clientRoot('Post') },
+        transport: { fetchById, fetchQuery },
+        types: [{ type: 'Post' }],
+      }),
+    );
+    if (invalidated) {
+      fetchQuery.mockResolvedValueOnce({ ...post, title: 'Old' });
+      await client.request(query);
+      client.store.invalidateRecord(toEntityId('Post', '1'));
+      fetchQuery.mockClear();
+    }
+    function Page() {
+      const { post } = usePageRequest(query, { mode });
+      return <p>{useView(Profile, post!).title}</p>;
+    }
+    const pending = context.fate.request(signal, query, { deferred: 'include' });
+    await act(async () =>
+      root.render(
+        <VoidFateClient userId="a">
+          <Page />
+        </VoidFateClient>,
+      ),
+    );
+    await act(async () => {
+      response.resolve(post);
+      await pending;
+    });
+    expect(container.textContent).toBe('New');
+    expect(fetchQuery).toHaveBeenCalledOnce();
+  },
+);

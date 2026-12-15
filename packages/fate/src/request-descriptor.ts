@@ -133,6 +133,7 @@ export type ListRequestDescriptor = Readonly<{
   argsPayload: ResolvedArgsPayload | undefined;
   hasItems: boolean;
   kind: 'list';
+  listArgs: ResolvedArgsPayload | undefined;
   listKey: string;
   name: string;
   nodeRefViewNames: ReadonlySet<string>;
@@ -144,7 +145,7 @@ export type ListRequestDescriptor = Readonly<{
 
 export const getRootListWindowKey = (item: ListRequestDescriptor): string =>
   getListWindowKey(
-    item.argsPayload,
+    item.listArgs,
     JSON.stringify([item.name, item.viewSignature, orderedPaths(item.plan).sorted]),
   );
 
@@ -225,6 +226,7 @@ export function getReadKey({ items }: RequestDescriptor) {
 export const createRequestDescriptor = (
   request: Request,
   getRootType: (name: string) => string,
+  options?: { deferred?: 'include' },
 ): RequestDescriptor => {
   const items: Array<RequestItemDescriptor> = [];
 
@@ -258,7 +260,7 @@ export const createRequestDescriptor = (
 
     const node = isNodeItem(item);
     if (node || isNodesItem(item)) {
-      const plan = getSelectionPlan(item.view, null);
+      const plan = getSelectionPlan(item.view, null, options);
       const args = resolvedArgsFromPlan(plan);
       const descriptor: RequestItemDescriptor = {
         ids: node ? [item.id] : item.ids,
@@ -274,7 +276,7 @@ export const createRequestDescriptor = (
     }
 
     if (isQueryItem(item)) {
-      const { argsPayload, plan } = resolveSelectionPlan(item.view, item.args);
+      const { argsPayload, plan } = resolveSelectionPlan(item.view, item.args, options);
       const rootArgs = combineArgsPayload(item.args, plan.args.get('')?.value);
       const argsKey = argsPayload && hashArgs(argsPayload);
       const legacyQueryKey = getRootDescriptorKey(procedure, plan, argsKey);
@@ -298,7 +300,12 @@ export const createRequestDescriptor = (
       continue;
     }
 
-    const { argsPayload, plan } = resolveSelectionPlan(item.list, item.args);
+    const { argsPayload, plan } = resolveSelectionPlan(item.list, item.args, options);
+    // Deferred arguments belong to child fields, not the root list identity.
+    const listArgs =
+      options?.deferred && plan.args.size
+        ? resolveSelectionPlan(item.list, item.args).argsPayload
+        : argsPayload;
     const hasItems = item.list && typeof item.list === 'object' && 'items' in item.list;
     const nodeView = (
       hasItems && item.list.items ? ((item.list.items as AnyRecord).node ?? item.list) : item.list
@@ -309,11 +316,8 @@ export const createRequestDescriptor = (
       argsPayload,
       hasItems,
       kind: 'list',
-      listKey: getRootDescriptorKey(
-        procedure,
-        plan,
-        argsPayload && hashConnectionArgs(argsPayload),
-      ),
+      listArgs,
+      listKey: getRootDescriptorKey(procedure, plan, listArgs && hashConnectionArgs(listArgs)),
       name,
       nodeRefViewNames: getRootViewNames(
         isBoundary(nodeView) ? (nodeView.selection as View<any, any>) : nodeView,
@@ -331,8 +335,12 @@ export const createRequestDescriptor = (
   };
 };
 
-export const resolveSelectionPlan = (view: View<any, any>, args: AnyRecord | undefined) => {
-  const plan = getSelectionPlan(view, null);
+export const resolveSelectionPlan = (
+  view: View<any, any>,
+  args: AnyRecord | undefined,
+  options?: { deferred?: 'include' },
+) => {
+  const plan = getSelectionPlan(view, null, options);
   const argsPayload = combineArgsPayload(args, resolvedArgsFromPlan(plan));
   if (argsPayload) {
     applyArgsPayloadToPlan(plan, argsPayload);

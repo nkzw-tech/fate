@@ -88,12 +88,12 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     disposePreparation = releasePreparation;
     retainDispose = (
       requestKey === null
-        ? client.retain(currentRequest)
+        ? client.retain(currentRequest, options)
         : client.retainRequestKey(requestKey, mode)
     ).dispose;
     pending.value = true;
     errorState.value = null;
-    const observer = client.observeRequestResult(currentRequest);
+    const observer = client.observeRequestResult(currentRequest, options);
     let resolved = false;
     const updateResult = () => {
       if (!disposed && currentToken === token && resolved) {

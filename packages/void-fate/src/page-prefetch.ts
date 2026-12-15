@@ -1,4 +1,4 @@
-import type { FateClient, Request } from '@nkzw/fate';
+import type { FateClient, Request, RequestOptions } from '@nkzw/fate';
 
 export type PrefetchContextOptions = { readonly prefetchScope: object };
 type Client = FateClient<any, any>;
@@ -44,18 +44,38 @@ class PageRequests extends Map<string, Promise<unknown> | undefined> {
     super();
   }
 
-  track(key: string, request: Request, pending: Promise<unknown>) {
+  track(
+    key: string,
+    request: Request,
+    pending: Promise<unknown>,
+    options?: Pick<RequestOptions, 'deferred'>,
+  ) {
     this.set(key, pending);
+    // An eager request also covers the ordinary selection. Never replace
+    // an earlier read that already has readers waiting for it.
+    const ordinary = options?.deferred === 'include' ? this.client.getRequestKey(request) : key;
+    const share = !this.has(ordinary);
+    if (share) {
+      this.set(ordinary, pending);
+    }
     void pending.then(
       () => {
         this.set(key, undefined);
+        if (share) {
+          this.set(ordinary, undefined);
+        }
         if (!this.signal.aborted) {
-          this.signal.addEventListener('abort', this.client.retain(request).dispose, {
+          this.signal.addEventListener('abort', this.client.retain(request, options).dispose, {
             once: true,
           });
         }
       },
-      () => this.delete(key),
+      () => {
+        this.delete(key);
+        if (share) {
+          this.delete(ordinary);
+        }
+      },
     );
   }
 }

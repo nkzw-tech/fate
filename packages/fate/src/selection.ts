@@ -67,18 +67,25 @@ type CachedPlan = Readonly<{
 
 const plans = new WeakMap<object, Array<CachedPlan>>();
 const nestedPlans = new WeakMap<object, Array<CachedPlan>>();
+const eagerPlans = new WeakMap<object, Array<CachedPlan>>();
+type PlanOptions = { deferred?: 'include'; includeNestedViews?: boolean };
 
 export const getSelectionPlan = <T extends Entity, S extends Selection<T>, V extends View<T, S>>(
   viewComposition: V,
   ref: ViewRef<T['__typename']> | null,
-  options?: { includeNestedViews?: boolean },
+  options?: PlanOptions,
 ): SelectionPlan => {
   const names = ref?.[ViewsTag];
   const hasView = (tag: string) => !ref || Boolean(names?.has(tag));
   if (typeof viewComposition !== 'object' || viewComposition === null) {
     return createSelectionPlan(viewComposition, ref, hasView, options);
   }
-  const cache = options?.includeNestedViews ? nestedPlans : plans;
+  const cache =
+    options?.deferred === 'include'
+      ? eagerPlans
+      : options?.includeNestedViews
+        ? nestedPlans
+        : plans;
   let entries = cache.get(viewComposition);
   let cached = entries?.find(({ probes }) =>
     probes.every(([tag, included]) => hasView(tag) === included),
@@ -109,7 +116,7 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
   viewComposition: V,
   ref: ViewRef<T['__typename']> | null,
   hasView: (tag: string) => boolean,
-  options?: { includeNestedViews?: boolean },
+  options?: PlanOptions,
 ): SelectionPlan => {
   const args = new Map<
     string,
@@ -180,7 +187,11 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
         }
         continue;
       }
-      const selected = isAliasedSelection(rawValue) ? rawValue.selection : rawValue;
+      const selectionValue = isAliasedSelection(rawValue) ? rawValue.selection : rawValue;
+      const selected =
+        options?.deferred === 'include' && isDeferredSelection(selectionValue)
+          ? getDeferredSelection(selectionValue)
+          : selectionValue;
       const boundary = isBoundary(selected) ? selected : undefined;
       const value = boundary ? boundary.selection : selected;
       const sourceField = isAliasedSelection(rawValue) ? rawValue.field : key;
@@ -234,6 +245,13 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
         const previous = responsePaths.get(responsePath);
         if (previous && previous !== path) {
           throw new Error(`fate: Conflicting alias selections for '${responsePath}'.`);
+        }
+        if (
+          previous &&
+          options?.deferred === 'include' &&
+          args.has(path) !== (isRecord(value) && isRecord(value.args))
+        ) {
+          throw new Error(`fate: Conflicting arguments for '${path}'. Use distinct aliases.`);
         }
         responsePaths.set(responsePath, path);
       }
