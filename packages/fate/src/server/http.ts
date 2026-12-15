@@ -19,6 +19,7 @@ import type { AnyRecord } from '../types.ts';
 import { isConnectionResult, resolveConnection, type ConnectionResult } from './connection.ts';
 import {
   isDataView,
+  isOwnerList,
   type ContextView,
   type DataView,
   type DataViewResult,
@@ -915,6 +916,7 @@ export function createFateServer<
     typeof maxQueueSize === 'number' && Number.isFinite(maxQueueSize) && maxQueueSize >= 0
       ? Math.floor(maxQueueSize)
       : 1000;
+  let ownerLists: Set<string> | undefined;
   const nested = authorize ? new Map<string, string>() : undefined;
   const visitedViews = new Set<DataView<AnyRecord>>();
   const visit = (view: DataView<AnyRecord>) => {
@@ -926,7 +928,14 @@ export function createFateServer<
     registerSourceByType(source);
 
     for (const [name, field] of Object.entries(view.fields)) {
-      if (isDataView(field)) {
+      if (isOwnerList(field)) {
+        const procedure = `${view.typeName}.${name}`;
+        nested?.set(procedure, view.typeName);
+        (ownerLists ??= new Set()).add(procedure);
+        for (const member of Object.values(field.views)) {
+          sources.getSource(member);
+        }
+      } else if (isDataView(field)) {
         if (field.kind === 'list') {
           nested?.set(`${view.typeName}.${name}`, view.typeName);
         }
@@ -1340,7 +1349,7 @@ export function createFateServer<
 
           const { event, operation } = item;
           const root = rootLists.get(operation.procedure);
-          if (root && 'views' in root) {
+          if ((root && 'views' in root) || ownerLists?.has(operation.procedure)) {
             // Membership is decided by the list query in the subscriber's context.
             sendLiveMessage(
               connection,

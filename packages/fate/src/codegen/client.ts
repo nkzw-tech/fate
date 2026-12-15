@@ -352,7 +352,7 @@ liveUrl: string | URL;`
   const liveTransportSetup = hasLive
     ? `
   const liveTransport = createHTTPTransport({
-    fetch: options.fetch,
+${mixedLists}    fetch: options.fetch,
     headers: options.headers,
     liveRetryMs: options.liveRetryMs,
     url: options.liveUrl,

@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vite-plus/test';
 import { liveConnectionTopic, liveEntityTopic } from '../../liveTopics.ts';
 import type { LiveTopic } from '../../server.ts';
 import type { AnyRecord } from '../../types.ts';
-import { dataView, list } from '../dataView.ts';
+import { dataView, list, type DataView } from '../dataView.ts';
 import { createSourceRegistry } from '../executor.ts';
 import { createFateServer } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
@@ -47,6 +47,7 @@ const createServer = (
     canRead: () => Promise<boolean>,
   ) => boolean | Promise<boolean> = (_topic, _viewer, canRead) => canRead(),
   maxQueueSize?: number,
+  view: DataView<User> = userView,
 ) => {
   const bus = createLiveEventBus();
   // Each user can read only their own User row and their own threads.
@@ -63,7 +64,7 @@ const createServer = (
       bus,
       maxQueueSize,
     },
-    roots: { users: list(userView) },
+    roots: { users: list(view) },
     sources: {
       getSource: (view) => sourcesByType.get(view.typeName)!,
       registry: createSourceRegistry<Viewer>([
@@ -445,5 +446,36 @@ test('a custom bus receives the checked ID and late events cannot overflow the r
     expect(await next()).toContain('alice');
   } finally {
     await close();
+  }
+});
+
+test('owner queries authorize the parent and invalidate membership without exposing member reads', async () => {
+  const view = dataView<User>('User')({
+    id: true,
+    threads: list(
+      { Thread: threadView },
+      { queryByOwner: async () => new Map(), typeName: 'ThreadItem' },
+    ),
+  });
+  const { bus, readThreads, server } = createServer(undefined, undefined, view);
+  expect(server.manifest.types).toEqual({ User: true });
+  const args = { id: 'alice' };
+  const procedure = 'User.threads';
+  const topic = liveConnectionTopic(procedure, args);
+  expect(await server.authorizeTopic({ request: requestAs('bob'), topic })).toBe(false);
+  const connection = await subscribeAs(server, 'alice', {
+    args,
+    kind: 'subscribeConnection',
+    procedure,
+    select: ['id'],
+    type: 'ThreadItem',
+  });
+  try {
+    expect(connection.result).toMatchObject({ ok: true });
+    bus.connection(procedure, args).appendNode('Thread', 'thread-1');
+    expect(await connection.next()).toContain('"event":{"type":"invalidate"}');
+    expect(readThreads).not.toHaveBeenCalled();
+  } finally {
+    await connection.close();
   }
 });

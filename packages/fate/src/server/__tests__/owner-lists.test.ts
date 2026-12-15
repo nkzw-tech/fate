@@ -96,6 +96,7 @@ const signIn = (
   roots: typeof viewerRoots,
 ) => {
   const topics: Array<string> = [];
+  const handlers = new Map<string, (event: any) => void>();
   const client = createClient({
     roots,
     transport: createHTTPTransport({
@@ -105,7 +106,10 @@ const signIn = (
         return setup.server.handleRequest(request);
       },
       live: () => ({
-        async subscribe({ topic }) {
+        async subscribe({ onEvent, topic }) {
+          if (onEvent) {
+            handlers.set(topic, onEvent);
+          }
           topics.push(topic);
           return () => {};
         },
@@ -115,7 +119,7 @@ const signIn = (
     }),
     types: setup.types,
   });
-  return { client, topics };
+  return { client, handlers, topics };
 };
 
 const connectionOf = (value: unknown) =>
@@ -323,6 +327,48 @@ test('only visible owners participate and member authorization failures abort th
     }),
   ).rejects.toThrow('denied');
   expect(query).toHaveBeenCalledExactlyOnceWith(['ada']);
+});
+
+test('a live node event refreshes the owner query instead of appending the published ID', async () => {
+  let visible = false;
+  const setup = createViewerServer(
+    dataView<UserRow>('User')({
+      id: true,
+      threads: list(
+        { Thread: threadView },
+        {
+          async queryByOwner({
+            ctx,
+            ownerIds,
+          }: {
+            ctx: ViewerContext;
+            ownerIds: ReadonlyArray<string>;
+          }) {
+            expect(ownerIds).toEqual([ctx.userId]);
+            return new Map([[ctx.userId, visible ? [entry('ada-1')] : []]]);
+          },
+          typeName: 'ThreadItem',
+        },
+      ),
+    }),
+  );
+  const { client, handlers } = signIn(setup, 'ada', viewerRoots);
+  const { viewer } = await client.request({ viewer: { view: ViewerView } });
+  const read = async () => (await client.readView(ViewerView, viewer)).data.threads;
+  const page = await read();
+  expect(page.items).toEqual([]);
+  const unsubscribe = client.subscribeLiveListView(ThreadView, connectionOf(page));
+  try {
+    const topic = liveConnectionTopic('User.threads', { id: 'ada' });
+    await vi.waitFor(() => expect(handlers.has(topic)).toBe(true));
+    visible = true;
+    handlers.get(topic)!({ data: { id: 'bea-1', nodeType: 'Thread' }, topic, type: 'appendNode' });
+    await vi.waitFor(async () =>
+      expect((await read()).items.map(({ node }) => node.id)).toEqual(['ada-1']),
+    );
+  } finally {
+    unsubscribe();
+  }
 });
 
 test('tRPC procedures and custom source plans share list hydration below a relation', async () => {
