@@ -122,16 +122,16 @@ const createLiveEventQueue = <Event>(
   onError: (error: unknown) => void,
 ) => {
   let pending: Array<Event> = [];
-  let overflowed = false;
+  let recoveryPending = false;
   let current: AbortController | undefined;
   const drain = async (controller: AbortController) => {
     const { signal } = controller;
     try {
-      while (!signal.aborted && (overflowed || pending.length)) {
+      while (!signal.aborted && (recoveryPending || pending.length)) {
         try {
           let result;
-          if (overflowed) {
-            overflowed = false;
+          if (recoveryPending) {
+            recoveryPending = false;
             result = recover(signal);
           } else {
             result = deliver(pending.shift()!, signal);
@@ -151,30 +151,40 @@ const createLiveEventQueue = <Event>(
       }
     }
   };
+  const reset = () => {
+    pending = [];
+    recoveryPending = false;
+    const previous = current;
+    current = undefined;
+    previous?.abort();
+  };
+  const scheduleRecovery = () => {
+    if (recoveryPending) {
+      return;
+    }
+    // A stalled read must not block recovery. Both list topics can report
+    // the same gap in one turn, before the replacement read starts.
+    reset();
+    recoveryPending = true;
+    const controller = new AbortController();
+    current = controller;
+    queueMicrotask(() => void drain(controller));
+  };
   return {
     push(event: Event) {
       if (pending.length === liveMaxPendingEvents) {
-        pending = [];
-        overflowed = true;
-        // Start recovery even if the read that caused the backlog never settles.
-        const previous = current;
-        current = undefined;
-        previous?.abort();
-      } else if (!overflowed) {
-        pending.push(event);
+        pending.length = 0;
+        scheduleRecovery();
+        return;
       }
+      pending.push(event);
       if (!current) {
         current = new AbortController();
         void drain(current);
       }
     },
-    reset() {
-      pending = [];
-      overflowed = false;
-      const previous = current;
-      current = undefined;
-      previous?.abort();
-    },
+    recover: scheduleRecovery,
+    reset,
   };
 };
 
