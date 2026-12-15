@@ -1144,13 +1144,11 @@ export function createHTTPTransport<
 
       const { client, controller } = getLiveClient();
       subscription.reset = events.reset;
-      liveSubscriptions.set(globalLiveId, subscription);
       const unsubscribers: Array<() => Promise<void> | void> = [];
       const dispose = () => {
         if (!liveSubscriptions.delete(liveId)) {
           return;
         }
-        liveSubscriptions.delete(globalLiveId);
         events.reset();
         for (const unsubscribe of unsubscribers.splice(0)) {
           void unsubscribeTopic(subscription, controller.signal, unsubscribe);
@@ -1166,7 +1164,10 @@ export function createHTTPTransport<
           }
         } catch (error) {
           if (isActive()) {
-            dispose();
+            // A list can still receive scoped events without the shared topic.
+            if (id === liveId) {
+              dispose();
+            }
             reportSubscriptionError(subscription, error);
           }
         }
