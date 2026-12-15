@@ -136,7 +136,14 @@ test('denied readers can retry and a scoped list needs no broadcast permission',
       eventSource: class extends EventTarget {
         constructor() {
           super();
-          queueMicrotask(() => this.dispatchEvent(new Event('open')));
+          queueMicrotask(() => {
+            this.dispatchEvent(new Event('open'));
+            this.dispatchEvent(
+              new MessageEvent('ready', {
+                data: JSON.stringify({ maxOperationsPerControlRequest: 100 }),
+              }),
+            );
+          });
         }
         close() {}
       },
