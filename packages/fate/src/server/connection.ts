@@ -136,44 +136,29 @@ const extractPaginationArgs = (
     ? Object.fromEntries(Object.entries(args).filter(([key]) => paginationArgKeys.has(key)))
     : {};
 
-export async function resolveConnection<TContext, TItem, TNode, TInput extends ConnectionInput>({
-  ctx,
-  defaultSize = 20,
-  getCursor = getIdCursor,
-  input,
-  map,
-  query,
-}: {
-  ctx: TContext;
-  defaultSize?: number;
-  getCursor?: (node: TNode) => ConnectionCursor;
-  input: TInput;
-  map?: MapFn<TContext, TItem, TNode, TInput>;
-  query: QueryFn<TContext, TItem, TInput>;
-}): Promise<ConnectionResult<TNode>> {
-  const paginationArgs = paginationArgsSchema.parse(extractPaginationArgs(input.args));
+export function connectionWindow(args?: AnyRecord, defaultSize = 20) {
+  const paginationArgs = paginationArgsSchema.parse(extractPaginationArgs(args));
   const isBackward = paginationArgs.before !== undefined || paginationArgs.last !== undefined;
   const cursor = isBackward ? paginationArgs.before : paginationArgs.after;
-  const direction = isBackward ? 'backward' : 'forward';
+  const direction: 'backward' | 'forward' = isBackward ? 'backward' : 'forward';
   const pageSize = paginationArgs.first ?? paginationArgs.last ?? defaultSize;
-  const rawItems = await query({
-    ctx,
-    cursor,
-    direction,
-    input,
-    skip: cursor ? 1 : undefined,
-    take: pageSize + 1,
-  });
+  return { cursor, direction, take: pageSize + 1 };
+}
 
-  const hasMore = rawItems.length > pageSize;
-  const limitedItems = isBackward
-    ? rawItems.slice(Math.max(0, rawItems.length - pageSize))
-    : rawItems.slice(0, pageSize);
-  const nodes = map
-    ? await map({ ctx, input, items: limitedItems })
-    : // oxlint-disable-next-line quality/no-chained-type-assertions -- Without a row mapper the connection returns the original items; the public overload defaults TNode to TItem.
-      (limitedItems as unknown as Array<TNode>);
+type Window = ReturnType<typeof connectionWindow>;
 
+export function limitPage<T>(items: ReadonlyArray<T>, { direction, take }: Window) {
+  return direction === 'backward' ? items.slice(1 - take) : items.slice(0, take - 1);
+}
+
+export function connectionPage<TNode>(
+  nodes: Array<TNode>,
+  getCursor: (node: TNode) => string,
+  { cursor, direction, take }: Window,
+  count: number,
+): ConnectionResult<TNode> {
+  const isBackward = direction === 'backward';
+  const hasMore = count >= take;
   const items = nodes.map((node) => ({
     cursor: getCursor(node),
     node,
@@ -190,6 +175,32 @@ export async function resolveConnection<TContext, TItem, TNode, TInput extends C
       previousCursor: (isBackward ? hasMore : Boolean(cursor)) ? firstItem?.cursor : undefined,
     },
   };
+}
+
+export async function resolveConnection<TContext, TItem, TNode, TInput extends ConnectionInput>({
+  ctx,
+  defaultSize = 20,
+  getCursor = getIdCursor,
+  input,
+  map,
+  query,
+}: {
+  ctx: TContext;
+  defaultSize?: number;
+  getCursor?: (node: TNode) => ConnectionCursor;
+  input: TInput;
+  map?: MapFn<TContext, TItem, TNode, TInput>;
+  query: QueryFn<TContext, TItem, TInput>;
+}): Promise<ConnectionResult<TNode>> {
+  const window = connectionWindow(input.args, defaultSize);
+  const rawItems = await query({ ctx, input, ...window, skip: window.cursor ? 1 : undefined });
+  const limitedItems = limitPage(rawItems, window);
+  const nodes = map
+    ? await map({ ctx, input, items: limitedItems })
+    : // oxlint-disable-next-line quality/no-chained-type-assertions -- Without a row mapper the connection returns the original items; the public overload defaults TNode to TItem.
+      (limitedItems as unknown as Array<TNode>);
+
+  return connectionPage(nodes, getCursor, window, rawItems.length);
 }
 
 /**

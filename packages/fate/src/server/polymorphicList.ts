@@ -3,7 +3,12 @@ import { schemaField, typeCondition } from '../alias.ts';
 import { keyPart } from '../key.ts';
 import { FateRequestError } from '../protocol.ts';
 import type { AnyRecord } from '../types.ts';
-import { resolveConnection, type ConnectionResult } from './connection.ts';
+import {
+  connectionPage,
+  connectionWindow,
+  limitPage,
+  type ConnectionResult,
+} from './connection.ts';
 import type {
   DataView,
   DataViewResult,
@@ -26,21 +31,23 @@ export type PolymorphicListResult<Views extends ListViews> = ConnectionResult<
   }[ViewName<Views>]
 >;
 
-/** Resolves one page of identities using the registered source for each concrete type. */
-export async function resolvePolymorphicList<Context, const Views extends ListViews>({
-  ctx,
-  input,
-  list,
-  sources,
-}: {
+type ListOptions<Context, Views extends ListViews> = {
   ctx: Context;
-  input: { args?: AnyRecord; fieldFailure?: FieldFailureHandler; select: Array<string> };
-  list: PolymorphicList<Views, Context>;
+  input: { args?: AnyRecord; fieldFailure?: FieldFailureHandler; select: Iterable<string> };
+  list: Pick<PolymorphicList<Views, Context>, 'typeName' | 'views'>;
   sources: {
     getSource: (view: DataView<AnyRecord>) => SourceDefinition<AnyRecord>;
     registry: SourceRegistry<Context>;
   };
-}): Promise<PolymorphicListResult<Views>> {
+};
+
+/** Resolve the identities of all pages in one read per member type. */
+export async function resolveListPages<Context, Views extends ListViews>(
+  { ctx, input, list, sources }: ListOptions<Context, Views>,
+  query: (
+    page: ReturnType<typeof connectionWindow>,
+  ) => Promise<ReadonlyArray<ReadonlyArray<ListEntry<ViewName<Views>>>>>,
+): Promise<Array<PolymorphicListResult<Views>>> {
   const shared = new Set<string>();
   const branches = new Map<string, Set<string>>();
   for (const path of input.select) {
@@ -65,44 +72,46 @@ export async function resolvePolymorphicList<Context, const Views extends ListVi
     selected.add(path);
   }
 
-  const page = await resolveConnection({
-    ctx,
-    getCursor: (entry: ListEntry<ViewName<Views>>) => entry.cursor,
-    input,
-    async query({ cursor, direction, take }) {
-      const entries = await list.query({ args: input.args, ctx, cursor, direction, take });
-      const identities = new Set<string>();
-      const cursors = new Set<string>();
-      for (const entry of entries) {
-        if (!Object.hasOwn(list.views, entry.__typename)) {
-          throw new Error(
-            `fate: Unregistered member '${entry.__typename}' returned by '${list.typeName}'.`,
-          );
-        }
-        const identity = keyPart(entry.__typename) + entry.id;
-        if (identities.has(identity) || !entry.cursor || cursors.has(entry.cursor)) {
-          throw new FateRequestError(
-            'INTERNAL_ERROR',
-            `fate: Mixed list '${list.typeName}' returned a repeated member or an invalid cursor.`,
-          );
-        }
-        identities.add(identity);
-        cursors.add(entry.cursor);
-      }
-      return entries;
-    },
-  });
+  const window = connectionWindow(input.args);
+  const entriesByPage = await query(window);
   const idsByType = new Map<string, Set<string>>();
-  for (const { node } of page.items) {
-    const { __typename: type, id } = node;
-    let ids = idsByType.get(type);
-    if (!ids) {
-      ids = new Set();
-      idsByType.set(type, ids);
+  const pages = entriesByPage.map((entries) => {
+    const identities = new Set<string>();
+    const cursors = new Set<string>();
+    for (const entry of entries) {
+      if (!Object.hasOwn(list.views, entry.__typename)) {
+        throw new Error(
+          `fate: Unregistered member '${entry.__typename}' returned by '${list.typeName}'.`,
+        );
+      }
+      const identity = keyPart(entry.__typename) + entry.id;
+      if (identities.has(identity) || !entry.cursor || cursors.has(entry.cursor)) {
+        throw new FateRequestError(
+          'INTERNAL_ERROR',
+          `fate: Mixed list '${list.typeName}' returned a repeated member or an invalid cursor.`,
+        );
+      }
+      identities.add(identity);
+      cursors.add(entry.cursor);
     }
-    ids.add(id);
-  }
+    const page = connectionPage(
+      limitPage(entries, window),
+      (entry) => entry.cursor,
+      window,
+      entries.length,
+    );
+    for (const { node } of page.items) {
+      const { __typename: type, id } = node;
+      let ids = idsByType.get(type);
+      if (!ids) {
+        ids = new Set();
+        idsByType.set(type, ids);
+      }
+      ids.add(id);
+    }
 
+    return page;
+  });
   const { fieldFailure } = input;
   const rowsByType = new Map(
     await Promise.all(
@@ -135,11 +144,24 @@ export async function resolvePolymorphicList<Context, const Views extends ListVi
   );
 
   // Keep the page's cursors even if a source row disappears after membership was queried.
-  return {
-    items: page.items.flatMap(({ cursor, node: { __typename, id } }) => {
-      const row = rowsByType.get(__typename)?.get(id);
-      return row ? [{ cursor, node: { ...row, __typename } }] : [];
-    }),
-    pagination: page.pagination,
-  } as PolymorphicListResult<Views>;
+  return pages.map(
+    (page) =>
+      ({
+        items: page.items.flatMap(({ cursor, node: { __typename, id } }) => {
+          const row = rowsByType.get(__typename)?.get(id);
+          return row ? [{ cursor, node: { ...row, __typename } }] : [];
+        }),
+        pagination: page.pagination,
+      }) as PolymorphicListResult<Views>,
+  );
+}
+
+export async function resolvePolymorphicList<Context, const Views extends ListViews>(
+  options: ListOptions<Context, Views> & { list: PolymorphicList<Views, Context> },
+): Promise<PolymorphicListResult<Views>> {
+  const { ctx, input, list } = options;
+  const [page] = await resolveListPages(options, async (window) => [
+    await list.query({ args: input.args, ctx, ...window }),
+  ]);
+  return page;
 }
