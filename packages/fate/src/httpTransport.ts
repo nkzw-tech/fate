@@ -737,6 +737,7 @@ export function createHTTPTransport<
           // A scoped list can keep receiving updates without its broadcast topic.
           if (id === liveId) {
             dispose();
+            subscription.handlers.onClose?.();
           }
           if (!isLiveRefusal(error)) {
             reportSubscriptionError(subscription, error);

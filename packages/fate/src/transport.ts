@@ -24,18 +24,24 @@ type TRPCListResult = {
   pagination: Pagination;
 };
 
-type LiveEventHandlers = Readonly<{
+type LiveHandlers = Readonly<{
   fieldErrors?: boolean;
-  onData: (
-    record: unknown,
-    select?: ReadonlyArray<string>,
-    fieldErrors?: ReadonlyArray<FieldError>,
-  ) => void;
-  onDelete?: (id?: string | number, revision?: number) => void;
+  /** The transport has permanently stopped this subscription. */
+  onClose?: () => void;
   onError?: (error: unknown) => void;
-  /** Refresh the selected record after a gap in live events. */
+  /** Refresh the selected record or loaded list after a gap in live events. */
   onRecover?: (signal: AbortSignal) => Promise<void>;
 }>;
+
+type LiveEventHandlers = LiveHandlers &
+  Readonly<{
+    onData: (
+      record: unknown,
+      select?: ReadonlyArray<string>,
+      fieldErrors?: ReadonlyArray<FieldError>,
+    ) => void;
+    onDelete?: (id?: string | number, revision?: number) => void;
+  }>;
 
 type LiveConnectionEvent =
   | Readonly<{
@@ -54,13 +60,10 @@ type LiveConnectionEvent =
   | Readonly<{ id: string | number; nodeType: string; type: 'deleteEdge' }>
   | Readonly<{ type: 'invalidate' }>;
 
-type LiveConnectionEventHandlers = Readonly<{
-  fieldErrors?: boolean;
-  onError?: (error: unknown) => void;
-  onEvent: (event: LiveConnectionEvent) => void;
-  /** Refresh the loaded connection after the transport drops queued events. */
-  onRecover?: (signal: AbortSignal) => Promise<void>;
-}>;
+type LiveConnectionEventHandlers = LiveHandlers &
+  Readonly<{
+    onEvent: (event: LiveConnectionEvent) => void;
+  }>;
 
 /**
  * Contract the fate client expects from a network transport. The transport is

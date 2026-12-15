@@ -11,7 +11,7 @@ const topic = 'entity:Post:post-1';
 
 const waitFor = <T>(assertion: () => T) => vi.waitFor(assertion, { interval: 2 });
 
-const setup = (cursors = true) => {
+const setup = (cursors = true, refusal = 'FORBIDDEN') => {
   let source: EventTarget | undefined;
   class TestEventSource extends EventTarget {
     constructor() {
@@ -45,7 +45,7 @@ const setup = (cursors = true) => {
           results: operations.map(({ id, kind, resume }: Operation) =>
             denied
               ? {
-                  error: { code: 'FORBIDDEN', message: 'Forbidden' },
+                  error: { code: refusal, message: 'Refused' },
                   id,
                   kind,
                   ok: false,
@@ -300,6 +300,39 @@ test.each(['initial', 'reconnect', 'revoked'])(
     next();
   },
 );
+
+test.each(['record', 'list'])('a terminal %s refusal lets a new reader subscribe', async (kind) => {
+  const server = setup(true, 'BAD_REQUEST');
+  const watch =
+    kind === 'record'
+      ? server.watch
+      : () =>
+          server.client.subscribeLiveListView(PostView, {
+            field: 'posts',
+            key: 'posts',
+            owner: 'posts',
+            procedure: 'posts',
+            root: true,
+            type: 'Post',
+          });
+  server.setDenied(true);
+  const first = watch();
+  await server.open();
+  await waitFor(() =>
+    expect(server.onLiveError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: 'BAD_REQUEST' }),
+    ),
+  );
+  server.setDenied(false);
+  const next = watch();
+  first();
+  try {
+    await server.open();
+    expect(server.controls).toContainEqual(expect.objectContaining({ id: '2', kind: 'subscribe' }));
+  } finally {
+    next();
+  }
+});
 
 test('losing the broadcast topic keeps the scoped list live until its own access is revoked', async () => {
   const server = setup();

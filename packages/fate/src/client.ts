@@ -3775,6 +3775,7 @@ export class FateClient<
         this.clientState.remoteArgs(type, args, undefined, plan),
         {
           ...(plan.boundaries && { fieldErrors: true }),
+          onClose: close,
           onData: (record, liveSelect, errors) => {
             if (!active() || !record || typeof record !== 'object') {
               return;
@@ -3946,6 +3947,15 @@ export class FateClient<
       return widest.values();
     };
 
+    const close = () => {
+      // Old disposers must never release a subsequent subscription.
+      connections.clear();
+      const current = this.liveSubscriptions.get(key);
+      if (current?.connections === connections) {
+        this.liveSubscriptions.delete(key);
+        current.unsubscribe();
+      }
+    };
     let unsubscribe: () => void;
     try {
       unsubscribe = this.dispatch.subscribeConnection!(
@@ -3955,17 +3965,12 @@ export class FateClient<
         this.remoteSelection(connection.type, plan.paths, plan),
         this.clientState.remoteArgs(connection.type, selectionArgs, undefined, plan),
         {
+          onClose: close,
           onError: (error) => {
             if (!this.persistenceDisposal?.signal.aborted) {
               this.reportLiveError(error);
               if (error instanceof FateLiveListError && isAccessRefusal(error)) {
-                const current = this.liveSubscriptions.get(key);
-                if (current?.connections === connections) {
-                  // Old disposers must never release a subsequent subscription.
-                  connections.clear();
-                  this.liveSubscriptions.delete(key);
-                  current.unsubscribe();
-                }
+                close();
               }
             }
           },
@@ -4006,7 +4011,7 @@ export class FateClient<
       return emptyDispose;
     }
 
-    if (this.persistenceDisposal?.signal.aborted) {
+    if (!connections.size || this.persistenceDisposal?.signal.aborted) {
       unsubscribe();
       return emptyDispose;
     }
