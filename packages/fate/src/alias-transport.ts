@@ -5,7 +5,7 @@ import { getPartial, partialError } from './field-errors.ts';
 import { isRecord } from './record.ts';
 import { addSelectionPath, projectChildren, type SelectionTree } from './selection-tree.ts';
 import type { Transport } from './transport.ts';
-import type { AnyRecord, MutationShape } from './types.ts';
+import type { AnyRecord, MutationShape, TypeConfig, FateRoots } from './types.ts';
 
 type Group = {
   errors?: ReadonlyArray<FieldError>;
@@ -14,10 +14,18 @@ type Group = {
   tree: SelectionTree;
 };
 
-const groupsFor = (select: Iterable<string>, allowTypeConditions = false): Array<Group> => {
+// The list executor handles aliases and type branches inside a mixed list.
+type MemberStart = (parts: Array<string>) => number;
+const groupsFor = (
+  select: Iterable<string>,
+  memberStart?: MemberStart,
+  allowTypeConditions = false,
+): Array<Group> => {
   const groups: Array<Group> = [];
   for (const path of select) {
     const parts = path.split('.');
+    const start = memberStart?.(parts) ?? -1;
+    const suffix = start < 0 ? '' : '.' + parts.splice(start).join('.');
     if (!allowTypeConditions && parts.some(typeCondition)) {
       throw new Error('fate: viewFor requires a GraphQL selection or a list with multiple types.');
     }
@@ -41,7 +49,11 @@ const groupsFor = (select: Iterable<string>, allowTypeConditions = false): Array
     for (const [key, value] of sources) {
       group.sources.set(key, value);
     }
-    group.paths.add(parts.map(schemaField).join('.'));
+    const lowered = parts.map(schemaField).join('.') + suffix;
+    group.paths.add(lowered);
+    if (suffix) {
+      group.sources.set(lowered, path);
+    }
     addSelectionPath(group.tree, parts);
   }
   return groups;
@@ -54,7 +66,7 @@ const scopedArgs = (args: AnyRecord | undefined, group: Group): AnyRecord | unde
   if (!args) {
     return undefined;
   }
-  const walk = (value: AnyRecord, prefix: string): AnyRecord =>
+  const walk = (value: AnyRecord, prefix: string, tree: SelectionTree): AnyRecord =>
     Object.fromEntries(
       Object.entries(value).flatMap(([key, child]) => {
         const sourcePath = prefix ? `${prefix}.${schemaField(key)}` : schemaField(key);
@@ -62,12 +74,16 @@ const scopedArgs = (args: AnyRecord | undefined, group: Group): AnyRecord | unde
         if ((selected || key.includes(':')) && selected?.split('.').at(-1) !== key) {
           return [];
         }
+        const subtree = tree.get(key);
         return [
-          [schemaField(key), selected && isArgumentRecord(child) ? walk(child, sourcePath) : child],
+          [
+            schemaField(key),
+            subtree?.size && isArgumentRecord(child) ? walk(child, sourcePath, subtree) : child,
+          ],
         ];
       }),
     );
-  return walk(args, '');
+  return walk(args, '', group.tree);
 };
 
 type MergedIndexes = Map<Array<unknown>, Array<number>>;
@@ -188,13 +204,14 @@ export const readAliases = (
     args?: AnyRecord,
     sources?: ReadonlyMap<string, string>,
   ) => Promise<unknown>,
+  memberStart?: MemberStart,
   allowTypeConditions = false,
 ) => {
   const paths = new Set(select);
   if (![...paths].some((path) => path.includes(':'))) {
     return fetch(paths, args);
   }
-  const groups = groupsFor(paths, allowTypeConditions);
+  const groups = groupsFor(paths, memberStart, allowTypeConditions);
   return projectGroups(groups, (group) =>
     fetch(group.paths, scopedArgs(args, group), group.sources),
   );
@@ -203,11 +220,41 @@ export const readAliases = (
 /** Lower read aliases for existing native/custom transports without changing their protocol. */
 export const withAliasSupport = <M extends Record<string, MutationShape>>(
   transport: Transport<M>,
+  schema?: {
+    mutations: ReadonlyMap<string, string>;
+    roots: FateRoots;
+    types: ReadonlyMap<string, TypeConfig>;
+  },
 ): Transport<M> => {
   if (transport.supportsAliases) {
     return transport;
   }
+  const nested = transport.mixedLists?.some((procedure) => procedure.includes('.'));
+  const members = (type?: string): MemberStart | undefined =>
+    !nested || !schema || !type
+      ? undefined
+      : (parts) => {
+          let current = type;
+          for (let i = 0; i < parts.length - 1; i++) {
+            const name = schemaField(parts[i]);
+            const field = schema.types.get(current)?.fields?.[name];
+            if (!field || field === 'scalar') {
+              break;
+            }
+            if (
+              'listOf' in field &&
+              field.possibleTypes &&
+              transport.mixedLists?.includes(`${current}.${name}`)
+            ) {
+              return i + 1;
+            }
+            current =
+              'type' in field ? field.type : 'listOf' in field ? field.listOf : field.embedded;
+          }
+          return -1;
+        };
   const mutation = (
+    name: string,
     select: ReadonlySet<string>,
     input: unknown,
     selectionArgs: AnyRecord | undefined,
@@ -220,7 +267,7 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
     if (![...select].some((path) => path.includes(':'))) {
       return execute(select, input, selectionArgs);
     }
-    const groups = groupsFor(select);
+    const groups = groupsFor(select, members(schema?.mutations.get(name)));
     if (groups.length > 1) {
       return Promise.reject(
         new Error('fate: This mutation selection requires a transport with native alias support.'),
@@ -242,10 +289,14 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
   return {
     ...transport,
     fetchById: (type, ids, select, args, context) =>
-      readAliases(select, args, (fields, scoped) =>
-        context
-          ? transport.fetchById(type, ids, fields, scoped, context)
-          : transport.fetchById(type, ids, fields, scoped),
+      readAliases(
+        select,
+        args,
+        (fields, scoped) =>
+          context
+            ? transport.fetchById(type, ids, fields, scoped, context)
+            : transport.fetchById(type, ids, fields, scoped),
+        members(type),
       ) as ReturnType<Transport<M>['fetchById']>,
     fetchList: transport.fetchList
       ? (name, select, args, context) => {
@@ -254,24 +305,32 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
               ? transport.fetchList!(name, select, args, context)
               : transport.fetchList!(name, select, args);
           }
-          return readAliases(select, args, (fields, scoped) =>
-            context
-              ? transport.fetchList!(name, fields, scoped, context)
-              : transport.fetchList!(name, fields, scoped),
+          return readAliases(
+            select,
+            args,
+            (fields, scoped) =>
+              context
+                ? transport.fetchList!(name, fields, scoped, context)
+                : transport.fetchList!(name, fields, scoped),
+            members(schema?.roots[name]?.type),
           ) as ReturnType<NonNullable<Transport<M>['fetchList']>>;
         }
       : undefined,
     fetchQuery: transport.fetchQuery
       ? (name, select, args, context) =>
-          readAliases(select, args, (fields, scoped) =>
-            context
-              ? transport.fetchQuery!(name, fields, scoped, context)
-              : transport.fetchQuery!(name, fields, scoped),
+          readAliases(
+            select,
+            args,
+            (fields, scoped) =>
+              context
+                ? transport.fetchQuery!(name, fields, scoped, context)
+                : transport.fetchQuery!(name, fields, scoped),
+            members(schema?.roots[name]?.type),
           )
       : undefined,
     mutate: transport.mutate
       ? (name, input, select, selectionArgs, context) =>
-          mutation(select, input, selectionArgs, (fields, nextInput, nextSelectionArgs) =>
+          mutation(name, select, input, selectionArgs, (fields, nextInput, nextSelectionArgs) =>
             context
               ? transport.mutate!(
                   name,
@@ -287,7 +346,7 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
       : undefined,
     mutateDurably: transport.mutateDurably
       ? (name, input, select, identity, selectionArgs) =>
-          mutation(select, input, selectionArgs, (fields, nextInput, nextSelectionArgs) =>
+          mutation(name, select, input, selectionArgs, (fields, nextInput, nextSelectionArgs) =>
             transport.separateMutationSelectionArgs
               ? transport.mutateDurably!(
                   name,
@@ -305,7 +364,7 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
           if (![...paths].some((path) => path.includes(':'))) {
             return transport.subscribeById!(type, id, paths, args, handlers);
           }
-          const disposers = groupsFor(paths).map((group) =>
+          const disposers = groupsFor(paths, members(type)).map((group) =>
             transport.subscribeById!(type, id, group.paths, scopedArgs(args, group), {
               ...handlers,
               onData: (record, selected, errors) =>
@@ -338,7 +397,7 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
               handlers,
             );
           }
-          const disposers = groupsFor(paths).map((group) =>
+          const disposers = groupsFor(paths, members(type)).map((group) =>
             transport.subscribeConnection!(
               procedure,
               type,

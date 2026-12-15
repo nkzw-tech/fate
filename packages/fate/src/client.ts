@@ -1242,6 +1242,7 @@ export class FateClient<
           throw new Error(`fate: No transport configured for '${type}'.`);
         },
       },
+      { mutations: this.mutationEntities, roots: this.roots, types: this.types },
     );
 
     for (const config of this.types.values()) {

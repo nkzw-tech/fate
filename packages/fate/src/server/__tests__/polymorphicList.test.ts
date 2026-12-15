@@ -233,6 +233,7 @@ test('keeps mixed-list-only sources out of native by-ID reads', async () => {
       body: JSON.stringify({
         operations: [
           { id: '1', kind: 'list', name: 'feed', select: ['body'] },
+          { id: 'invalid', kind: 'list', name: 'feed', select: ['id.label:title:Post'] },
           { id: '2', ids: ['secret'], kind: 'byId', select: ['body'], type: 'Document' },
           { id: '3', ids: ['public'], kind: 'byId', select: ['id'], type: 'Post' },
         ],
@@ -246,6 +247,7 @@ test('keeps mixed-list-only sources out of native by-ID reads', async () => {
   expect(await response.json()).toMatchObject({
     results: [
       { data: { items: [] }, ok: true },
+      { error: { code: 'VALIDATION_ERROR' }, ok: false },
       { error: { code: 'NOT_FOUND' }, ok: false },
       { data: [{ id: 'public' }], ok: true },
     ],

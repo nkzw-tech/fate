@@ -9,6 +9,7 @@ import {
   limitPage,
   type ConnectionResult,
 } from './connection.ts';
+import { isOwnerList, isDataView } from './dataView.ts';
 import type {
   DataView,
   DataViewResult,
@@ -41,6 +42,31 @@ type ListOptions<Context, Views extends ListViews> = {
   };
 };
 
+// A new type branch is valid only after entering another mixed list.
+function memberStart(view: DataView<AnyRecord>, parts: Array<string>) {
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (i && typeCondition(parts[i])) {
+      break;
+    }
+    const field = view.fields[schemaField(parts[i])];
+    if (isOwnerList(field)) {
+      const type = typeCondition(parts[i + 1]);
+      if (type && !Object.hasOwn(field.views, type)) {
+        throw new FateRequestError(
+          'VALIDATION_ERROR',
+          `Invalid list type selection '${parts.join('.')}'.`,
+        );
+      }
+      return i + 1;
+    }
+    if (!isDataView(field)) {
+      break;
+    }
+    view = field;
+  }
+  return -1;
+}
+
 /** Resolve the identities of all pages in one read per member type. */
 export async function resolveListPages<Context, Views extends ListViews>(
   { ctx, input, list, sources }: ListOptions<Context, Views>,
@@ -51,9 +77,16 @@ export async function resolveListPages<Context, Views extends ListViews>(
   const shared = new Set<string>();
   const branches = new Map<string, Set<string>>();
   for (const path of input.select) {
-    const [field, ...nested] = path.split('.');
+    const parts = path.split('.');
+    const [field, ...nested] = parts;
     const type = typeCondition(field);
-    if (nested.some(typeCondition) || (type && !Object.hasOwn(list.views, type))) {
+    if (
+      (type && !Object.hasOwn(list.views, type)) ||
+      (nested.some(typeCondition) &&
+        !(type ? [list.views[type]] : Object.values(list.views)).some(
+          (view) => memberStart(view, parts) > 0,
+        ))
+    ) {
       throw new FateRequestError('VALIDATION_ERROR', `Invalid list type selection '${path}'.`);
     }
     // Identity is always included. Keeping its canonical key also lets us join rows to cursors.
@@ -136,6 +169,7 @@ export async function resolveListPages<Context, Views extends ListViews>(
               registry: sources.registry,
               source,
             }),
+          (parts) => memberStart(source.view, parts),
           true,
         )) as Array<AnyRecord>;
         return [type, new Map(rows.map((row) => [String(row.id), row]))] as const;
