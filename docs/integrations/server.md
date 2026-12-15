@@ -275,6 +275,26 @@ const client = createFateClient({
 
 Calls made together are batched into one HTTP request. The `/fate/live` route is used for [Live Views](/guide/live-views).
 
+### Sharing a server context
+
+Inline query, list and mutation resolvers infer `ctx` from the server's `context` callback. To use the same required context in data views defined in other modules, export a set of helpers for that server.
+
+```ts
+import { createFateServerTypes } from '@nkzw/fate/server';
+
+type Context = { viewer: { id: string } };
+export const { createFateServer, dataView, memo, resolver } = createFateServerTypes<Context>();
+
+export const user = dataView<{ id: string }>('User')({
+  id: true,
+  isViewer: resolver<{ id: string }, boolean>({
+    resolve: (user, ctx) => user.id === ctx.viewer.id,
+  }),
+});
+```
+
+Use the returned `createFateServer` to require a matching `context` callback. When calling `createResolver` or `createSourcePlan` directly, pass `ctx` too. A bound callback throws if the context is missing. The regular helpers still support context-free data views.
+
 ### Custom Queries
 
 The `viewer` query above needs a resolver because only your app knows which user is signed in. Use `sources.resolveById` to return that user's selected fields.

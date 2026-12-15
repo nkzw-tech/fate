@@ -7,7 +7,14 @@
  * @module @nkzw/fate/server
  */
 
+// Name the helper types so that apps can emit declarations for exported views.
 export type {
+  DefinedDataView,
+  DefinedDataViewList,
+  MemoDeps,
+  MemoSelectInput,
+  NormalizeMemoSelect,
+  ResolverField,
   ComputedField,
   ComputedSelection,
   MemoField,
@@ -46,7 +53,14 @@ export type {
   LiveEventType,
   LiveSourceEvent,
 } from './server/live.ts';
-export type { FateServer, FateServerManifest, InferFateAPI, NativeFateAPI } from './server/http.ts';
+export type { AnyRecord as FateRecord } from './types.ts';
+export type {
+  ContextServer,
+  FateServer,
+  FateServerManifest,
+  InferFateAPI,
+  NativeFateAPI,
+} from './server/http.ts';
 
 export { FateRequestError } from './protocol.ts';
 export {
@@ -86,3 +100,4 @@ export {
   getNestedSelection,
   hasNestedSelection,
 } from './server/source.ts';
+export { createFateServerTypes } from './server/context.ts';

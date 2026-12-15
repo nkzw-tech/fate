@@ -47,11 +47,11 @@ export type CountSelection = {
 
 export type MemoSelection = CountSelection | FieldSelection;
 
-type MemoSelectInput = Record<string, MemoSelection | MemoFieldOptions | true>;
+export type MemoSelectInput = Record<string, MemoSelection | MemoFieldOptions | true>;
 type NormalizeMemoSelection<Selection, Name extends string> = Selection extends MemoSelection
   ? Selection
   : FieldSelection<Name>;
-type NormalizeMemoSelect<Select> = {
+export type NormalizeMemoSelect<Select> = {
   [Key in keyof Select]: NormalizeMemoSelection<Select[Key], Key & string>;
 };
 
@@ -75,7 +75,7 @@ type MemoDependency<Item, Selection> = Selection extends CountSelection
     ? MemoPathValue<Item, Path>
     : unknown;
 
-type MemoDeps<Item, Select extends Record<string, MemoSelection> | undefined> =
+export type MemoDeps<Item, Select extends Record<string, MemoSelection> | undefined> =
   Select extends Record<string, MemoSelection>
     ? { [Key in keyof Select]: MemoDependency<Item, Select[Key]> }
     : Record<string, unknown>;
@@ -144,6 +144,21 @@ export type DataView<Item extends AnyRecord> = {
   typeName: string;
 };
 
+export type DefinedDataView<Item extends AnyRecord, Fields> = DataView<Item> & {
+  readonly [dataViewFieldsKey]: Fields;
+};
+
+// Use the original field definitions to check the context at every nesting level.
+export type ContextView<Context> = DataView<AnyRecord> & {
+  readonly [dataViewFieldsKey]?: Record<
+    string,
+    | true
+    | ContextView<Context>
+    | { kind: 'resolver'; resolve: (item: never, ctx: Context) => unknown }
+    | { kind: 'computed'; resolve: (item: never, deps: never, ctx: Context) => unknown }
+  >;
+};
+
 type DataViewInternals<Item extends AnyRecord> = {
   readonly [dataViewBaseKey]?: DataView<Item>;
   readonly [dataViewListOptionsKey]?: DataViewListOptions;
@@ -185,13 +200,11 @@ export const getDataViewListOptions = <Item extends AnyRecord>(
  * });
  */
 export function dataView<Item extends AnyRecord>(typeName: string) {
-  return <Fields extends DataViewConfig<Item>>(fields: Fields) => {
+  return <Fields extends DataViewConfig<Item>>(fields: Fields): DefinedDataView<Item, Fields> => {
     return {
       [dataViewFieldsKey]: fields,
       fields,
       typeName,
-    } as DataView<Item> & {
-      readonly [dataViewFieldsKey]: Fields;
     };
   };
 }
@@ -224,11 +237,14 @@ export type PolymorphicList<
   Context = any,
 > = PolymorphicListOptions<Views, Context> & { kind: 'list'; views: Views };
 
+export type DefinedDataViewList<V extends DataView<any>> = V &
+  DataViewInternals<any> & { kind: 'list' };
+
 /** Marks a data view as a list so the server can respond with connection information. */
 export function list<V extends DataView<any>>(
   view: V,
   options?: DataViewListOptions,
-): V & DataViewInternals<any> & { kind: 'list' };
+): DefinedDataViewList<V>;
 /** Declares a root list whose page query can return entries from several data views. */
 export function list<const Views extends ListViews, Context>(
   views: Views,

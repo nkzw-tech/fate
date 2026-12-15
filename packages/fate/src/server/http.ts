@@ -18,6 +18,7 @@ import type { AnyRecord } from '../types.ts';
 import { isConnectionResult, resolveConnection, type ConnectionResult } from './connection.ts';
 import {
   isDataView,
+  type ContextView,
   type DataView,
   type DataViewResult,
   type FieldFailureHandler,
@@ -278,6 +279,34 @@ type LiveQueueItem =
     };
 
 type WaitUntil = (promise: Promise<unknown>) => void;
+
+type ContextRoot<Context> =
+  | ContextView<Context>
+  | PolymorphicList<Record<string, ContextView<Context>>, Context>;
+
+export type ContextServer<Context> = <
+  Roots extends Record<
+    string,
+    ContextRoot<Context> | { procedure?: string; view: ContextRoot<Context> }
+  >,
+  Queries extends Record<string, QueryDefinition<Context, any, any>> = Record<never, never>,
+  Lists extends Record<string, ListDefinition<Context, any, any>> = Record<never, never>,
+  Mutations extends Record<string, MutationDefinition<Context, any, any>> = Record<never, never>,
+  AdapterContext = unknown,
+  SourceContext = Context,
+>(
+  options: FateServerOptions<
+    Context,
+    Roots,
+    Queries,
+    Lists,
+    Mutations,
+    AdapterContext,
+    SourceContext
+  > & {
+    context: (options: ContextOptions<AdapterContext>) => MaybePromise<Context>;
+  },
+) => FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext>;
 
 // Contextually type inline callbacks while retaining each operation's signature and metadata.
 type ContextualDefinitions<Definitions, Definition> = Definitions &

@@ -1,5 +1,5 @@
-import { expectTypeOf, test } from 'vite-plus/test';
-import { dataView } from '../../server.ts';
+import { expect, expectTypeOf, test } from 'vite-plus/test';
+import { createFateServerTypes, createResolver, dataView, list } from '../../server.ts';
 import { createFateServer, type InferFateAPI } from '../http.ts';
 import { createPrismaSourceAdapter } from '../prisma.ts';
 
@@ -94,4 +94,41 @@ test('the request context and custom operation metadata preserve the API', () =>
     { name: string } | undefined
   >();
   expectTypeOf<API['mutations']['rename']['input']>().toEqualTypeOf<{ name: string }>();
+});
+
+test('a bound server requires the same context used by its data views', async () => {
+  type Row = { id: string };
+  const { createFateServer, dataView, memo, resolver } = createFateServerTypes<Context>();
+  const user = dataView<Row>('User')({
+    id: true,
+    label: resolver<Row, string>({
+      authorize: (row, ctx) => row.id === ctx.viewer.id,
+      resolve: (_row, ctx) => ctx.viewer.id,
+      select: ({ context }) => ({ id: Boolean(context.viewer) }),
+    }),
+    mine: memo({
+      resolve: (_row: Row, { id }, ctx) => id === ctx.viewer.id,
+      select: { id: true },
+    }),
+  });
+  const sources = createPrismaSourceAdapter({ views: [user] });
+  const config = { roots: { users: list(user) }, sources };
+  type Options = Parameters<typeof createFateServer>[0];
+  expectTypeOf<Options>().toExtend<{
+    context: (...args: Array<never>) => Context | Promise<Context>;
+  }>();
+  const other = createFateServerTypes<{ account: string }>();
+  type OtherOptions = Parameters<typeof other.createFateServer>[0];
+  expectTypeOf(config.roots).not.toExtend<OtherOptions['roots']>();
+  const ctx = { viewer: { id: '1' } };
+  const server = createFateServer({ ...config, context: () => ctx });
+  expect(server.manifest.types).toEqual({ User: true });
+  const select = ['label', 'mine'];
+  const plan = createResolver({ ctx, select, view: user });
+  expect(await plan.resolve({ id: '1' })).toEqual({ id: '1', label: '1', mine: true });
+  expect(await plan.resolve({ id: '2' })).toEqual({ id: '2', label: null, mine: false });
+  expect(() => createResolver({ select, view: user })).toThrow(/context/);
+  await expect(
+    createResolver({ select: ['mine'], view: user }).resolve({ id: '1' }),
+  ).rejects.toThrow(/context/);
 });
