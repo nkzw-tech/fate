@@ -544,3 +544,24 @@ test('disconnecting during a journal write preserves the local admission milesto
   await vi.waitFor(() => expect(next.mutate).toHaveBeenCalledOnce());
   expect(next.session.getSnapshot().mutations).toEqual([]);
 });
+
+test('hydrating an empty list cannot reuse the saved page’s age', async () => {
+  const first = setup();
+  await first.client.request(page);
+  await first.session.flush();
+  first.session.dispose();
+  const next = setup(first.storage);
+  await next.client.request(page);
+  const server = setup();
+  server.fetchList.mockResolvedValueOnce({
+    items: [],
+    pagination: { hasNext: false, hasPrevious: false },
+  });
+  await server.client.request(page);
+  next.client.hydrate(server.client.dehydrate());
+  expect(next.client.getRequestResult(page).posts.items).toHaveLength(0);
+  const request = next.client.request(page, { mode: { staleAfter: 60_000 } });
+  await request;
+  await request.revalidation;
+  expect(next.fetchList).toHaveBeenCalledOnce();
+});

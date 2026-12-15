@@ -62,14 +62,14 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
 ): RequestResult<O, R> | undefined {
   const client = useFateClient();
   const hydrationReader = useHydrationReader(client);
-  const mode = options?.mode ?? 'cache-first';
+  const mode =
+    typeof options?.mode === 'object' ? options.mode.staleAfter : (options?.mode ?? 'cache-first');
   const cacheOnly = mode === 'cache-only';
   const key = client.getRequestKey(request, options);
   const timeout = options?.timeout;
   const signal = options?.signal;
   const maxAge = options?.persist?.maxAge;
-  const revalidated =
-    mode === 'stale-while-revalidate' || mode === 'cache-first' ? options?.revalidated : undefined;
+  const revalidated = cacheOnly || mode === 'network-only' ? undefined : options?.revalidated;
   const observer = useMemo(
     () => client.observeRequestForRender(request, hydrationReader, cacheOnly, options),
     // Equivalent inline selections share the same request identity.
@@ -172,9 +172,13 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
   } = useMemo(
     () =>
       cacheOnly || hydrating
-        ? { mode, promise: readyGate, requestKey: key }
+        ? {
+            mode: cacheOnly ? ('cache-only' as const) : ('cache-first' as const),
+            promise: readyGate,
+            requestKey: key,
+          }
         : preparation.prepare(),
-    [cacheOnly, hydrating, key, mode, preparation],
+    [cacheOnly, hydrating, key, preparation],
   );
 
   const observed = useMemo(
@@ -217,10 +221,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
 
     // Render retries share the preparation until commit. After that this
     // reader keeps its own gate, and a new mount can start a fresh request.
-    if (
-      active.requestPromise !== readyGate &&
-      (active.mode === 'network-only' || active.mode === 'stale-while-revalidate')
-    ) {
+    if (active.requestPromise !== readyGate && active.mode !== 'cache-first') {
       active.client.releaseRequestKey(active.requestKey, active.mode, active.requestPromise);
     }
     return retained.dispose;

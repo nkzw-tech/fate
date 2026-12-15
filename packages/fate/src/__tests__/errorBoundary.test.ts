@@ -1133,3 +1133,39 @@ test('an eagerly fetched deferred field keeps its error boundary when opened', a
   });
   expect(fetch).toHaveBeenCalledOnce();
 });
+
+test('a recent timestamp cannot hide a field failure written by another request', async () => {
+  const { client, fetch, respond } = setup({ data: { f1: user } });
+  const request = { viewer: { view: Strict } };
+  const options = { mode: { staleAfter: 60_000 } };
+  await client.request(request, options);
+  respond({ data: { f2: user }, errors: [{ ...failure, path: ['f2', 'bio'] }] });
+  await client.request({ viewer: { view: Result } }, { mode: 'network-only' });
+  respond({ data: { f3: { ...user, bio: 'restored' } } });
+  const { viewer } = await client.request(request, options);
+  expect((await client.readView(Strict, viewer!)).data.bio).toBe('restored');
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+test('different readers joining a full fetch share its freshness', async () => {
+  const storage = memoryStorage();
+  const { client, fetch } = setup({ data: { f1: user } }, storage);
+  const options = { mode: { staleAfter: 60_000 } };
+  const bounded = { viewer: { view: Result } };
+  await Promise.all([
+    client.request({ viewer: { view: Strict } }, options),
+    client.request(bounded, options),
+  ]);
+  const read = client.request(bounded, options);
+  await read;
+  await read.revalidation;
+  expect(fetch).toHaveBeenCalledOnce();
+  await client.persistence!.flush();
+  client.persistence!.dispose();
+  const next = setup({ data: { f1: user } }, storage);
+  const restored = next.client.request(bounded, options);
+  await restored;
+  await restored.revalidation;
+  next.client.persistence!.dispose();
+  expect(next.fetch).not.toHaveBeenCalled();
+});

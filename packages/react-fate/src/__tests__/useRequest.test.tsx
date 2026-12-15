@@ -78,6 +78,7 @@ const jsonRoundTrip = <T,>(value: T): T => {
 };
 
 test.each([
+  { mode: { staleAfter: 0 }, timeout: undefined },
   { mode: 'network-only', timeout: undefined },
   { mode: 'network-only', timeout: 5000 },
   { mode: 'stale-while-revalidate', timeout: undefined },

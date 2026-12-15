@@ -563,6 +563,8 @@ export default function PostPage(props: Props) {
 
 `usePageRequest` inherits the nearest `FatePage` mode and defaults to `cache-first` outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook still shares the visit's revalidation. Plain `useRequest` keeps its own defaults.
 
+A new prefetch normally makes a network request. To reuse a recent result, pass `{ mode: { staleAfter: 30_000 } }` as the third argument to `context.fate.request`. Each visit checks the age on its first read. If the data needs refreshing, the prefetch waits for the refresh while `usePageRequest` can display cached data.
+
 The optional `clientProps` export lets Void skip the page loader on a visit. Omit it when you need a server redirect, permissions check or other loader data. Always enforce permissions in the fate server.
 
 The browser shares pending and completed requests for the same client, selection, variables and `persist.maxAge` during the visit. A partial prefetch still lets the page revalidate. Void releases the prefetched data when it discards the prefetch, and mounted readers keep their own data alive.

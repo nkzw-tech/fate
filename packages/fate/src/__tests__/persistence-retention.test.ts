@@ -119,6 +119,10 @@ test('restores a persisted null root connection without fetching again', async (
   });
   const next = create();
   await expect(next.request(request)).resolves.toEqual({ posts: null });
+  next.hydrate(create().dehydrate());
+  const read = next.request(request, { mode: { staleAfter: DAY } });
+  await read;
+  await read.revalidation;
   expect(fetchList).toHaveBeenCalledTimes(1);
 });
 

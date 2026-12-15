@@ -47,7 +47,7 @@ import {
 import type { AnyRecord } from './types.ts';
 
 type Encoded = ReturnType<typeof encodeHydrationValue>;
-type Claim = { expiresAt: number; fetchedAt: number; paths: Array<string> };
+type Claim = { copied?: true; expiresAt: number; fetchedAt: number; paths: Array<string> };
 type Node = { claims: Record<string, Claim>; value: Encoded };
 type Root = {
   fetchedAt: number;
@@ -967,6 +967,7 @@ export class PersistenceCache {
     const visited = new Map<SelectionPlan, Map<string, Set<string>>>();
     let complete = true;
     let fetchedAt = Infinity;
+    let exact = true;
     const prefetched = new Map<string, unknown>();
     const queue: Array<{ id: string; paths: Array<string>; plan: SelectionPlan; prefix: string }> =
       [];
@@ -1032,8 +1033,16 @@ export class PersistenceCache {
       }
       const stored = await this.node(key, prefetched);
       if (stored) {
-        for (const claim of Object.values(stored.claims)) {
-          fetchedAt = Math.min(fetchedAt, claim.fetchedAt);
+        // Another selection of the same record can have a much older claim.
+        const own = source === 'disk' && stored.claims[request.key];
+        if (own && !own.copied) {
+          fetchedAt = Math.min(fetchedAt, own.fetchedAt);
+        } else {
+          // Overlapping claims provide retention, but no age for this request.
+          exact = false;
+          for (const claim of Object.values(stored.claims)) {
+            fetchedAt = Math.min(fetchedAt, claim.fetchedAt);
+          }
         }
       }
       if (!stored) {
@@ -1261,7 +1270,7 @@ export class PersistenceCache {
         }
       }
     }
-    return { complete, fetchedAt, nodes };
+    return { complete, exact, fetchedAt, nodes };
   }
 
   // Share one storage lock across concurrent read-only walks. Each reader
@@ -1290,7 +1299,7 @@ export class PersistenceCache {
       if (!(await reads.ready)) {
         return;
       }
-      const { complete, nodes } = await this.collect(request, 'disk');
+      const { complete, exact, fetchedAt, nodes } = await this.collect(request, 'disk');
       if (!complete) {
         return;
       }
@@ -1335,6 +1344,9 @@ export class PersistenceCache {
           }
           await this.step();
         }
+      }
+      if (exact) {
+        this.client.restoreRequestTime(legacyKey, fetchedAt);
       }
       // Update LRU metadata under the next write lock, once per restored root.
       this.touches.set(request.key, legacyKey);
@@ -1495,7 +1507,9 @@ export class PersistenceCache {
         if (!next) {
           delete claims[request.key];
         } else {
+          const prior = claims[request.key];
           claims[request.key] = {
+            ...(!fromNetwork && (!prior || prior.copied) && { copied: true }),
             expiresAt: fetchedAt + maxAge,
             fetchedAt,
             paths: [...next.paths],

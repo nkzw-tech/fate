@@ -23,7 +23,7 @@ const setup = () => {
   return { client, fetchQuery, roots };
 };
 
-test.each(['cache-first', 'network-only', 'stale-while-revalidate'] as const)(
+test.each(['cache-first', 'network-only', 'stale-while-revalidate', { staleAfter: 1000 }] as const)(
   'updates %s root results after external refreshes and releases observers on disposal',
   async (mode) => {
     const { client, fetchQuery, roots } = setup();

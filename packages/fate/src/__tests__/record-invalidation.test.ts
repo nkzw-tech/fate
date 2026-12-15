@@ -361,3 +361,30 @@ test('invalidation clears a missing ID and supersedes any earlier empty response
   await client.request(title);
   expect(client.peekView(Title, ref)?.data.title).toBe('Title');
 });
+
+test('a superseded background response cannot renew the age of newer data', async () => {
+  const time = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    const { client, fetchById } = setup();
+    const { post: ref } = await client.request(post);
+    const old = Promise.withResolvers<Awaited<ReturnType<typeof fetchById>>>();
+    fetchById.mockReturnValueOnce(old.promise);
+    const refresh = async (staleAfter = 0) => {
+      const request = client.request(post, { mode: { staleAfter } });
+      await request;
+      await request.revalidation;
+    };
+    const pending = refresh();
+    await vi.waitFor(() => expect(fetchById).toHaveBeenCalledTimes(2));
+    await client.mutations.addComment({ input: { postId: '1' }, invalidate: [ref] });
+    await refresh();
+    time.mockReturnValue(16_000);
+    old.resolve([{ content: 'Old', id: '1', title: 'Old' }]);
+    await pending;
+    expect(client.store.read('Post:1')?.title).toBe('Title');
+    await refresh(10_000);
+    expect(fetchById).toHaveBeenCalledTimes(4);
+  } finally {
+    time.mockRestore();
+  }
+});

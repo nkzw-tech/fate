@@ -304,3 +304,21 @@ test('a failed compound read cancels its unfinished operations and cleans up the
   expect(fetchQuery.mock.calls[1][3]?.signal?.aborted).toBe(true);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test('a render retry preserves the deadline of a background refresh', async () => {
+  vi.useFakeTimers();
+  const { client, fetchQuery, pending, request } = setup();
+  fetchQuery.mockResolvedValueOnce('cached');
+  await client.request(request);
+  await vi.advanceTimersByTimeAsync(100);
+  const read = () =>
+    client.prepareRequestForRender(request, { mode: { staleAfter: 20 }, timeout: 20 }).promise;
+  const gate = read();
+  await gate;
+  const refresh = gate.revalidation;
+  await vi.advanceTimersByTimeAsync(15);
+  expect(read().revalidation).toBe(refresh);
+  await vi.advanceTimersByTimeAsync(5);
+  expect(fetchQuery.mock.calls[1]?.[3]?.signal?.aborted).toBe(true);
+  pending.resolve('late');
+});

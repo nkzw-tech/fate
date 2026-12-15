@@ -224,7 +224,7 @@ export function usePageRequest<const R extends Request>(
   request: CheckedRequest<PageRoots, R>,
   options?: {
     deferred?: RequestOptions['deferred'];
-    mode?: FatePageMode | undefined;
+    mode?: FatePageMode | Extract<RequestOptions['mode'], object> | undefined;
     persist?: RequestOptions['persist'];
   },
 ): RequestResult<PageRoots, R> {
@@ -241,7 +241,10 @@ export function usePageRequest<const R extends Request>(
     deferred: options?.deferred,
     // A query-only navigation can reuse a hydrated page and its original
     // cache-first mode, including when forwarded through the render prop.
-    mode: revalidated && pageMode === 'cache-first' ? 'stale-while-revalidate' : mode,
+    mode:
+      revalidated && pageMode === 'cache-first' && typeof mode !== 'object'
+        ? 'stale-while-revalidate'
+        : mode,
     persist: options?.persist,
     revalidated,
   });

@@ -274,7 +274,17 @@ export type RequestMode =
   /** Show cached data immediately and refresh in the background. */
   | 'stale-while-revalidate'
   /** Always fetch from the network and ignore cached entries. */
-  | 'network-only';
+  | 'network-only'
+  /** Refresh a complete cached request in the background after this many milliseconds. */
+  | Readonly<{ staleAfter: number }>;
+
+const modeKey = (mode: RequestMode) => (typeof mode === 'object' ? mode.staleAfter : mode);
+type ModeKey = ReturnType<typeof modeKey>;
+
+class RequestHandles<T> extends Map<ModeKey, FateRequestPromise<T, RequestDescriptor>> {
+  fetchedAt?: number;
+  declare restoredAt?: number;
+}
 
 /**
  * Request options that affect how requests are fetched and retained.
@@ -1054,10 +1064,7 @@ export class FateClient<
       }
     }
   });
-  private readonly requests = new Map<
-    string,
-    Map<RequestMode, FateRequestPromise<RequestResult<Roots, Request>, RequestDescriptor>>
-  >();
+  private readonly requests = new Map<string, RequestHandles<RequestResult<Roots, Request>>>();
   private readonly requestExecutionOptions = new WeakMap<
     RequestDescriptor,
     { fetchAll: boolean; persist?: { maxAge: number } }
@@ -1076,7 +1083,8 @@ export class FateClient<
   private gcPending = false;
   private gcScheduled = false;
   private pendingNetworkRequests = 0;
-  private pendingRequestHandles = 0;
+  // A request stays live through both the render gate and any background read.
+  private readonly pendingReads = new Map<RequestDescriptor, number>();
   private readonly persistenceDisposal?: AbortController;
   private readonly persistenceRuntime?: PersistenceRuntime;
   readonly store = new Store(
@@ -1162,6 +1170,7 @@ export class FateClient<
     FateDehydratedState<HydrationScope>,
     ClientHydrationState
   >();
+  private hasHydrated = false;
   private isHydrationReader = false;
   // The live client owns ref identity, optimistic resolutions and GC tracking.
   private refSource?: FateClient<Roots, Mutations, HydrationScope>;
@@ -1557,7 +1566,11 @@ export class FateClient<
 
     // Register root state first: replaying optimistic layers inserts into the
     // root lists that arrive with the snapshot.
+    this.hasHydrated = true;
     if (mode === 'replace') {
+      for (const handles of this.requests.values()) {
+        handles.fetchedAt = handles.restoredAt = undefined;
+      }
       this.boundDeferredPlans.clear();
       this.evaluatedDeferredPlans.clear();
       this.missingIds = undefined;
@@ -2317,7 +2330,7 @@ export class FateClient<
 
   private recordInvalidation(dependency: string) {
     const generation = ++this.writeGeneration;
-    if (this.pendingNetworkRequests || this.pendingRequestHandles) {
+    if (this.pendingNetworkRequests || this.pendingReads.size) {
       this.lastInvalidation = generation;
       this.writeVersions.set(`invalidate:${dependency}`, generation);
     }
@@ -5277,8 +5290,8 @@ export class FateClient<
           }
         : undefined,
       retain: () => this.retain(request, options),
-      start: (refresh) =>
-        this.requestWithDescriptor(
+      start: (refresh) => {
+        const promise = this.requestWithDescriptor<R>(
           descriptor,
           refresh || options.mode === 'stale-while-revalidate'
             ? 'network-only'
@@ -5287,7 +5300,14 @@ export class FateClient<
               : (options.mode ?? 'cache-first'),
           { revalidateExisting: true },
           { persist: options.persist, signal: options.signal, timeout: options.timeout },
-        ),
+        );
+        return typeof options.mode === 'object'
+          ? promise.then(async () => {
+              await promise.revalidation;
+              return this.requestValue(descriptor) as RequestResult<Roots, R>;
+            })
+          : promise;
+      },
       subscribe: (listener) => this.subscribeRequestDescriptor(descriptor, listener),
     });
   }
@@ -5381,7 +5401,10 @@ export class FateClient<
   request<const R extends Request>(
     request: CheckedRequest<Roots, R>,
     options?: RequestOptions,
-  ): Promise<RequestResult<Roots, R>> {
+  ): Promise<RequestResult<Roots, R>> & {
+    /** @internal Used by page prefetches that must wait for a background read. */
+    readonly revalidation?: Promise<void>;
+  } {
     const mode = options?.mode ?? 'cache-first';
     return this.requestWithDescriptor(
       this.createRequestDescriptor(request, options),
@@ -5412,8 +5435,8 @@ export class FateClient<
     let mode = options?.mode ?? 'cache-first';
     if (
       revalidated &&
-      mode === 'stale-while-revalidate' &&
-      !this.requests.get(requestKey)?.has(mode)
+      (mode === 'stale-while-revalidate' || typeof mode === 'object') &&
+      !this.requests.get(requestKey)?.has(modeKey(mode))
     ) {
       mode = 'cache-first';
     }
@@ -5431,7 +5454,7 @@ export class FateClient<
   }
 
   private readonly readRequests = new SharedReads<
-    void,
+    string | undefined,
     string,
     SelectionPlan | Map<string, SelectionPlan>
   >();
@@ -5513,6 +5536,63 @@ export class FateClient<
   private nextSignalKey = 0;
   private readonly controlledRequestKeys = new Map<string, Set<string>>();
 
+  /** @internal Restore the original age without overwriting a newer network read. */
+  restoreRequestTime(key: string, time: number) {
+    if (Number.isFinite(time)) {
+      this.requestHandles(key).restoredAt ??= time;
+    }
+  }
+
+  private isRequestFresh(request: RequestDescriptor, staleAfter: number) {
+    const handles = this.requests.get(request.key);
+    const time = handles?.fetchedAt ?? handles?.restoredAt;
+    const age = time === undefined ? Infinity : Date.now() - time;
+    if (age < 0 || age >= staleAfter) {
+      return false;
+    }
+    // Only a merge of SSR and disk data needs a provenance check. A snapshot
+    // can replace disk values, but never overwrites a network read.
+    if (this.hasHydrated && handles?.fetchedAt === undefined) {
+      for (const dependency of this.requestDependencies(request, true)) {
+        const key = dependency.slice(dependency.indexOf(':') + 1);
+        if (dependency.startsWith('entity:')) {
+          const record = this.store.confirmedRecord(key);
+          const restored = record && this.getRestoredFields(key, record);
+          if (
+            !record ||
+            !restored ||
+            Object.keys(record).some((field) => field !== '__typename' && !restored.has(field))
+          ) {
+            return false;
+          }
+        } else if (dependency.startsWith('list:')) {
+          // Null connections are stored as value roots.
+          const restored = this.rootValues.has(dependency)
+            ? this.restoredRoots.has(`value:${dependency}`)
+            : this.isRestored(this.restoredLists, key, this.store.getListState(key));
+          if (!restored) {
+            return false;
+          }
+        } else if (
+          !this.restoredRoots.has(`request:${key}`) &&
+          !this.restoredRoots.has(`value:${key}`)
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private requestHandles(key: string) {
+    let handles = this.requests.get(key);
+    if (!handles) {
+      handles = new RequestHandles();
+      this.requests.set(key, handles);
+    }
+    return handles;
+  }
+
   private requestCacheKey(descriptor: RequestDescriptor, options?: RequestOptions) {
     if (options?.timeout === undefined && !options?.signal) {
       return descriptor.key;
@@ -5543,10 +5623,20 @@ export class FateClient<
       throw new Error('fate: Persistence maxAge must be a non-negative finite duration.');
     }
     validateTimeout(options?.timeout);
+    if (
+      typeof mode === 'object' &&
+      (!Number.isSafeInteger(mode.staleAfter) || mode.staleAfter < 0)
+    ) {
+      throw new Error('fate: staleAfter must be a non-negative integer duration in milliseconds.');
+    }
     const controlled = options?.timeout !== undefined || options?.signal !== undefined;
-    const cacheHandle = !controlled || !revalidateExisting;
+    // A render needs a stable Suspense gate. Imperative timed reads share
+    // network work without retaining a separate handle for every duration.
+    const cacheHandle = !revalidateExisting || (!controlled && typeof mode !== 'object');
     const requestKey = this.requestCacheKey(descriptor, options);
-    const existingRequest = cacheHandle ? this.requests.get(requestKey)?.get(mode) : undefined;
+    const existingRequest = cacheHandle
+      ? this.requests.get(requestKey)?.get(modeKey(mode))
+      : undefined;
     const superseded =
       existingRequest?.status === 'pending' &&
       this.requestInvalidation(descriptor, existingRequest.generation) > existingRequest.generation;
@@ -5581,13 +5671,22 @@ export class FateClient<
             : 'cache-first',
         );
 
+      // A render can be abandoned before it releases its gate. Recheck age on
+      // later reads, keeping zero's SWR gate and known misses stable on retry.
+      const expiredRender =
+        typeof mode === 'object' &&
+        existingRequest.status === 'fulfilled' &&
+        !this.pendingReads.has(existingRequest.descriptor) &&
+        (!this.hasRequestData(descriptor, 'cache-first') ||
+          (mode.staleAfter > 0 &&
+            !this.isRequestFresh(descriptor, mode.staleAfter) &&
+            this.hasUsableRequestData(descriptor)));
+
       if (
         existingRequest.status !== 'pending' &&
         (isFulfilledCacheFirstNeedingFetch ||
-          (revalidateExisting &&
-            (mode === 'network-only' ||
-              mode === 'stale-while-revalidate' ||
-              (mode === 'cache-first' && existingRequest.status === 'rejected'))))
+          expiredRender ||
+          (revalidateExisting && (mode !== 'cache-first' || existingRequest.status === 'rejected')))
       ) {
         this.executeRequestHandle(existingRequest, mode, options);
       }
@@ -5612,13 +5711,7 @@ export class FateClient<
       }
       keys.add(requestKey);
     }
-    let requests = this.requests.get(requestKey);
-    if (!requests) {
-      requests = new Map();
-      this.requests.set(requestKey, requests);
-    }
-
-    requests.set(mode, handle);
+    this.requestHandles(requestKey).set(modeKey(mode), handle);
     this.executeRequestHandle(handle, mode, options);
 
     return handle as Promise<RequestResult<Roots, R>>;
@@ -5633,6 +5726,10 @@ export class FateClient<
   }
 
   releaseRequestKey(requestKey: string, mode: RequestMode, expected?: PromiseLike<unknown>): void {
+    this.dropRequest(requestKey, modeKey(mode), expected);
+  }
+
+  private dropRequest(requestKey: string, mode: ModeKey, expected?: PromiseLike<unknown>): void {
     const requests = this.requests.get(requestKey);
     if (!requests || (expected && requests.get(mode) !== expected)) {
       return;
@@ -5647,7 +5744,11 @@ export class FateClient<
         this.controlledRequestKeys.delete(descriptor.key);
       }
     }
-    if (requests.size === 0) {
+    if (
+      requests.size === 0 &&
+      requests.fetchedAt === undefined &&
+      requests.restoredAt === undefined
+    ) {
       this.requests.delete(requestKey);
     }
   }
@@ -5655,7 +5756,7 @@ export class FateClient<
   retainRequestKey(requestKey: string, mode?: RequestMode): RetainHandle {
     const requests = this.requests.get(requestKey);
     const descriptor =
-      (mode ? requests?.get(mode)?.descriptor : undefined) ??
+      (mode ? requests?.get(modeKey(mode))?.descriptor : undefined) ??
       requests?.values().next().value?.descriptor;
 
     return descriptor
@@ -5716,7 +5817,7 @@ export class FateClient<
       !this.mutationRecords.size &&
       !this.mutationLists.size &&
       !this.pendingNetworkRequests &&
-      !this.pendingRequestHandles &&
+      !this.pendingReads.size &&
       !this.optimisticEntityResolutions.size;
     const previous = this.lastCollection;
     if (
@@ -5737,14 +5838,20 @@ export class FateClient<
     const retainedRequests = new Map(
       this.operationLifetime.getDescriptors().map((descriptor) => [descriptor.key, descriptor]),
     );
+    for (const descriptor of this.pendingReads.keys()) {
+      retainedRequests.set(descriptor.key, descriptor);
+    }
     for (const [key, modes] of this.requests) {
       for (const [mode, handle] of modes) {
         if (handle.status === 'pending') {
           // Suspended readers have not committed a retainer yet.
           retainedRequests.set(handle.descriptor.key, handle.descriptor);
         } else if (!retainedRequests.has(handle.descriptor.key)) {
-          this.releaseRequestKey(key, mode);
+          this.dropRequest(key, mode);
         }
+      }
+      if (!modes.size && !retainedRequests.has(key)) {
+        this.requests.delete(key);
       }
     }
     const markedLists = new Set<string>();
@@ -6142,7 +6249,6 @@ export class FateClient<
     options?: RequestOptions,
   ) {
     handle.generation = this.writeGeneration;
-    this.pendingRequestHandles++;
     const persistence = this.persistenceRuntime;
     const control = readControl(options);
     if (handle.revalidation) {
@@ -6158,26 +6264,43 @@ export class FateClient<
     }
     // A complete selection can render immediately. Only the refresh waits
     // for persistence startup, and it never needs a second copy from disk.
-    const swr = mode === 'stale-while-revalidate';
+    const swr = mode === 'stale-while-revalidate' || typeof mode === 'object';
     const cached = swr && !control?.signal.aborted && this.hasUsableRequestData(handle.descriptor);
     const read = () => {
       this.assertPersistenceActive();
       throwIfAborted(control?.signal);
       return this.executeRequest(handle.descriptor, executionOptions);
     };
+    const { descriptor } = handle;
+    this.pendingReads.set(descriptor, (this.pendingReads.get(descriptor) ?? 0) + 1);
+    let remaining = 1;
+    const settle = () => {
+      if (--remaining === 0) {
+        control?.dispose();
+        const active = this.pendingReads.get(descriptor)!;
+        if (active === 1) {
+          this.pendingReads.delete(descriptor);
+          this.clearWriteVersionsIfIdle();
+        } else {
+          this.pendingReads.set(descriptor, active - 1);
+        }
+      }
+      this.notifyRequests(this.requestDependencies(descriptor));
+    };
     const execute = (): Promise<RequestResult<Roots, Request>> => {
       // A cold request may have become complete during the disk restore.
       if (cached || (swr && persistence && this.hasUsableRequestData(handle.descriptor))) {
+        // Cache-first still fetches explicitly invalidated fields.
+        if (typeof mode === 'object' && this.isRequestFresh(handle.descriptor, mode.staleAfter)) {
+          executionOptions.fetchAll = false;
+        }
         const refresh =
           cached && persistence
             ? this.withPersistenceLifecycle(() =>
                 abortable(persistence.ready, control?.signal),
               ).then(read)
             : read();
-        const settle = () => {
-          control?.dispose();
-          this.notifyRequests(this.requestDependencies(handle.descriptor));
-        };
+        remaining++;
         handle.revalidation = refresh.then(() => {
           if (this.hasFieldFailures) {
             this.checkFieldErrors(handle.descriptor);
@@ -6204,37 +6327,21 @@ export class FateClient<
           ? Promise.reject(getAbortReason(control.signal))
           : execute();
     handle.start(
-      abortable(execution, control?.signal).then(
-        (result) => {
-          if (!handle.revalidation) {
-            control?.dispose();
-          }
-          for (const key of [
-            handle.descriptor.key,
-            ...(this.controlledRequestKeys.get(handle.descriptor.key) ?? []),
-          ]) {
-            const requests = this.requests.get(key);
-            for (const [mode, previous] of requests ?? []) {
-              if (previous.status === 'rejected') {
-                this.releaseRequestKey(key, mode);
-              }
+      abortable(execution, control?.signal).then((result) => {
+        for (const key of [
+          handle.descriptor.key,
+          ...(this.controlledRequestKeys.get(handle.descriptor.key) ?? []),
+        ]) {
+          const requests = this.requests.get(key);
+          for (const [mode, previous] of requests ?? []) {
+            if (previous.status === 'rejected') {
+              this.dropRequest(key, mode);
             }
           }
-          return result;
-        },
-        (error) => {
-          if (!handle.revalidation) {
-            control?.dispose();
-          }
-          throw error;
-        },
-      ),
+        }
+        return result;
+      }),
     );
-    const settle = () => {
-      this.pendingRequestHandles--;
-      this.clearWriteVersionsIfIdle();
-      this.notifyRequests(this.requestDependencies(handle.descriptor));
-    };
     void handle.then(settle, settle);
   }
 
@@ -6326,7 +6433,7 @@ export class FateClient<
   }
 
   private clearWriteVersionsIfIdle() {
-    if (!this.pendingNetworkRequests && !this.pendingRequestHandles) {
+    if (!this.pendingNetworkRequests && !this.pendingReads.size) {
       this.lastInvalidation = 0;
       this.writeVersions.clear();
       this.fieldWriteVersions.clear();
@@ -6544,7 +6651,7 @@ export class FateClient<
   private executeRequest(
     request: RequestDescriptor,
     options: { fetchAll?: boolean; persist?: { maxAge: number }; signal?: AbortSignal } = {},
-  ): Promise<void> {
+  ) {
     const key = this.readRequestKey(request, options.persist?.maxAge);
     const fullKey = key + ':full';
     const run = (readKey: string) => {
@@ -6569,6 +6676,17 @@ export class FateClient<
           }
         }
       }
+      // Readers with different error boundaries share a fetch but have
+      // separate result keys. Only a complete fetch renews either selection.
+      if (owner) {
+        return pending.then((fetchedKey) => {
+          if (fetchedKey !== undefined && fetchedKey !== request.key) {
+            this.requestHandles(request.key).fetchedAt = this.requests.get(fetchedKey)?.fetchedAt;
+            this.persistenceRuntime?.fetched(request, options.persist);
+          }
+          return fetchedKey;
+        });
+      }
       return pending;
     };
     if (options.fetchAll) {
@@ -6589,6 +6707,7 @@ export class FateClient<
     signal?: AbortSignal,
     sources?: Map<string, SelectionPlan>,
   ) {
+    const generation = this.writeGeneration;
     const fetchAll = options.fetchAll ?? false;
     type GroupKey = string;
     const groups = new Map<
@@ -6704,6 +6823,13 @@ export class FateClient<
           : Promise.resolve(),
       ),
     ]);
+    if (this.requestInvalidation(request, generation) > generation) {
+      return;
+    }
+    const complete = fetchedAll && fetchedItems.length > 0;
+    if (complete) {
+      this.requestHandles(request.key).fetchedAt = Date.now();
+    }
     const persistence = this.persistenceRuntime;
     if (persistence) {
       if (fetchedItems.length) {
@@ -6725,6 +6851,7 @@ export class FateClient<
         persistence.used(request, options.persist);
       }
     }
+    return complete ? request.key : undefined;
   }
 
   private hasRequestData(request: RequestDescriptor, mode: CoverageMode = 'read'): boolean {
