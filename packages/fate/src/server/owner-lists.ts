@@ -5,6 +5,7 @@ import { isDataView, getBaseDataView, type DataView, type ViewPlanNode } from '.
 import type { SourceRegistry } from './executor.ts';
 import { resolveListPages } from './polymorphicList.ts';
 import { getScopedArgs } from './queryArgs.ts';
+import { referenceScope } from './reference-reads.ts';
 import type { SourceDefinition, SourceInput } from './source.ts';
 
 export function ownersAt(
@@ -104,6 +105,7 @@ export async function resolveOwnerLists<Context>(
           input: {
             args,
             fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
+            [referenceScope]: input[referenceScope],
             select,
           },
           list,

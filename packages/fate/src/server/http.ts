@@ -34,6 +34,7 @@ import { createLiveAuthorization, type LiveAuthorization } from './live-authoriz
 import { parseLiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
+import { referenceScope, type ReferenceScope } from './reference-reads.ts';
 import {
   getDataViewSourceConfig,
   type SourceDefinition,
@@ -982,11 +983,13 @@ export function createFateServer<
   const executeOperation = async (
     operation: FateOperation,
     ctx: Context,
+    scope?: ReferenceScope,
   ): Promise<FateOperationResult> => {
     try {
       const capture = fieldErrors && operation.kind !== 'mutation' ? sourceFailures() : undefined;
       const collect = capture?.collect ?? unchanged;
       const input = {
+        ...(scope && { [referenceScope]: scope }),
         ...(capture && { fieldFailure: capture.fieldFailure }),
         args: operation.args,
         select: operation.select,
@@ -1745,9 +1748,12 @@ export function createFateServer<
       try {
         const body = assertProtocolRequest(await parseJSON(request, maxBodyBytes, maxOperations));
         const ctx = await getContext(request, adapterContext);
+        const scope = !body.operations.some((op) => op.kind === 'mutation')
+          ? { ctx, registry: sources.registry }
+          : undefined;
         const results = await Promise.all(
           body.operations.map(async (operation) =>
-            operationResult(operation, await executeOperation(operation, ctx)),
+            operationResult(operation, await executeOperation(operation, ctx, scope)),
           ),
         );
 

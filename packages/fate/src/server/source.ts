@@ -15,12 +15,14 @@ import {
 import type { SourceRegistry } from './executor.ts';
 import { resolveOwnerLists } from './owner-lists.ts';
 import { getScopedArgs } from './queryArgs.ts';
+import { referenceScope, type ReferenceScope } from './reference-reads.ts';
 import { resolveReferences } from './references.ts';
 
 /** Forward the read resolver's input to preserve its selection, arguments and field errors. */
 export type SourceInput<Args = Record<string, unknown>> = {
   args?: Args;
   fieldFailure?: FieldFailureHandler;
+  [referenceScope]?: ReferenceScope;
   select: Iterable<string>;
 };
 
@@ -362,11 +364,12 @@ export const getNestedSelection = (select: Iterable<string>, field: string): Arr
 };
 
 export const getNestedSourceInput = (
-  { args, fieldFailure, select }: SourceInput,
+  { args, fieldFailure, [referenceScope]: scope, select }: SourceInput,
   field: string,
 ): SourceInput => ({
   args: getScopedArgs(args, field),
   fieldFailure: fieldFailure && ((error, path) => fieldFailure(error, `${field}.${path}`)),
+  [referenceScope]: scope,
   select: getNestedSelection(select, field),
 });
 

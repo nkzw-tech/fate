@@ -1,8 +1,9 @@
 import { expect, test, vi } from 'vite-plus/test';
+import { FateRequestError } from '../../protocol.ts';
 import type { AnyRecord } from '../../types.ts';
 import { dataView, reference, list, type DataView } from '../dataView.ts';
 import { resolveSourceByIds, createSourceRegistry, type SourceByIdsHandler } from '../executor.ts';
-import { createFateServer } from '../http.ts';
+import { createFateServer, FateFieldError } from '../http.ts';
 import type { SourceDefinition } from '../source.ts';
 
 type Team = { id: string; name: string };
@@ -35,7 +36,7 @@ const posts = [
 const pick = <Row extends { id: string }>(rows: Array<Row>, ids: Array<string>) =>
   rows.filter((row) => ids.includes(row.id));
 
-const createServer = () => {
+const createServer = (fieldErrors = false) => {
   const postByIds = vi.fn<SourceByIdsHandler<unknown>>(async ({ ids }) => pick(posts, ids));
   const userByIds = vi.fn<SourceByIdsHandler<unknown>>(async ({ ids }) => pick(users, ids));
   const teamByIds = vi.fn<SourceByIdsHandler<unknown>>(async ({ ids }) => pick(teams, ids));
@@ -47,6 +48,7 @@ const createServer = () => {
   ]);
 
   const fate = createFateServer({
+    fieldErrors,
     roots: { posts: list(postView) },
     sources: {
       getSource: <Item extends AnyRecord>(target: DataView<Item> | SourceDefinition<Item>) =>
@@ -68,7 +70,10 @@ const createServer = () => {
   return { fate, postByIds, teamByIds, userByIds };
 };
 
-const request = async (fate: ReturnType<typeof createServer>['fate'], operations: unknown) => {
+const request = async (
+  fate: Pick<ReturnType<typeof createServer>['fate'], 'handleRequest'>,
+  operations: unknown,
+) => {
   const response = await fate.handleRequest(
     new Request('http://local/fate', {
       body: JSON.stringify({ operations, version: 1 }),
@@ -208,4 +213,138 @@ test('foreign keys belong to the source, preserve input, and require visible tar
   await expect(read(['author.name'])).rejects.toThrow(/byIds.*User/);
   registry.set({ ...userSource }, { byIds });
   await expect(read(['author.name'])).rejects.toThrow(/Multiple sources/);
+});
+
+test('de-duplicates related records across operations in one request', async () => {
+  const { fate, userByIds } = createServer();
+
+  const body = await request(fate, [
+    { id: 'first', ids: ['p1'], kind: 'byId', select: ['author.name'], type: 'Post' },
+    { id: 'second', ids: ['p3'], kind: 'byId', select: ['author.name'], type: 'Post' },
+  ]);
+
+  expect(body).toMatchObject({
+    results: [
+      { data: [{ author: { id: 'u1', name: 'Ada' }, id: 'p1' }], id: 'first', ok: true },
+      { data: [{ author: { id: 'u1', name: 'Ada' }, id: 'p3' }], id: 'second', ok: true },
+    ],
+  });
+  // p1 and p3 share an author, so the request fetches u1 once.
+  expect(userByIds).toHaveBeenCalledTimes(1);
+  expect(userByIds.mock.calls[0][0].ids).toEqual(['u1']);
+});
+
+const read = (id: string, ids: Array<string>, lang: string, select = ['author.name']) => ({
+  args: { author: { lang } },
+  id,
+  ids,
+  kind: 'byId',
+  select,
+  type: 'Post',
+});
+
+test('combines overlapping IDs, separates selections and arguments, and forgets reads after each request', async () => {
+  const { fate, userByIds } = createServer();
+  const body = await request(fate, [
+    read('a', ['p1'], 'en'),
+    read('b', ['p2', 'p3'], 'en'),
+    read('c', ['p1'], 'fr'),
+    read('d', ['p1'], 'en', ['author.id']),
+  ]);
+  expect(body).toMatchObject({
+    results: [
+      { ok: true },
+      { ok: true },
+      { ok: true },
+      { data: [{ author: { id: 'u1' } }], ok: true },
+    ],
+  });
+  expect(userByIds).toHaveBeenCalledTimes(3);
+  expect(userByIds).toHaveBeenCalledWith(
+    expect.objectContaining({
+      ids: ['u1', 'u2'],
+      plan: expect.objectContaining({ args: { lang: 'en' } }),
+    }),
+  );
+  await request(fate, [read('e', ['p1'], 'en')]);
+  expect(userByIds).toHaveBeenCalledTimes(4);
+});
+
+test('a single custom query shares reads even when its second source finishes later', async () => {
+  const byIds = vi.fn<SourceByIdsHandler<unknown>>(async () => users);
+  const registry = createSourceRegistry([
+    [userSource, { byIds }],
+    [postSource, { byIds: async ({ ids }) => pick(posts, ids) }],
+  ]);
+  const server = createFateServer({
+    fieldErrors: true,
+    queries: {
+      pair: {
+        async resolve({ ctx, input }) {
+          const load = (...ids: Array<string>) =>
+            resolveSourceByIds({ ctx, ids, input, registry, source: postSource });
+          return [...(await load('p1')), ...(await load('p3', 'p2')), ...(await load('p2'))];
+        },
+        type: 'Post',
+      },
+    },
+    roots: {},
+    sources: { getSource: () => postSource, registry },
+  });
+  byIds.mockResolvedValueOnce(users).mockImplementationOnce(async ({ ids }) => {
+    ids.splice(0);
+    throw new FateFieldError('OFFLINE', 'Unavailable');
+  });
+  const result = await request(server, [
+    { id: 'one', kind: 'query', name: 'pair', select: ['author.name'] },
+  ]);
+  expect(result).toMatchObject({
+    results: [
+      {
+        data: [
+          { author: { name: 'Ada' } },
+          { author: null },
+          { author: { name: 'Ada' } },
+          { author: { name: 'Grace' } },
+        ],
+        fieldErrors: [{ code: 'OFFLINE', path: [1, 'author'] }],
+      },
+    ],
+  });
+  expect(byIds).toHaveBeenCalledTimes(3);
+  expect(byIds).toHaveBeenLastCalledWith(expect.objectContaining({ ids: ['u2'] }));
+});
+
+test('a failed batch reports each affected field and keeps the rest of the page', async () => {
+  const { fate, userByIds } = createServer(true);
+  userByIds.mockRejectedValueOnce(new FateFieldError('OFFLINE', 'Unavailable'));
+  const operation = {
+    args: { first: 2 },
+    id: 'posts',
+    kind: 'list',
+    name: 'posts',
+    select: ['author.name', 'title'],
+  };
+  expect(await request(fate, [operation])).toMatchObject({
+    results: [
+      {
+        data: {
+          items: [
+            { node: { author: null, title: 'One' } },
+            { node: { author: null, title: 'Two' } },
+          ],
+        },
+        fieldErrors: [0, 1].map((index) => ({
+          code: 'OFFLINE',
+          message: 'Unavailable',
+          path: ['items', index, 'node', 'author'],
+        })),
+        ok: false,
+      },
+    ],
+  });
+  userByIds.mockRejectedValueOnce(new FateRequestError('FORBIDDEN', 'Denied'));
+  const denied = await request(fate, [operation]);
+  expect(denied).toMatchObject({ results: [{ error: { code: 'FORBIDDEN' }, ok: false }] });
+  expect(denied).not.toHaveProperty('results.0.data');
 });
