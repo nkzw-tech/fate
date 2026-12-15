@@ -77,13 +77,33 @@ export function partial<T>(data: T, errors: ReadonlyArray<FieldError>): PartialD
   return { __fatePartial: true, data, fieldErrors: errors.map(publicFieldError) };
 }
 
+// Only the code and message are public, never other properties of the error.
+export class FateFieldError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'FateFieldError';
+    this.code = code;
+  }
+}
+
 // Only failed selections need their final indices after pagination and filtering.
 const unchanged = <T>(value: T) => value;
 const failedField = Symbol('failed field');
 const sourceFailures = () => {
   let failed: Set<string> | undefined;
+  let publicErrors: Map<symbol, Pick<FieldError, 'code' | 'message'>> | undefined;
   const fieldFailure: FieldFailureHandler = (error, path) => {
     (failed ??= new Set()).add(path);
+    if (error instanceof FateFieldError) {
+      const { code, message } = error;
+      if (typeof code === 'string' && typeof message === 'string') {
+        const marker = Symbol('public field error');
+        (publicErrors ??= new Map()).set(marker, { code, message });
+        return marker;
+      }
+    }
     return failedField;
   };
   const collect = (result: unknown) => {
@@ -117,10 +137,14 @@ const sourceFailures = () => {
           path.push(key);
           locate(parent[key], fields, index + 1);
           path.pop();
-        } else if (parent[key] === failedField) {
+        } else if (typeof parent[key] === 'symbol') {
+          const error = publicErrors?.get(parent[key]);
+          if (!error && parent[key] !== failedField) {
+            return;
+          }
           errors.push({
-            code: 'INTERNAL_ERROR',
-            message: 'Internal server error.',
+            code: error?.code ?? 'INTERNAL_ERROR',
+            message: error?.message ?? 'Internal server error.',
             path: [...path, key],
           });
           replacements.push([parent, key]);

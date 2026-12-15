@@ -63,6 +63,7 @@ export { withConnection, connectionArgs } from './server/connection.ts';
 export { createLiveEventBus } from './server/live.ts';
 export { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
 export {
+  FateFieldError,
   partial,
   createFateFetchHandler,
   createFateServer,

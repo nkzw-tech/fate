@@ -276,7 +276,17 @@ Two components can share the same request and handle a field differently. A comp
 
 GraphQL uses the response's `data` and `errors[].path`. The server must return enough data to identify the record and locate the failed field. If null propagation removes the record, a boundary inside that record can't recover it. Network errors, operation errors without a matching path, and exceptions in your component still propagate normally.
 
-For native HTTP, enable `fieldErrors: true` on `createFateServer` to handle exceptions from selected source resolvers and computed fields. The server replaces the failed field with `null` and sends a generic message. Access checks and `FateRequestError` still fail the operation. Custom resolvers can return a partial response with an explicitly public message.
+For native HTTP, enable `fieldErrors: true` on `createFateServer` to handle exceptions from selected source resolvers and computed fields. The server replaces the failed field with `null` and sends a generic message. Access checks and `FateRequestError` still fail the operation.
+
+To give the UI a specific recovery action, throw a `FateFieldError` from a source resolver or memo. Its code and message are public. A boundary can check `errors[0].code` to decide whether to show a connection prompt.
+
+```ts
+import { FateFieldError } from '@nkzw/fate/server';
+
+throw new FateFieldError('NEEDS_CONNECTION', 'Connect your account to see this feed.');
+```
+
+Custom resolvers can return a partial response with an explicitly public message.
 
 ```ts
 import { partial } from '@nkzw/fate/server';
