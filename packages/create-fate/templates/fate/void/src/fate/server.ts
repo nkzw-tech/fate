@@ -1,4 +1,3 @@
-import type { FateRecord } from '@nkzw/fate';
 import {
   createFateServer,
   createSourcePlan,
@@ -6,6 +5,7 @@ import {
   getNestedSelection,
   getScopedArgs,
   hasNestedSelection,
+  type SourceInput,
 } from '@nkzw/fate/server';
 import { createDrizzleSourceAdapter, type DrizzleQueryExtra } from '@nkzw/fate/server/drizzle';
 import { like } from 'drizzle-orm';
@@ -32,9 +32,7 @@ type ResolverOptions<Input> = {
   select: Array<string>;
 };
 
-type ListResolverOptions = ResolverOptions<{
-  args?: FateRecord;
-}>;
+type ReadOptions = ResolverOptions<SourceInput>;
 
 const source = createDrizzleSourceAdapter<AppContext>({
   db,
@@ -57,7 +55,7 @@ export const fateServer = createFateServer({
   context: ({ request }) => createContext({ request }),
   lists: {
     commentSearch: {
-      resolve: async ({ ctx, input, select }: ListResolverOptions) => {
+      resolve: async ({ ctx, input }: ReadOptions) => {
         const query = input.args?.query;
         if (typeof query !== 'string' || !query.trim().length) {
           return {
@@ -79,7 +77,7 @@ export const fateServer = createFateServer({
           extra: {
             where: like(comment.content, `%${query.trim()}%`) as DrizzleQueryExtra['where'],
           },
-          input: { args: input.args, select },
+          input,
           skip: cursor ? 1 : undefined,
           take: first + 1,
           view: commentDataView,
@@ -371,12 +369,12 @@ export const fateServer = createFateServer({
   },
   queries: {
     viewer: {
-      resolve: ({ ctx, select }: Omit<ResolverOptions<unknown>, 'input'>) =>
+      resolve: ({ ctx, input }: ReadOptions) =>
         ctx.sessionUser
           ? source.resolveById({
               ctx,
               id: ctx.sessionUser.id,
-              input: { select },
+              input,
               view: Root.viewer,
             })
           : null,

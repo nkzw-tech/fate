@@ -1,5 +1,4 @@
-import type { FateRecord } from '@nkzw/fate';
-import { createFateServer, FateRequestError } from '@nkzw/fate/server';
+import { createFateServer, FateRequestError, type SourceInput } from '@nkzw/fate/server';
 import { createDrizzleSourceAdapter, type DrizzleQueryExtra } from '@nkzw/fate/server/drizzle';
 import { z } from 'zod';
 import db from '../drizzle/db.ts';
@@ -24,13 +23,7 @@ type ResolverOptions<Input> = {
   select: Array<string>;
 };
 
-type ListResolverOptions = ResolverOptions<{
-  args?: FateRecord;
-}>;
-
-type QueryResolverOptions = ResolverOptions<{
-  args?: FateRecord;
-}>;
+type ReadOptions = ResolverOptions<SourceInput>;
 
 const source = createDrizzleSourceAdapter<AppContext>({
   db,
@@ -74,7 +67,7 @@ export const fateServer = createFateServer({
   context: ({ request }) => createContext({ request }),
   lists: {
     commentSearch: {
-      resolve: async ({ ctx, input, select }: ListResolverOptions) => {
+      resolve: async ({ ctx, input }: ReadOptions) => {
         const query = input.args?.query;
         if (typeof query !== 'string' || !query.trim().length) {
           return {
@@ -96,7 +89,7 @@ export const fateServer = createFateServer({
           extra: {
             where: commentSearchWhere(query) as DrizzleQueryExtra['where'],
           },
-          input: { args: input.args, select },
+          input,
           skip: cursor ? 1 : undefined,
           take: first + 1,
           view: commentDataView,
@@ -267,7 +260,7 @@ export const fateServer = createFateServer({
   },
   queries: {
     viewer: {
-      resolve: async ({ ctx, select }: QueryResolverOptions) => {
+      resolve: async ({ ctx, input }: ReadOptions) => {
         if (!ctx.sessionUser) {
           return null;
         }
@@ -275,7 +268,7 @@ export const fateServer = createFateServer({
         return source.resolveById({
           ctx,
           id: ctx.sessionUser.id,
-          input: { select },
+          input,
           view: userDataView,
         });
       },

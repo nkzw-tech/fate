@@ -13,6 +13,13 @@ import {
 } from './dataView.ts';
 import { getScopedArgs } from './queryArgs.ts';
 
+/** Forward the read resolver's input to preserve its selection, arguments and field errors. */
+export type SourceInput<Args = Record<string, unknown>> = {
+  args?: Args;
+  fieldFailure?: FieldFailureHandler;
+  select: Iterable<string>;
+};
+
 export type OrderDirection = 'asc' | 'desc';
 
 export type SourceOrderField = {
@@ -351,14 +358,12 @@ export const getNestedSelection = (select: Iterable<string>, field: string): Arr
 };
 
 export const getNestedSourceInput = (
-  input: {
-    args?: Record<string, unknown>;
-    select: Iterable<string>;
-  },
+  { args, fieldFailure, select }: SourceInput,
   field: string,
-) => ({
-  args: getScopedArgs(input.args, field),
-  select: getNestedSelection(input.select, field),
+): SourceInput => ({
+  args: getScopedArgs(args, field),
+  fieldFailure: fieldFailure && ((error, path) => fieldFailure(error, `${field}.${path}`)),
+  select: getNestedSelection(select, field),
 });
 
 const resolveSourceReference = <Adapter = unknown>(
@@ -411,12 +416,9 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
   orderBy,
   select,
   source,
-}: {
-  args?: Record<string, unknown>;
+}: SourceInput & {
   ctx?: Context;
-  fieldFailure?: FieldFailureHandler;
   orderBy?: SourceOrder;
-  select: Iterable<string>;
   source: SourceDefinition<Item, Adapter>;
 }) {
   const plan = createViewPlan({
@@ -447,10 +449,7 @@ export function createNestedSourcePlan<
 }: {
   ctx?: Context;
   field: string;
-  input: {
-    args?: Record<string, unknown>;
-    select: Iterable<string>;
-  };
+  input: SourceInput;
   source: SourceDefinition<Item, Adapter>;
 }) {
   return createSourcePlan({

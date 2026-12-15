@@ -26,6 +26,7 @@ import {
   getDataViewSourceConfig,
   type DataViewModule,
   type SourceConfig,
+  type SourceInput,
   type SourcePlan,
   type SourcePlanNode,
   type SourceDefinition,
@@ -137,11 +138,6 @@ type ProcedureLike = {
   input: (schema: any) => {
     query: (resolver: (options: any) => unknown) => any;
   };
-};
-
-type SourceInput = {
-  args?: Record<string, unknown>;
-  select: Iterable<string>;
 };
 
 const lowerFirst = (value: string) => `${value.slice(0, 1).toLowerCase()}${value.slice(1)}`;
@@ -735,18 +731,16 @@ export function createPrismaFate<Context, Procedure extends ProcedureLike>({
     ...adapter,
     connection,
     createPlan: <Item extends AnyRecord = AnyRecord>({
-      args,
       ctx,
-      select,
       view,
+      ...input
     }: SourceInput & {
       ctx?: Context;
       view: ViewTarget<Item>;
     }) =>
       createSourcePlan({
-        args,
+        ...input,
         ctx,
-        select,
         source: adapter.getSource(view),
       }),
     procedures,

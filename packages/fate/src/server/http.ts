@@ -24,12 +24,17 @@ import {
   type ListViews,
   type PolymorphicList,
 } from './dataView.ts';
-import type { SourceInput, SourceRegistry } from './executor.ts';
+import type { SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveSourceByIds, resolveSourceConnection } from './executor.ts';
 import type { MutationIdempotency } from './idempotency-types.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
-import { getDataViewSourceConfig, type SourceDefinition, type SourceOrder } from './source.ts';
+import {
+  getDataViewSourceConfig,
+  type SourceDefinition,
+  type SourceInput,
+  type SourceOrder,
+} from './source.ts';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -84,11 +89,14 @@ const sourceFailures = () => {
     (failed ??= new Set()).add(path);
     return failedField;
   };
-  const collect = <T>(value: T): T | PartialData<T> => {
+  const collect = (result: unknown) => {
     if (!failed) {
-      return value;
+      return result;
     }
-    const errors: Array<FieldError> = [];
+    const explicit = isPartial(result) ? result : undefined;
+    const value = explicit ? explicit.data : result;
+    const errors: Array<FieldError> = explicit ? [...explicit.fieldErrors] : [];
+    const replacements: Array<[AnyRecord, string]> = [];
     const path: Array<string | number> = [];
     const locate = (parent: unknown, fields: Array<string>, index: number) => {
       if (Array.isArray(parent)) {
@@ -118,12 +126,16 @@ const sourceFailures = () => {
             message: 'Internal server error.',
             path: [...path, key],
           });
-          parent[key] = null;
+          replacements.push([parent, key]);
         }
       }
     };
     for (const field of failed) {
       locate(value, field.split('.'), 0);
+    }
+    // A custom resolver can reuse a record at several response paths.
+    for (const [parent, key] of replacements) {
+      parent[key] = null;
     }
     // Native mixed lists use fully qualified keys on the wire. The client
     // resolves these to public names when applying the selection.
@@ -159,11 +171,11 @@ const operationResult = (
 };
 
 type QueryResolver<Context, Args = Record<string, unknown> | undefined, Output = unknown> = (
-  options: ResolverContext<Context, { args?: Args }>,
+  options: ResolverContext<Context, SourceInput<Args>>,
 ) => MaybePromise<Output>;
 
 type ListResolver<Context, Args = Record<string, unknown> | undefined, Output = unknown> = (
-  options: ResolverContext<Context, { args?: Args }>,
+  options: ResolverContext<Context, SourceInput<Args>>,
 ) => MaybePromise<ConnectionResult<Output> | PartialData<ConnectionResult<Output>>>;
 
 type MutationResolver<Context, Input = unknown, Output = unknown> = (
@@ -852,10 +864,7 @@ export function createFateServer<
     ctx: Context,
   ): Promise<FateOperationResult> => {
     try {
-      const capture =
-        fieldErrors && (operation.kind === 'byId' || operation.kind === 'list')
-          ? sourceFailures()
-          : undefined;
+      const capture = fieldErrors && operation.kind !== 'mutation' ? sourceFailures() : undefined;
       const collect = capture?.collect ?? unchanged;
       const input = {
         ...(capture && { fieldFailure: capture.fieldFailure }),
@@ -892,18 +901,18 @@ export function createFateServer<
         throw new FateRequestError('BAD_REQUEST', `${operation.kind} operations require a name.`);
       }
 
-      if (operation.kind === 'list') {
-        const customList = lists?.[operation.name];
-        if (customList) {
+      if (operation.kind === 'list' || operation.kind === 'query') {
+        const custom = (operation.kind === 'list' ? lists : queries)?.[operation.name];
+        if (custom) {
           return {
-            data: await customList.resolve({
-              ctx,
-              input: { args: operation.args },
-              select: operation.select,
-            }),
+            data: collect(await custom.resolve({ ctx, input, select: operation.select })),
             id: operation.id,
             ok: true,
           };
+        }
+
+        if (operation.kind === 'query') {
+          throw new FateRequestError('NOT_FOUND', `No query registered for '${operation.name}'.`);
         }
 
         const root = rootLists.get(operation.name);
@@ -940,23 +949,6 @@ export function createFateServer<
           id: operation.id,
           ok: true,
         };
-      }
-
-      if (operation.kind === 'query') {
-        const customQuery = queries?.[operation.name];
-        if (customQuery) {
-          return {
-            data: await customQuery.resolve({
-              ctx,
-              input: { args: operation.args },
-              select: operation.select,
-            }),
-            id: operation.id,
-            ok: true,
-          };
-        }
-
-        throw new FateRequestError('NOT_FOUND', `No query registered for '${operation.name}'.`);
       }
 
       const mutation = mutations?.[operation.name];

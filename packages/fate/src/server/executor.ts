@@ -1,7 +1,7 @@
 import type { AnyRecord } from '../types.ts';
-import type { FieldFailureHandler } from './dataView.ts';
 import {
   createSourcePlan,
+  type SourceInput,
   type SourceOrder,
   type SourcePlan,
   type SourceDefinition,
@@ -80,12 +80,6 @@ const getSourceExecutor = <Context, Item extends AnyRecord>({
   }
 
   return executor;
-};
-
-export type SourceInput = {
-  args?: Record<string, unknown>;
-  fieldFailure?: FieldFailureHandler;
-  select: Iterable<string>;
 };
 
 const createPlan = <Context, Item extends AnyRecord>({

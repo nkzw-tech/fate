@@ -171,7 +171,7 @@ Live membership events refresh mixed lists through the same scoped query. This a
 Create a source adapter for your ORM, pass it to `createFateServer`, and add a route for the HTTP handler:
 
 ```tsx
-import { createFateServer, createHonoFateHandler } from '@nkzw/fate/server';
+import { createFateServer, createHonoFateHandler, type SourceInput } from '@nkzw/fate/server';
 import { createPrismaSourceAdapter } from '@nkzw/fate/server/prisma';
 import { Hono } from 'hono';
 import type { AppContext } from './context.ts';
@@ -193,11 +193,11 @@ export const fate = createFateServer({
   }),
   queries: {
     viewer: {
-      resolve: ({ ctx, select }) =>
+      resolve: ({ ctx, input }: { ctx: AppContext; input: SourceInput }) =>
         sources.resolveById({
           ctx,
           id: ctx.sessionUser.id,
-          input: { select },
+          input,
           view: userDataView,
         }),
     },
@@ -276,6 +276,8 @@ Calls made together are batched into one HTTP request. The `/fate/live` route is
 ### Custom Queries
 
 The `viewer` query above needs a resolver because only your app knows which user is signed in. Use `sources.resolveById` to return that user's selected fields.
+
+For custom queries and lists, forward the resolver's `input` to the source adapter. It carries the selection, arguments and, when `fieldErrors: true` is enabled, the handler for [field errors](/guide/views#handling-field-errors). If you construct `{ select }` yourself, a failed field will reject the entire read.
 
 ### Row-Level Read Access
 

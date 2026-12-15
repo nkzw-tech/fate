@@ -16,7 +16,13 @@ import {
   type FieldResult,
 } from '../index.ts';
 import { createPersistence } from '../persistence.ts';
-import { createFateServer, partial } from '../server.ts';
+import {
+  createFateServer,
+  createNestedSourcePlan,
+  partial,
+  resolveSourceById,
+  type SourceInput,
+} from '../server.ts';
 import { createViewPlan } from '../server/dataView.ts';
 import { createSourceRegistry } from '../server/executor.ts';
 import type { SourceDefinition } from '../server/source.ts';
@@ -160,7 +166,9 @@ test('failed fields leave authorization inputs intact and block dependent comput
   expect(result).toMatchObject({ name: failed, secret: null, status: failed });
 });
 
-test('native source failures are opt-in, limited to selected resolver fields and sanitized', async () => {
+type ReadOptions = { ctx: unknown; input: SourceInput };
+
+const sourceFailureSetup = (fieldErrors = true) => {
   const summary = vi.fn((_user: User, { name }: { name?: unknown }) => String(name));
   const Profile = view<User & { summary: string }>()({
     name: errorBoundary(true),
@@ -178,16 +186,47 @@ test('native source failures are opt-in, limited to selected resolver fields and
     summary: memo({ resolve: summary, select: { name: true } }),
   });
   const source: SourceDefinition<User> = { id: 'id', view: profile };
+  const registry = createSourceRegistry([
+    [source, { byIds: async () => [{ id: '1', status: 'saved' }] }],
+  ]);
   const server = createFateServer({
-    fieldErrors: true,
-    queries: { viewer: { resolve: () => null } },
-    roots: { viewer: profile },
-    sources: {
-      getSource: singleSource(source),
-      registry: createSourceRegistry([
-        [source, { byIds: async () => [{ id: '1', status: 'saved' }] }],
-      ]),
+    fieldErrors,
+    lists: {
+      users: {
+        resolve: async ({ ctx, input }: ReadOptions) => {
+          const node = await resolveSourceById({ ctx, id: '1', input, registry, source });
+          return {
+            items: [
+              { cursor: '1', node },
+              { cursor: '2', node },
+            ],
+            pagination: { hasNext: false, hasPrevious: false },
+          };
+        },
+      },
     },
+    queries: {
+      mixed: {
+        resolve: async ({ ctx, input }: ReadOptions) => {
+          const user = await resolveSourceById({ ctx, id: '1', input, registry, source });
+          return partial({ ...user, status: null }, [{ message: 'Unavailable', path: ['status'] }]);
+        },
+      },
+      nested: {
+        resolve: async ({ ctx, input }: ReadOptions) => {
+          const plan = createNestedSourcePlan({ ctx, field: 'user', input, source });
+          return {
+            user: await plan.resolve({ __typename: 'User', id: '1', name: 'Ada', status: 'saved' }),
+          };
+        },
+      },
+      viewer: {
+        resolve: ({ ctx, input }: ReadOptions) =>
+          resolveSourceById({ ctx, id: '1', input, registry, source }),
+      },
+    },
+    roots: { viewer: profile },
+    sources: { getSource: singleSource(source), registry },
   });
   const client = createClient({
     roots,
@@ -198,6 +237,11 @@ test('native source failures are opt-in, limited to selected resolver fields and
     }),
     types,
   });
+  return { client, Profile, server, summary };
+};
+
+test('native source failures are opt-in, limited to selected resolver fields and sanitized', async () => {
+  const { client, Profile, summary } = sourceFailureSetup();
   const ref = client.ref('User', '1', Profile);
   const { data } = await client.readView(Profile, ref);
   expect(data).toMatchObject({
@@ -207,6 +251,71 @@ test('native source failures are opt-in, limited to selected resolver fields and
   });
   expect(summary).not.toHaveBeenCalled();
   expect(JSON.stringify(data)).not.toContain('secret');
+});
+
+const customReads = async (fieldErrors = true) => {
+  const { server } = sourceFailureSetup(fieldErrors);
+  const select = ['name', 'status'];
+  const response = await server.handleRequest(
+    new Request('http://localhost/api', {
+      body: JSON.stringify({
+        operations: [
+          { id: '1', kind: 'query', name: 'viewer', select },
+          { id: '2', kind: 'list', name: 'users', select },
+          { id: '3', kind: 'query', name: 'mixed', select },
+          { id: '4', kind: 'query', name: 'nested', select: ['user.name', 'user.status'] },
+        ],
+        version: 1,
+      }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    }),
+  );
+  const { results } = (await response.json()) as { results: Array<unknown> };
+  return results;
+};
+
+test('native custom queries and lists return field errors at their final response paths', async () => {
+  const results = await customReads();
+  expect(results[0]).toEqual({
+    data: { id: '1', name: null, status: 'saved' },
+    error: { code: 'INTERNAL_ERROR', message: 'Internal server error.' },
+    fieldErrors: [{ code: 'INTERNAL_ERROR', message: 'Internal server error.', path: ['name'] }],
+    id: '1',
+    ok: false,
+  });
+  expect(results[1]).toMatchObject({
+    data: { items: [{ node: { id: '1', name: null, status: 'saved' } }, { node: { name: null } }] },
+    fieldErrors: [{ path: ['items', 0, 'node', 'name'] }, { path: ['items', 1, 'node', 'name'] }],
+    ok: false,
+  });
+  expect(results[2]).toMatchObject({
+    data: { id: '1', name: null, status: null },
+    fieldErrors: [{ message: 'Unavailable', path: ['status'] }, { path: ['name'] }],
+    ok: false,
+  });
+  expect(results[3]).toMatchObject({
+    data: { user: { id: '1', name: null, status: 'saved' } },
+    fieldErrors: [{ path: ['user', 'name'] }],
+    ok: false,
+  });
+});
+
+test('custom source failures still fail the entire read without fieldErrors', async () => {
+  for (const result of await customReads(false)) {
+    expect(result).toMatchObject({ error: { code: 'INTERNAL_ERROR' }, ok: false });
+    expect(result).not.toHaveProperty('data');
+  }
+});
+
+test('native custom query roots report source failures to a boundary', async () => {
+  const { client, Profile } = sourceFailureSetup();
+  const { viewer } = await client.request({ viewer: { view: Profile } });
+  const { data } = await client.readView(Profile, viewer!);
+  expect(data).toMatchObject({
+    name: { errors: [{ message: 'Internal server error.', path: ['name'] }], ok: false },
+    status: 'saved',
+  });
 });
 
 test('mixed native lists report aliased failures at the visible row after filtering', async () => {

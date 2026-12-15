@@ -32,6 +32,7 @@ export type {
   OrderDirection,
   SourceConfig,
   SourceDefinition,
+  SourceInput,
   SourceOrder,
   SourceOrderField,
   SourceRelationConfig,
