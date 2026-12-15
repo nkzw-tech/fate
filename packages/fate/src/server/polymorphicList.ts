@@ -9,17 +9,16 @@ import {
   limitPage,
   type ConnectionResult,
 } from './connection.ts';
-import { isOwnerList, isDataView } from './dataView.ts';
+import { isReference, isOwnerList, isDataView } from './dataView.ts';
 import type {
   DataView,
   DataViewResult,
-  FieldFailureHandler,
   ListEntry,
   ListViews,
   PolymorphicList,
 } from './dataView.ts';
 import { resolveSourceByIds, type SourceRegistry } from './executor.ts';
-import type { SourceDefinition } from './source.ts';
+import type { SourceDefinition, SourceInput } from './source.ts';
 
 type ViewName<Views extends ListViews> = Extract<keyof Views, string>;
 
@@ -34,7 +33,7 @@ export type PolymorphicListResult<Views extends ListViews> = ConnectionResult<
 
 type ListOptions<Context, Views extends ListViews> = {
   ctx: Context;
-  input: { args?: AnyRecord; fieldFailure?: FieldFailureHandler; select: Iterable<string> };
+  input: SourceInput;
   list: Pick<PolymorphicList<Views, Context>, 'typeName' | 'views'>;
   sources: {
     getSource: (view: DataView<AnyRecord>) => SourceDefinition<AnyRecord>;
@@ -58,6 +57,10 @@ function memberStart(view: DataView<AnyRecord>, parts: Array<string>) {
         );
       }
       return i + 1;
+    }
+    if (isReference(field)) {
+      view = field.view;
+      continue;
     }
     if (!isDataView(field)) {
       break;
@@ -159,6 +162,7 @@ export async function resolveListPages<Context, Views extends ListViews>(
               ctx,
               ids: [...ids],
               input: {
+                ...input,
                 args,
                 fieldFailure:
                   fieldFailure && aliases

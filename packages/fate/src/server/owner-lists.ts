@@ -1,17 +1,30 @@
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
-import { isConnectionResult } from './connection.ts';
-import { getBaseDataView, type DataView, type ViewPlanNode } from './dataView.ts';
+import { arrayToConnection, isConnectionResult } from './connection.ts';
+import { isDataView, getBaseDataView, type DataView, type ViewPlanNode } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveListPages } from './polymorphicList.ts';
 import { getScopedArgs } from './queryArgs.ts';
-import type { SourceInput } from './source.ts';
+import type { SourceDefinition, SourceInput } from './source.ts';
 
-function ownersAt(rows: Array<AnyRecord>, path: Array<string>) {
+export function ownersAt(
+  rows: Array<AnyRecord>,
+  path: Array<string>,
+  source?: SourceDefinition,
+  args?: AnyRecord,
+) {
+  let view = source?.view;
   for (const part of path) {
+    const field = view?.fields[part];
+    view = isDataView(field) ? field : undefined;
+    args = getScopedArgs(args, part);
     const next: Array<AnyRecord> = [];
     for (const row of rows) {
-      const value = row[part];
+      const raw = row[part];
+      const value =
+        args && view?.kind === 'list' && Array.isArray(raw)
+          ? arrayToConnection(raw, { args, cursorApplied: source?.nestedCursorApplied })
+          : raw;
       if (isConnectionResult(value)) {
         for (const { node } of value.items) {
           if (isRecord(node)) {
@@ -33,6 +46,26 @@ function ownersAt(rows: Array<AnyRecord>, path: Array<string>) {
   return rows;
 }
 
+export function sourceForView<Context>(
+  registry: SourceRegistry<Context>,
+  view: DataView<AnyRecord>,
+) {
+  const member = getBaseDataView(view);
+  let source;
+  for (const candidate of registry.keys()) {
+    if (getBaseDataView(candidate.view) === member) {
+      if (source) {
+        throw new Error(`Multiple sources registered for '${view.typeName}'.`);
+      }
+      source = candidate;
+    }
+  }
+  if (!source) {
+    throw new Error(`No source registered for '${view.typeName}'.`);
+  }
+  return source;
+}
+
 export async function resolveOwnerLists<Context>(
   ctx: Context,
   input: SourceInput,
@@ -41,22 +74,7 @@ export async function resolveOwnerLists<Context>(
   rows: Array<AnyRecord>,
 ) {
   const sources = {
-    getSource(view: DataView<AnyRecord>) {
-      const member = getBaseDataView(view);
-      let source;
-      for (const candidate of registry.keys()) {
-        if (getBaseDataView(candidate.view) === member) {
-          if (source) {
-            throw new Error(`Multiple sources registered for '${view.typeName}'.`);
-          }
-          source = candidate;
-        }
-      }
-      if (!source) {
-        throw new Error(`No source registered for '${view.typeName}'.`);
-      }
-      return source;
-    },
+    getSource: (view: DataView<AnyRecord>) => sourceForView(registry, view),
     registry,
   };
   await Promise.all(

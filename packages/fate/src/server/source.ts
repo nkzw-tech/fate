@@ -15,6 +15,7 @@ import {
 import type { SourceRegistry } from './executor.ts';
 import { resolveOwnerLists } from './owner-lists.ts';
 import { getScopedArgs } from './queryArgs.ts';
+import { resolveReferences } from './references.ts';
 
 /** Forward the read resolver's input to preserve its selection, arguments and field errors. */
 export type SourceInput<Args = Record<string, unknown>> = {
@@ -430,27 +431,36 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
     select,
     view: source.view,
   });
-  const result = {
+  const result: SourcePlan<Item, Context, Adapter> = {
     ...plan,
     root: attachSourceNode(plan.root, source, orderBy),
     source,
-  } satisfies SourcePlan<Item, Context, Adapter>;
-  const { ownerLists } = plan.root;
-  if (ownerLists) {
+  };
+  const { ownerLists, references } = plan.root;
+  if (ownerLists || references) {
     if (!registry) {
-      throw new Error('fate: queryByOwner requires a source registry.');
+      throw new Error('fate: queryByOwner and reference require a source registry.');
     }
-    // Batch after projection so only visible owners participate, including
-    // those reached through ordinary nested connections.
     result.resolveMany = async (items) => {
-      const rows = await plan.resolveMany(items);
-      await resolveOwnerLists(
-        ctx as Context,
-        options,
-        registry,
-        ownerLists,
-        window ? limitPage(rows, window) : rows,
-      );
+      const values =
+        references &&
+        (await resolveReferences(
+          ctx as Context,
+          options,
+          registry,
+          references,
+          window ? limitPage(items, window) : items,
+        ));
+      const rows = await plan.resolveMany(items, values);
+      if (ownerLists) {
+        await resolveOwnerLists(
+          ctx as Context,
+          options,
+          registry,
+          ownerLists,
+          window ? limitPage(rows, window) : rows,
+        );
+      }
       return rows;
     };
     result.resolve = async (item) => (await result.resolveMany([item]))[0];

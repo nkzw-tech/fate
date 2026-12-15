@@ -1,4 +1,4 @@
-import { isOwnerList, type OwnerList } from '../data-view.ts';
+import { isReference, isOwnerList, type OwnerList } from '../data-view.ts';
 import type { MemoField, MemoSelection, DataField, DataView, ResolverField } from '../data-view.ts';
 import { optimisticSnapshotKey } from '../optimistic-snapshot.ts';
 import { FateRequestError } from '../protocol.ts';
@@ -8,6 +8,7 @@ import { isConnectionResult, toConnectionResult, type ConnectionResult } from '.
 import { fieldBatches, type FieldBatch } from './fieldBatches.ts';
 import { toPrismaSelect } from './prismaSelect.ts';
 import { getScopedArgs } from './queryArgs.ts';
+import type { ReferenceSelection, ReferenceValues } from './references.ts';
 export * from '../data-view.ts';
 
 const computedStateKey = Symbol('__fate__ComputedState');
@@ -18,6 +19,8 @@ type SelectedViewNode<Context> = {
   computeds: Map<string, MemoField<AnyRecord, any, Context>>;
   ownerLists?: Map<string, { list: OwnerList; select: Set<string> }>;
   path: string | null;
+  referenceFields?: Map<string, string>;
+  references?: Map<string, ReferenceSelection>;
   relations: Map<string, SelectedViewNode<Context>>;
   resolvers: Map<string, ResolverField<AnyRecord, any, Context>>;
   selectedFields: Set<string>;
@@ -200,6 +203,7 @@ type ResolveOptions<Item extends AnyRecord, Context> = {
     args?: AnyRecord;
     context?: Context;
     fieldFailure?: FieldFailureHandler;
+    references?: ReferenceValues;
   };
 };
 
@@ -239,6 +243,14 @@ const assignPath = <Context>(
 
   const nextPath = path ? `${path}.${segment}` : segment;
 
+  if (field === true) {
+    if (rest.length === 0) {
+      node.selectedFields.add(segment);
+      selectedPaths.add(nextPath);
+    }
+    return;
+  }
+
   if (isResolverField(field)) {
     if (rest.length === 0) {
       node.resolvers.set(segment, field);
@@ -260,6 +272,22 @@ const assignPath = <Context>(
       }
       node.computeds.set(segment, field);
       selectedPaths.add(nextPath);
+    }
+    return;
+  }
+
+  if (isReference(field)) {
+    const references = (root.references ??= new Map());
+    let selection = references.get(nextPath);
+    if (!selection) {
+      selection = { field, name: segment, select: new Set(['id']) };
+      references.set(nextPath, selection);
+      (node.referenceFields ??= new Map()).set(segment, nextPath);
+      node.selectedFields.add(field.from ?? segment);
+      selectedPaths.add(nextPath);
+    }
+    if (rest.length) {
+      selection.select.add(rest.join('.'));
     }
     return;
   }
@@ -296,24 +324,25 @@ const assignPath = <Context>(
     }
 
     assignPath(relationNode, rest, nextPath, args, selectedPaths, field, root);
-    return;
-  }
-
-  if (rest.length === 0) {
-    node.selectedFields.add(segment);
-    selectedPaths.add(nextPath);
   }
 };
 
-const resolveNode = async <Item extends AnyRecord, Context>({
-  item,
-  node,
-  options: resolverOptions,
-}: ResolveOptions<Item, Context>): Promise<Item> => {
+const resolveNode = async <Item extends AnyRecord, Context>(
+  options: ResolveOptions<Item, Context>,
+): Promise<AnyRecord> => {
+  const { item, node, options: resolverOptions } = options;
   if (!isRecord(item)) {
     return item;
   }
 
+  // Records outside the page only supply cursors. Their references were never read.
+  if (node.referenceFields && resolverOptions.references) {
+    for (const path of node.referenceFields.values()) {
+      if (!resolverOptions.references.get(path)?.has(item)) {
+        return { id: item.id };
+      }
+    }
+  }
   let result: AnyRecord | null = null;
   // Keep failure markers out of application resolvers and authorization checks.
   let failures: Map<string, unknown> | undefined;
@@ -434,6 +463,11 @@ const resolveNode = async <Item extends AnyRecord, Context>({
     }
   }
 
+  if (node.referenceFields) {
+    for (const [name, path] of node.referenceFields) {
+      assign(name, resolverOptions.references?.get(path)?.get(item)?.value ?? null);
+    }
+  }
   if (failures) {
     for (const [field, failure] of failures) {
       assign(field, failure);
@@ -474,7 +508,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
     assignPath(root, path.split('.'), null, args, selectedPaths, view);
   }
 
-  const resolve = async (item: Item): Promise<AnyRecord> =>
+  const resolve = async (item: Item, references?: ReferenceValues): Promise<AnyRecord> =>
     toConnectionResult({
       args,
       cursorApplied: nestedCursorApplied,
@@ -482,7 +516,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
         await resolveNode({
           item,
           node: root,
-          options: { args, context: ctx, fieldFailure },
+          options: { args, context: ctx, fieldFailure, references },
         }),
         root.view,
         selectedPaths,
@@ -493,9 +527,12 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   return {
     args,
     ctx,
-    resolve,
-    resolveMany: (items: Array<AnyRecord>): Promise<Array<AnyRecord>> =>
-      Promise.all(items.map((item) => resolve(item as Item))),
+    resolve: (item: Item) => resolve(item),
+    resolveMany: (
+      items: Array<AnyRecord>,
+      references?: ReferenceValues,
+    ): Promise<Array<AnyRecord>> =>
+      Promise.all(items.map((item) => resolve(item as Item, references))),
     root,
     selectedPaths,
     view,
@@ -518,13 +555,16 @@ export function createResolver<Item extends AnyRecord, Context = unknown>({
   view: DataView<Item>;
 }) {
   const plan = createViewPlan({ args, ctx, select, view });
+  if (plan.root.references) {
+    throw new Error('fate: Use createSourcePlan with a registry for reference.');
+  }
   if (plan.root.ownerLists) {
     throw new Error('fate: Use createSourcePlan with a registry for queryByOwner.');
   }
 
   return {
     resolve: plan.resolve,
-    resolveMany: plan.resolveMany,
+    resolveMany: (items: Array<AnyRecord>) => plan.resolveMany(items),
     select: toPrismaSelect(plan),
   };
 }
