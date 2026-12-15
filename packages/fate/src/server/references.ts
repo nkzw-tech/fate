@@ -2,6 +2,7 @@ import type { ReferenceField } from '../data-view.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
+import { filterToViewFields } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { ownersAt, sourceForView } from './owner-lists.ts';
 import { getScopedArgs } from './queryArgs.ts';
@@ -9,11 +10,12 @@ import { referenceScope, readReferences, type ReferenceScope } from './reference
 import { createSourcePlan, type SourceInput, type SourceDefinition } from './source.ts';
 
 export type ReferenceSelection = {
+  dependencies?: Set<string>;
   field: ReferenceField;
   name: string;
   select: Set<string>;
 };
-type Target = { value: unknown };
+type Target = { record: unknown; value: unknown };
 export type ReferenceValues = Map<string, Map<AnyRecord, Target | null>>;
 
 function referenceId(item: AnyRecord, { field, name }: ReferenceSelection) {
@@ -43,7 +45,8 @@ export async function resolveReferences<Context>(
   const values: ReferenceValues = new Map();
   await Promise.all(
     [...references].map(async ([path, selection]) => {
-      const { field, select } = selection;
+      const { dependencies, field } = selection;
+      const select = dependencies ? selection.select.union(dependencies) : selection.select;
       const source = sourceForView(registry, field.view);
       const executor = registry.get(source);
       if (!executor?.byIds) {
@@ -63,7 +66,7 @@ export async function resolveReferences<Context>(
         }
         let target = targets.get(id);
         if (!target) {
-          target = { value: null };
+          target = { record: null, value: null };
           targets.set(id, target);
         }
         links.set(owner, target);
@@ -95,12 +98,18 @@ export async function resolveReferences<Context>(
           const failure = fieldFailure(error, path);
           for (const id of ids) {
             const target = targets.get(id)!;
-            target.value = failure;
+            target.record = target.value = failure;
           }
         },
       );
+      // A memo may require more fields than the client selected on this reference.
+      const mask = select.size !== selection.select.size;
       for (const record of await plan.resolveMany(rows)) {
-        targets.get(String(record.id))!.value = record;
+        const target = targets.get(String(record.id))!;
+        target.record = record;
+        target.value = mask
+          ? filterToViewFields(record, field.view, selection.select, null, true)
+          : record;
       }
     }),
   );

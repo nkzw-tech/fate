@@ -52,7 +52,10 @@ const isComputedField = <Item extends AnyRecord, Context>(
 const isDataViewField = (field: DataField<AnyRecord>): field is DataView<AnyRecord> =>
   Boolean(field) && typeof field === 'object' && 'fields' in field;
 
-const readPath = (value: unknown, segments: ReadonlyArray<string>): unknown => {
+const readPath = (value: unknown, segments: ReadonlyArray<string>, reference = false): unknown => {
+  if (reference && typeof value === 'symbol') {
+    throw new Error('fate: A memo dependency failed.');
+  }
   const [name, ...tail] = segments;
   if (name === undefined) {
     return value;
@@ -60,7 +63,7 @@ const readPath = (value: unknown, segments: ReadonlyArray<string>): unknown => {
   if (Array.isArray(value)) {
     return value.map((entry) => readPath(entry, segments));
   }
-  return isRecord(value) ? readPath(value[name], tail) : undefined;
+  return isRecord(value) ? readPath(value[name], tail, reference) : undefined;
 };
 
 type ComputedState = Record<string, Record<string, unknown>>;
@@ -89,11 +92,12 @@ export const attachComputedState = <Item extends AnyRecord>(
   return item;
 };
 
-const getComputedDeps = (
+const getComputedDeps = <Context>(
   item: AnyRecord,
   field: string,
-  select?: Record<string, MemoSelection>,
-  failures?: ReadonlyMap<string, unknown>,
+  select: Record<string, MemoSelection> | undefined,
+  failures: ReadonlyMap<string, unknown> | undefined,
+  { item: raw, node, options: { references } }: ResolveOptions<AnyRecord, Context>,
 ) => {
   const attached = getComputedState(item)?.[field] ?? {};
   const deps = { ...attached };
@@ -116,17 +120,22 @@ const getComputedDeps = (
     if (failures?.has(path[0])) {
       throw new Error('fate: A memo dependency failed.');
     }
-    deps[name] = readPath(item, path);
+    const link = node.referenceFields?.get(path[0]);
+    const reference = link && references?.get(link);
+    deps[name] = reference
+      ? readPath(reference.get(raw)?.record ?? null, path.slice(1), true)
+      : readPath(item, path);
   }
 
   return deps;
 };
 
-const filterToViewFields = (
+export const filterToViewFields = (
   item: unknown,
   view: DataView<AnyRecord>,
   selectedPaths: ReadonlySet<string>,
   prefix: string | null = null,
+  maskReferences = false,
 ): AnyRecord => {
   if (!isRecord(item)) {
     return item as AnyRecord;
@@ -140,7 +149,9 @@ const filterToViewFields = (
   for (const [field, config] of Object.entries(view.fields)) {
     const path = prefix ? `${prefix}.${field}` : field;
 
-    let hasSelection = selectedPaths.has(path);
+    // The ID also belongs to nested records when masking memo-only dependencies.
+    let hasSelection =
+      (maskReferences && field === 'id' && config === true) || selectedPaths.has(path);
 
     if (!hasSelection) {
       for (const selected of selectedPaths) {
@@ -160,6 +171,16 @@ const filterToViewFields = (
     }
 
     const value = item[field];
+
+    if (maskReferences) {
+      // Only references can carry hidden dependencies here. Embedded relations
+      // have already been projected by the target's own plan.
+      filtered[field] =
+        isReference(config) && isRecord(value)
+          ? filterToViewFields(value, config.view, selectedPaths, path, true)
+          : value;
+      continue;
+    }
 
     if (isDataViewField(config)) {
       if (isConnectionResult(value)) {
@@ -221,6 +242,54 @@ const createSelectedNode = <Context>(
   view,
 });
 
+// A reference dependency reads one declared leaf through a chain of references.
+// Never fall back to the parent's unverified stub or hand a memo sibling fields.
+function referenceDependency(
+  view: DataView<AnyRecord>,
+  parts: Array<string>,
+  ancestors?: Array<[DataView<AnyRecord>, string]>,
+) {
+  let references = 0;
+  for (let index = 0; index < parts.length; index++) {
+    const field = view.fields[parts[index]];
+    if (isReference(field)) {
+      references++;
+      view = field.view;
+    } else if (isDataViewField(field)) {
+      view = field;
+    } else {
+      if (!references || references !== index || index !== parts.length - 1) {
+        break;
+      }
+      if (field === true || isResolverField(field)) {
+        return true;
+      }
+      if (isComputedField(field)) {
+        const chain = ancestors ?? [];
+        const name = parts[index];
+        if (chain.some(([owner, key]) => owner.fields === view.fields && key === name)) {
+          throw new Error(`fate: Circular memo dependency on '${name}'.`);
+        }
+        chain.push([view, name]);
+        for (const dep of Object.values(field.select ?? {})) {
+          if (dep.kind === 'field') {
+            referenceDependency(view, dep.path.split('.'), chain);
+          }
+        }
+        chain.pop();
+        return true;
+      }
+      break;
+    }
+  }
+  if (!references) {
+    return false;
+  }
+  throw new Error(
+    `fate: Unsupported reference memo dependency '${parts.join('.')}'. Select a single field through references.`,
+  );
+}
+
 const assignPath = <Context>(
   node: SelectedViewNode<Context>,
   segments: Array<string>,
@@ -229,6 +298,7 @@ const assignPath = <Context>(
   selectedPaths: Set<string>,
   view: DataView<AnyRecord>,
   root = node,
+  dependency = false,
 ) => {
   if (segments.length === 0) {
     return;
@@ -261,14 +331,19 @@ const assignPath = <Context>(
 
   if (isComputedField(field)) {
     if (rest.length === 0) {
-      if (
-        Object.values(field.select ?? {}).some(
-          (selection) => selection.kind === 'field' && selection.args,
-        )
-      ) {
-        throw new Error(
-          'fate: Parameterized memo dependencies are only supported in client schemas.',
-        );
+      for (const dep of Object.values(field.select ?? {})) {
+        if (dep.kind !== 'field') {
+          continue;
+        }
+        if (dep.args) {
+          throw new Error(
+            'fate: Parameterized memo dependencies are only supported in client schemas.',
+          );
+        }
+        const parts = dep.path.split('.');
+        if (referenceDependency(view, parts)) {
+          assignPath(node, parts, path, args, selectedPaths, view, root, true);
+        }
       }
       node.computeds.set(segment, field);
       selectedPaths.add(nextPath);
@@ -284,10 +359,14 @@ const assignPath = <Context>(
       references.set(nextPath, selection);
       (node.referenceFields ??= new Map()).set(segment, nextPath);
       node.selectedFields.add(field.from ?? segment);
-      selectedPaths.add(nextPath);
     }
-    if (rest.length) {
-      selection.select.add(rest.join('.'));
+    if (dependency) {
+      (selection.dependencies ??= new Set()).add(rest.join('.'));
+    } else {
+      selectedPaths.add(nextPath);
+      if (rest.length) {
+        selection.select.add(rest.join('.'));
+      }
     }
     return;
   }
@@ -378,7 +457,7 @@ const resolveNode = async <Item extends AnyRecord, Context>(
             ? await definition.resolve(source, context, args)
             : await definition.resolve(
                 source,
-                getComputedDeps(source, field, definition.select, failures) as never,
+                getComputedDeps(source, field, definition.select, failures, options) as never,
                 context,
                 args,
               );

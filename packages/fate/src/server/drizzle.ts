@@ -362,7 +362,10 @@ const getRequiredFields = (
     for (const selection of Object.values(computed.select ?? {})) {
       if (selection.kind === 'field') {
         const dependency = selection.path.split('.', 1)[0];
-        if (Object.hasOwn(columns, dependency) || !selectedSibling(node, field, dependency)) {
+        if (
+          !node.referenceFields?.has(dependency) &&
+          (Object.hasOwn(columns, dependency) || !selectedSibling(node, field, dependency))
+        ) {
           addColumnField(fields, dependency);
         }
       }

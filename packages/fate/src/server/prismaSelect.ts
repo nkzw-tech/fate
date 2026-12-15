@@ -122,7 +122,8 @@ const applyComputedSelections = <Context>(node: ViewPlanNode<Context>, select: A
         continue;
       }
 
-      if (!selectedSibling(node, field, selection.path.split('.', 1)[0])) {
+      const dependency = selection.path.split('.', 1)[0];
+      if (!node.referenceFields?.has(dependency) && !selectedSibling(node, field, dependency)) {
         assignDependencyPath(ensureRelationSelect(select, node.path), selection.path);
       }
     }
