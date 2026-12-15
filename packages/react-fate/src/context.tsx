@@ -31,7 +31,7 @@ export function FateClient({
   children: ReactNode;
   client: FateClientT<any, any>;
   /** The original server snapshot to read while React hydrates this tree. */
-  hydrationState?: FateDehydratedState;
+  hydrationState?: FateDehydratedState | undefined;
 }) {
   const parent = use(FateContext);
   const hydrationReader = useMemo(

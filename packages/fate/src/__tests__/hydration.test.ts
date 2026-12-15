@@ -1072,6 +1072,13 @@ test('rejects mismatched scopes, pending requests, and snapshots over configured
   expect(() => decodeHydrationValue(['string', 'long'], { maxStringLength: 3 })).toThrow(
     /Invalid hydration payload/,
   );
+  expect(
+    encodeHydrationValue(['one'], {
+      maxCollectionLength: undefined,
+      maxNodes: undefined,
+      maxStringLength: undefined,
+    }),
+  ).toEqual(encodeHydrationValue(['one']));
   expect(() => encodeHydrationValue(null, { maxNodes: 0 })).toThrow(/positive integer/);
   expect(() =>
     createClient({

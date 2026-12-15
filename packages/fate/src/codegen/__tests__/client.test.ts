@@ -546,9 +546,12 @@ test.each(['react-fate', 'vue-fate'] as const)(
     expect(sourceText).toContain("import('@nkzw/fate/server')");
     expect(sourceText).toContain("import('/src/fate/server.ts')");
     expect(sourceText).toContain('import.meta.env.SSR');
-    expect(sourceText).toContain('credentials: options.userId ?');
+    expect(sourceText).toContain('options: VoidClientOptions = {}');
+    expect(sourceText).toContain("options.userId ? { ...init, credentials: 'include' } : init");
     expect(sourceText).toContain('url: toEndpointUrl(options.url');
-    expect(sourceText).toContain('live: connectLiveStream');
+    expect(sourceText).toContain(
+      'connectLiveStream(new URL(url, globalThis.location?.href), options)',
+    );
   },
 );
 

@@ -100,19 +100,19 @@ export interface PersistenceStorage {
 
 export type PersistenceOptions = Readonly<{
   /** Start storage subscriptions and mutation delivery when the client is created. Defaults to true. */
-  autoConnect?: boolean;
+  autoConnect?: boolean | undefined;
   /** Durable client state configuration, independent of cache schema and expiry. */
-  clientState?: ClientStatePersistenceOptions;
+  clientState?: ClientStatePersistenceOptions | undefined;
   key: string;
   /** Maximum disk retention since a successful fetch, in milliseconds. Defaults to one day. */
-  maxAge?: number;
+  maxAge?: number | undefined;
   /** Encoded storage budget, including the mutation journal. Defaults to 25 MiB. */
-  maxBytes?: number;
+  maxBytes?: number | undefined;
   /** Validity of newly queued mutations. Defaults to 30 days. Retries keep the original expiry. */
-  mutationMaxAge?: number;
+  mutationMaxAge?: number | undefined;
   /** Override connectivity for native runtimes or controlled offline testing. */
-  online?: () => boolean;
-  retryDelay?: number;
+  online?: (() => boolean) | undefined;
+  retryDelay?: number | undefined;
   storage: PersistenceStorage;
 }>;
 

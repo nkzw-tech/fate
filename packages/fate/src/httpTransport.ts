@@ -366,11 +366,11 @@ export function createHTTPTransport<
   url,
 }: {
   eventSource?: EventSourceConstructor;
-  fetch?: FetchLike;
-  headers?: HeadersFactory;
+  fetch?: FetchLike | undefined;
+  headers?: HeadersFactory | undefined;
   live?: boolean | LiveConnector;
-  liveRetryMs?: number;
-  liveUrl?: string | URL;
+  liveRetryMs?: number | undefined;
+  liveUrl?: string | URL | undefined;
   mixedLists?: ReadonlyArray<string>;
   url: string | URL;
 }): Transport<Mutations> {

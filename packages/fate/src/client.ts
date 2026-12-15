@@ -60,6 +60,7 @@ import {
   resolveHydrationLimits,
   type ClientHydrationState,
   type FateDehydratedState,
+  type HydrationLimitOptions,
   type HydrationLimits,
   type HydrateOptions,
 } from './hydration.ts';
@@ -280,7 +281,7 @@ export type RequestMode =
 export type RequestOptions = Readonly<{
   mode?: RequestMode;
   /** Override disk retention in milliseconds; only used with persistence. */
-  persist?: RequestPersistenceOptions;
+  persist?: RequestPersistenceOptions | undefined;
   /** Cancel this reader without cancelling other readers of shared work. */
   signal?: AbortSignal;
   /** Maximum read duration in milliseconds, including persistence initialization. Opt-in. */
@@ -332,16 +333,16 @@ type FateClientOptions<
   /**
    * Bounds hydration snapshot encoding and decoding work.
    */
-  hydrationLimits?: Partial<HydrationLimits>;
+  hydrationLimits?: HydrationLimitOptions | undefined;
   /**
    * Identifies snapshots compatible with this client. Change this value when
    * deploying an incompatible cache schema or separating cache namespaces.
    */
   hydrationScope?: HydrationScope;
   mutations?: Mutations;
-  onFieldError?: (error: FieldError) => void;
-  onLiveError?: (error: unknown) => void;
-  persistence?: Persistence;
+  onFieldError?: ((error: FieldError) => void) | undefined;
+  onLiveError?: ((error: unknown) => void) | undefined;
+  persistence?: Persistence | undefined;
   roots?: Roots;
   transport?: Transport<MutationMapFromDefinitions<Mutations>>;
   types?: ReadonlyArray<Omit<TypeConfig, 'getId'> & Partial<{ getId: TypeConfig['getId'] }>>;

@@ -21,11 +21,13 @@ export type Roots = [GeneratedFateClient] extends [never]
 
 type RenderOptions = RequestOptions & {
   /** @internal Requests already revalidated by this navigation, scoped to a client and persistence policy. */
-  revalidated?: {
-    has(key: string): boolean;
-    readonly signal: AbortSignal;
-    track(key: string, request: Request, pending: Promise<unknown>): void;
-  };
+  revalidated?:
+    | {
+        has(key: string): boolean;
+        readonly signal: AbortSignal;
+        track(key: string, request: Request, pending: Promise<unknown>): void;
+      }
+    | undefined;
 };
 
 export type UseRequestOptions = Omit<RenderOptions, 'mode'> & {

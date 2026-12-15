@@ -7,6 +7,7 @@ import type {
   FateDehydratedState,
 } from '@nkzw/fate';
 import { createIndexedDBStorage } from '@nkzw/fate-indexeddb';
+import type { VoidClientOptions } from '@nkzw/fate/codegen';
 import {
   createPersistence,
   type PersistenceOptions,
@@ -50,42 +51,27 @@ export type VoidFatePersistenceOptions = Omit<
      * Keeps each user's saved data and queued mutations apart. Defaults to
      * `getVoidFatePersistenceKey(userId)`, and must match the server's receipt scope.
      */
-    key?: string;
+    key?: string | undefined;
     /** The IndexedDB database name. Defaults to `void-fate`. Ignored when `storage` is set. */
-    name?: string;
+    name?: string | undefined;
     /** Storage for saved data. Defaults to IndexedDB. */
-    storage?: PersistenceStorage;
+    storage?: PersistenceStorage | undefined;
   }>;
 
-export type VoidFateClientProps = {
+export type VoidFateClientProps = Omit<VoidClientOptions, 'persistence'> & {
   children: ReactNode;
-  fetch?: typeof fetch;
-  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
-  livePath?: string;
-  liveRetryMs?: number;
-  liveUrl?: string | URL;
-  onFieldError?: (error: import('@nkzw/fate').FieldError) => void;
-  onLiveError?: (error: unknown) => void;
-  origin?: string | URL;
   /**
    * Saves loaded data and queued mutations for the signed-in user in the browser.
    * Requires `userId`, and a server configured with `createVoidMutationIdempotency`.
    * Pass stable values for `clientState`, `online` and `storage`: a new object or
    * function on each render creates a new client.
    */
-  persistence?: boolean | VoidFatePersistenceOptions;
-  rpcPath?: string;
-  url?: string | URL;
-  userId?: null | string;
-};
-
-type CreateVoidFateClientOptions = Omit<VoidFateClientProps, 'children' | 'persistence'> & {
-  persistence?: ReturnType<typeof createPersistence>;
+  persistence?: boolean | VoidFatePersistenceOptions | undefined;
 };
 
 // oxlint-disable-next-line quality/no-chained-type-assertions -- The Vite plugin replaces the uncallable placeholder with the generated client factory.
 const createVoidFateClient = createGeneratedFateClient as unknown as (
-  options?: CreateVoidFateClientOptions,
+  options?: VoidClientOptions,
 ) => FateClientType<any, any>;
 
 const sessionKeyPart = (value?: string | null) =>
@@ -334,7 +320,7 @@ type FatePageBaseProps = Readonly<{
    * Whether the page can be shown, for example while signed in. When `false`,
    * `unavailable` is shown. Defaults to `true`.
    */
-  available?: boolean;
+  available?: boolean | undefined;
   /** Renders the page with the request mode to pass to `useRequest`. */
   children: (mode: FatePageMode) => ReactNode;
   /** Shown while `preview` suspends. Without it, the nearest `Suspense` boundary is used. */
@@ -376,7 +362,7 @@ export type FatePageProps = FatePageBaseProps &
          * `navigated`, so a refresh or an action keeps the page's state.
          * Without it, each new snapshot starts fresh.
          */
-        record?: FatePageRecord | null;
+        record?: FatePageRecord | null | undefined;
         /** A snapshot from `prefetch`. */
         snapshot: VoidFateSnapshot;
         status: 'found';
@@ -387,12 +373,12 @@ export type FatePageProps = FatePageBaseProps &
          * starts fresh, for example when moving between profiles.
          */
         record: FatePageRecord;
-        snapshot?: VoidFateSnapshot | null;
+        snapshot?: VoidFateSnapshot | null | undefined;
         status: 'navigated';
       }>
     | Readonly<{
-        record?: FatePageRecord | null;
-        snapshot?: VoidFateSnapshot | null;
+        record?: FatePageRecord | null | undefined;
+        snapshot?: VoidFateSnapshot | null | undefined;
         status: 'missing' | 'unavailable';
       }>
   );

@@ -1,0 +1,51 @@
+import { createClient, createHTTPTransport, type HydrationLimits } from '@nkzw/fate';
+import type { ClientStatePersistenceOptions } from '@nkzw/fate/persistence';
+// oxlint-disable-next-line workspaces/no-absolute-imports -- Check the declarations that consumers import.
+import {
+  type FatePageProps,
+  VoidFateClient,
+  type VoidFateClientProps,
+  type VoidFatePersistenceOptions,
+  type VoidFateSnapshot,
+} from 'void-fate/react';
+
+declare const serverFetch: typeof fetch | undefined;
+declare const snapshot: VoidFateSnapshot;
+declare function allUndefined<T>(): Record<keyof T, undefined>;
+
+export const client = <VoidFateClient fetch={serverFetch}>{null}</VoidFateClient>;
+export const props: VoidFateClientProps = {
+  ...allUndefined<VoidFateClientProps>(),
+  children: null,
+};
+export const persistence: ReadonlyArray<VoidFatePersistenceOptions> = [
+  allUndefined<VoidFatePersistenceOptions>(),
+  { clientState: allUndefined<ClientStatePersistenceOptions>() },
+  { clientState: { limits: allUndefined<HydrationLimits>() } },
+];
+
+const page = {
+  available: undefined,
+  children: () => null,
+  missing: null,
+  preview: null,
+  unavailable: null,
+};
+export const pages: ReadonlyArray<FatePageProps> = [
+  { ...page, record: undefined, snapshot, status: 'found' },
+  { ...page, record: 'id', snapshot: undefined, status: 'navigated' },
+  { ...page, record: undefined, snapshot: undefined, status: 'missing' },
+  // @ts-expect-error A found page requires a snapshot.
+  { ...page, snapshot: undefined, status: 'found' },
+  // @ts-expect-error A navigated page requires a record.
+  { ...page, record: undefined, status: 'navigated' },
+];
+
+createClient({ onFieldError: undefined, onLiveError: undefined, persistence: undefined });
+createHTTPTransport({
+  fetch: undefined,
+  headers: undefined,
+  liveRetryMs: undefined,
+  liveUrl: undefined,
+  url: '/rpc',
+});

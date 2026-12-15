@@ -52,6 +52,10 @@ export type HydrationLimits = Readonly<{
   maxStringLength: number;
 }>;
 
+export type HydrationLimitOptions = {
+  readonly [K in keyof HydrationLimits]?: number | undefined;
+};
+
 export type ClientHydrationState = Readonly<{
   hasFieldFailures?: true;
   rootLists: ReadonlyArray<readonly [string, ReadonlyArray<string>]>;
@@ -64,16 +68,13 @@ type EncodedValue = ReadonlyArray<FateSerializedValue>;
 
 const maxDepth = 64;
 const packedOptimisticFields = '\0fate:optimistic-fields';
-const defaultHydrationLimits: HydrationLimits = {
-  maxCollectionLength: 100_000,
-  maxNodes: 250_000,
-  maxStringLength: 1_000_000,
-};
 
-export const resolveHydrationLimits = (
-  limits: Partial<HydrationLimits> | undefined,
-): HydrationLimits => {
-  const result = { ...defaultHydrationLimits, ...limits };
+export const resolveHydrationLimits = ({
+  maxCollectionLength = 100_000,
+  maxNodes = 250_000,
+  maxStringLength = 1_000_000,
+}: HydrationLimitOptions = {}): HydrationLimits => {
+  const result = { maxCollectionLength, maxNodes, maxStringLength };
   for (const [key, value] of Object.entries(result)) {
     if (!Number.isInteger(value) || value < 1) {
       throw new Error(`fate: Hydration limit '${key}' must be a positive integer.`);
@@ -139,7 +140,7 @@ const packOptimisticFields = (entries: Array<[string, unknown]>) => {
 
 export const encodeHydrationValue = (
   value: unknown,
-  limits?: Partial<HydrationLimits>,
+  limits?: HydrationLimitOptions,
   compactOptimisticFields = false,
 ): FateSerializedValue => {
   const resolvedLimits = resolveHydrationLimits(limits);
@@ -306,7 +307,7 @@ const tagLengths = {
 
 export const decodeHydrationValue = (
   value: FateSerializedValue,
-  limits?: Partial<HydrationLimits>,
+  limits?: HydrationLimitOptions,
   compactOptimisticFields = false,
   onFailure?: () => void,
 ): unknown => {
@@ -597,7 +598,7 @@ const hasDuplicateEntries = (entries: ReadonlyArray<unknown>): boolean =>
 
 export const decodeClientHydrationState = (
   value: FateSerializedValue,
-  limits?: Partial<HydrationLimits>,
+  limits?: HydrationLimitOptions,
   compactOptimisticFields = false,
 ): ClientHydrationState => {
   let hasFailures = false;

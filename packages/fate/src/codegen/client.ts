@@ -1004,6 +1004,7 @@ const createNativeClientSource = ({
   const mutationConfigBlock = indentBlock(mutationConfigLines.join('\n'), 2);
   const voidServerFetch = voidTransport
     ? `
+import type { VoidClientOptions } from '@nkzw/fate/codegen';
 import type { FateServer } from '@nkzw/fate/server';
 
 const defaultVoidFateRpcPath = '/fate';
@@ -1042,10 +1043,7 @@ const getDefaultOrigin = () =>
 const toEndpointUrl = (url: string | URL | undefined, path: string, origin: string | URL) =>
   url ?? new URL(path, origin);
 
-const createVoidFetch = (options: {
-  fetch?: typeof fetch;
-  userId?: null | string;
-}): typeof fetch => {
+const createVoidFetch = (options: VoidClientOptions): typeof fetch => {
   if (options.fetch) {
     return options.fetch;
   }
@@ -1055,28 +1053,12 @@ const createVoidFetch = (options: {
   }
 
   return (input, init) =>
-    fetch(input, {
-      ...init,
-      credentials: options.userId ? 'include' : init?.credentials,
-    });
+    fetch(input, options.userId ? { ...init, credentials: 'include' } : init);
 };
 `
     : '';
   const createClientOptions = voidTransport
-    ? `options: {
-  fetch?: typeof fetch;
-  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
-  livePath?: string;
-  liveRetryMs?: number;
-  liveUrl?: string | URL;
-  onFieldError?: (error: import("@nkzw/fate").FieldError) => void;
-  onLiveError?: (error: unknown) => void;
-  persistence?: import("@nkzw/fate").Persistence;
-  origin?: string | URL;
-  rpcPath?: string;
-  url?: string | URL;
-  userId?: null | string;
-} = {}`
+    ? `options: VoidClientOptions = {}`
     : `options: {
   fetch?: typeof fetch;
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
@@ -1101,7 +1083,7 @@ const createVoidFetch = (options: {
     transport: createHTTPTransport<FateAPI>({
 ${mixedLists}      fetch: createVoidFetch(options),
       headers: options.headers,
-      live: ${hasLive ? 'connectLiveStream' : 'false'},
+      live: ${hasLive ? '(url, options) => connectLiveStream(new URL(url, globalThis.location?.href), options)' : 'false'},
       liveRetryMs: options.liveRetryMs,
       liveUrl: toEndpointUrl(
         options.liveUrl,

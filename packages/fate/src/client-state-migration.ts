@@ -1,5 +1,5 @@
 import type { ClientStateSnapshot } from './client-persistence.ts';
-import { resolveHydrationLimits, type HydrationLimits } from './hydration.ts';
+import { resolveHydrationLimits, type HydrationLimitOptions } from './hydration.ts';
 import { isRecord } from './record.ts';
 import { parseEntityId } from './ref.ts';
 import { getListKey, parseListKey } from './store.ts';
@@ -16,15 +16,15 @@ export interface ClientStateMigrationState {
 
 export type ClientStatePersistenceOptions = Readonly<{
   /** Previous hydration scope when importing an existing scope-keyed client graph. */
-  legacyScope?: string;
+  legacyScope?: string | undefined;
   /** Serialization limits for each saved entry. */
-  limits?: Partial<HydrationLimits>;
+  limits?: HydrationLimitOptions | undefined;
   /** Separate budget for saved client state. Defaults to the persistence maxBytes. */
-  maxBytes?: number;
+  maxBytes?: number | undefined;
   /** Each migration upgrades from the preceding version to the indicated version. */
-  migrations?: Readonly<Partial<Record<number, ClientStateMigration>>>;
+  migrations?: Readonly<Partial<Record<number, ClientStateMigration>>> | undefined;
   /** Application schema version. Defaults to 1. */
-  version?: number;
+  version?: number | undefined;
 }>;
 
 const validVersion = (version: number) => Number.isSafeInteger(version) && version > 0;
