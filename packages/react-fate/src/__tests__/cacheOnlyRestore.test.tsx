@@ -4,10 +4,11 @@
 
 import { clientRoot, createClient, view } from '@nkzw/fate';
 import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
-import { act, Suspense } from 'react';
+import { act, type ReactNode, Suspense, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { FateClient, useLiveView, useRequest, useView } from '../index.tsx';
+import renderHydrated from './renderHydrated.tsx';
 
 // @ts-expect-error React 🤷‍♂️
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -54,7 +55,7 @@ const setup = () => {
   server.write('Person', { color: 'teal', id: 'ada' }, new Set(['color', 'id']));
   const snapshot = server.dehydrate();
 
-  return { client, container, finishRestore, root, snapshot };
+  return { client, container, finishRestore, root, server, snapshot };
 };
 
 test.fails.each([
@@ -90,7 +91,7 @@ test.fails.each([
     expect(container.textContent).toBe('none');
     expect(client.persistence!.getSnapshot().status).toBe('restoring');
 
-    // Right after React hydrates, the page's server snapshot reaches the
+    // A component outside FateHydrate sees the page's snapshot reach the
     // client while persistence is still reading from disk.
     await act(async () => client.hydrate(snapshot));
     expect(client.persistence!.getSnapshot().status).toBe('restoring');
@@ -104,3 +105,61 @@ test.fails.each([
     expect(container.textContent).toBe('teal');
   },
 );
+
+test.fails('a shell outside the page hydration boundary does not suspend on a full page load while persistence restores', async () => {
+  const { client, finishRestore, server, snapshot } = setup();
+  type Client = typeof client;
+  const fallbacks: Array<string> = [];
+
+  function Fallback() {
+    fallbacks.push(client.persistence!.getSnapshot().status);
+    return 'loading';
+  }
+
+  function OwnColor({ name }: { name: string }) {
+    const result = useRequest<typeof request, typeof roots>(request, { mode: 'cache-only' });
+    const person = useView(PersonView, result?.person);
+    return <span className={name}>{person?.color ?? 'none'}</span>;
+  }
+
+  // Like void-fate's FateHydrate: the page reads the snapshot through the
+  // hydration reader, and a layout effect hydrates the client with it.
+  function PageHydrate({ children, hydrate }: { children: ReactNode; hydrate?: Client }) {
+    useLayoutEffect(() => hydrate?.hydrate(snapshot), [hydrate]);
+    return (
+      <FateClient client={hydrate ?? server} hydrationState={snapshot}>
+        {children}
+      </FateClient>
+    );
+  }
+
+  const App = ({ hydrate, shell }: { hydrate?: Client; shell: Client }) => (
+    <FateClient client={shell}>
+      <Suspense fallback={<Fallback />}>
+        <OwnColor name="shell" />
+        <PageHydrate hydrate={hydrate}>
+          <OwnColor name="page" />
+        </PageHydrate>
+      </Suspense>
+    </FateClient>
+  );
+
+  // On the server, the shell renders before the page hydrates its client.
+  const serverShell = createClient({ roots, transport: { fetchById: vi.fn() }, types });
+  const { container, serverText } = await renderHydrated(
+    <App shell={serverShell} />,
+    <App hydrate={client} shell={client} />,
+    'span',
+  );
+  expect(serverText).toEqual(['none', 'teal']);
+  expect(client.persistence!.getSnapshot().status).toBe('restoring');
+
+  // The page's layout effect made the shell's cache-only request complete.
+  expect(fallbacks).toEqual([]);
+  expect(container.querySelector('.shell')?.textContent).toBe('teal');
+  expect(container.querySelector('.page')?.textContent).toBe('teal');
+
+  await finishRestore();
+  expect(fallbacks).toEqual([]);
+  expect(container.textContent).toBe('tealteal');
+});
