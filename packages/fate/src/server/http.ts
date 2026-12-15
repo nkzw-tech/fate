@@ -40,9 +40,7 @@ import {
 type MaybePromise<T> = T | Promise<T>;
 
 type SourceResolver<Context> = {
-  getSource: <Item extends AnyRecord = AnyRecord>(
-    target: DataView<Item> | SourceDefinition<Item, unknown>,
-  ) => SourceDefinition<Item, unknown>;
+  getSource: (view: DataView<AnyRecord>) => SourceDefinition;
   registry: SourceRegistry<Context>;
 };
 

@@ -301,6 +301,29 @@ The `viewer` query above needs a resolver because only your app knows which user
 
 For custom queries and lists, forward the resolver's `input` to the source adapter. It carries the selection, arguments and, when `fieldErrors: true` is enabled, the handler for [field errors](/guide/views#handling-field-errors). If you construct `{ select }` yourself, a failed field will reject the entire read.
 
+#### Reusing a lookup
+
+A query can include its `view`. This lets the same declaration supply both the root for code generation and the resolver for the server. A lookup by name first finds the canonical ID, then the source loads the selection.
+
+```ts
+const queries = {
+  emojiByName: {
+    view: emojiView,
+    async resolve({ ctx, input }: { ctx: AppContext; input: SourceInput<{ name: string }> }) {
+      const id = input.args && (await ctx.emojiId(input.args.name));
+      return id == null ? null : sources.resolveById({ ctx, id, input, view: emojiView });
+    },
+  },
+};
+
+export const Root = { ...queries, posts: list(postView) };
+export const fate = createFateServer({ context, queries, roots: Root, sources });
+```
+
+The [working example](https://github.com/nkzw-tech/fate/blob/main/packages/fate/src/server/__tests__/server-wiring.test.ts) factors this pattern into a `byKey` helper, combines a custom source with Prisma and reads back selected mutation results explicitly. A viewer lookup can get its ID directly from `ctx`.
+
+A type used only in a mixed list or returned only by a mutation does not automatically get a by-ID endpoint. Declare a regular root with the appropriate access checks if the client needs to read that type independently.
+
 ### Row-Level Read Access
 
 Suppose only the author of a post should be able to read it. A post should appear in the author's `posts` list, in a direct `byId` lookup, and under `Category.posts`. All three reads need the same database filter. A custom list resolver only applies to requests for that list.
