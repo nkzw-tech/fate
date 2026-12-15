@@ -3200,29 +3200,8 @@ export class FateClient<
     view = resolveView(view, ref);
     const persistence = this.persistence;
     const status = persistence?.getSnapshot().status;
-    if (
-      persistence &&
-      status !== 'ready' &&
-      (status !== 'restoring' || cacheOnly || !this.cacheOnlyRefs.has(ref))
-    ) {
-      if (cacheOnly) {
-        return undefined;
-      }
-      const key = `restore:${ref.__typename}:${ref.id}:${[...getViewNames(view)].sort().join(',')}`;
-      return this.renderReadErrors.read(view, ref, renderScope, key, () =>
-        this.pendingViewSnapshot(
-          key,
-          view,
-          ref,
-          () => persistence.ready,
-          () => {
-            if (this.persistence?.getSnapshot().status === 'disposed') {
-              throw new Error('fate: Persistence was disposed.');
-            }
-            return this.readViewInternal<T, S, V>(view, ref, renderScope);
-          },
-        ),
-      ) as FateThenable<ViewSnapshot<T, S>>;
+    if (cacheOnly && persistence && status !== 'ready') {
+      return undefined;
     }
     const id = ref.id;
     const type = ref.__typename;
@@ -3273,7 +3252,7 @@ export class FateClient<
     }
 
     const cached = this.viewDataCache.get(entityId, view, ref);
-    if (cached && !cacheOnly) {
+    if (cached && !cacheOnly && (!persistence || status === 'ready' || status === 'restoring')) {
       this.renderReadErrors.clear(view, ref);
       return cached as FateThenable<ViewSnapshot<T, S>>;
     }
@@ -3283,6 +3262,27 @@ export class FateClient<
     const selectedPaths = plan.paths;
     const missing = this.missingForSelection(entityId, selectedPaths, plan);
 
+    if (
+      persistence &&
+      status !== 'ready' &&
+      (status !== 'restoring' || (missing.size > 0 && !this.cacheOnlyRefs.has(ref)))
+    ) {
+      const key = `restore:${ref.__typename}:${ref.id}:${[...getViewNames(view)].sort().join(',')}`;
+      return this.renderReadErrors.read(view, ref, renderScope, key, () =>
+        this.pendingViewSnapshot(
+          key,
+          view,
+          ref,
+          () => persistence.ready,
+          () => {
+            if (this.persistence?.getSnapshot().status === 'disposed') {
+              throw new Error('fate: Persistence was disposed.');
+            }
+            return this.readViewInternal<T, S, V>(view, ref, renderScope);
+          },
+        ),
+      ) as FateThenable<ViewSnapshot<T, S>>;
+    }
     if (cacheOnly) {
       // Ordinary reads can cache incomplete snapshots after a stalled fetch.
       // A synchronous peek promises a complete snapshot, even on a cache hit.
@@ -6119,15 +6119,29 @@ export class FateClient<
     if (persistence) {
       this.requestExecutionOptions.set(handle.descriptor, executionOptions);
     }
-    const execute = (): Promise<RequestResult<Roots, Request>> => {
+    // A complete selection can render immediately. Only the refresh waits
+    // for persistence startup, and it never needs a second copy from disk.
+    const swr = mode === 'stale-while-revalidate';
+    const cached = swr && !control?.signal.aborted && this.hasUsableRequestData(handle.descriptor);
+    const read = () => {
       this.assertPersistenceActive();
       throwIfAborted(control?.signal);
-      if (mode === 'stale-while-revalidate' && this.hasUsableRequestData(handle.descriptor)) {
+      return this.executeRequest(handle.descriptor, executionOptions);
+    };
+    const execute = (): Promise<RequestResult<Roots, Request>> => {
+      // A cold request may have become complete during the disk restore.
+      if (cached || (swr && persistence && this.hasUsableRequestData(handle.descriptor))) {
+        const refresh =
+          cached && persistence
+            ? this.withPersistenceLifecycle(() =>
+                abortable(persistence.ready, control?.signal),
+              ).then(read)
+            : read();
         const settle = () => {
           control?.dispose();
           this.notifyRequests(this.requestDependencies(handle.descriptor));
         };
-        handle.revalidation = this.executeRequest(handle.descriptor, executionOptions).then(() => {
+        handle.revalidation = refresh.then(() => {
           if (this.hasFieldFailures) {
             this.checkFieldErrors(handle.descriptor);
           }
@@ -6135,24 +6149,23 @@ export class FateClient<
         void handle.revalidation.then(settle, settle);
         return Promise.resolve(this.getRequestResultFromDescriptor(handle.descriptor));
       }
-      return this.executeRequest(handle.descriptor, executionOptions).then(() =>
-        this.requestValue(handle.descriptor),
-      );
+      return read().then(() => this.requestValue(handle.descriptor));
     };
-    const execution = persistence
-      ? this.withPersistenceLifecycle(() =>
-          persistence.ready
-            .then(() => {
-              throwIfAborted(control?.signal);
-              return mode === 'network-only'
-                ? undefined
-                : persistence.restoreRequest(handle.descriptor);
-            })
-            .then(execute),
-        )
-      : control?.signal.aborted
-        ? Promise.reject(getAbortReason(control.signal))
-        : execute();
+    const execution =
+      persistence && !cached
+        ? this.withPersistenceLifecycle(() =>
+            persistence.ready
+              .then(() => {
+                throwIfAborted(control?.signal);
+                return mode === 'network-only'
+                  ? undefined
+                  : persistence.restoreRequest(handle.descriptor);
+              })
+              .then(execute),
+          )
+        : control?.signal.aborted
+          ? Promise.reject(getAbortReason(control.signal))
+          : execute();
     handle.start(
       abortable(execution, control?.signal).then(
         (result) => {

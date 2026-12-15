@@ -33,7 +33,7 @@ type RenderOptions = RequestOptions & {
 export type UseRequestOptions = Omit<RenderOptions, 'mode'> & {
   mode?: RequestOptions['mode'] | 'cache-only';
 };
-const cacheOnlyGate = fulfilledThenable(undefined);
+const readyGate = fulfilledThenable(undefined);
 const noopSubscribe = () => () => {};
 const getClientRender = () => false;
 
@@ -162,13 +162,16 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
   } = useMemo(
     () =>
       cacheOnly || hydrating
-        ? { mode, promise: cacheOnlyGate, requestKey: key }
+        ? { mode, promise: readyGate, requestKey: key }
         : preparation.prepare(),
     [cacheOnly, hydrating, key, mode, preparation],
   );
 
   const observed = useMemo(
     () => {
+      // A synchronous revalidation means the request already has usable data.
+      // Keep the real promise for visit tracking and release it after commit.
+      const refreshing = 'revalidation' in promise && promise.revalidation;
       return {
         ...observer,
         client,
@@ -178,7 +181,9 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
         // A later imperative refresh must not reset the initial Suspense gate.
         promise: isFulfilledThenable(promise)
           ? fulfilledThenable(promise.value)
-          : Promise.resolve(promise),
+          : refreshing
+            ? readyGate
+            : Promise.resolve(promise),
         requestKey,
       };
     },
@@ -203,7 +208,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     // Render retries share the preparation until commit. After that this
     // reader keeps its own gate, and a new mount can start a fresh request.
     if (
-      active.requestPromise !== cacheOnlyGate &&
+      active.requestPromise !== readyGate &&
       (active.mode === 'network-only' || active.mode === 'stale-while-revalidate')
     ) {
       active.client.releaseRequestKey(active.requestKey, active.mode, active.requestPromise);
