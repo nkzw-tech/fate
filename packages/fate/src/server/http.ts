@@ -524,7 +524,7 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
     (value.version !== 1 && value.version !== 2 && value.version !== 3) ||
     !Array.isArray(value.operations)
   ) {
-    throw new FateRequestError('BAD_REQUEST', 'Invalid Fate protocol request.');
+    throw new FateRequestError('BAD_REQUEST', 'Invalid fate protocol request.');
   }
 
   for (const operation of value.operations) {
@@ -536,7 +536,7 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
       !isStringArray(operation.select) ||
       ('args' in operation && operation.args !== undefined && !isRecord(operation.args))
     ) {
-      throw new FateRequestError('BAD_REQUEST', 'Invalid Fate protocol operation.');
+      throw new FateRequestError('BAD_REQUEST', 'Invalid fate protocol operation.');
     }
 
     if (
@@ -571,14 +571,14 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
         !Array.isArray(operation.ids) ||
         !operation.ids.every(isProtocolId))
     ) {
-      throw new FateRequestError('BAD_REQUEST', 'Invalid Fate byId operation.');
+      throw new FateRequestError('BAD_REQUEST', 'Invalid fate byId operation.');
     }
 
     if (
       (operation.kind === 'list' || operation.kind === 'mutation' || operation.kind === 'query') &&
       typeof operation.name !== 'string'
     ) {
-      throw new FateRequestError('BAD_REQUEST', 'Invalid Fate named operation.');
+      throw new FateRequestError('BAD_REQUEST', 'Invalid fate named operation.');
     }
   }
 
@@ -592,7 +592,7 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
     typeof value.connectionId !== 'string' ||
     !Array.isArray(value.operations)
   ) {
-    throw new FateRequestError('BAD_REQUEST', 'Invalid Fate live request.');
+    throw new FateRequestError('BAD_REQUEST', 'Invalid fate live request.');
   }
 
   for (const operation of value.operations) {
@@ -601,7 +601,7 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
       typeof operation.id !== 'string' ||
       typeof operation.kind !== 'string'
     ) {
-      throw new FateRequestError('BAD_REQUEST', 'Invalid Fate live operation.');
+      throw new FateRequestError('BAD_REQUEST', 'Invalid fate live operation.');
     }
 
     if (operation.kind === 'subscribe') {
@@ -614,7 +614,7 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
           typeof operation.lastEventId !== 'string') ||
         !isStringArray(operation.select)
       ) {
-        throw new FateRequestError('BAD_REQUEST', 'Invalid Fate live subscribe operation.');
+        throw new FateRequestError('BAD_REQUEST', 'Invalid fate live subscribe operation.');
       }
       continue;
     }
@@ -634,14 +634,14 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
       ) {
         throw new FateRequestError(
           'BAD_REQUEST',
-          'Invalid Fate live connection subscribe operation.',
+          'Invalid fate live connection subscribe operation.',
         );
       }
       continue;
     }
 
     if (operation.kind !== 'unsubscribe') {
-      throw new FateRequestError('BAD_REQUEST', 'Invalid Fate live operation.');
+      throw new FateRequestError('BAD_REQUEST', 'Invalid fate live operation.');
     }
   }
 
@@ -1483,13 +1483,13 @@ export function createFateServer<
         }
 
         if (request.method !== 'GET') {
-          throw new FateRequestError('BAD_REQUEST', 'Invalid Fate live request.');
+          throw new FateRequestError('BAD_REQUEST', 'Invalid fate live request.');
         }
 
         const url = new URL(request.url);
         const connectionId = url.searchParams.get('connectionId');
         if (!connectionId) {
-          throw new FateRequestError('BAD_REQUEST', 'Invalid Fate live request.');
+          throw new FateRequestError('BAD_REQUEST', 'Invalid fate live request.');
         }
 
         const ctx = await getContext(request, adapterContext);

@@ -92,7 +92,7 @@ Pending mutations are never evicted to make room for cached data. If a new mutat
 
 ## Actions & Mutations
 
-To increment a like count while offline, define the optimistic function alongside the mutation. Fate stores the mutation name and input and looks up the function again after restart.
+To increment a like count while offline, define the optimistic function alongside the mutation. fate stores the mutation name and input and looks up the function again after restart.
 
 ```ts
 const like = mutation<Post, { id: string }, Post>('Post', {
@@ -112,7 +112,7 @@ like({
 });
 ```
 
-Fate saves the mutation before applying the optimistic update or sending it to the server. Reloading reapplies the updater over the saved confirmed data. When the connection returns and the app is running, fate sends the mutation with the original ID.
+fate saves the mutation before applying the optimistic update or sending it to the server. Reloading reapplies the updater over the saved confirmed data. When the connection returns and the app is running, fate sends the mutation with the original ID.
 
 Mutations are delivered in the order they were saved, one at a time per persistence key. Tabs sharing a key coordinate delivery. Temporary failures are retried. Authentication failures wait for the user to sign in again. A terminal client error rolls back the optimistic update.
 
@@ -350,7 +350,7 @@ interface PersistenceStorage {
 
 Values can be stored as JSON. `scan` returns keys in ascending order after the optional cursor, up to the limit (64 by default). `writeBatch` must commit all entries atomically; `undefined` deletes a key.
 
-`readMany` is optional. Return one value per input key in the same order, including `undefined` for missing keys. Fate requests bounded batches; adapters without this method use bounded concurrent `read` calls. The IndexedDB adapter reads each batch in one transaction.
+`readMany` is optional. Return one value per input key in the same order, including `undefined` for missing keys. fate requests bounded batches; adapters without this method use bounded concurrent `read` calls. The IndexedDB adapter reads each batch in one transaction.
 
 `exclusive` coordinates tabs or processes sharing storage. Different lock names must be independent and allow nesting. `subscribe` notifies other clients after a write commits; without it, clients check during delivery and explicit retries.
 

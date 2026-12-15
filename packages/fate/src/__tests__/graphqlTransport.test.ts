@@ -853,7 +853,7 @@ test('fetches nodes through the Relay nodes field and decodes global ids', async
   expect(body.query).toContain('author { __typename id name }');
 });
 
-test('maps Relay connections to Fate list payloads', async () => {
+test('maps Relay connections to fate list payloads', async () => {
   const fetch = vi.fn(async () =>
     jsonResponse({
       data: {

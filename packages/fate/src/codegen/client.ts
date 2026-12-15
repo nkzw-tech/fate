@@ -1028,7 +1028,7 @@ const getServerFateFetch = async () => {
         : null;
 
     if (!server) {
-      throw new Error('void-fate: Expected the server module to export a Fate server named "fate" or "fateServer".');
+      throw new Error('void-fate: Expected the server module to export a fate server named "fate" or "fateServer".');
     }
 
     return createFateFetchHandler(server);

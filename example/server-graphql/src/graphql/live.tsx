@@ -38,7 +38,7 @@ const decodeLiveId = (type: string, id: string) => {
 
 const asViewType = (type: string): ViewType => {
   if (!(type in viewsByType)) {
-    throw new Error(`Unknown Fate live type '${type}'.`);
+    throw new Error(`Unknown fate live type '${type}'.`);
   }
   return type as ViewType;
 };

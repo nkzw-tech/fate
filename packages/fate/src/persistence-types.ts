@@ -12,7 +12,7 @@ export type MutationIdentity = Readonly<{
   scope: string;
 }>;
 
-/** A persistence integration. Implementations are imported separately from Fate core. */
+/** A persistence integration. Implementations are imported separately from fate core. */
 export interface Persistence {
   /** @internal */
   attach(client: FateClient<any, any, any>): PersistenceRuntime;
@@ -50,7 +50,7 @@ export interface PersistenceSession {
   subscribe(listener: () => void): () => void;
 }
 
-/** Contract used internally by Fate to drive an attached persistence session. @internal */
+/** Contract used internally by fate to drive an attached persistence session. @internal */
 export interface PersistenceRuntime extends PersistenceSession {
   changed(change?: StoreChange): void;
   clientRecordCollected?(id: EntityId, record: AnyRecord | undefined): void;

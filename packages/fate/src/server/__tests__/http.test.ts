@@ -501,7 +501,7 @@ test('rejects invalid native protocol operations before execution', async () => 
       {
         error: {
           code: 'BAD_REQUEST',
-          message: 'Invalid Fate protocol operation.',
+          message: 'Invalid fate protocol operation.',
         },
         id: 'request',
         ok: false,
@@ -528,7 +528,7 @@ test('rejects invalid native live requests before streaming', async () => {
       {
         error: {
           code: 'BAD_REQUEST',
-          message: 'Invalid Fate live request.',
+          message: 'Invalid fate live request.',
         },
         id: 'live',
         ok: false,

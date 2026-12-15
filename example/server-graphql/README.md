@@ -1,8 +1,8 @@
-# Fate GraphQL Example
+# fate GraphQL Example
 
 This server mirrors `example/server-prisma` with a Pothos GraphQL API instead of tRPC.
-It exposes Relay `node`/`nodes`, Relay connections for Fate list fields, GraphQL mutations
-for the existing Fate mutations, and GraphQL SSE subscriptions for Fate live updates.
+It exposes Relay `node`/`nodes`, Relay connections for fate list fields, GraphQL mutations
+for the existing fate mutations, and GraphQL SSE subscriptions for fate live updates.
 
 Run it from this directory:
 

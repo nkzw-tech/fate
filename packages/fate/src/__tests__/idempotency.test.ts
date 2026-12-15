@@ -160,7 +160,7 @@ test('durable HTTP calls reject on a legacy server before its resolver can execu
       const body = JSON.parse(String(init?.body));
       versions.push(body.version);
       if (body.version !== 1) {
-        return Response.json({ error: 'Invalid Fate protocol request.' }, { status: 400 });
+        return Response.json({ error: 'Invalid fate protocol request.' }, { status: 400 });
       }
       return Response.json({
         results: body.operations.map(({ id }: { id: string }) => {

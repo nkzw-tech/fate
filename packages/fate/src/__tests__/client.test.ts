@@ -2793,7 +2793,7 @@ test('mutations roll back optimistic writes when delete validation fails before 
   expect(client.store.read(toEntityId('Comment', 'comment-temp'))).toBeUndefined();
 });
 
-test('Fate request errors with call-site status codes return at the call site', async () => {
+test('fate request errors with call-site status codes return at the call site', async () => {
   type UpdateUserMutationInput = { id: string; name: string };
   type UpdateUserMutationResult = { __typename: 'User'; id: string; name: string };
   const requestError = new FateRequestError('VALIDATION_ERROR', 'Invalid input.');

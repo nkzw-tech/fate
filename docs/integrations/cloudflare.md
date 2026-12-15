@@ -37,7 +37,7 @@ Run `vp exec void deploy --platform cloudflare` from the generated app to deploy
 
 ## Migrating from cf-fate
 
-Fate 1.6 replaces the standalone Cloudflare adapter and template with the Void integration. Use `--template void` for new projects and `transport: 'void'` in the fate Vite plugin.
+fate 1.6 replaces the standalone Cloudflare adapter and template with the Void integration. Use `--template void` for new projects and `transport: 'void'` in the fate Vite plugin.
 
 For an existing app, move the Worker routes into Void's `routes/` directory and follow the [Void integration](/integrations/void) for the complete setup:
 

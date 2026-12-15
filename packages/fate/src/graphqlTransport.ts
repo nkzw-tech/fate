@@ -1068,7 +1068,7 @@ export function createGraphQLTransport<
           fetchImpl,
           headers,
           identity,
-          query: `${kind} Fate${kind === 'query' ? 'Query' : 'Mutation'}${variableDefinitions}${identity ? ' @fateDurable' : ''} { ${operations
+          query: `${kind} ${kind === 'query' ? 'FateQuery' : 'FateMutation'}${variableDefinitions}${identity ? ' @fateDurable' : ''} { ${operations
             .map((entry) =>
               defer
                 ? `... @defer(label: "${entry.alias}") { ${entry.alias}: ${entry.selection} }`
