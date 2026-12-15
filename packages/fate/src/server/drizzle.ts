@@ -34,7 +34,7 @@ import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import { withConnection } from './connection.ts';
 import type { ConnectionResult } from './connection.ts';
-import { attachComputedState, isDataView, type MemoSelection, type DataView } from './dataView.ts';
+import { attachComputedState, isDataView, type DataView } from './dataView.ts';
 import {
   createSourceRegistry,
   resolveSourceById,
@@ -42,6 +42,7 @@ import {
   resolveSourceConnection,
   type SourceRegistry,
 } from './executor.ts';
+import { selectedSibling } from './fieldBatches.ts';
 import {
   createQueryLimiter,
   runQuery as queryImmediately,
@@ -341,23 +342,11 @@ const addColumnField = (fields: Set<string>, field: string) => {
   fields.add(field);
 };
 
-const addComputedSelectionColumns = (
-  fields: Set<string>,
-  select?: Record<string, MemoSelection>,
+const getRequiredFields = (
+  node: SourcePlanNode<any, any>,
+  columns: ColumnMap,
+  extraFields: Array<string>,
 ) => {
-  if (!select) {
-    return;
-  }
-
-  for (const selection of Object.values(select)) {
-    if (selection.kind === 'field') {
-      const [field] = selection.path.split('.');
-      addColumnField(fields, field);
-    }
-  }
-};
-
-const getRequiredFields = (node: SourcePlanNode<any, any>, extraFields: Array<string> = []) => {
   const fields = new Set<string>(extraFields);
   addColumnField(fields, node.source.id);
 
@@ -369,8 +358,15 @@ const getRequiredFields = (node: SourcePlanNode<any, any>, extraFields: Array<st
     addColumnField(fields, order.field);
   }
 
-  for (const computed of node.computeds.values()) {
-    addComputedSelectionColumns(fields, computed.select);
+  for (const [field, computed] of node.computeds) {
+    for (const selection of Object.values(computed.select ?? {})) {
+      if (selection.kind === 'field') {
+        const dependency = selection.path.split('.', 1)[0];
+        if (Object.hasOwn(columns, dependency) || !selectedSibling(node, field, dependency)) {
+          addColumnField(fields, dependency);
+        }
+      }
+    }
   }
 
   for (const [field] of node.relations) {
@@ -961,7 +957,7 @@ export function createDrizzleSourceAdapter<Context>({
     const config = getSourceConfig(node.source);
     const selection: Record<string, any> = {};
 
-    for (const field of getRequiredFields(node, extraFields)) {
+    for (const field of getRequiredFields(node, config.columns, extraFields)) {
       selection[field] = getColumn(config.columns, field);
     }
 

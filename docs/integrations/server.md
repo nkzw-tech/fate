@@ -583,6 +583,8 @@ For Prisma, pass Prisma query options such as `{ where: { ... } }` in `extra` in
 
 ## Data View Resolvers
 
+Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other selected fields. Memos run after resolvers, and independent memos can run together.
+
 Data views can define computed fields with their own data dependencies. Let's say we want to show a user's email only to that user, and include a comment count on each post. We can define both fields with `memo`:
 
 ```tsx

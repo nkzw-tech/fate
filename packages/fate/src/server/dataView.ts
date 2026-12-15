@@ -1,8 +1,10 @@
 import type { MemoField, MemoSelection, DataField, DataView, ResolverField } from '../data-view.ts';
 import { optimisticSnapshotKey } from '../optimistic-snapshot.ts';
+import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import { AnyRecord } from '../types.ts';
 import { isConnectionResult, toConnectionResult, type ConnectionResult } from './connection.ts';
+import { fieldBatches, type FieldBatch } from './fieldBatches.ts';
 import { toPrismaSelect } from './prismaSelect.ts';
 import { getScopedArgs } from './queryArgs.ts';
 export * from '../data-view.ts';
@@ -11,6 +13,7 @@ const computedStateKey = Symbol('__fate__ComputedState');
 
 type SelectedViewNode<Context> = {
   args?: AnyRecord;
+  batches?: Array<FieldBatch<Context>>;
   computeds: Map<string, MemoField<AnyRecord, any, Context>>;
   path: string | null;
   relations: Map<string, SelectedViewNode<Context>>;
@@ -285,22 +288,6 @@ const assignPath = <Context>(
   }
 };
 
-function recordFailure(
-  failures: Map<string, unknown> | undefined,
-  handle: FieldFailureHandler | undefined,
-  error: unknown,
-  path: string | null,
-  field: string,
-) {
-  if (!handle || field === 'id') {
-    throw error;
-  }
-  return (failures ?? new Map<string, unknown>()).set(
-    field,
-    handle(error, path ? path + '.' + field : field),
-  );
-}
-
 const resolveNode = async <Item extends AnyRecord, Context>({
   item,
   node,
@@ -332,62 +319,46 @@ const resolveNode = async <Item extends AnyRecord, Context>({
 
   const getItem = () => result ?? item;
 
-  for (const [field, resolver] of node.resolvers) {
-    if (resolver.authorize) {
-      const authorized = await resolver.authorize(
-        getItem(),
-        resolverOptions.context,
-        resolverOptions.args,
-      );
-
-      if (!authorized) {
-        assign(field, null);
-        continue;
+  if (node.resolvers.size || node.computeds.size) {
+    const { args, context, fieldFailure } = resolverOptions;
+    const resolveField = async ([field, definition]: FieldBatch<Context>[number]) => {
+      const source = getItem();
+      if (definition.authorize && !(await definition.authorize(source, context, args))) {
+        return { field, value: null };
       }
-    }
-
-    let value;
-    try {
-      value = await resolver.resolve(getItem(), resolverOptions.context, resolverOptions.args);
-    } catch (error) {
-      failures = recordFailure(failures, resolverOptions.fieldFailure, error, node.path, field);
-      continue;
-    }
-
-    if (value !== undefined) {
-      assign(field, value);
-    }
-  }
-
-  for (const [field, computedField] of node.computeds) {
-    if (computedField.authorize) {
-      const authorized = await computedField.authorize(
-        getItem(),
-        resolverOptions.context,
-        resolverOptions.args,
-      );
-
-      if (!authorized) {
-        assign(field, null);
-        continue;
+      try {
+        const value =
+          definition.kind === 'resolver'
+            ? await definition.resolve(source, context, args)
+            : await definition.resolve(
+                source,
+                getComputedDeps(source, field, definition.select, failures) as never,
+                context,
+                args,
+              );
+        return { field, value };
+      } catch (error) {
+        if (!fieldFailure || field === 'id' || error instanceof FateRequestError) {
+          throw error;
+        }
+        return { error, field, fieldFailure };
       }
-    }
-
-    let value;
-    try {
-      value = await computedField.resolve(
-        getItem(),
-        getComputedDeps(getItem(), field, computedField.select, failures) as never,
-        resolverOptions.context,
-        resolverOptions.args,
-      );
-    } catch (error) {
-      failures = recordFailure(failures, resolverOptions.fieldFailure, error, node.path, field);
-      continue;
-    }
-
-    if (value !== undefined) {
-      assign(field, value);
+    };
+    for (const batch of (node.batches ??= fieldBatches(node))) {
+      // Siblings see the same input. Apply values and failures in selection order.
+      const results =
+        batch.length === 1
+          ? [await resolveField(batch[0])]
+          : await Promise.all(batch.map(resolveField));
+      for (const result of results) {
+        if (result.fieldFailure) {
+          const { field } = result;
+          const path = node.path ? node.path + '.' + field : field;
+          (failures ??= new Map()).set(field, result.fieldFailure(result.error, path));
+        } else if (result.value !== undefined) {
+          assign(result.field, result.value);
+        }
+      }
     }
   }
 

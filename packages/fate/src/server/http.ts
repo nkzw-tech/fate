@@ -83,9 +83,6 @@ const failedField = Symbol('failed field');
 const sourceFailures = () => {
   let failed: Set<string> | undefined;
   const fieldFailure: FieldFailureHandler = (error, path) => {
-    if (error instanceof FateRequestError) {
-      throw error;
-    }
     (failed ??= new Set()).add(path);
     return failedField;
   };

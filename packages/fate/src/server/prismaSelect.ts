@@ -1,4 +1,5 @@
 import type { ViewPlan, ViewPlanNode } from './dataView.ts';
+import { selectedSibling } from './fieldBatches.ts';
 import { toPrismaArgs } from './queryArgs.ts';
 import { stableStringify } from './stableStringify.ts';
 
@@ -101,7 +102,7 @@ const assignDependencyPath = (select: AnyRecord, path: string) => {
 const applyComputedSelections = <Context>(node: ViewPlanNode<Context>, select: AnyRecord) => {
   const conflictingCountRelations = getConflictingCountRelations(node);
 
-  for (const computed of node.computeds.values()) {
+  for (const [field, computed] of node.computeds) {
     if (!computed.select) {
       continue;
     }
@@ -121,8 +122,9 @@ const applyComputedSelections = <Context>(node: ViewPlanNode<Context>, select: A
         continue;
       }
 
-      const target = ensureRelationSelect(select, node.path);
-      assignDependencyPath(target, selection.path);
+      if (!selectedSibling(node, field, selection.path.split('.', 1)[0])) {
+        assignDependencyPath(ensureRelationSelect(select, node.path), selection.path);
+      }
     }
   }
 

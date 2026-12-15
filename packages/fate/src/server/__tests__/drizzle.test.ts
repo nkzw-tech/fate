@@ -4,7 +4,7 @@ import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { sqliteTable, text as sqliteText } from 'drizzle-orm/sqlite-core';
 import { drizzle } from 'drizzle-orm/sqlite-proxy';
 import { expect, test } from 'vite-plus/test';
-import { computed, count, dataView, list } from '../dataView.ts';
+import { computed, count, dataView, list, memo, resolver } from '../dataView.ts';
 import { createDrizzleSourceAdapter } from '../drizzle.ts';
 import { createSourcePlan } from '../source.ts';
 
@@ -785,4 +785,31 @@ test('Drizzle computed counts support many-to-many relations', async () => {
       tagCount: 2,
     },
   ]);
+});
+
+test('Drizzle fetches stored memo inputs without requesting virtual sibling columns', async () => {
+  const table = pgTable('User', { id: text('id').notNull(), name: text('name').notNull() });
+  const view = dataView<{ id: string; name: string }>('User')({
+    greeting: memo({
+      resolve: (_, { name, prefix }) => `${prefix} ${name}`,
+      select: { name: true, prefix: true },
+    }),
+    id: true,
+    name: resolver({ resolve: ({ name }) => name, select: { name: true } }),
+    prefix: resolver({ resolve: () => 'Hello' }),
+    title: memo({ resolve: (_, { greeting }) => greeting, select: { greeting: true } }),
+  });
+  const db = {
+    select: (fields: Record<string, unknown> = {}) => {
+      expect(Object.keys(fields).sort()).toEqual(['id', 'name']);
+      return { from: () => ({ where: () => ({ orderBy: () => [{ id: '1', name: 'Ada' }] }) }) };
+    },
+  };
+  const adapter = createDrizzleSourceAdapter({ db, views: [{ table, view }] });
+  const plan = createSourcePlan({
+    select: ['title', 'greeting', 'name', 'prefix'],
+    source: adapter.getSource(view),
+  });
+  const items = await adapter.fetchByIds({ ids: ['1'], plan });
+  expect(await plan.resolveMany(items)).toMatchObject([{ title: 'Hello Ada' }]);
 });
