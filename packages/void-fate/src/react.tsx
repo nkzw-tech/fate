@@ -17,8 +17,10 @@ import {
   Component,
   type ReactNode,
   Suspense,
+  useCallback,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
@@ -89,6 +91,14 @@ const createVoidFateClient = createGeneratedFateClient as unknown as (
 const sessionKeyPart = (value?: string | null) =>
   value == null ? '-' : `${value.length}:${value}`;
 
+function useErrorCallback<T>(callback?: (error: T) => void) {
+  const latest = useRef(callback);
+  useLayoutEffect(() => {
+    latest.current = callback;
+  }, [callback]);
+  return useCallback((error: T) => latest.current?.(error), []);
+}
+
 export function VoidFateClient({
   children,
   fetch,
@@ -123,6 +133,8 @@ export function VoidFateClient({
       ? (key ?? getVoidFatePersistenceKey(userId))
       : undefined;
 
+  const handleFieldError = useErrorCallback(onFieldError);
+  const handleLiveError = useErrorCallback(onLiveError);
   const fate = useMemo(
     () =>
       createVoidFateClient({
@@ -131,8 +143,8 @@ export function VoidFateClient({
         livePath,
         liveRetryMs,
         liveUrl,
-        onFieldError,
-        onLiveError,
+        onFieldError: handleFieldError,
+        onLiveError: handleLiveError,
         origin,
         persistence: persistenceKey
           ? createPersistence({
@@ -154,6 +166,8 @@ export function VoidFateClient({
     [
       clientState,
       fetch,
+      handleFieldError,
+      handleLiveError,
       headers,
       livePath,
       liveRetryMs,
@@ -162,8 +176,6 @@ export function VoidFateClient({
       maxBytes,
       mutationMaxAge,
       name,
-      onFieldError,
-      onLiveError,
       online,
       origin,
       persistenceKey,
