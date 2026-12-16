@@ -33,9 +33,21 @@ type Root = { defaultSize?: number; fallback?: View; view?: View | { views: List
 type Selection = {
   args?: AnyRecord;
   children?: Map<string, Selection>;
-  views?: Set<View>;
+  views?: [View] | Set<View>;
   weight: number;
 };
+
+// Only mixed lists and live selections with distinct node types need a set.
+function addView(node: Selection, view: View) {
+  const current = node.views;
+  if (!current) {
+    node.views = [view];
+  } else if (!Array.isArray(current)) {
+    current.add(view);
+  } else if (current[0] !== view) {
+    node.views = new Set([current[0], view]);
+  }
+}
 
 function childSelection(parent: Selection, key: string, maxPageSize?: number): Selection {
   const value = parent.args?.[key];
@@ -54,15 +66,18 @@ function childSelection(parent: Selection, key: string, maxPageSize?: number): S
       continue;
     }
     const field = view.fields[name];
+    if (field === true) {
+      continue;
+    }
     if (isOwnerList(field)) {
       for (const member of Object.values(field.views)) {
-        (child.views ??= new Set()).add(member);
+        addView(child, member);
       }
     } else if (isReference(field)) {
-      (child.views ??= new Set()).add(field.view);
+      addView(child, field.view);
       continue;
     } else if (isDataView(field)) {
-      (child.views ??= new Set()).add(field);
+      addView(child, field);
     } else {
       continue;
     }
@@ -81,6 +96,7 @@ export function createComplexityCheck(
   maxPageSize: number | undefined,
   rootFor: (operation: Operation) => Root,
 ) {
+  const countFields = breadth !== Infinity || complexity !== Infinity;
   return (operations: ReadonlyArray<FateOperation | FateLiveControlOperation>, status = 400) => {
     let fields = breadth;
     let remaining = complexity;
@@ -108,10 +124,10 @@ export function createComplexityCheck(
               : operation.args;
         root.args = args;
         if (view) {
-          root.views = new Set('views' in view ? Object.values(view.views) : [view]);
+          root.views = 'views' in view ? new Set(Object.values(view.views)) : [view];
         }
         if (fallback) {
-          (root.views ??= new Set()).add(fallback);
+          addView(root, fallback);
         }
         if (operation.kind === 'list') {
           root.weight = Math.max(1, requestedPageSize(args, defaultSize, maxPageSize) ?? 20);
@@ -121,23 +137,29 @@ export function createComplexityCheck(
       }
       charge(root.weight);
       for (const path of operation.select) {
-        const parts = path.split('.');
-        if (parts.length >= depth) {
-          reject();
-        }
-        if (breadth === Infinity && complexity === Infinity) {
-          continue;
-        }
         let node = root;
-        for (const key of parts) {
-          const children = (node.children ??= new Map<string, Selection>());
-          let child = children.get(key);
-          if (!child) {
-            child = childSelection(node, key, maxPageSize);
-            charge(child.weight);
-            children.set(key, child);
+        let level = 1;
+        let start = 0;
+        while (true) {
+          if (++level > depth) {
+            reject();
           }
-          node = child;
+          const end = path.indexOf('.', start);
+          if (countFields) {
+            const key = end < 0 ? path.slice(start) : path.slice(start, end);
+            const children = (node.children ??= new Map<string, Selection>());
+            let child = children.get(key);
+            if (!child) {
+              child = childSelection(node, key, maxPageSize);
+              charge(child.weight);
+              children.set(key, child);
+            }
+            node = child;
+          }
+          if (end < 0) {
+            break;
+          }
+          start = end + 1;
         }
       }
     }
