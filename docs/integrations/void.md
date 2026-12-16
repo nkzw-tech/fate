@@ -18,7 +18,7 @@ vp create fate -- --template void --framework vue
 
 ## Existing Project
 
-`void-fate` requires Void 1.16.0 or later. Use the same version of `void` and your framework adapter (`@void/react` or `@void/vue`).
+`void-fate` requires Void 1.17.0 or later. Use the same version of `void` and your framework adapter (`@void/react` or `@void/vue`).
 
 ::: code-group
 
@@ -678,9 +678,9 @@ Pass `onLiveStatus` to either client to show one reconnect message for all live 
 </VoidFateClient>
 ```
 
-The shared stream reports `connecting`, `open`, `retrying`, `paused` while waiting for a hidden tab, and `closed` when the last subscription ends or the client closes. `retryAt` is a timestamp in milliseconds. This requires a Void client with [connection status](https://void.cloud/guide/live#connection-status) support.
+The shared stream reports `connecting`, `open`, `retrying`, `paused` while waiting for a hidden tab, and `closed` when the last subscription ends or the client closes. `retryAt` is a timestamp in milliseconds. See [Void’s connection status guide](https://void.cloud/guide/live#connection-status).
 
-An open stream can still have individual topics retrying or refused. When a subscription resumes, fate uses Void 1.16's per-topic `onStatus` callback to refresh the record or loaded list window if Void reports missed events. With an older server that cannot compare topic cursors, the client requests a refresh on every successful resubscription.
+An open stream can still have individual topics retrying or refused. When a subscription resumes, fate uses Void's per-topic `onStatus` callback to refresh the record or loaded list window if Void reports missed events. With an older server that cannot compare topic cursors, the client requests a refresh on every successful resubscription.
 
 If the server revokes access, fate stops the affected subscription and reports `FORBIDDEN` through `onLiveError`. A list can keep receiving scoped updates if it loses access only to the shared broadcast topic.
 

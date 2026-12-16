@@ -33,6 +33,7 @@ const plugin = config.plugins.find((candidate) => candidate.name === '@nkzw/fate
 const load = typeof plugin?.load === 'function' ? plugin.load : plugin?.load?.handler;
 const result = await load?.call({} as never, clientModuleId, {
   attributes: {},
+  phase: 'evaluation',
   rawId: clientModuleId,
 });
 

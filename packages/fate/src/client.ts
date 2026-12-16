@@ -1581,7 +1581,7 @@ export class FateClient<
       throw new Error(`fate: Cannot hydrate with 'replace' while requests are pending.`);
     }
     this.store.assertCanHydrate();
-    const snapshots = (this.refSource ?? this).hydrationData;
+    const snapshots = this.refSource?.hydrationData ?? this.hydrationData;
     let decoded = snapshots.get(state);
     if (!decoded) {
       decoded = decodeClientHydrationState(state.data, this.hydrationLimits, true);

@@ -24,18 +24,18 @@
     "@nkzw/stack": "^2.3.2",
     "@radix-ui/react-slot": "^1.5.3",
     "@trpc/client": "^11.36.15",
-    "@void/react": "^1.16.0",
+    "@void/react": "^1.17.0",
     "better-auth": "^1.7.30",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "graphql-sse": "^2.6.4",
-    "lucide-react": "^1.91.0",
+    "lucide-react": "^1.92.0",
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-error-boundary": "^6.1.7",
     "react-fate": "workspace:*",
     "tailwind-merge": "^3.7.3",
-    "void": "^1.16.0"
+    "void": "^1.17.0"
   },
   "devDependencies": {
     "@nkzw/fate": "workspace:*",

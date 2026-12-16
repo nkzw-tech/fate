@@ -24,7 +24,7 @@ vp create fate -- --template void --framework vue
 
 ## Existing Project
 
-`void-fate` requires Void 1.16.0 or later. Use matching versions of `void` and `@void/react`.
+`void-fate` requires Void 1.17.0 or later. Use matching versions of `void` and `@void/react`.
 
 ```sh
 pnpm add @nkzw/fate react-fate void-fate void @void/react
