@@ -407,6 +407,54 @@ const areListIdsEqual = (
   left === right ||
   (left?.length === right?.length && !!left && left.every((id, index) => id === right?.[index]));
 
+export function withoutListMembers(list: List, targetIds: ReadonlySet<EntityId>): List {
+  const { ids } = list;
+  const entityIds: Array<EntityId> = [];
+  const cursors = list.cursors ? ([] as Array<string | undefined>) : undefined;
+
+  for (let index = 0; index < ids.length; index++) {
+    const id = ids[index];
+    if (targetIds.has(id)) {
+      continue;
+    }
+
+    entityIds.push(id);
+    if (cursors) {
+      cursors.push(list.cursors?.[index]);
+    }
+  }
+
+  return {
+    acknowledgedInsertions: list.acknowledgedInsertions?.filter((id) => !targetIds.has(id)),
+    afterCursor: list.afterCursor,
+    backwardPageLimit: list.backwardPageLimit,
+    beforeCursor: list.beforeCursor,
+    cursors,
+    forwardPageLimit: list.forwardPageLimit,
+    ids: entityIds,
+    insertedAfterIds: list.insertedAfterIds?.filter((id) => !targetIds.has(id)),
+    insertedBeforeIds: list.insertedBeforeIds?.filter((id) => !targetIds.has(id)),
+    liveAfterIds: list.liveAfterIds?.filter((id) => !targetIds.has(id)),
+    liveBeforeIds: list.liveBeforeIds?.filter((id) => !targetIds.has(id)),
+    pagination: list.pagination,
+    pendingAfterIds: list.pendingAfterIds?.filter((id) => !targetIds.has(id)),
+    pendingBeforeIds: list.pendingBeforeIds?.filter((id) => !targetIds.has(id)),
+    stale: list.stale,
+    unloaded: list.unloaded,
+    windows: list.windows,
+  };
+}
+
+export function withoutReferences(value: unknown, targetIds: ReadonlySet<EntityId>) {
+  if (Array.isArray(value)) {
+    const filtered = value.filter(
+      (item) => !(isNodeRef(item) && targetIds.has(getNodeRefId(item))),
+    );
+    return filtered.length === value.length ? value : filtered;
+  }
+  return isNodeRef(value) && targetIds.has(getNodeRefId(value)) ? null : value;
+}
+
 export class Store {
   private collectionRevision = 0;
 
@@ -2248,41 +2296,7 @@ export class Store {
           continue;
         }
 
-        const { ids } = list;
-        const entityIds: Array<EntityId> = [];
-        const cursors = list.cursors ? ([] as Array<string | undefined>) : undefined;
-
-        for (let index = 0; index < ids.length; index++) {
-          const id = ids[index];
-          if (targetIds.has(id)) {
-            continue;
-          }
-
-          entityIds.push(id);
-          if (cursors) {
-            cursors.push(list.cursors?.[index]);
-          }
-        }
-
-        const next: List = {
-          acknowledgedInsertions: list.acknowledgedInsertions?.filter((id) => !targetIds.has(id)),
-          afterCursor: list.afterCursor,
-          backwardPageLimit: list.backwardPageLimit,
-          beforeCursor: list.beforeCursor,
-          cursors,
-          forwardPageLimit: list.forwardPageLimit,
-          ids: entityIds,
-          insertedAfterIds: list.insertedAfterIds?.filter((id) => !targetIds.has(id)),
-          insertedBeforeIds: list.insertedBeforeIds?.filter((id) => !targetIds.has(id)),
-          liveAfterIds: list.liveAfterIds?.filter((id) => !targetIds.has(id)),
-          liveBeforeIds: list.liveBeforeIds?.filter((id) => !targetIds.has(id)),
-          pagination: list.pagination,
-          pendingAfterIds: list.pendingAfterIds?.filter((id) => !targetIds.has(id)),
-          pendingBeforeIds: list.pendingBeforeIds?.filter((id) => !targetIds.has(id)),
-          stale: list.stale,
-          unloaded: list.unloaded,
-          windows: list.windows,
-        };
+        const next = withoutListMembers(list, targetIds);
         if (viewDataCache) {
           this.setList(key, next);
         } else {
@@ -2303,21 +2317,11 @@ export class Store {
         const paths = new Set<string>();
 
         for (const key of fields) {
-          const value = record[key];
-          if (Array.isArray(value)) {
-            const filtered = value.filter(
-              (item) => !(isNodeRef(item) && targetIds.has(getNodeRefId(item))),
-            );
-
-            if (filtered.length !== value.length) {
-              updated = true;
-              paths.add(key);
-              next[key] = filtered;
-            }
-          } else if (isNodeRef(value) && targetIds.has(getNodeRefId(value))) {
+          const value = withoutReferences(record[key], targetIds);
+          if (!Object.is(value, record[key])) {
             updated = true;
             paths.add(key);
-            next[key] = null;
+            next[key] = value;
           }
         }
 

@@ -1395,6 +1395,10 @@ export class FateClient<
     for (const [id, record] of this.store.dehydrate().records) {
       this.clientState.initialRecords.add(record);
       this.clientState.initialIds.add(id);
+      if (this.persistence && this.getClientRecordMaxAge(id) !== undefined) {
+        // A different tab can expire a saved override of this initializer.
+        (this.clientState.expiringDefaults ??= new Map()).set(id, record);
+      }
     }
     return this;
   }
@@ -1750,6 +1754,11 @@ export class FateClient<
   }
 
   /** @internal */
+  getClientRecordMaxAge(id: EntityId) {
+    return this.clientState.maxAges?.get(parseEntityId(id).type);
+  }
+
+  /** @internal */
   isClientOwnedType(type: string) {
     return this.clientState.localTypes.has(type);
   }
@@ -1919,7 +1928,10 @@ export class FateClient<
             deleted.clear();
           }
         };
-        for (const [id, record] of changes.records) {
+        for (const [id, change] of changes.records) {
+          // Explicit deletes leave a tombstone. Expiry removes the saved override.
+          const record =
+            change ?? (!state.records.has(id) && this.clientState.expiringDefaults?.get(id));
           if (record) {
             flushDeleted();
             this.store.merge(id, record, recordPaths(record));

@@ -156,6 +156,8 @@ type ComputedValue = {
 export default class ClientState {
   readonly initialRecords = new WeakSet<AnyRecord>();
   readonly initialIds = new Set<EntityId>();
+  maxAges?: Map<string, number>;
+  expiringDefaults?: Map<EntityId, AnyRecord>;
   readonly definitions = new Map<string, ClientTypeDefinition>();
   readonly localTypes = new Set<string>();
   readonly roots = new Map<string, ClientRoot>();
@@ -200,6 +202,18 @@ export default class ClientState {
       }
       if (schema.typeExtensions?.[name] && !existing) {
         throw new Error(`fate: Cannot extend unknown type '${name}'.`);
+      }
+      const { maxAge } = definition;
+      if (maxAge !== undefined) {
+        if (schema.typeExtensions?.[name]) {
+          throw new Error(`fate: Only client-owned types can expire ('${name}').`);
+        }
+        if (!Number.isSafeInteger(maxAge) || maxAge < 0) {
+          throw new Error(
+            `fate: Client type '${name}' maxAge must be a non-negative safe integer.`,
+          );
+        }
+        (this.maxAges ??= new Map()).set(name, maxAge);
       }
       if (schema.types?.[name]) {
         this.localTypes.add(name);

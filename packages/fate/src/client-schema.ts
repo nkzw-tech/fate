@@ -78,8 +78,14 @@ export type ClientRoot = { id: string | number; type: string } | ClientQuery<str
 
 export type ClientSchema = {
   roots?: Record<string, ClientRoot>;
-  typeExtensions?: Record<string, ClientTypeDefinition>;
-  types?: Record<string, ClientTypeDefinition>;
+  typeExtensions?: Record<string, ClientTypeDefinition & { maxAge?: never }>;
+  types?: Record<
+    string,
+    ClientTypeDefinition & {
+      /** Expire saved records on restore this many milliseconds after their last persisted change. */
+      maxAge?: number | undefined;
+    }
+  >;
 };
 
 /** Declare client data with the same dataView, list, field and memo definitions as the server. */

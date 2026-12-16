@@ -411,6 +411,28 @@ Updating the counter writes the changed data rather than the entire saved graph.
 
 Set `clientState.maxBytes` to configure the saved graph's storage budget separately from the read cache. It defaults to the value of `maxBytes` (25 MiB by default). Use `clientState.limits` to adjust serialization limits per entry, such as `maxStringLength` for a long serialized document.
 
+### Expiring saved records
+
+By default, saved client records stay on disk until you delete them. To discard abandoned drafts after a week, set `maxAge` in milliseconds on the client type:
+
+```ts
+const schema = clientSchema({
+  types: {
+    Draft: {
+      defaults: (id) => ({ body: '', id }),
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+      view: dataView<{ body: string; id: string }>('Draft')({ body: true, id: true }),
+    },
+  },
+});
+```
+
+The clock starts when fate saves a change to that record. Reads, migrations and memory-only edits leave the clock alone. When you enable expiration, existing records without a timestamp get a full lifetime from their first restore.
+
+A new client removes expired records and their references during restoration. Fixed roots return to their defaults. Other tabs pick up the changes like any saved mutation. An open tab has no expiration timer, and reaching `clientState.maxBytes` still fails the write. A `maxAge` of `0` expires saved records on the next restore. Use `persist: false` to keep a mutation in memory only.
+
+This option applies to `types` only. Fields added to server records through `typeExtensions` keep their existing lifetime.
+
 ### Migrations
 
 Let's say our app originally stored a task's text in a `label` field, and we want to rename it to `title`. We can keep existing tasks by incrementing `clientState.version` and adding a migration. Versions start at 1, so our first upgrade is version 2:

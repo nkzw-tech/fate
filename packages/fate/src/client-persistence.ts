@@ -8,8 +8,15 @@ import {
   yieldPersistenceTask,
 } from './persistence-utils.ts';
 import type { PersistenceStorage, PersistenceStorageWrite } from './persistence.ts';
-import { isRecord } from './record.ts';
-import { areHydrationValuesEqual, parseListKey, type List, type StorePreview } from './store.ts';
+import { isRecord, setRecordValue } from './record.ts';
+import {
+  areHydrationValuesEqual,
+  parseListKey,
+  withoutListMembers,
+  withoutReferences,
+  type List,
+  type StorePreview,
+} from './store.ts';
 import type { AnyRecord, EntityId } from './types.ts';
 
 export type ClientStateReference = {
@@ -223,6 +230,7 @@ export class ClientPersistence {
   private dirtyReferences = new Set<EntityId>();
   private saved = emptySnapshot();
   private writing = false;
+  private restored = false;
 
   constructor(
     private readonly client: FateClient<any, any, any>,
@@ -257,7 +265,12 @@ export class ClientPersistence {
   }
 
   restore() {
-    return this.storage.exclusive(this.storageKey, () => this.load());
+    return this.storage.exclusive(this.storageKey, async () => {
+      // Check age once per client, even if the initial restore found no saved state.
+      // A notification from another tab can also trigger a full scan.
+      await this.load(this.restored ? undefined : Date.now());
+      this.restored = true;
+    });
   }
 
   subscribe(listener: () => void) {
@@ -297,7 +310,7 @@ export class ClientPersistence {
     });
   }
 
-  private async load() {
+  private async load(now?: number) {
     const header = await this.storage.read(this.storageKey);
     this.client.assertPersistenceActive();
     if (header === undefined) {
@@ -324,6 +337,9 @@ export class ClientPersistence {
       return;
     }
     const next = emptySnapshot();
+    let expired: Set<EntityId> | undefined;
+    let savedAt: Map<EntityId, number> | undefined;
+    let changes: ClientStatePatch | undefined;
     const sizes = new Map<string, number>();
     let bytes = 0;
     let after: string | undefined;
@@ -345,6 +361,19 @@ export class ClientPersistence {
         const entry = decodeHydrationValue(value.data as Encoded, this.options.limits);
         if (kind === 'records' && (entry === null || isRecord(entry))) {
           next.records.set(id, entry);
+          const maxAge = this.client.getClientRecordMaxAge(id);
+          if (entry && maxAge !== undefined) {
+            if (value.savedAt === undefined) {
+              // Existing records get one full lifetime when a type opts in.
+              (changes ??= emptySnapshot()).records.set(id, entry);
+            } else if (typeof value.savedAt !== 'number' || !Number.isSafeInteger(value.savedAt)) {
+              throw invalidState();
+            } else if (now !== undefined && now - value.savedAt >= maxAge) {
+              (expired ??= new Set()).add(id);
+            } else {
+              (savedAt ??= new Map()).set(id, value.savedAt);
+            }
+          }
         } else if (kind === 'lists' && (entry === null || isList(entry))) {
           next.lists.set(id, entry);
         } else if (kind === 'references' && (entry === null || isReference(entry))) {
@@ -370,15 +399,67 @@ export class ClientPersistence {
         references: new Map(next.references),
       };
       migrateClientState(next, header.version, this.options);
-      await this.write({
+      changes = {
         lists: migratedEntries(previous.lists, next.lists),
         records: migratedEntries(previous.records, next.records),
         references: migratedEntries(previous.references, next.references),
-      });
-    } else {
-      this.header = header;
+      };
+    }
+    if (expired) {
+      changes ??= emptySnapshot();
+      this.expire(next, expired, changes);
+    }
+    this.header = header;
+    if (changes) {
+      await this.write(changes, savedAt);
     }
     this.publish(next);
+  }
+
+  private expire(next: ClientStateSnapshot, expired: Set<EntityId>, changes: ClientStatePatch) {
+    const orphaned = new Set<EntityId>();
+    for (const id of expired) {
+      if (next.references.size) {
+        for (const target of this.client.clientReferenceIds(next.records.get(id)!)) {
+          orphaned.add(target);
+        }
+      }
+      next.records.delete(id);
+      changes.records.set(id, undefined);
+    }
+    for (const [id, record] of next.records) {
+      if (!record) {
+        continue;
+      }
+      if (orphaned.size) {
+        for (const target of this.client.clientReferenceIds(record)) {
+          orphaned.delete(target);
+        }
+      }
+      for (const field of Object.keys(record)) {
+        const value = withoutReferences(record[field], expired);
+        if (!Object.is(value, record[field])) {
+          setRecordValue(record, field, value);
+          changes.records.set(id, record);
+        }
+      }
+    }
+    for (const id of orphaned) {
+      if (!this.client.hasClientReference(id) && next.references.delete(id)) {
+        changes.references.set(id, undefined);
+      }
+    }
+    for (const [key, list] of next.lists) {
+      const owner = parseListKey(key);
+      if (owner && expired.has(owner.ownerId)) {
+        next.lists.delete(key);
+        changes.lists.set(key, undefined);
+      } else if (list?.ids.some((id) => expired.has(id))) {
+        const updated = withoutListMembers(list, expired);
+        next.lists.set(key, updated);
+        changes.lists.set(key, updated);
+      }
+    }
   }
 
   private publish(next: ClientStateSnapshot) {
@@ -496,8 +577,9 @@ export class ClientPersistence {
     return true;
   }
 
-  private async write(changes: ClientStatePatch) {
+  private async write(changes: ClientStatePatch, timestamps?: ReadonlyMap<EntityId, number>) {
     const writes: Array<PersistenceStorageWrite> = [];
+    let now: number | undefined;
     const changed: Array<ChangedEntry> = [];
     const sizes = new Map<string, number>();
     let bytes = this.bytes;
@@ -505,13 +587,21 @@ export class ClientPersistence {
       for (const [id, value] of changes[kind]) {
         changed.push([kind, id]);
         const key = this.entryKey(kind, id);
-        const data =
-          value === undefined ? undefined : encodeHydrationValue(value, this.options.limits);
-        const size = data === undefined ? 0 : persistenceEntrySize(key, data);
+        let entry;
+        if (value !== undefined) {
+          const data = encodeHydrationValue(value, this.options.limits);
+          // Preserve the original age across migrations and relationship cleanup.
+          if (kind === 'records' && value && this.client.getClientRecordMaxAge(id) !== undefined) {
+            const savedAt = timestamps?.get(id) ?? (now ??= Date.now());
+            entry = { bytes: persistenceEntrySize(key, { data, savedAt }), data, savedAt };
+          } else {
+            entry = { bytes: persistenceEntrySize(key, data), data };
+          }
+        }
+        const size = entry?.bytes ?? 0;
         bytes += size - (this.sizes.get(key) ?? 0);
         sizes.set(key, size);
-        // Keep the encoded byte count so cold restores can size entries without re-encoding them.
-        writes.push([key, data === undefined ? undefined : { bytes: size, data }]);
+        writes.push([key, entry]);
       }
     }
     const header: Header = {
