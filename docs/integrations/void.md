@@ -127,6 +127,8 @@ Pass `changed` to refresh only those fields, or omit it to refresh the whole sel
 
 Void sends IDs and change metadata with live events. Each subscriber fetches the selected fields using its own credentials.
 
+To limit the work in each Void RPC request, add `complexity: { breadth: 300, complexity: 20_000, depth: 20 }` to `createFateServer`. The [native request limits](/integrations/server#limiting-request-complexity) apply to the entire batch, including reads triggered by live events. Void topic subscriptions carry no field selections, so they have no separate selection cost.
+
 To restrict which rows a viewer can read through the template's Drizzle adapter, see [Row-Level Read Access](/integrations/server#row-level-read-access).
 
 ## Routes

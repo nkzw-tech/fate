@@ -16,6 +16,7 @@ import type {
 import { FateRequestError, toProtocolError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
+import { createComplexityCheck, type ComplexityLimits } from './complexity.ts';
 import {
   connectionWindow,
   isConnectionResult,
@@ -342,6 +343,8 @@ type FateServerOptions<
   AdapterContext,
   SourceContext,
 > = {
+  /** Optional limits on native request and live subscription batches. */
+  complexity?: ComplexityLimits;
   // The callback supplies ctx. The adapter only constrains what that callback must return.
   context?: (
     options: ContextOptions<AdapterContext>,
@@ -882,6 +885,7 @@ export function createFateServer<
   AdapterContext = unknown,
   SourceContext = RequestContext,
 >({
+  complexity,
   context,
   fieldErrors,
   idempotency,
@@ -913,7 +917,12 @@ export function createFateServer<
     maxConnections = Number.MAX_SAFE_INTEGER,
     maxQueueSize,
   } = liveConfig || {};
-  for (const [name, limit] of Object.entries({ maxBodyBytes, maxConnections, maxOperations })) {
+  for (const [name, limit] of Object.entries({
+    ...complexity,
+    maxBodyBytes,
+    maxConnections,
+    maxOperations,
+  })) {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
       throw new Error(`fate: ${name} must be a positive safe integer.`);
     }
@@ -941,6 +950,7 @@ export function createFateServer<
       ? Math.floor(maxQueueSize)
       : 1000;
   let ownerLists: Set<string> | undefined;
+  const liveListTypes = liveBus && complexity?.complexity ? new Map<string, string>() : undefined;
   const nested = authorize ? new Map<string, string>() : undefined;
   const visitedViews = new Set<DataView<AnyRecord>>();
   const visit = (view: DataView<AnyRecord>) => {
@@ -960,8 +970,10 @@ export function createFateServer<
           sources.getSource(member);
         }
       } else if (isDataView(field)) {
-        if (field.kind === 'list') {
-          nested?.set(`${view.typeName}.${name}`, view.typeName);
+        if (field.kind === 'list' && (nested || liveListTypes)) {
+          const procedure = `${view.typeName}.${name}`;
+          nested?.set(procedure, view.typeName);
+          liveListTypes?.set(procedure, field.typeName);
         }
         visit(field);
       }
@@ -1198,6 +1210,42 @@ export function createFateServer<
       [...sourcesByType.keys()].sort().map((type) => [type, true] as const),
     ),
   };
+
+  const checkComplexity =
+    complexity &&
+    createComplexityCheck(complexity, maxPageSize, (operation) => {
+      switch (operation.kind) {
+        case 'list': {
+          const name = operation.name!;
+          const root = rootLists.get(name);
+          const view = root && 'views' in root ? root : root?.source.view;
+          return {
+            defaultSize: lists?.[name]?.defaultSize,
+            view: view ?? sourcesByType.get(manifest.lists[name]?.type)?.view,
+          };
+        }
+        case 'query': {
+          const name = operation.name!;
+          return {
+            view:
+              rootQueries.get(name)?.view ?? sourcesByType.get(manifest.queries[name]?.type)?.view,
+          };
+        }
+        case 'mutation':
+          return { view: sourcesByType.get(manifest.mutations[operation.name!]?.type)?.view };
+        case 'subscribeConnection': {
+          // Events can supply the list's node type or fall back to the subscriber's type.
+          const { procedure, type } = operation;
+          const declared = liveListTypes?.get(procedure) ?? manifest.lists[procedure]?.type;
+          return {
+            fallback: sourcesByType.get(type)?.view,
+            view: sourcesByType.get(declared)?.view,
+          };
+        }
+        default:
+          return { view: sourcesByType.get(operation.type!)?.view };
+      }
+    });
 
   const policy =
     authorize && nested
@@ -1605,6 +1653,8 @@ export function createFateServer<
       throw new FateRequestError('NOT_FOUND', 'Live connection not found.');
     }
 
+    // Native reconnects can split an oversized control batch and retry.
+    checkComplexity?.(body.operations, body.operations.length > 1 ? 413 : 400);
     const check = policy?.(connection.ctx);
     const waitUntil = getWaitUntil(adapterContext);
     const results = await Promise.all(
@@ -1803,6 +1853,7 @@ export function createFateServer<
     async handleRequest(request, adapterContext) {
       try {
         const body = assertProtocolRequest(await parseJSON(request, maxBodyBytes, maxOperations));
+        checkComplexity?.(body.operations);
         const ctx = await getContext(request, adapterContext);
         const scope = !body.operations.some((op) => op.kind === 'mutation')
           ? { ctx, registry: sources.registry }

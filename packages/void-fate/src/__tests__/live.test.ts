@@ -289,3 +289,36 @@ test('missing route context is reported once without failing the mutation', asyn
     error.mockRestore();
   }
 });
+
+test('the Void RPC route checks the whole selection batch before resolving it', async () => {
+  const resolve = vi.fn(() => ({ id: '1' }));
+  const server = createFateServer({
+    complexity: { complexity: 2 },
+    queries: { viewer: { resolve, type: 'User' } },
+    roots: {},
+    sources: {
+      getSource: () => {
+        throw new Error('No sources');
+      },
+      registry: new Map(),
+    },
+  });
+  const route = defineVoidFateRoute(server, createVoidFateLive(), { stream: createTestStream() });
+  const query = (select: Array<string>) =>
+    route.POST({
+      env: {},
+      req: {
+        raw: new Request('https://example.com/fate', {
+          body: JSON.stringify({
+            operations: [{ id: 'q', kind: 'query', name: 'viewer', select }],
+            version: 1,
+          }),
+          method: 'POST',
+        }),
+      },
+    } as Parameters<typeof route.POST>[0]) as Promise<Response>;
+  expect((await query(['id', 'name'])).status).toBe(400);
+  expect(resolve).not.toHaveBeenCalled();
+  expect((await query(['id'])).status).toBe(200);
+  expect(resolve).toHaveBeenCalledOnce();
+});

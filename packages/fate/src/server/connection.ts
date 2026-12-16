@@ -139,23 +139,36 @@ export function checkPageTake(take: number, maxPageSize?: number) {
   }
 }
 
+// Share sizing with the batch cost estimate. Cursor and limit errors belong to each operation.
+export function requestedPageSize(
+  { first, last }: AnyRecord = {},
+  defaultSize = 20,
+  maxPageSize?: number,
+) {
+  const fallback = maxPageSize === undefined ? defaultSize : Math.min(defaultSize, maxPageSize);
+  const size = first !== undefined ? first : last !== undefined ? last : fallback;
+  return typeof size === 'number' &&
+    Number.isSafeInteger(size) &&
+    size >= 0 &&
+    size < Number.MAX_SAFE_INTEGER
+    ? size
+    : undefined;
+}
+
 export function connectionWindow(
-  { after, before, first, last }: AnyRecord = {},
+  args: AnyRecord = {},
   defaultSize = 20,
   maxPageSize?: number,
 ): ConnectionWindow {
-  const fallback = maxPageSize === undefined ? defaultSize : Math.min(defaultSize, maxPageSize);
-  const size = first !== undefined ? first : last !== undefined ? last : fallback;
+  const { after, before, first, last } = args;
+  const size = requestedPageSize(args, defaultSize, maxPageSize);
   if (
     (after !== undefined && typeof after !== 'string') ||
     (before !== undefined && typeof before !== 'string') ||
     (after !== undefined && before !== undefined) ||
     (last !== undefined && (first !== undefined || after !== undefined)) ||
-    typeof size !== 'number' ||
-    (maxPageSize !== undefined && size > maxPageSize) ||
-    !Number.isSafeInteger(size) ||
-    size < 0 ||
-    size >= Number.MAX_SAFE_INTEGER
+    size === undefined ||
+    (maxPageSize !== undefined && size > maxPageSize)
   ) {
     throw new FateRequestError('BAD_REQUEST', 'Invalid pagination arguments.');
   }
@@ -167,15 +180,19 @@ export function connectionWindow(
   };
 }
 
-export function nestedWindow(args?: AnyRecord, maxPageSize?: number) {
-  return maxPageSize !== undefined ||
-    (args &&
+export function isPaginated(args?: AnyRecord, maxPageSize?: number) {
+  return (
+    maxPageSize !== undefined ||
+    (!!args &&
       (args.after !== undefined ||
         args.before !== undefined ||
         args.first !== undefined ||
         args.last !== undefined))
-    ? connectionWindow(args, 20, maxPageSize)
-    : undefined;
+  );
+}
+
+export function nestedWindow(args?: AnyRecord, maxPageSize?: number) {
+  return isPaginated(args, maxPageSize) ? connectionWindow(args, 20, maxPageSize) : undefined;
 }
 
 export function limitPage<T>(items: ReadonlyArray<T>, { direction, take }: ConnectionWindow) {

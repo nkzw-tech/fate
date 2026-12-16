@@ -297,6 +297,41 @@ app.all('/fate/live', handler);
 
 By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The client batches requests made in the same turn, so size the limits for your busiest page.
 
+### Limiting request complexity
+
+A page size limit applies to each list separately. A request for 100 posts with 100 comments each can still return 10,000 comments. Set `complexity` on `createFateServer` to limit the combined work of a native HTTP request, including requests through [Void](/integrations/void#server-setup).
+
+```ts
+export const fate = createFateServer({
+  complexity: {
+    breadth: 300,
+    complexity: 20_000,
+    depth: 20,
+  },
+  maxPageSize: 120,
+  roots: Root,
+  sources,
+});
+```
+
+All three limits are optional positive safe integers. The values above are examples. When you omit `complexity`, fate skips the check.
+
+| Limit        | What fate counts                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `depth`      | The longest selection path. The operation root has depth 1.                                                                                     |
+| `breadth`    | The total number of operation roots and selected fields in the batch. Shared paths count once per operation. Distinct aliases count separately. |
+| `complexity` | The same roots and fields, weighted by the estimated number of records at each level.                                                           |
+
+For example, requesting two posts with three comments each and selecting only `comments.id` has depth 3 and breadth 3. Its complexity is **14** — two posts, six comments and six comment IDs. Adding `comments.body` costs six more units because the two fields share the same comments.
+
+A list uses `first`, `last` or the effective default page size. A by-ID read uses the number of IDs. Each multiplier is at least one. For an unpaginated nested relation with no `maxPageSize`, fate estimates ten rows, and the actual result can be larger. Set [a page size limit](#limiting-page-sizes) to bound these relations. For mixed lists, fate counts all selected type branches conservatively.
+
+The estimate uses registered data views. For custom queries and lists, declare the result `type` when there is no matching root, and set `defaultSize` if a custom list uses a different default. Fields without a known view still count, but fate cannot infer the work inside a resolver. Limit expensive custom queries in the resolver too.
+
+If any limit is exceeded, fate rejects the entire batch with `BAD_REQUEST` before running context, resolvers or mutations. Size the limits for the operations your busiest page batches together, including any live recovery reads.
+
+Native live subscriptions are checked when registered or resumed. Each subscription selects one event record, including any nested lists. The server does no complexity accounting during event delivery. An oversized live control batch receives HTTP 413 so the client can retry in smaller groups. A single over-budget subscription receives HTTP 400. Unsubscribing is free.
+
 ### Limiting page sizes
 
 Pass `maxPageSize: 500` to `createFateServer` to allow up to 500 items per page. The maximum is optional. It applies independently to each root or nested connection, including mixed lists and lists queried by owner. An explicit `first` or `last` above the limit fails with `BAD_REQUEST`. When a maximum is configured, even nested lists without pagination arguments get a page of up to 20 items by default, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
