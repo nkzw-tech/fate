@@ -41,14 +41,13 @@ type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<
 
 type HeadersFactory = HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
 
-type EventSourceConstructor = new (
+export type EventSourceConstructor = new (
   url: string,
   options?: { withCredentials?: boolean },
 ) => {
   addEventListener(type: string, listener: (event: Event) => void): void;
   close(): void;
   readonly readyState?: number;
-  removeEventListener(type: string, listener: (event: Event) => void): void;
 };
 
 type LiveConnectorOptions = {
@@ -56,6 +55,7 @@ type LiveConnectorOptions = {
   fetch?: typeof fetch;
   headers?: HeadersFactory;
   onError?: (error: Error | Event) => void;
+  releaseHiddenAfter?: number | false;
   retryDelay?: number;
   withCredentials?: boolean;
 };
@@ -447,15 +447,18 @@ export function createHTTPTransport<
   liveRetryMs = 1000,
   liveUrl,
   mixedLists,
+  releaseHiddenAfter,
   url,
 }: {
-  eventSource?: EventSourceConstructor;
+  eventSource?: EventSourceConstructor | undefined;
   fetch?: FetchLike | undefined;
   headers?: HeadersFactory | undefined;
   live?: boolean | LiveConnector;
   liveRetryMs?: number | undefined;
   liveUrl?: string | URL | undefined;
   mixedLists?: ReadonlyArray<string>;
+  /** Forwarded to a custom live connector that manages hidden tabs. */
+  releaseHiddenAfter?: number | false | undefined;
   url: string | URL;
 }): Transport<Mutations> {
   const endpoint = normalizeEndpoint(url);
@@ -679,6 +682,7 @@ export function createHTTPTransport<
             );
           }
         },
+        releaseHiddenAfter,
         retryDelay: liveRetryMs,
         withCredentials: true,
       });

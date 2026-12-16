@@ -89,6 +89,7 @@ function useErrorCallback<T>(callback?: (error: T) => void) {
 
 export function VoidFateClient({
   children,
+  eventSource,
   fetch,
   headers,
   livePath,
@@ -98,6 +99,7 @@ export function VoidFateClient({
   onLiveError,
   origin,
   persistence,
+  releaseHiddenAfter,
   rpcPath,
   url,
   userId,
@@ -126,6 +128,7 @@ export function VoidFateClient({
   const fate = useMemo(
     () =>
       createVoidFateClient({
+        eventSource,
         fetch,
         headers,
         livePath,
@@ -147,12 +150,14 @@ export function VoidFateClient({
               storage: storage ?? createIndexedDBStorage({ name: name ?? 'void-fate' }),
             })
           : undefined,
+        releaseHiddenAfter,
         rpcPath,
         url,
         userId,
       }),
     [
       clientState,
+      eventSource,
       fetch,
       handleFieldError,
       handleLiveError,
@@ -168,6 +173,7 @@ export function VoidFateClient({
       origin,
       persistenceKey,
       retryDelay,
+      releaseHiddenAfter,
       rpcPath,
       storage,
       url,

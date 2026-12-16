@@ -1,10 +1,12 @@
 import type { FieldError } from './error-boundary.ts';
+import type { EventSourceConstructor } from './httpTransport.ts';
 import type { Persistence } from './persistence-types.ts';
 
 export { createClientSource, type ClientSourceOptions } from './codegen/client.ts';
 
 /** Options for the client factory generated for Void. */
 export type VoidClientOptions = {
+  eventSource?: EventSourceConstructor | undefined;
   fetch?: typeof fetch | undefined;
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined;
   livePath?: string | undefined;
@@ -14,6 +16,8 @@ export type VoidClientOptions = {
   onLiveError?: ((error: unknown) => void) | undefined;
   origin?: string | URL | undefined;
   persistence?: Persistence | undefined;
+  /** Milliseconds before Void releases a hidden tab's stream, or false to keep it open. */
+  releaseHiddenAfter?: number | false | undefined;
   rpcPath?: string | undefined;
   url?: string | URL | undefined;
   userId?: null | string | undefined;
