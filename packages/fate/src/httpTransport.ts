@@ -156,9 +156,6 @@ const deliverNativeMessage = (subscription: LiveSubscription, message: FateLiveM
 
 const liveMaxPendingEvents = 1000;
 const liveRegistrationCleanupTimeout = 10_000;
-const createLiveConnectionId = () =>
-  globalThis.crypto?.randomUUID?.() ??
-  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 // Keep event order while a follow-up read is pending. A single recovery read
 // (or list invalidation) replaces a backlog the subscriber can't keep up with.
@@ -792,7 +789,7 @@ export function createHTTPTransport<
         throw new Error('fate(http): EventSource is required for live views.');
       }
 
-      let connectionId = createLiveConnectionId();
+      let connectionId: string | undefined;
       const operations = new Map<
         string,
         FateLiveConnectionSubscribeOperation | FateLiveSubscribeOperation
@@ -805,12 +802,11 @@ export function createHTTPTransport<
       // then rejects requests for this connection.
       let closed = false;
       let opened = false;
-      let connected = false;
-      let generation = 0;
       const sourceUrl = new URL(
         liveEndpointUrl,
         typeof globalThis.location === 'object' ? globalThis.location.href : 'http://local',
       );
+      sourceUrl.searchParams.delete('connectionId');
       const clearCleanupTimer = (id: string) => {
         clearTimeout(cleanupTimers.get(id));
         cleanupTimers.delete(id);
@@ -825,13 +821,11 @@ export function createHTTPTransport<
       };
 
       const control = async (controlOperations: Array<FateLiveControlOperation>) => {
-        if (closed || !connected) {
+        if (closed || !connectionId) {
           return;
         }
-        const connectionGeneration = generation;
         const { signal } = controlController;
-        const isCurrentConnection = () =>
-          !closed && !signal.aborted && connected && connectionGeneration === generation;
+        const isCurrentConnection = () => !closed && !signal.aborted && !!connectionId;
         let registrations: Set<string> | undefined;
 
         try {
@@ -861,7 +855,7 @@ export function createHTTPTransport<
               body: JSON.stringify({
                 connectionId,
                 operations: activeOperations,
-                version: 1,
+                version: 2,
               } satisfies FateLiveControlRequest),
               headers: controlHeaders,
               method: 'POST',
@@ -927,12 +921,11 @@ export function createHTTPTransport<
         }
       };
 
-      const handleOpen = () => {
-        if (closed) {
-          return;
+      const handleReady = (event: Event) => {
+        if (opened) {
+          resetControl();
         }
-        connected = true;
-        generation++;
+        connectionId = (event as MessageEvent<string>).data;
         if (!opened) {
           opened = true;
           for (const operation of operations.values()) {
@@ -982,18 +975,17 @@ export function createHTTPTransport<
           return;
         }
 
-        connected = false;
+        connectionId = undefined;
         reportError(event);
       };
       const openSource = () => {
-        sourceUrl.searchParams.set('connectionId', connectionId);
         const stream = new EventSourceCtor(sourceUrl.href, { withCredentials: true });
         const whileCurrent = (handler: (event: Event) => void) => (event: Event) => {
           if (!closed && stream === source) {
             handler(event);
           }
         };
-        stream.addEventListener('open', whileCurrent(handleOpen));
+        stream.addEventListener('ready', whileCurrent(handleReady));
         stream.addEventListener('error', whileCurrent(handleError));
         for (const type of ['message', 'next', 'connection']) {
           stream.addEventListener(type, whileCurrent(handleLiveMessage));
@@ -1034,10 +1026,9 @@ export function createHTTPTransport<
               setTimeout(() => {
                 // A fresh ID isolates the new stream from late control requests
                 // against the old one. Keep replay cursors for active readers.
-                connected = false;
+                connectionId = undefined;
                 resetControl();
                 source.close();
-                connectionId = createLiveConnectionId();
                 source = openSource();
               }, liveRegistrationCleanupTimeout),
             );

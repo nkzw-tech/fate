@@ -54,8 +54,13 @@ test.each([true, false])(
     });
     const open = async () => {
       const response = await server.handleLiveRequest(new Request(endpoint));
+      expect(new URL(endpoint).searchParams.has('connectionId')).toBe(false);
       stream.dispatchEvent(new Event('open'));
-      return response.body!;
+      const reader = response.body!.getReader();
+      const ready = new TextDecoder().decode((await reader.read()).value);
+      expect(ready).toMatch(/^event: ready\ndata: .+\n\n$/);
+      stream.dispatchEvent(new MessageEvent('ready', { data: ready.split('data: ')[1].trim() }));
+      return reader;
     };
     let body = await open();
     try {

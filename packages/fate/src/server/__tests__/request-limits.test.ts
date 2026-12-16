@@ -12,12 +12,15 @@ type Viewer = { __typename: 'Viewer'; id: string };
 const viewerView = dataView<Viewer>('Viewer')({ id: true });
 const viewerSource: SourceDefinition<Viewer> = { id: 'id', view: viewerView };
 
-const createServer = (limits: { maxBodyBytes?: number; maxOperations?: number } = {}) => {
+const createServer = (
+  limits: { maxBodyBytes?: number; maxOperations?: number } = {},
+  live: { allowLegacyConnections?: boolean } = {},
+) => {
   const resolve = vi.fn(() => ({ __typename: 'Viewer' as const, id: 'v1' }));
   const context = vi.fn(() => ({}));
   const fate = createFateServer({
     context,
-    live: createLiveEventBus(),
+    live: { bus: createLiveEventBus(), ...live },
     queries: { viewer: { resolve } },
     roots: { viewer: viewerView },
     sources: {
@@ -199,4 +202,39 @@ test('the native transport reports oversized requests as bad requests', async ()
     code: 'BAD_REQUEST',
     status: 413,
   });
+});
+
+const openLive = (id?: string) =>
+  new Request('http://local/fate/live' + (id ? `?connectionId=${id}` : ''));
+
+test('legacy and server-issued live IDs cannot control or replace each other', async () => {
+  const { fate } = createServer();
+  const reader = (await fate.handleLiveRequest(openLive())).body!.getReader();
+  const ready = new TextDecoder().decode((await reader.read()).value);
+  const connectionId = /^event: ready\ndata: (.+)\n\n$/.exec(ready)![1];
+  const control = async (version: number) =>
+    (
+      await fate.handleLiveRequest(
+        post(
+          JSON.stringify({ connectionId, operations: [{ id: '1', kind: 'unsubscribe' }], version }),
+        ),
+      )
+    ).status;
+  expect(await control(1)).toBe(404);
+  const legacy = await fate.handleLiveRequest(openLive(connectionId));
+  expect(await control(1)).toBe(200);
+  await legacy.body!.cancel();
+  expect(await control(1)).toBe(404);
+  expect(await control(2)).toBe(200);
+  await reader.cancel();
+  expect(await control(2)).toBe(404);
+});
+
+test('legacy live connections can be disabled without disabling native streams', async () => {
+  const { context, fate } = createServer({}, { allowLegacyConnections: false });
+  expect((await fate.handleLiveRequest(openLive('old'))).status).toBe(400);
+  expect(context).not.toHaveBeenCalled();
+  const response = await fate.handleLiveRequest(openLive());
+  expect(response.status).toBe(200);
+  await response.body!.cancel();
 });

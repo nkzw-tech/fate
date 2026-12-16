@@ -66,6 +66,10 @@ class MockEventSource {
     }
   }
 
+  ready(id: string = crypto.randomUUID()) {
+    this.emit('ready', new MessageEvent('ready', { data: id }));
+  }
+
   message(data: unknown, type = 'message') {
     this.emit(type, { data: JSON.stringify(data) } as MessageEvent);
   }
@@ -177,6 +181,7 @@ const openLiveStream = async () => {
   await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
   const source = MockEventSource.instances[0]!;
   source.emit('open');
+  source.ready('issued');
   return source;
 };
 
@@ -304,7 +309,7 @@ test('handles named native SSE live entity events emitted by the server', async 
   const postCall = fetch.mock.calls[0];
   expect(postCall[0]).toBe('http://local/fate/live');
   expect(JSON.parse(String(postCall[1]?.body ?? '{}'))).toEqual({
-    connectionId: expect.any(String),
+    connectionId: 'issued',
     operations: [
       {
         entityId: '1',
@@ -314,7 +319,7 @@ test('handles named native SSE live entity events emitted by the server', async 
         type: 'Post',
       },
     ],
-    version: 1,
+    version: 2,
   });
 
   source.message(
@@ -356,6 +361,9 @@ test('subscribes after the native SSE stream recovers from an initial error', as
     expect(fetch).not.toHaveBeenCalled();
 
     source.emit('open');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fetch).not.toHaveBeenCalled();
+    source.ready();
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     const [, init] = fetch.mock.calls[0]!;
     expect(JSON.parse(String(init?.body)).operations).toEqual([
@@ -408,7 +416,7 @@ test('closes the native SSE stream without unsubscribing from a closed connectio
   const disposeC = transport.subscribeById?.('Post', '3', new Set(['id']), undefined, handlers);
   const disposeD = transport.subscribeById?.('Post', '4', new Set(['id']), undefined, handlers);
   await waitFor(() => expect(MockEventSource.instances).toHaveLength(2));
-  MockEventSource.instances[1]!.emit('open');
+  MockEventSource.instances[1]!.ready();
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
   disposeC?.();
   disposeD?.();
@@ -443,7 +451,7 @@ test.each(['subscribe', 'unsubscribe', 'reconnect'] as const)(
     } else if (operation === 'unsubscribe') {
       disposeA?.();
     } else {
-      source.emit('open');
+      source.ready();
     }
     await waitFor(() => expect(headers).toHaveBeenCalledTimes(3));
 
@@ -463,7 +471,7 @@ test.each(['subscribe', 'unsubscribe', 'reconnect'] as const)(
       undefined,
       handlers,
     );
-    MockEventSource.instances[1]!.emit('open');
+    MockEventSource.instances[1]!.ready();
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
     expect(MockEventSource.instances[1]!.closed).toBe(false);
     disposeNext?.();
@@ -508,7 +516,7 @@ test.each([
       nextHandlers,
     );
     if (closed) {
-      MockEventSource.instances[1]!.emit('open');
+      MockEventSource.instances[1]!.ready();
     }
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
 
@@ -1361,12 +1369,11 @@ test('reopens the native live stream if a disposed registration never settles', 
     await vi.advanceTimersByTimeAsync(10_000);
     expect(source.closed).toBe(true);
     const reopened = MockEventSource.instances[1]!;
-    expect(new URL(reopened.url).searchParams.get('connectionId')).not.toBe(
-      new URL(source.url).searchParams.get('connectionId'),
-    );
-    reopened.emit('open');
+    expect(reopened.url).toBe(source.url);
+    reopened.ready('fresh');
     await vi.advanceTimersByTimeAsync(0);
     const init = fetch.mock.calls[2]?.[1];
+    expect(JSON.parse(String(init?.body)).connectionId).toBe('fresh');
     expect(JSON.parse(String(init?.body)).operations).toEqual([
       expect.objectContaining({ entityId: 'keep', id: '1', lastEventId: 'last-seen' }),
     ]);
@@ -1509,7 +1516,7 @@ test('splits oversized native reconnect batches and preserves replay cursors', a
       }),
     );
     fetch.mockResolvedValueOnce(new Response(null, { status: 413 }));
-    source.emit('open');
+    source.ready();
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
     const batches = fetch.mock.calls
       .slice(2)
@@ -1552,7 +1559,7 @@ test('a native control refusal on reconnect reaches only the denied subscription
   const second = transport.subscribeById!('Post', 'b', new Set(['id']), undefined, allowed);
   const source = await openLiveStream();
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-  source.emit('open');
+  source.ready();
   await waitFor(() => expect(denied).toHaveBeenCalledOnce());
   expect(denied.mock.calls[0][0]).toBeInstanceOf(FateEntityError);
   expect(denied.mock.calls[0][0]).toMatchObject({ code: 'FORBIDDEN' });
@@ -1596,7 +1603,7 @@ test('a transient list registration failure retries on reconnect', async () => {
   const source = await openLiveStream();
   await waitFor(() => expect(onLiveError).toHaveBeenCalledOnce());
   expect(source.closed).toBe(false);
-  source.emit('open');
+  source.ready();
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
   dispose();
 });
@@ -1649,7 +1656,7 @@ test('native recovery orders new events after the snapshot and cancels on delete
   const dispose = transport.subscribeById!('Post', '1', ['title'], undefined, { onData, onDelete });
   const source = await openLiveStream();
   try {
-    source.emit('open');
+    source.ready();
     await waitFor(() => expect(reads).toHaveLength(1));
     source.message({ event: { data: { title: 'Newer' } }, id: '1', kind: 'next' });
     expect(onData).not.toHaveBeenCalled();
@@ -1659,12 +1666,12 @@ test('native recovery orders new events after the snapshot and cancels on delete
     await waitFor(() =>
       expect(onData.mock.calls.map(([data]) => data.title)).toEqual(['Snapshot', 'Newer']),
     );
-    source.emit('open');
+    source.ready();
     await waitFor(() => expect(reads).toHaveLength(2));
     source.message({ event: { delete: true }, id: '1', kind: 'next' });
     expect(onDelete).toHaveBeenCalledWith('1');
     expect(reads[1].aborted).toBe(true);
-    source.emit('open');
+    source.ready();
     await waitFor(() => expect(reads).toHaveLength(3));
     dispose();
     expect(reads[2].aborted).toBe(true);

@@ -234,6 +234,8 @@ type MutationDefinition<Context, Input = unknown, Output = unknown> = {
 type LiveConfig<Context> =
   | LiveEventBus
   | {
+      /** Accept native clients that send their connection ID in the URL. */
+      allowLegacyConnections?: boolean;
       /** Decide once for each subscription and resubscription. */
       authorize?: LiveAuthorization<Context>;
       bus: LiveEventBus;
@@ -452,7 +454,7 @@ export type FateServerManifest = Readonly<{
 
 const jsonHeaders = { 'content-type': 'application/json; charset=utf-8' } as const;
 const sseHeaders = {
-  'cache-control': 'no-cache',
+  'cache-control': 'no-store',
   connection: 'keep-alive',
   'content-type': 'text/event-stream; charset=utf-8',
 } as const;
@@ -675,7 +677,7 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
 const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
   if (
     !isRecord(value) ||
-    value.version !== 1 ||
+    (value.version !== 1 && value.version !== 2) ||
     typeof value.connectionId !== 'string' ||
     !Array.isArray(value.operations)
   ) {
@@ -914,7 +916,7 @@ export function createFateServer<
   };
 
   const liveConfig = live && ('subscribe' in live ? { bus: live } : live);
-  const { authorize, bus: liveBus, maxQueueSize } = liveConfig || {};
+  const { allowLegacyConnections = true, authorize, bus: liveBus, maxQueueSize } = liveConfig || {};
   const liveMaxQueueSize =
     typeof maxQueueSize === 'number' && Number.isFinite(maxQueueSize) && maxQueueSize >= 0
       ? Math.floor(maxQueueSize)
@@ -1562,7 +1564,7 @@ export function createFateServer<
     adapterContext?: AdapterContext,
   ): Promise<FateProtocolResponse> => {
     const body = assertLiveControlRequest(await parseJSON(request, maxBodyBytes, maxOperations));
-    const connection = liveConnections.get(body.connectionId);
+    const connection = liveConnections.get(`${body.version}:${body.connectionId}`);
     if (!connection || connection.closed) {
       throw new FateRequestError('NOT_FOUND', 'Live connection not found.');
     }
@@ -1683,8 +1685,8 @@ export function createFateServer<
         }
 
         const url = new URL(request.url);
-        const connectionId = url.searchParams.get('connectionId');
-        if (!connectionId) {
+        const legacy = url.searchParams.get('connectionId');
+        if (legacy !== null && (!allowLegacyConnections || !legacy)) {
           throw new FateRequestError('BAD_REQUEST', 'Invalid fate live request.');
         }
 
@@ -1692,10 +1694,15 @@ export function createFateServer<
         if (request.signal.aborted) {
           throw new FateRequestError('BAD_REQUEST', 'Live request was aborted.', { status: 499 });
         }
+        // A legacy client must never be able to replace a server-issued stream.
+        const secret = legacy === null ? crypto.randomUUID() : null;
+        const connectionId = secret ? `2:${secret}` : `1:${legacy}`;
         const liveController = new AbortController();
         const abortLive = () => liveController.abort();
         request.signal.addEventListener('abort', abortLive, { once: true });
-        cleanupLiveConnection(connectionId);
+        if (!secret) {
+          cleanupLiveConnection(connectionId);
+        }
 
         const stream = new ReadableStream<Uint8Array>({
           cancel: abortLive,
@@ -1719,7 +1726,11 @@ export function createFateServer<
             };
             connection.drainInterval = setInterval(() => void drainLiveConnection(connection), 100);
             liveConnections.set(connectionId, connection);
-            controller.enqueue(encoder.encode(sseComment('connected')));
+            controller.enqueue(
+              encoder.encode(
+                secret ? `event: ready\ndata: ${secret}\n\n` : sseComment('connected'),
+              ),
+            );
           },
         });
 
