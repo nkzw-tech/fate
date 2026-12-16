@@ -109,6 +109,7 @@ test('native root lists sharing a view use their own ordering', async () => {
 const createServer = (
   options: {
     liveMaxQueueSize?: number;
+    maxPageSize?: number;
     postByIds?: SourceByIdsHandler<TestContext, unknown, Post>;
   } = {},
 ) => {
@@ -153,6 +154,7 @@ const createServer = (
       options.liveMaxQueueSize == null
         ? live
         : { bus: live, maxQueueSize: options.liveMaxQueueSize },
+    maxPageSize: options.maxPageSize,
     mutations: {
       'post.explode': {
         resolve: () => {
@@ -1114,4 +1116,27 @@ test('registers mutually recursive data views through shared roots', async () =>
     },
   });
   expect(fate.manifest.types).toEqual({ Author: true, Post: true });
+});
+
+test('a native page limit rejects oversized operations independently and bounds the default', async () => {
+  const { fate } = createServer({ maxPageSize: 1 });
+  const response = await fate.handleRequest(
+    postJSON('http://local/fate', {
+      operations: [{ first: 2 }, { last: 2 }, {}, { first: 1 }].map((args, i) => ({
+        args,
+        id: String(i),
+        kind: 'list',
+        name: 'posts',
+        select: ['id'],
+      })),
+      version: 1,
+    }),
+  );
+  const error = { error: { code: 'BAD_REQUEST' }, ok: false };
+  const page = {
+    data: { items: [{ node: { id: '1' } }], pagination: { hasNext: true } },
+    ok: true,
+  };
+  expect(await response.json()).toMatchObject({ results: [error, error, page, page] });
+  expect(() => createServer({ maxPageSize: 0 })).toThrow('maxPageSize');
 });

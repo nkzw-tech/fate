@@ -1,6 +1,11 @@
 import type { AnyTRPCProcedure } from '@trpc/server';
 import type { AnyRecord } from '../types.ts';
-import { connectionInput, type ConnectionInput, type ConnectionProcedure } from './connection.ts';
+import {
+  connectionInput,
+  rethrowProcedureError,
+  type ConnectionInput,
+  type ConnectionProcedure,
+} from './connection.ts';
 import type { DataView, ListViews, PolymorphicList } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveSourceByIds, resolveSourcePage } from './executor.ts';
@@ -151,7 +156,7 @@ export function createSourceProcedures<
           input,
           registry,
           source,
-        }),
+        }).catch(rethrowProcedureError),
     );
   }
 
@@ -220,6 +225,7 @@ export function bindViewProcedures<
 >(
   defaults: SourceProcedureFactoryDefaults<Context, Procedure, Connection> & {
     getSource: <Item extends AnyRecord>(view: DataView<Item>) => SourceDefinition<Item>;
+    maxPageSize?: number;
   },
 ) {
   const procedures = bindSourceProcedures(defaults);
@@ -246,7 +252,12 @@ export function bindViewProcedures<
         list: defaults.procedure
           .input(connectionInput)
           .query(({ ctx, input }: { ctx: Context; input: ConnectionInput }) =>
-            resolvePolymorphicList({ ctx, input, list: view, sources: defaults }),
+            resolvePolymorphicList({
+              ctx,
+              input: { ...input, maxPageSize: defaults.maxPageSize },
+              list: view,
+              sources: defaults,
+            }).catch(rethrowProcedureError),
           ),
       };
     }

@@ -117,17 +117,42 @@ export type ConnectionWindow = {
   take: number;
 };
 
+export function pageLimit(limit?: number, adapterLimit?: number) {
+  if (limit === undefined) {
+    return adapterLimit;
+  }
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit >= Number.MAX_SAFE_INTEGER) {
+    throw new Error(
+      'fate: maxPageSize must be a positive safe integer with room for a lookahead row.',
+    );
+  }
+  return adapterLimit === undefined ? limit : Math.min(limit, adapterLimit);
+}
+
+// A low-level adapter takes the extra row needed to detect another page.
+export function checkPageTake(take: number, maxPageSize?: number) {
+  if (
+    maxPageSize !== undefined &&
+    (!Number.isSafeInteger(take) || take < 0 || take > maxPageSize + 1)
+  ) {
+    throw new FateRequestError('BAD_REQUEST', 'Invalid pagination arguments.');
+  }
+}
+
 export function connectionWindow(
   { after, before, first, last }: AnyRecord = {},
   defaultSize = 20,
+  maxPageSize?: number,
 ): ConnectionWindow {
-  const size = first !== undefined ? first : last !== undefined ? last : defaultSize;
+  const fallback = maxPageSize === undefined ? defaultSize : Math.min(defaultSize, maxPageSize);
+  const size = first !== undefined ? first : last !== undefined ? last : fallback;
   if (
     (after !== undefined && typeof after !== 'string') ||
     (before !== undefined && typeof before !== 'string') ||
     (after !== undefined && before !== undefined) ||
-    (first !== undefined && last !== undefined) ||
+    (last !== undefined && (first !== undefined || after !== undefined)) ||
     typeof size !== 'number' ||
+    (maxPageSize !== undefined && size > maxPageSize) ||
     !Number.isSafeInteger(size) ||
     size < 0 ||
     size >= Number.MAX_SAFE_INTEGER
@@ -142,13 +167,14 @@ export function connectionWindow(
   };
 }
 
-export function nestedWindow(args?: AnyRecord) {
-  return args &&
-    (args.after !== undefined ||
-      args.before !== undefined ||
-      args.first !== undefined ||
-      args.last !== undefined)
-    ? connectionWindow(args)
+export function nestedWindow(args?: AnyRecord, maxPageSize?: number) {
+  return maxPageSize !== undefined ||
+    (args &&
+      (args.after !== undefined ||
+        args.before !== undefined ||
+        args.first !== undefined ||
+        args.last !== undefined))
+    ? connectionWindow(args, 20, maxPageSize)
     : undefined;
 }
 
@@ -188,6 +214,7 @@ export async function resolveConnection<TContext, TItem, TNode, TInput extends C
   getCursor = getIdCursor,
   input,
   map,
+  maxPageSize,
   query,
 }: {
   ctx: TContext;
@@ -195,9 +222,10 @@ export async function resolveConnection<TContext, TItem, TNode, TInput extends C
   getCursor?: (node: TNode) => ConnectionCursor;
   input: TInput;
   map?: MapFn<TContext, TItem, TNode, TInput>;
+  maxPageSize?: number;
   query: QueryFn<TContext, TItem, TInput>;
 }): Promise<ConnectionResult<TNode>> {
-  const window = connectionWindow(input.args, defaultSize);
+  const window = connectionWindow(input.args, defaultSize, maxPageSize);
   const rawItems = await query({ ctx, input, ...window, skip: window.cursor ? 1 : undefined });
   const limitedItems = limitPage(rawItems, window);
   const nodes = map
@@ -334,12 +362,22 @@ export function toConnectionResult<Item extends AnyRecord, Context>(
   return (result ? { ...item, ...result } : item) as Item;
 }
 
+// Only tRPC procedures need this optional peer, and only on rejected requests.
+export async function rethrowProcedureError(error: unknown): Promise<never> {
+  if (error instanceof FateRequestError && error.code === 'BAD_REQUEST') {
+    const { TRPCError } = await import('@trpc/server');
+    throw new TRPCError({ cause: error, code: error.code });
+  }
+  throw error;
+}
+
 /**
  * Wraps a tRPC procedure to handle cursor-based pagination with consistent
  * connection semantics.
  */
 export function withConnection<TProcedure extends ProcedureLike>(
   procedure: TProcedure,
+  options?: { maxPageSize?: number },
 ): <
   TItem,
   TNode = TItem,
@@ -360,7 +398,8 @@ export function withConnection<TProcedure extends ProcedureLike>(
     ConnectionInputWithAdditional<TAdditionalInput>
   >;
 }) => ConnectionProcedure<ConnectionInputWithAdditional<TAdditionalInput>, ConnectionResult<TNode>>;
-export function withConnection(procedure: ProcedureLike) {
+export function withConnection(procedure: ProcedureLike, options?: { maxPageSize?: number }) {
+  const maxPageSize = pageLimit(options?.maxPageSize);
   return <
     TItem,
     TNode = TItem,
@@ -405,10 +444,11 @@ export function withConnection(procedure: ProcedureLike) {
         ctx,
         defaultSize,
         getCursor,
-        input,
+        input: maxPageSize === undefined ? input : { ...input, maxPageSize },
         map,
+        maxPageSize,
         query,
-      });
+      }).catch(rethrowProcedureError);
     }) as ConnectionProcedure<
       ConnectionInputWithAdditional<TAdditionalInput>,
       ConnectionResult<TNode>

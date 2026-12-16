@@ -9,7 +9,7 @@
 
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
-import { withConnection } from './connection.ts';
+import { checkPageTake, pageLimit, withConnection } from './connection.ts';
 import { attachComputedState, isDataView, type DataView } from './dataView.ts';
 import {
   createSourceRegistry,
@@ -55,6 +55,7 @@ type PrismaViewsInput<Context> =
   | DataViewModule;
 
 type PrismaSourceAdapterOptions<Context> = {
+  maxPageSize?: number;
   prisma?: (ctx: Context) => unknown;
   views: PrismaViewsInput<Context>;
 };
@@ -107,6 +108,7 @@ export type PrismaSourceAdapter<Context> = {
   getSource: <Item extends AnyRecord = AnyRecord>(
     target: SourceTarget<Item>,
   ) => SourceDefinition<Item, unknown>;
+  maxPageSize?: number;
   registry: SourceRegistry<Context>;
   resolveById: <Item extends AnyRecord = AnyRecord>(options: {
     ctx: Context;
@@ -314,11 +316,13 @@ const getConflictingCountRequests = <Context>(
 };
 
 export function createPrismaSourceAdapter<Context>({
+  maxPageSize,
   prisma,
   views,
 }: PrismaSourceAdapterOptions<Context>): PrismaSourceAdapter<Context> {
   const viewConfigs = createPrismaViewConfigs({ prisma, views });
   const sourceDefinitions = createSourceDefinitions(viewConfigs, {
+    maxPageSize: pageLimit(maxPageSize),
     nestedCursorApplied: true,
     resolveRelation: inferPrismaRelation,
   });
@@ -587,6 +591,7 @@ export function createPrismaSourceAdapter<Context>({
     skip?: number;
     take: number;
   }) => {
+    checkPageTake(take, maxPageSize);
     const delegate = getDelegate(ctx, plan.source as Source);
 
     if (!delegate.findMany) {
@@ -631,6 +636,7 @@ export function createPrismaSourceAdapter<Context>({
     fetchByIds,
     fetchConnection,
     getSource,
+    maxPageSize,
     registry,
     resolveById: <Item extends AnyRecord = AnyRecord>({
       ctx,
@@ -719,10 +725,11 @@ export function createPrismaFate<Context, Procedure extends ProcedureLike>({
   procedure: Procedure;
 }) {
   const adapter = createPrismaSourceAdapter<Context>(options);
-  const connection = withConnection(procedure);
+  const connection = withConnection(procedure, options);
   const procedures = bindViewProcedures<Context, Procedure, typeof connection>({
     createConnectionProcedure: connection,
     getSource: adapter.getSource,
+    maxPageSize: options.maxPageSize,
     procedure,
     registry: adapter.registry,
   });

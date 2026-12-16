@@ -1,6 +1,6 @@
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
-import { arrayToConnection, isConnectionResult } from './connection.ts';
+import { arrayToConnection, isConnectionResult, nestedWindow } from './connection.ts';
 import { isDataView, getBaseDataView, type DataView, type ViewPlanNode } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveListPages } from './polymorphicList.ts';
@@ -13,18 +13,23 @@ export function ownersAt(
   path: Array<string>,
   source?: SourceDefinition,
   args?: AnyRecord,
+  maxPageSize?: number,
 ) {
   let view = source?.view;
   for (const part of path) {
     const field = view?.fields[part];
     view = isDataView(field) ? field : undefined;
     args = getScopedArgs(args, part);
+    const window = view?.kind === 'list' ? nestedWindow(args, maxPageSize) : undefined;
     const next: Array<AnyRecord> = [];
     for (const row of rows) {
       const raw = row[part];
       const value =
-        args && view?.kind === 'list' && Array.isArray(raw)
-          ? arrayToConnection(raw, { args, cursorApplied: source?.nestedCursorApplied })
+        window && Array.isArray(raw)
+          ? arrayToConnection(raw, {
+              cursorApplied: source?.nestedCursorApplied,
+              window,
+            })
           : raw;
       if (isConnectionResult(value)) {
         for (const { node } of value.items) {
@@ -105,6 +110,7 @@ export async function resolveOwnerLists<Context>(
           input: {
             args,
             fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
+            maxPageSize: input.maxPageSize,
             [referenceScope]: input[referenceScope],
             select,
           },

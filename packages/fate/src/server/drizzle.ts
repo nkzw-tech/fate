@@ -32,7 +32,14 @@ import type { AnyColumn, SQLWrapper, Table, TableRelationalConfig } from 'drizzl
 import { PgColumn } from 'drizzle-orm/pg-core';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
-import { connectionPage, limitPage, withConnection, type ConnectionWindow } from './connection.ts';
+import {
+  checkPageTake,
+  connectionPage,
+  limitPage,
+  pageLimit,
+  withConnection,
+  type ConnectionWindow,
+} from './connection.ts';
 import type { ConnectionResult } from './connection.ts';
 import { attachComputedState, isDataView, type DataView } from './dataView.ts';
 import {
@@ -113,6 +120,7 @@ type DrizzleViewsInput = Array<DataView<AnyRecord> | DrizzleViewConfig<AnyRecord
 
 type DrizzleSourceAdapterOptions<Context> = {
   db: DrizzleDatabaseInput<Context>;
+  maxPageSize?: number;
   /** Enable grouped pagination on databases that support window functions. */
   nestedPaginationBatching?: boolean;
   nestedPaginationConcurrency?: number;
@@ -167,6 +175,7 @@ export type DrizzleSourceAdapter<Context> = {
   getSource: <Item extends AnyRecord = AnyRecord>(
     target: SourceTarget<Item>,
   ) => SourceDefinition<Item, unknown>;
+  maxPageSize?: number;
   registry: SourceRegistry<Context>;
   resolveById: <Item extends AnyRecord = AnyRecord>(options: {
     ctx: Context;
@@ -765,6 +774,7 @@ const resolveManyToManyConfig = ({
 
 export function createDrizzleSourceAdapter<Context>({
   db,
+  maxPageSize,
   nestedPaginationBatching = false,
   nestedPaginationConcurrency,
   schema,
@@ -784,6 +794,7 @@ export function createDrizzleSourceAdapter<Context>({
     viewConfigs.map((config) => [config.view.fields, config]),
   );
   const sourceDefinitions = createSourceDefinitions(viewConfigs, {
+    maxPageSize: pageLimit(maxPageSize),
     resolveRelation: ({ config, field, kind, target }) => {
       if (!metadata) {
         return undefined;
@@ -1715,8 +1726,9 @@ export function createDrizzleSourceAdapter<Context>({
     extra?: DrizzleQueryExtra;
     plan: SourcePlan<Item, Context>;
     take: number;
-  }) =>
-    hydrateRows(
+  }) => {
+    checkPageTake(take, maxPageSize);
+    return hydrateRows(
       await queryNodePage({
         baseWhere: extra?.where,
         ctx,
@@ -1728,6 +1740,7 @@ export function createDrizzleSourceAdapter<Context>({
       plan.root,
       ctx,
     ) as Promise<Array<Item>>;
+  };
 
   const registry = createSourceRegistry<Context>(
     sourceDefinitions.map((source) => [
@@ -1755,6 +1768,7 @@ export function createDrizzleSourceAdapter<Context>({
     fetchByIds,
     fetchConnection,
     getSource,
+    maxPageSize,
     registry,
     resolveById: <Item extends AnyRecord = AnyRecord>({
       ctx,
@@ -1843,10 +1857,11 @@ export function createDrizzleFate<Context, Procedure extends ProcedureLike>({
   procedure: Procedure;
 }) {
   const adapter = createDrizzleSourceAdapter<Context>(options);
-  const connection = withConnection(procedure);
+  const connection = withConnection(procedure, options);
   const procedures = bindViewProcedures<Context, Procedure, typeof connection>({
     createConnectionProcedure: connection,
     getSource: adapter.getSource,
+    maxPageSize: options.maxPageSize,
     procedure,
     registry: adapter.registry,
   });

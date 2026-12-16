@@ -297,6 +297,16 @@ app.all('/fate/live', handler);
 
 By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The client batches requests made in the same turn, so size the limits for your busiest page.
 
+### Limiting page sizes
+
+Pass `maxPageSize: 500` to `createFateServer` to allow up to 500 items per page. The maximum is optional. It applies independently to each root or nested connection, including mixed lists and lists queried by owner. An explicit `first` or `last` above the limit fails with `BAD_REQUEST`. When a maximum is configured, even nested lists without pagination arguments get a page of up to 20 items by default, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
+
+You can set the same option on the Prisma and Drizzle adapters, including `createPrismaFate` and `createDrizzleFate`. When both server and adapter specify a maximum, the smaller one applies. Standalone resolvers accept `createResolver({ maxPageSize, ... })` and tRPC procedures can use `withConnection(procedure, { maxPageSize })`.
+
+Forward the resolver's `input` when reading through a source. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
+
+Live recovery currently refreshes the entire loaded window in one request. A maximum below the number of loaded items can prevent that refresh. Account for how far readers paginate before enabling the limit on live lists.
+
 Configure the Vite plugin with the native transport:
 
 ::: code-group

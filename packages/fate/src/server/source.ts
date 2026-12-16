@@ -1,6 +1,6 @@
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
-import { limitPage } from './connection.ts';
+import { limitPage, pageLimit } from './connection.ts';
 import {
   createViewPlan,
   getBaseDataView,
@@ -22,6 +22,7 @@ import { resolveReferences } from './references.ts';
 export type SourceInput<Args = Record<string, unknown>> = {
   args?: Args;
   fieldFailure?: FieldFailureHandler;
+  maxPageSize?: number;
   [referenceScope]?: ReferenceScope;
   select: Iterable<string>;
 };
@@ -86,6 +87,7 @@ export type SourceRelationConfig = Partial<SourceRelationKeyConfig> & {
 export type SourceDefinition<Item extends AnyRecord = AnyRecord, Adapter = unknown> = {
   adapter?: Adapter;
   id: string;
+  maxPageSize?: number;
   /** Whether the adapter applies cursors before returning nested list rows. */
   nestedCursorApplied?: boolean;
   orderBy?: SourceOrder;
@@ -258,6 +260,7 @@ type SourceRelationContext<Adapter = unknown> = {
 export function createSourceDefinitions<Adapter = unknown>(
   configs: Array<SourceConfig<AnyRecord, Adapter>>,
   options?: {
+    maxPageSize?: number;
     nestedCursorApplied?: boolean;
     resolveRelation?: (context: SourceRelationContext<Adapter>) => SourceRelationConfig | undefined;
   },
@@ -266,6 +269,7 @@ export function createSourceDefinitions<Adapter = unknown>(
     createSourceDefinition(config.view, {
       adapter: config.adapter,
       id: config.id ?? 'id',
+      maxPageSize: options?.maxPageSize,
       nestedCursorApplied: options?.nestedCursorApplied,
       orderBy: config.orderBy,
     }),
@@ -364,11 +368,12 @@ export const getNestedSelection = (select: Iterable<string>, field: string): Arr
 };
 
 export const getNestedSourceInput = (
-  { args, fieldFailure, [referenceScope]: scope, select }: SourceInput,
+  { args, fieldFailure, maxPageSize, [referenceScope]: scope, select }: SourceInput,
   field: string,
 ): SourceInput => ({
   args: getScopedArgs(args, field),
   fieldFailure: fieldFailure && ((error, path) => fieldFailure(error, `${field}.${path}`)),
+  maxPageSize,
   [referenceScope]: scope,
   select: getNestedSelection(select, field),
 });
@@ -426,10 +431,12 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
   window?: Parameters<typeof limitPage>[1],
 ) {
   const { args, ctx, fieldFailure, orderBy, registry, select, source } = options;
+  const maxPageSize = pageLimit(options.maxPageSize, source.maxPageSize);
   const plan = createViewPlan({
     args,
     ctx,
     fieldFailure,
+    maxPageSize,
     nestedCursorApplied: source.nestedCursorApplied,
     select,
     view: source.view,
@@ -444,12 +451,13 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
     if (!registry) {
       throw new Error('fate: queryByOwner and reference require a source registry.');
     }
+    const input = maxPageSize === options.maxPageSize ? options : { ...options, maxPageSize };
     result.resolveMany = async (items) => {
       const values =
         references &&
         (await resolveReferences(
           ctx as Context,
-          options,
+          input,
           registry,
           references,
           window ? limitPage(items, window) : items,
@@ -458,7 +466,7 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
       if (ownerLists) {
         await resolveOwnerLists(
           ctx as Context,
-          options,
+          input,
           registry,
           ownerLists,
           window ? limitPage(rows, window) : rows,

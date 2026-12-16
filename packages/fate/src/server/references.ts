@@ -54,7 +54,13 @@ export async function resolveReferences<Context>(
           `fate: Reference '${path}' requires a byIds handler for '${field.view.typeName}'.`,
         );
       }
-      const owners = ownersAt(items, path.split('.').slice(0, -1), input.source, input.args);
+      const owners = ownersAt(
+        items,
+        path.split('.').slice(0, -1),
+        input.source,
+        input.args,
+        input.maxPageSize,
+      );
       const links = new Map<AnyRecord, Target | null>();
       values.set(path, links);
       const targets = new Map<string, Target>();
@@ -79,6 +85,7 @@ export async function resolveReferences<Context>(
         args: getScopedArgs(input.args, path),
         ctx,
         fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
+        maxPageSize: input.maxPageSize,
         [referenceScope]: scope,
         registry,
         select,

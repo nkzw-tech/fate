@@ -109,15 +109,18 @@ export function paginationFixture(
     concurrency = 10,
     direction = 'asc',
     fields = ['children.id', 'children.rank'],
+    maxPageSize,
   }: {
     args?: Record<string, Record<string, string | number | undefined>>;
     batching?: boolean;
     concurrency?: number;
     direction?: 'asc' | 'desc';
     fields?: Array<string>;
+    maxPageSize?: number;
   } = {}) => {
     const adapter = createDrizzleSourceAdapter({
       db,
+      maxPageSize,
       nestedPaginationBatching: batching,
       nestedPaginationConcurrency: concurrency,
       views: [

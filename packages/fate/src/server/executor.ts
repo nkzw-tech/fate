@@ -1,4 +1,5 @@
 import type { AnyRecord } from '../types.ts';
+import { checkPageTake } from './connection.ts';
 import {
   createSourcePlan,
   type SourceInput,
@@ -174,6 +175,7 @@ async function readConnection<Context, Item extends AnyRecord>(
   lookahead: boolean,
 ) {
   const { ctx, cursor, direction, extra, input, orderBy, registry, skip, source, take } = options;
+  checkPageTake(take, input.maxPageSize);
   const plan = createSourcePlan(
     { ...input, ctx, orderBy, registry, source },
     lookahead ? options : undefined,

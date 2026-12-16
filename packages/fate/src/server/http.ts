@@ -16,7 +16,13 @@ import type {
 import { FateRequestError, toProtocolError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
-import { isConnectionResult, resolveConnection, type ConnectionResult } from './connection.ts';
+import {
+  connectionWindow,
+  isConnectionResult,
+  pageLimit,
+  resolveConnection,
+  type ConnectionResult,
+} from './connection.ts';
 import {
   isDataView,
   isOwnerList,
@@ -46,6 +52,7 @@ type MaybePromise<T> = T | Promise<T>;
 
 type SourceResolver<Context> = {
   getSource: (view: DataView<AnyRecord>) => SourceDefinition;
+  maxPageSize?: number;
   registry: SourceRegistry<Context>;
 };
 
@@ -348,6 +355,8 @@ type FateServerOptions<
   maxBodyBytes?: number;
   /** Maximum operations per native HTTP or live control POST. Defaults to 250. */
   maxOperations?: number;
+  /** Limit the number of items on each page, including nested connections. */
+  maxPageSize?: number;
   mutations?: ContextualDefinitions<Mutations, MutationDefinition<Context, any, any>>;
   queries?: ContextualDefinitions<Queries, QueryDefinition<Context, any, any>>;
   roots: Roots;
@@ -880,6 +889,7 @@ export function createFateServer<
   live,
   maxBodyBytes = 1024 * 1024,
   maxOperations = 250,
+  maxPageSize: limitPerPage,
   mutations,
   queries,
   roots,
@@ -894,6 +904,7 @@ export function createFateServer<
   SourceContext
 >): FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext> {
   type Context = RequestContext & SourceContext;
+  const maxPageSize = pageLimit(limitPerPage, sources.maxPageSize);
   const liveConfig = live && ('subscribe' in live ? { bus: live } : live);
   const {
     allowLegacyConnections = true,
@@ -1004,6 +1015,7 @@ export function createFateServer<
         ...(scope && { [referenceScope]: scope }),
         ...(capture && { fieldFailure: capture.fieldFailure }),
         args: operation.args,
+        maxPageSize,
         select: operation.select,
       };
 
@@ -1039,6 +1051,19 @@ export function createFateServer<
       if (operation.kind === 'list' || operation.kind === 'query') {
         const custom = (operation.kind === 'list' ? lists : queries)?.[operation.name];
         if (custom) {
+          if (operation.kind === 'list' && maxPageSize !== undefined) {
+            const { direction, take } = connectionWindow(
+              input.args,
+              lists?.[operation.name]?.defaultSize,
+              maxPageSize,
+            );
+            if (input.args?.first === undefined && input.args?.last === undefined) {
+              input.args = {
+                ...input.args,
+                [direction === 'forward' ? 'first' : 'last']: take - 1,
+              };
+            }
+          }
           return {
             data: collect(await custom.resolve({ ctx, input, select: operation.select })),
             id: operation.id,
@@ -1067,6 +1092,7 @@ export function createFateServer<
             await resolveConnection({
               ctx,
               input,
+              maxPageSize,
               query: ({ ctx, cursor, direction, input, skip, take }) =>
                 resolveSourcePage({
                   ctx,
@@ -1328,6 +1354,7 @@ export function createFateServer<
 
             const input = {
               args: operation.args,
+              maxPageSize,
               select: select ?? operation.select,
             };
             const capture =
@@ -1387,6 +1414,7 @@ export function createFateServer<
                     input: {
                       ...(capture && { fieldFailure: capture.fieldFailure }),
                       args: operation.selectionArgs,
+                      maxPageSize,
                       select: operation.select,
                     },
                     registry: sources.registry,

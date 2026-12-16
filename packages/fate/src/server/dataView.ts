@@ -7,6 +7,7 @@ import { AnyRecord } from '../types.ts';
 import {
   isConnectionResult,
   nestedWindow,
+  pageLimit,
   toConnectionResult,
   type ConnectionResult,
   type ConnectionWindow,
@@ -304,6 +305,7 @@ const assignPath = <Context>(
   args: AnyRecord | undefined,
   selectedPaths: Set<string>,
   view: DataView<AnyRecord>,
+  maxPageSize?: number,
   root = node,
   dependency = false,
 ) => {
@@ -349,7 +351,7 @@ const assignPath = <Context>(
         }
         const parts = dep.path.split('.');
         if (referenceDependency(view, parts)) {
-          assignPath(node, parts, path, args, selectedPaths, view, root, true);
+          assignPath(node, parts, path, args, selectedPaths, view, maxPageSize, root, true);
         }
       }
       node.computeds.set(segment, field);
@@ -397,7 +399,7 @@ const assignPath = <Context>(
     if (!relationNode) {
       relationNode = createSelectedNode(field, nextPath, args);
       if (field.kind === 'list') {
-        relationNode.window = nestedWindow(relationNode.args);
+        relationNode.window = nestedWindow(relationNode.args, maxPageSize);
       }
       node.relations.set(segment, relationNode);
     }
@@ -412,7 +414,7 @@ const assignPath = <Context>(
       return;
     }
 
-    assignPath(relationNode, rest, nextPath, args, selectedPaths, field, root);
+    assignPath(relationNode, rest, nextPath, args, selectedPaths, field, maxPageSize, root);
   }
 };
 
@@ -573,6 +575,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   args,
   ctx,
   fieldFailure,
+  maxPageSize,
   nestedCursorApplied,
   select: initialSelect,
   view,
@@ -580,6 +583,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   args?: AnyRecord;
   ctx?: Context;
   fieldFailure?: FieldFailureHandler;
+  maxPageSize?: number;
   nestedCursorApplied?: boolean | 'auto';
   select: Iterable<string>;
   view: DataView<Item>;
@@ -594,7 +598,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
       continue;
     }
 
-    assignPath(root, path.split('.'), null, args, selectedPaths, view);
+    assignPath(root, path.split('.'), null, args, selectedPaths, view, maxPageSize);
   }
 
   const resolve = async (item: Item, references?: ReferenceValues): Promise<AnyRecord> =>
@@ -634,16 +638,25 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
 export function createResolver<Item extends AnyRecord, Context = unknown>({
   args,
   ctx,
+  maxPageSize,
   select,
   view,
 }: {
   args?: AnyRecord;
   ctx?: Context;
+  maxPageSize?: number;
   select: Iterable<string>;
   view: DataView<Item>;
 }) {
   // Standalone resolvers accept either the selected Prisma page or an in-memory array.
-  const plan = createViewPlan({ args, ctx, nestedCursorApplied: 'auto', select, view });
+  const plan = createViewPlan({
+    args,
+    ctx,
+    maxPageSize: pageLimit(maxPageSize),
+    nestedCursorApplied: 'auto',
+    select,
+    view,
+  });
   if (plan.root.references) {
     throw new Error('fate: Use createSourcePlan with a registry for reference.');
   }

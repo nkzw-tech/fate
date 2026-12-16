@@ -108,7 +108,7 @@ export async function resolveListPages<Context, Views extends ListViews>(
     selected.add(path);
   }
 
-  const window = connectionWindow(input.args);
+  const window = connectionWindow(input.args, 20, input.maxPageSize);
   const entriesByPage = await query(window);
   const idsByType = new Map<string, Set<string>>();
   const pages = entriesByPage.map((entries) => {

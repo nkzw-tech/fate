@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/sqlite-proxy';
 import { expect, test, vi } from 'vite-plus/test';
 import { dataView, list } from '../dataView.ts';
 import { createDrizzleFate, createDrizzleSourceAdapter } from '../drizzle.ts';
+import { createFateServer } from '../http.ts';
 import { createPrismaFate, createPrismaSourceAdapter } from '../prisma.ts';
 
 const Post = dataView<{ id: string; rank: number }>('Post')({ id: true, rank: true });
@@ -92,4 +93,67 @@ test('generated tRPC procedures use each list wrapper’s order', async () => {
     2,
     expect.objectContaining({ orderBy: [{ rank: 'desc' }, { id: 'asc' }] }),
   );
+});
+
+test('an adapter only accepts a single lookahead row beyond the maximum', async () => {
+  const findMany = vi.fn(async () => []);
+  const adapter = createPrismaSourceAdapter({ maxPageSize: 2, views });
+  const page = (take: number) =>
+    adapter.resolveConnection({
+      ctx: { prisma: { post: { findMany } } },
+      direction: 'forward',
+      input,
+      take,
+      view: views.ascending,
+    });
+  await expect(page(4)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  expect(findMany).not.toHaveBeenCalled();
+  await page(3);
+  expect(findMany).toHaveBeenCalledOnce();
+});
+
+test('custom native lists receive bounded defaults and cannot overread through a source', async () => {
+  const findMany = vi.fn(async () => []);
+  const sources = createPrismaSourceAdapter({ maxPageSize: 50, views });
+  const server = createFateServer({
+    context: () => ({ prisma: { post: { findMany } } }),
+    lists: {
+      search: {
+        resolve: async ({ ctx, input }) => {
+          await sources.resolveConnection({
+            ctx,
+            direction: 'forward',
+            input,
+            take: Number(input.args?.first ?? 20) + 1,
+            view: views.ascending,
+          });
+          return { items: [], pagination: { hasNext: false, hasPrevious: false } };
+        },
+      },
+    },
+    maxPageSize: 2,
+    roots: views,
+    sources,
+  });
+  const response = await server.handleRequest(
+    new Request('http://local/fate', {
+      body: JSON.stringify({
+        operations: [{ id: '1', kind: 'list', name: 'search', select: ['id'] }],
+        version: 1,
+      }),
+      method: 'POST',
+    }),
+  );
+  expect(await response.json()).toMatchObject({ results: [{ ok: true }] });
+  expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 3 }));
+  await expect(
+    sources.resolveConnection({
+      ctx: { prisma: { post: { findMany } } },
+      direction: 'forward',
+      input: { ...input, maxPageSize: 2 },
+      take: 21,
+      view: views.ascending,
+    }),
+  ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  expect(findMany).toHaveBeenCalledOnce();
 });

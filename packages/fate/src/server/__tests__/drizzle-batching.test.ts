@@ -169,3 +169,19 @@ test.each([{ first: -1 }, { first: 1.5 }, { first: 2, last: 1 }, { after: 'b', b
     }
   },
 );
+
+test.each([true, false])(
+  'a page limit also bounds implicit nested Drizzle pages (batching: %s)',
+  async (batching) => {
+    const fixture = paginationFixture(2);
+    try {
+      const { result, rowsRead } = await fixture.run({ args: {}, batching, maxPageSize: 2 });
+      // The second parent has no children. Read two rows and one lookahead for the first.
+      expect(rowsRead).toBe(2 + 3);
+      expect(result[0].children).toMatchObject({ items: [{}, {}], pagination: { hasNext: true } });
+      await expect(fixture.run({ maxPageSize: 1 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    } finally {
+      fixture.close();
+    }
+  },
+);

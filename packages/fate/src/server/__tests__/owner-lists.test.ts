@@ -405,3 +405,24 @@ test('tRPC procedures and custom source plans share list hydration below a relat
   });
   expect(owners.mock.calls).toEqual([[['ada']], [['ada']]]);
 });
+
+test('tRPC rejects oversized owner and mixed list pages before querying membership', async () => {
+  const membership = vi.fn();
+  const user = dataView<UserRow>('User')({
+    id: true,
+    threads: list({ Thread: threadView }, { queryByOwner: membership, typeName: 'ThreadItem' }),
+  });
+  const feed = list({ Thread: threadView }, { query: membership, typeName: 'FeedItem' });
+  const t = initTRPC.create();
+  const fate = createPrismaFate({ maxPageSize: 1, procedure: t.procedure, views: { feed, user } });
+  const caller = t
+    .router({ feed: fate.procedures(feed).list, user: fate.procedures(user).byId })
+    .createCaller({ prisma });
+  await expect(caller.feed({ args: { last: 2 }, select: ['title'] })).rejects.toMatchObject({
+    code: 'BAD_REQUEST',
+  });
+  await expect(
+    caller.user({ args: { threads: { first: 2 } }, ids: ['ada'], select: ['threads.title'] }),
+  ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  expect(membership).not.toHaveBeenCalled();
+});
