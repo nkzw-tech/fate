@@ -103,6 +103,26 @@ test.each([false, true])(
 );
 
 test.each([false, true])(
+  'a late refresh skips deleted records and keeps the surviving cursors aligned (nested: %s)',
+  async (nested) => {
+    const { client, metadata, pending, refresh } = await setup(nested);
+    client.write('User', { id: '2', name: 'Original' }, new Set(['id', 'name']), undefined, 'none');
+    const refreshing = refresh();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    client.deleteRecord('User', '2');
+    const response = page('3');
+    response.items.unshift(...page('2').items);
+    pending[0].resolve(response);
+    await refreshing;
+    expect(client.store.read('User:2')).toBeUndefined();
+    expect(client.store.getListState(metadata.key)).toMatchObject({
+      cursors: ['3'],
+      ids: ['User:3'],
+    });
+  },
+);
+
+test.each([false, true])(
   'a newer refresh replaces the list without a late page restoring its old window (nested: %s)',
   async (nested) => {
     const { client, load, metadata, pending, refresh } = await setup(nested);

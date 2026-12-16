@@ -7805,7 +7805,7 @@ export class FateClient<
               normalization,
               input,
             );
-            if (!this.canReferenceEntity(id, entry.node as AnyRecord)) {
+            if (!this.store.read(id) || !this.canReferenceEntity(id, entry.node as AnyRecord)) {
               continue;
             }
             ids.push(id);
@@ -8369,7 +8369,7 @@ export class FateClient<
                 initializeChild,
               );
 
-              if (this.canReferenceEntity(childId, node as AnyRecord)) {
+              if (this.store.read(childId) && this.canReferenceEntity(childId, node as AnyRecord)) {
                 ids.push(childId);
                 cursors.push(cursor);
               }
