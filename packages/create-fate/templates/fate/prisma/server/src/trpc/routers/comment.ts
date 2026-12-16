@@ -96,10 +96,11 @@ export const commentRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const comment = await ctx.prisma.comment.findUnique({
-        select: { authorId: true },
-        where: { id: input.id },
-      });
+      if (!ctx.sessionUser) {
+        throw new TRPCError({ code: 'UNAUTHORIZED', message: 'You must be logged in.' });
+      }
+      const where = { authorId: ctx.sessionUser.id, id: input.id };
+      const comment = await ctx.prisma.comment.findUnique({ select: { id: true }, where });
 
       if (!comment) {
         throw new TRPCError({
@@ -116,7 +117,7 @@ export const commentRouter = router({
 
       let result = (await ctx.prisma.comment.delete({
         select: getCommentSelection(select),
-        where: { id: input.id },
+        where,
       })) as CommentItem & { post?: { _count?: { comments: number } } };
 
       if (result.post?._count) {

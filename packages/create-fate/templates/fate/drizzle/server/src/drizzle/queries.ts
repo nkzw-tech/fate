@@ -1,4 +1,4 @@
-import { eq, ilike, sql } from 'drizzle-orm';
+import { and, eq, ilike, sql } from 'drizzle-orm';
 import db, { type Database, type Transaction } from './db.ts';
 import { comment, post } from './schema.ts';
 
@@ -63,21 +63,12 @@ export const createCommentRecord = async ({
   return created?.id ?? null;
 };
 
-export const deleteCommentRecord = async (id: string, runtimeDb?: RuntimeDb) => {
-  const [deleted] = await resolveDb(runtimeDb)
+export const deleteCommentRecord = async (id: string, authorId: string) => {
+  const [deleted] = await db
     .delete(comment)
-    .where(eq(comment.id, id))
+    .where(and(eq(comment.id, id), eq(comment.authorId, authorId)))
     .returning({ id: comment.id, postId: comment.postId });
   return deleted ?? null;
-};
-
-export const findCommentPostId = async (id: string, runtimeDb?: RuntimeDb) => {
-  const [result] = await resolveDb(runtimeDb)
-    .select({ postId: comment.postId })
-    .from(comment)
-    .where(eq(comment.id, id))
-    .limit(1);
-  return result?.postId ?? null;
 };
 
 export const postExists = async (id: string) => {

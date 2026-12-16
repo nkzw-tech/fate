@@ -6,7 +6,6 @@ import {
   commentSearchWhere,
   createCommentRecord,
   deleteCommentRecord,
-  findCommentPostId,
   likePostRecord,
   postExists,
   unlikePostRecord,
@@ -158,19 +157,14 @@ export const fateServer = createFateServer({
         id: z.string().min(1, 'Comment id is required'),
       }),
       resolve: async ({ ctx, input }: ResolverOptions<{ id: string }>) => {
-        const postId = await findCommentPostId(input.id);
-        if (!postId) {
-          throw new FateRequestError('NOT_FOUND', 'Comment not found.');
-        }
-
-        const deleted = await deleteCommentRecord(input.id);
+        const deleted = await deleteCommentRecord(input.id, requireUser(ctx).id);
         if (!deleted) {
           throw new FateRequestError('NOT_FOUND', 'Comment not found.');
         }
 
         const post = await source.resolveById({
           ctx,
-          id: postId,
+          id: deleted.postId,
           input: { select: ['commentCount', 'id'] },
           view: postSummaryDataView,
         });

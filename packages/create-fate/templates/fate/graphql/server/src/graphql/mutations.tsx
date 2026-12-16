@@ -207,11 +207,12 @@ builder.mutationField('commentDelete', (t) =>
     args: {
       input: t.arg({ required: true, type: CommentDeleteInput }),
     },
-    resolve: async (query, _root, { input }) => {
-      const comment = await prisma.comment.findUnique({
-        select: { authorId: true, postId: true },
-        where: { id: input.id },
-      });
+    resolve: async (query, _root, { input }, { sessionUser }) => {
+      if (!sessionUser) {
+        throw new Error('You must be logged in.');
+      }
+      const where = { authorId: sessionUser.id, id: input.id };
+      const comment = await prisma.comment.findUnique({ select: { postId: true }, where });
 
       if (!comment) {
         throw new Error('Comment not found.');
@@ -219,7 +220,7 @@ builder.mutationField('commentDelete', (t) =>
 
       const result = await prisma.comment.delete({
         ...query,
-        where: { id: input.id },
+        where,
       });
 
       live.connection('Post.comments', { id: comment.postId }).deleteEdge('Comment', input.id);

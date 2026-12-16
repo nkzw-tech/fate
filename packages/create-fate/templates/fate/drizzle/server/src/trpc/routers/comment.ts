@@ -6,7 +6,6 @@ import {
   commentSearchWhere,
   createCommentRecord,
   deleteCommentRecord,
-  findCommentPostId,
   postExists,
 } from '../../drizzle/queries.ts';
 import { fate, live, procedure, router } from '../init.ts';
@@ -84,15 +83,10 @@ export const commentRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const postId = await findCommentPostId(input.id);
-      if (!postId) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Comment not found',
-        });
+      if (!ctx.sessionUser) {
+        throw new TRPCError({ code: 'UNAUTHORIZED', message: 'You must be logged in.' });
       }
-
-      const deleted = await deleteCommentRecord(input.id);
+      const deleted = await deleteCommentRecord(input.id, ctx.sessionUser.id);
       if (!deleted) {
         throw new TRPCError({
           code: 'NOT_FOUND',
@@ -100,6 +94,7 @@ export const commentRouter = router({
         });
       }
 
+      const { postId } = deleted;
       const post = await fate.resolveById({
         ctx,
         id: postId,

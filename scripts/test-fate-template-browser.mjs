@@ -129,12 +129,15 @@ try {
     await input.fill(comment);
     await input.locator('..').getByRole('button', { exact: true, name: 'Post comment' }).click();
     await expect(input).toHaveValue('', { timeout: 30_000 });
-    if (hasBackend) {
+    const searchComments = async () => {
       await observer.goto(`${url}search`);
       const search = observer.getByPlaceholder('Search comments...', { exact: true });
       // The input receives focus when React attaches its ref.
       await expect(search).toBeFocused({ timeout: 30_000 });
       await search.fill(comment);
+    };
+    if (hasBackend) {
+      await searchComments();
     } else {
       // Live delivery can briefly overlap the optimistic comment before reconciliation.
       await expect(page.getByText(comment, { exact: true })).toHaveCount(1, { timeout: 30_000 });
@@ -142,7 +145,25 @@ try {
     }
     await expect(observer.getByText(comment, { exact: true })).toBeVisible({ timeout: 30_000 });
 
-    if (!hasBackend) {
+    if (hasBackend) {
+      const deleteButton = (tab) =>
+        tab
+          .getByText(comment, { exact: true })
+          .locator('..')
+          .getByRole('button', { name: 'Delete comment' });
+      await expect(deleteButton(observer)).toHaveCount(0);
+      const deleted = page.waitForResponse((response) => {
+        const request = response.request();
+        return (
+          request.method() === 'POST' &&
+          /comment(?:\.delete|Delete)/.test(request.url() + request.postData())
+        );
+      });
+      await deleteButton(page).click();
+      expect((await deleted).ok()).toBe(true);
+      await searchComments();
+      await expect(observer.getByText('No matches for', { exact: false })).toBeVisible();
+    } else {
       await page.getByText('Logout', { exact: true }).click();
       await expect(page.getByRole('link', { exact: true, name: 'Login' }).first()).toBeVisible();
       await expect(page.getByText('Latest posts', { exact: true })).toBeVisible();

@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { useView, view, ViewRef } from 'react-fate';
 import { useFateClient } from 'react-fate';
 import type { Comment } from '../fate/graphql.ts';
+import AuthClient from '../user/AuthClient.tsx';
 import { Button } from './Button.tsx';
 import Link from './Link.tsx';
 
@@ -33,6 +34,7 @@ export default function CommentCard({
   const fate = useFateClient();
   const comment = useView(CommentView, commentRef);
   const { author } = comment;
+  const { data: session } = AuthClient.useSession();
 
   return (
     <div
@@ -43,26 +45,29 @@ export default function CommentCard({
         <p className="font-medium text-gray-900 dark:text-gray-200">
           {author?.name ?? 'Anonymous'}
         </p>
-        <Button
-          className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
-          onClick={async () => {
-            await fate.mutations.comment.delete({
-              delete: true,
-              input: { id: comment.id },
-              optimistic: {
-                post: { commentCount: post.commentCount - 1, id: post.id },
-              },
-              view: view<Comment>()({
-                id: true,
-                post: { commentCount: true },
-              }),
-            });
-          }}
-          size="sm"
-          variant="ghost"
-        >
-          <X size={14} />
-        </Button>
+        {author && author.id === session?.user.id ? (
+          <Button
+            aria-label="Delete comment"
+            className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
+            onClick={async () => {
+              await fate.mutations.comment.delete({
+                delete: true,
+                input: { id: comment.id },
+                optimistic: {
+                  post: { commentCount: post.commentCount - 1, id: post.id },
+                },
+                view: view<Comment>()({
+                  id: true,
+                  post: { commentCount: true },
+                }),
+              });
+            }}
+            size="sm"
+            variant="ghost"
+          >
+            <X size={14} />
+          </Button>
+        ) : null}
       </Stack>
       <p className="text-foreground/80">{comment.content}</p>
       {link && (
