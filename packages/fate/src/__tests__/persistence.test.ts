@@ -247,6 +247,36 @@ test.each(['scope', 'mutation'] as const)(
   },
 );
 
+test('a failed journal reread after saving preserves both mutation promises', async () => {
+  const storage = memoryStorage();
+  const { read, writeBatch } = storage;
+  let committed = false;
+  let failed = false;
+  storage.writeBatch = async (entries) => {
+    await writeBatch(entries);
+    committed ||= entries.some(([key]) => key.includes('journal'));
+  };
+  storage.read = async (key) => {
+    if (committed && !failed && key === 'account:1') {
+      failed = true;
+      throw new Error('Transient read failure');
+    }
+    return read(key);
+  };
+  let online = false;
+  const { client, mutate, session } = setup({ online: () => online, storage });
+  const input = { id: '1', title: 'Saved' };
+  const submission = client.mutations.edit({ input });
+  const completion = expect(submission).resolves.toMatchObject({ result: input });
+  await expect(submission.locallyPersisted).resolves.toBeUndefined();
+  expect(session.getSnapshot().mutations).toMatchObject([{ input, status: 'queued' }]);
+  online = true;
+  session.retry();
+  await completion;
+  expect(failed).toBe(true);
+  expect(mutate).toHaveBeenCalledOnce();
+});
+
 test('failed durable admission rejects the local milestone and permits a later retry', async () => {
   const current = setup();
   await current.session.ready;

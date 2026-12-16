@@ -701,45 +701,36 @@ class Session implements PersistenceRuntime {
         // invocation, including work queued by tabs without storage notifications.
         await this.reconcile(data);
         const base = await this.cache.mutationBase(decodeCommand(encoded));
-        data.mutations.push({
+        const entry = {
           attempts: 0,
           base,
           command: encoded,
           id,
           scope: base.scope,
           status: 'queued',
-        });
-        return base;
+        } satisfies PendingJournalEntry;
+        data.mutations.push(entry);
+        return { data, entry };
       }, true);
     });
     // Failed admission must not prevent the next invocation from being saved.
     this.mutationAdmission = admission.catch(() => {});
-    const base = await admission;
-    if (!this.connected) {
-      // Disconnect can end delivery while the journal write is committing.
-      onPersisted();
-      this.assertConnected();
-    }
-    this.cache.restoreBase(decodeClientHydrationState(base.data, undefined, true));
+    const { data, entry } = await admission;
+    // The write committed even if we disconnected or the next journal read fails.
+    onPersisted();
+    this.assertConnected();
+    this.cache.restoreBase(decodeClientHydrationState(entry.base.data, undefined, true));
     const result = new Promise((resolve, reject) => this.waiters.set(id, { reject, resolve }));
     try {
       if (!this.operations.has(id)) {
-        this.operations.set(id, this.prepareOperation(decodeCommand(encoded), id));
+        this.operations.set(id, this.prepareOperation(this.command(entry), id));
       }
     } catch (error) {
       await this.fail(id, error);
       return result;
     }
-    void result.catch(() => {});
-    try {
-      await this.refresh();
-      this.assertActive();
-    } catch (error) {
-      this.report(error);
-      this.retry();
-      throw error;
-    }
-    onPersisted();
+    this.publish(data);
+    this.retry();
     return result;
   }
 
