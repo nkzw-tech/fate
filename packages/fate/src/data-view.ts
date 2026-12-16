@@ -217,7 +217,7 @@ export type ReferenceField<
   V extends DataView<AnyRecord> = DataView<AnyRecord>,
   Key extends string = string,
 > = {
-  from?: Key;
+  from?: Key | undefined;
   kind: 'reference';
   view: V;
 };
