@@ -75,12 +75,13 @@ export const fate = createFateServer<AppContext>({
 app.all('/fate/*', createHonoFateHandler(fate));
 ```
 
-If a client falls behind, fate closes its connection after 1,000 queued events. You can change the limit with `maxQueueSize`:
+If a client falls behind, fate closes its connection after 1,000 queued events. You can change the limit with `maxQueueSize`. Set `maxConnections` to limit simultaneous native streams per server instance. When full, the server refuses additional streams with HTTP 503. By default there is no connection limit.
 
 ```tsx
 export const fate = createFateServer<AppContext>({
   live: {
     bus: live,
+    maxConnections: 1000,
     maxQueueSize: 500,
   },
   roots: Root,

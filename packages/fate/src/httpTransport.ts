@@ -47,6 +47,7 @@ type EventSourceConstructor = new (
 ) => {
   addEventListener(type: string, listener: (event: Event) => void): void;
   close(): void;
+  readonly readyState?: number;
   removeEventListener(type: string, listener: (event: Event) => void): void;
 };
 
@@ -976,6 +977,20 @@ export function createHTTPTransport<
         }
 
         connectionId = undefined;
+        // A refused stream (e.g. at capacity) won't reconnect from CLOSED.
+        if (source.readyState === 2) {
+          closed = true;
+          resetControl();
+          nativeLiveClient = undefined;
+          const subscriptions = [...liveSubscriptions.values()];
+          liveSubscriptions.clear();
+          for (const subscription of subscriptions) {
+            subscription.nativeQueue?.reset();
+            reportSubscriptionError(subscription, event);
+            subscription.handlers.onClose?.();
+          }
+          return;
+        }
         reportError(event);
       };
       const openSource = () => {

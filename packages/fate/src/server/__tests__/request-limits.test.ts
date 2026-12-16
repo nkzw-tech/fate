@@ -14,7 +14,7 @@ const viewerSource: SourceDefinition<Viewer> = { id: 'id', view: viewerView };
 
 const createServer = (
   limits: { maxBodyBytes?: number; maxOperations?: number } = {},
-  live: { allowLegacyConnections?: boolean } = {},
+  live: { allowLegacyConnections?: boolean; maxConnections?: number } = {},
 ) => {
   const resolve = vi.fn(() => ({ __typename: 'Viewer' as const, id: 'v1' }));
   const context = vi.fn(() => ({}));
@@ -190,6 +190,7 @@ test('live control POSTs enforce both limits before looking up a connection', as
 test.each([0, -1, 1.5, Infinity, Number.NaN])('rejects invalid limits (%s)', (limit) => {
   expect(() => createServer({ maxBodyBytes: limit })).toThrow('maxBodyBytes');
   expect(() => createServer({ maxOperations: limit })).toThrow('maxOperations');
+  expect(() => createServer({}, { maxConnections: limit })).toThrow('maxConnections');
 });
 
 test('the native transport reports oversized requests as bad requests', async () => {
@@ -237,4 +238,25 @@ test('legacy live connections can be disabled without disabling native streams',
   const response = await fate.handleLiveRequest(openLive());
   expect(response.status).toBe(200);
   await response.body!.cancel();
+});
+
+test('native and legacy streams share capacity and release it on cancel or disconnect', async () => {
+  const { fate } = createServer({}, { maxConnections: 1 });
+  const abort = new AbortController();
+  const [first, second] = await Promise.all([
+    fate.handleLiveRequest(new Request(openLive(), { signal: abort.signal })),
+    fate.handleLiveRequest(openLive('old')),
+  ]);
+  expect(first.status).toBe(200);
+  expect(second.status).toBe(503);
+  abort.abort();
+  const legacy = await fate.handleLiveRequest(openLive('old'));
+  expect(legacy.status).toBe(200);
+  const replacement = await fate.handleLiveRequest(openLive('old'));
+  expect(replacement.status).toBe(200);
+  expect((await fate.handleLiveRequest(openLive())).status).toBe(503);
+  await replacement.body!.cancel();
+  const next = await fate.handleLiveRequest(openLive());
+  expect(next.status).toBe(200);
+  await next.body!.cancel();
 });

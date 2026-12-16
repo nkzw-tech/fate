@@ -42,6 +42,7 @@ class MockEventSource {
 
   readonly listeners = new Map<string, Set<(event: Event) => void>>();
   closed = false;
+  readyState = 0;
 
   constructor(
     readonly url: string,
@@ -1679,4 +1680,30 @@ test('native recovery orders new events after the snapshot and cancels on delete
     dispose();
     next.resolve(jsonResponse({ results: [], version: 1 }));
   }
+});
+
+test('a terminal native stream error retires the stream before the next subscription', async () => {
+  const fetch = liveControlFetch();
+  const transport = createHTTPTransport({
+    eventSource: resetMockEventSource(),
+    fetch,
+    url: '/fate',
+  });
+  const handlers = { onClose: vi.fn(), onData: vi.fn(), onError: vi.fn() };
+  const dispose = transport.subscribeById!('Post', '1', ['id'], undefined, handlers);
+  const other = transport.subscribeById!('Post', '2', ['id'], undefined, { onData: vi.fn() });
+  let next: () => void;
+  handlers.onError.mockImplementationOnce(() => {
+    next = transport.subscribeById!('Post', '3', ['id'], undefined, handlers);
+    other();
+  });
+  const source = MockEventSource.instances[0]!;
+  source.readyState = 2;
+  source.emit('error');
+  expect(handlers.onError).toHaveBeenCalledOnce();
+  expect(handlers.onClose).toHaveBeenCalledOnce();
+  dispose();
+  MockEventSource.instances[1]!.ready();
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  next!();
 });

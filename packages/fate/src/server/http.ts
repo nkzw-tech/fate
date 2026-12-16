@@ -239,6 +239,8 @@ type LiveConfig<Context> =
       /** Decide once for each subscription and resubscription. */
       authorize?: LiveAuthorization<Context>;
       bus: LiveEventBus;
+      /** Maximum number of simultaneous native streams on this server. */
+      maxConnections?: number;
       maxQueueSize?: number;
     };
 
@@ -892,7 +894,15 @@ export function createFateServer<
   SourceContext
 >): FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext> {
   type Context = RequestContext & SourceContext;
-  for (const [name, limit] of Object.entries({ maxBodyBytes, maxOperations })) {
+  const liveConfig = live && ('subscribe' in live ? { bus: live } : live);
+  const {
+    allowLegacyConnections = true,
+    authorize,
+    bus: liveBus,
+    maxConnections = Number.MAX_SAFE_INTEGER,
+    maxQueueSize,
+  } = liveConfig || {};
+  for (const [name, limit] of Object.entries({ maxBodyBytes, maxConnections, maxOperations })) {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
       throw new Error(`fate: ${name} must be a positive safe integer.`);
     }
@@ -915,8 +925,6 @@ export function createFateServer<
     }
   };
 
-  const liveConfig = live && ('subscribe' in live ? { bus: live } : live);
-  const { allowLegacyConnections = true, authorize, bus: liveBus, maxQueueSize } = liveConfig || {};
   const liveMaxQueueSize =
     typeof maxQueueSize === 'number' && Number.isFinite(maxQueueSize) && maxQueueSize >= 0
       ? Math.floor(maxQueueSize)
@@ -1697,12 +1705,18 @@ export function createFateServer<
         // A legacy client must never be able to replace a server-issued stream.
         const secret = legacy === null ? crypto.randomUUID() : null;
         const connectionId = secret ? `2:${secret}` : `1:${legacy}`;
-        const liveController = new AbortController();
-        const abortLive = () => liveController.abort();
-        request.signal.addEventListener('abort', abortLive, { once: true });
         if (!secret) {
           cleanupLiveConnection(connectionId);
         }
+        if (liveConnections.size >= maxConnections) {
+          throw new FateRequestError('INTERNAL_ERROR', 'Live service unavailable.', {
+            status: 503,
+          });
+        }
+
+        const liveController = new AbortController();
+        const abortLive = () => liveController.abort();
+        request.signal.addEventListener('abort', abortLive, { once: true });
 
         const stream = new ReadableStream<Uint8Array>({
           cancel: abortLive,
