@@ -1,5 +1,5 @@
 import { expect, expectTypeOf, test } from 'vite-plus/test';
-import { dataView, reference, list, type DataViewResult } from '../../server/dataView.ts';
+import { dataView, reference, list, resolver, type DataViewResult } from '../../server/dataView.ts';
 import { createSchema, isDataView } from '../schema.ts';
 
 type User = { id: string; name: string };
@@ -302,4 +302,27 @@ test('reference fields infer the nullable target independently of the stored key
   expect(schema.types).toContainEqual({ type: 'User' });
   expect(() => reference(list(user))).toThrow(/single/);
   expect(() => reference(dataView<User>('User')({ name: true }))).toThrow(/id/);
+});
+
+test.fails('carries never-persist markers on data view types and fields to the client', () => {
+  type Account = { id: string; name: string; ssn: string };
+  type Secret = { id: string; value: string };
+  // Data from another app that an app may only hold in memory.
+  // @ts-expect-error Remove this directive once fixed.
+  const secret = dataView<Secret>('Secret', { persist: false })({ id: true, value: true });
+  const account = dataView<Account>('Account')({
+    id: true,
+    name: true,
+    // @ts-expect-error Remove this directive once fixed.
+    ssn: { persist: false },
+    summary: resolver<Account, string>({
+      // @ts-expect-error Remove this directive once fixed.
+      persist: false,
+      resolve: ({ name }) => name,
+    }),
+  });
+  expect(createSchema([secret, account], {}).types).toEqual([
+    { persist: false, type: 'Secret' },
+    { persist: { exclude: ['ssn', 'summary'] }, type: 'Account' },
+  ]);
 });
