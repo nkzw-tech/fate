@@ -668,7 +668,19 @@ Void distributes live updates across requests and connected clients. It tracks a
 
 Pass `eventSource` to `VoidFateClient` or the generated `createFateClient` to supply your own `EventSource` constructor. Keep the constructor stable across renders. Use `releaseHiddenAfter` to change how long Void keeps a hidden tab's stream open. The default is 60,000 milliseconds. Pass `0` to release it immediately or `false` to keep it open.
 
-When a subscription resumes, fate uses Void 1.16's `onStatus` callback to refresh the record or loaded list window if Void reports missed events. With an older server that cannot compare topic cursors, the client requests a refresh on every successful resubscription.
+Pass `onLiveStatus` to either client to show one reconnect message for all live views. The callback starts with the first subscription. Replacing it on a React render keeps the same client and stream.
+
+```tsx
+<VoidFateClient
+  onLiveStatus={(status) => setRetryAt(status.state === 'retrying' ? status.retryAt : null)}
+>
+  {children}
+</VoidFateClient>
+```
+
+The shared stream reports `connecting`, `open`, `retrying`, `paused` while waiting for a hidden tab, and `closed` when the last subscription ends or the client closes. `retryAt` is a timestamp in milliseconds. This requires a Void client with [connection status](https://void.cloud/guide/live#connection-status) support.
+
+An open stream can still have individual topics retrying or refused. When a subscription resumes, fate uses Void 1.16's per-topic `onStatus` callback to refresh the record or loaded list window if Void reports missed events. With an older server that cannot compare topic cursors, the client requests a refresh on every successful resubscription.
 
 If the server revokes access, fate stops the affected subscription and reports `FORBIDDEN` through `onLiveError`. A list can keep receiving scoped updates if it loses access only to the shared broadcast topic.
 

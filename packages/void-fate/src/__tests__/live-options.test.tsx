@@ -11,7 +11,6 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useFateClient } from 'react-fate';
 import { afterAll, expect, test, vi } from 'vite-plus/test';
-import type { ConnectLiveStreamOptions } from 'void/live/client';
 
 // @ts-expect-error React test environment.
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -19,24 +18,7 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 type PostRow = { id: string; title: string };
 type Post = PostRow & { __typename: 'Post' };
 
-// Void's live stream client, recording how fate connects and subscribes.
-const live = vi.hoisted(() => ({
-  connect: vi.fn<(url: URL, options: ConnectLiveStreamOptions) => void>(),
-  generatedClient: '',
-}));
-
-vi.mock('void/live/client', () => ({
-  connectLiveStream: (url: URL, options: ConnectLiveStreamOptions) => {
-    live.connect(url, options);
-    return {
-      close() {},
-      connectionId: 'connection-1',
-      async subscribe() {
-        return async () => {};
-      },
-    };
-  },
-}));
+const live = vi.hoisted(() => ({ generatedClient: '' }));
 
 // The client the fate Vite plugin generates for a Void app with live views.
 vi.mock('react-fate/client', () => import(/* @vite-ignore */ live.generatedClient));
@@ -74,48 +56,82 @@ const {
 afterAll(() => rm(generatedDir, { force: true, recursive: true }));
 
 const PostView = view<Post>()({ title: true });
-class TestEventSource {
-  addEventListener() {}
-  close() {}
+class TestEventSource extends EventTarget {
+  static current: TestEventSource;
+  constructor(
+    _url: string,
+    readonly options?: { withCredentials?: boolean },
+  ) {
+    super();
+    TestEventSource.current = this;
+  }
+  close = vi.fn();
 }
 
 const options = {
   eventSource: TestEventSource,
-  fetch,
+  fetch: async (_input, init) => {
+    const { connectionId, operations } = JSON.parse(String(init?.body));
+    return Response.json({
+      accepted: true,
+      connectionId,
+      results: operations.map(({ id, kind, topic }: { id: string; kind: string; topic: string }) =>
+        topic === 'entity:Post:private'
+          ? { error: { code: 'FORBIDDEN', message: 'Refused' }, id, kind, ok: false }
+          : { id, kind, ok: true },
+      ),
+    });
+  },
   releaseHiddenAfter: 5000,
 } satisfies VoidClientOptions;
 
-const checkLiveOptions = (client: FateClientType<any, any>, releaseHiddenAfter: number | false) => {
-  const unsubscribe = client.subscribeLiveView(
-    PostView,
-    client.ref<Post>('Post', 'post-1', PostView),
-  );
+test('the generated Void client honors the hidden tab timeout and reports connection changes', async () => {
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, 'visibilityState', 'get');
+  const states: Array<string> = [];
+  const client = createFateClient({ ...options, onLiveStatus: ({ state }) => states.push(state) });
   try {
-    expect(live.connect.mock.calls.at(-1)?.[1]).toMatchObject({
-      eventSource: TestEventSource,
-      releaseHiddenAfter,
-      withCredentials: true,
-    });
-  } finally {
+    const unsubscribe = client.subscribeLiveView(
+      PostView,
+      client.ref<Post>('Post', 'post-1', PostView),
+    );
+    const source = TestEventSource.current;
+    expect(source.options?.withCredentials).toBe(true);
+    visibility.mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(source.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(source.close).toHaveBeenCalledOnce();
     unsubscribe();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(states).toEqual(['connecting', 'paused', 'closed']);
+  } finally {
+    client.closeLiveSubscriptions();
+    visibility.mockRestore();
+    vi.useRealTimers();
   }
-};
-
-test('the generated Void client forwards live options', () => {
-  checkLiveOptions(createFateClient(options), 5000);
 });
 
-test('VoidFateClient forwards live options and recreates the client only when they change', () => {
+test('VoidFateClient keeps the shared stream when callbacks change or a topic is refused', async () => {
   let client: FateClientType<any, any>;
   const Capture = () => {
     client = useFateClient();
     return null;
   };
   const root = createRoot(document.createElement('div'));
-  const render = (releaseHiddenAfter: number | false) =>
+  const onLiveError = vi.fn();
+  const first = vi.fn();
+  const next = vi.fn();
+  const render = (releaseHiddenAfter: number | false, onLiveStatus = first) =>
     act(() => {
       root.render(
-        <VoidFateClient {...options} releaseHiddenAfter={releaseHiddenAfter}>
+        <VoidFateClient
+          {...options}
+          onLiveError={onLiveError}
+          onLiveStatus={onLiveStatus}
+          releaseHiddenAfter={releaseHiddenAfter}
+        >
           <Capture />
         </VoidFateClient>,
       );
@@ -123,12 +139,36 @@ test('VoidFateClient forwards live options and recreates the client only when th
   try {
     render(0);
     const initial = client!;
-    checkLiveOptions(initial, 0);
-    render(0);
+    expect(first).not.toHaveBeenCalled();
+    const unsubscribe = initial.subscribeLiveView(
+      PostView,
+      initial.ref<Post>('Post', 'post-1', PostView),
+    );
+    expect(first.mock.calls).toEqual([[{ state: 'connecting' }]]);
+    const source = TestEventSource.current;
+    render(0, next);
     expect(client!).toBe(initial);
+    initial.subscribeLiveView(PostView, initial.ref<Post>('Post', 'private', PostView));
+    source.dispatchEvent(
+      new MessageEvent('ready', { data: JSON.stringify({ maxOperationsPerControlRequest: 100 }) }),
+    );
+    await vi.waitFor(() =>
+      expect(onLiveError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: 'FORBIDDEN' }),
+      ),
+    );
+    expect(next.mock.calls).toEqual([[{ state: 'open' }]]);
+    source.dispatchEvent(new Event('error'));
+    expect(next).toHaveBeenLastCalledWith({ retryAt: expect.any(Number), state: 'retrying' });
+    unsubscribe();
+    await vi.waitFor(() => expect(next).toHaveBeenLastCalledWith({ state: 'closed' }));
+    expect(next).toHaveBeenCalledTimes(3);
+    expect(first).toHaveBeenCalledTimes(1);
     render(false);
     expect(client!).not.toBe(initial);
-    checkLiveOptions(client!, false);
+    const stop = client!.subscribeLiveView(PostView, client!.ref<Post>('Post', 'post-1', PostView));
+    expect(TestEventSource.current).not.toBe(source);
+    stop();
   } finally {
     act(() => root.unmount());
   }

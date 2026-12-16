@@ -4,6 +4,11 @@ import type { Persistence } from './persistence-types.ts';
 
 export { createClientSource, type ClientSourceOptions } from './codegen/client.ts';
 
+/** State of the shared Void stream, independent of individual topics. */
+export type LiveConnectionStatus =
+  | { state: 'closed' | 'connecting' | 'open' | 'paused' }
+  | { retryAt: number; state: 'retrying' };
+
 /** Options for the client factory generated for Void. */
 export type VoidClientOptions = {
   eventSource?: EventSourceConstructor | undefined;
@@ -14,6 +19,7 @@ export type VoidClientOptions = {
   liveUrl?: string | URL | undefined;
   onFieldError?: ((error: FieldError) => void) | undefined;
   onLiveError?: ((error: unknown) => void) | undefined;
+  onLiveStatus?: ((status: LiveConnectionStatus) => void) | undefined;
   origin?: string | URL | undefined;
   persistence?: Persistence | undefined;
   /** Milliseconds before Void releases a hidden tab's stream, or false to keep it open. */

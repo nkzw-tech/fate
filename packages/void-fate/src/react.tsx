@@ -76,12 +76,12 @@ export type VoidFateClientProps<S extends ClientSchema = ClientSchema> = ClientS
 const sessionKeyPart = (value?: string | null) =>
   value == null ? '-' : `${value.length}:${value}`;
 
-function useErrorCallback<T>(callback?: (error: T) => void) {
+function useStableCallback<T>(callback?: (value: T) => void) {
   const latest = useRef(callback);
   useLayoutEffect(() => {
     latest.current = callback;
   }, [callback]);
-  return useCallback((error: T) => latest.current?.(error), []);
+  return useCallback((value: T) => latest.current?.(value), []);
 }
 
 export function VoidFateClient<const S extends ClientSchema>({
@@ -96,6 +96,7 @@ export function VoidFateClient<const S extends ClientSchema>({
   liveUrl,
   onFieldError,
   onLiveError,
+  onLiveStatus,
   origin,
   persistence,
   releaseHiddenAfter,
@@ -123,8 +124,9 @@ export function VoidFateClient<const S extends ClientSchema>({
       ? (key ?? getVoidFatePersistenceKey(userId))
       : undefined;
 
-  const handleFieldError = useErrorCallback(onFieldError);
-  const handleLiveError = useErrorCallback(onLiveError);
+  const handleFieldError = useStableCallback(onFieldError);
+  const handleLiveError = useStableCallback(onLiveError);
+  const handleLiveStatus = useStableCallback(onLiveStatus);
   const fate = useMemo(
     () =>
       createVoidFateClient(createFateClient, {
@@ -138,6 +140,7 @@ export function VoidFateClient<const S extends ClientSchema>({
         liveUrl,
         onFieldError: handleFieldError,
         onLiveError: handleLiveError,
+        onLiveStatus: handleLiveStatus,
         origin,
         persistence: persistenceKey
           ? createPersistence({
@@ -167,6 +170,7 @@ export function VoidFateClient<const S extends ClientSchema>({
       filter,
       handleFieldError,
       handleLiveError,
+      handleLiveStatus,
       headers,
       livePath,
       liveRetryMs,

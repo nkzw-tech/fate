@@ -1085,6 +1085,12 @@ const createVoidFetch = (options: VoidClientOptions): typeof fetch => {
   persistence?: import("@nkzw/fate").Persistence;
   url: string | URL;
 }`;
+  const voidLive = hasLive
+    ? `(url, connection) => {
+        const streamOptions = { ...connection, onStatus: options.onLiveStatus };
+        return connectLiveStream(new URL(url, globalThis.location?.href), streamOptions);
+      }`
+    : 'false';
   const clientSetup = voidTransport
     ? ` => {
   const origin = options.origin ?? getDefaultOrigin();
@@ -1100,7 +1106,7 @@ const createVoidFetch = (options: VoidClientOptions): typeof fetch => {
 ${mixedLists}      eventSource: options.eventSource,
       fetch: createVoidFetch(options),
       headers: options.headers,
-      live: ${hasLive ? '(url, options) => connectLiveStream(new URL(url, globalThis.location?.href), options)' : 'false'},
+      live: ${voidLive},
       liveRetryMs: options.liveRetryMs,
       liveUrl: toEndpointUrl(
         options.liveUrl,

@@ -554,9 +554,8 @@ test.each(['react-fate', 'vue-fate'] as const)(
     expect(sourceText).toContain('options: VoidClientOptions = {}');
     expect(sourceText).toContain("options.userId ? { ...init, credentials: 'include' } : init");
     expect(sourceText).toContain('url: toEndpointUrl(options.url');
-    expect(sourceText).toContain(
-      'connectLiveStream(new URL(url, globalThis.location?.href), options)',
-    );
+    expect(sourceText).toContain('connectLiveStream(new URL(url, globalThis.location?.href)');
+    expect(sourceText).toContain('onStatus: options.onLiveStatus');
   },
 );
 
