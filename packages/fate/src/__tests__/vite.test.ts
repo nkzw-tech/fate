@@ -748,6 +748,66 @@ test('codegen still rejects unresolved imports', async () => {
   await expect(generateWithImport("import 'virtual:typo';")).rejects.toThrow(/virtual:typo/);
 });
 
+// Like a localization compiler's Vite plugin (for example fbtee), an app plugin
+// rewrites marker calls at build time. The runtime marker throws, so code that
+// skipped the compiler fails as soon as it runs.
+const compiledSource = `
+  const compileMe = (text) => {
+    throw new Error('Not compiled: ' + text);
+  };
+  export const label = compileMe('hello');
+  if (label !== 'compiled:hello') throw new Error('Wrong label: ' + label);
+`;
+const compileMarkers = (code: string) =>
+  code.includes('compileMe(')
+    ? code.replaceAll(/compileMe\((['"])(.*?)\1\)/g, (_, _quote, text) =>
+        JSON.stringify(`compiled:${text}`),
+      )
+    : undefined;
+
+test.fails('codegen applies app plugins that compile source in transform', async () => {
+  const generated = await generateWithImport(compiledSource, [
+    { name: 'app-compiler', transform: compileMarkers },
+  ]);
+  expect(generated).toContain('prices');
+});
+
+test.fails('codegen keeps the transform hook of app plugins that also resolve modules', async () => {
+  // The compiler serves its own runtime, so codegen keeps the plugin for its
+  // resolveId and load hooks. Only its transform compiles the marker.
+  const runtimeModule = 'virtual:compiler-runtime';
+  const generated = await generateWithImport(
+    `import { compileMe } from '${runtimeModule}';
+    export const label = compileMe('hello');
+    if (label !== 'compiled:hello') throw new Error('Wrong label: ' + label);`,
+    [
+      {
+        load: (id) =>
+          id === `\0${runtimeModule}`
+            ? `export const compileMe = (text) => {
+                throw new Error('Not compiled: ' + text);
+              };`
+            : undefined,
+        name: 'app-compiler',
+        resolveId: (id) => (id === runtimeModule ? `\0${runtimeModule}` : undefined),
+        transform: compileMarkers,
+      },
+    ],
+  );
+  expect(generated).toContain('prices');
+});
+
+test('codegen applies app plugins that compile source in load', async () => {
+  const generated = await generateWithImport(compiledSource, [
+    {
+      load: async (id) =>
+        id.endsWith('/bindings.ts') ? compileMarkers(await readFile(id, 'utf8')) : undefined,
+      name: 'app-compiler',
+    },
+  ]);
+  expect(generated).toContain('prices');
+});
+
 // A server module that imports a package installed as a copy in node_modules
 // whose JavaScript entry loads TypeScript source, like a workspace package
 // installed with `file:`. The app lists it in `ssr.noExternal`, using a RegExp,
