@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import console from 'node:console';
-import { existsSync } from 'node:fs';
+import { existsSync, globSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
-import { URL } from 'node:url';
+import { pathToFileURL, URL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { chromium, expect } from '@playwright/test';
 
@@ -174,7 +174,12 @@ try {
     const posts = page.locator('article');
     await expect(posts).toHaveCount(10);
     await page.getByRole('button', { exact: true, name: 'Load more posts' }).click();
-    await expect.poll(() => posts.count()).toBeGreaterThan(10);
+    // The second page should complete the feed even when seeded posts share timestamps.
+    const [seed] = globSync(['seedData.ts', 'server/src/*/seedData.ts'], { cwd: projectRoot });
+    const { posts: seededPosts } = await import(pathToFileURL(join(projectRoot, seed)).href);
+    await expect
+      .poll(async () => (await posts.getByRole('link').allInnerTexts()).sort())
+      .toEqual(seededPosts.map(({ title }) => title).sort());
     const firstPost = posts.first().getByRole('link');
     const title = await firstPost.innerText();
     await firstPost.click();
