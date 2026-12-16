@@ -7,6 +7,17 @@ import { addSelectionPath, projectChildren, type SelectionTree } from './selecti
 import type { Transport } from './transport.ts';
 import type { AnyRecord, MutationShape, TypeConfig, FateRoots } from './types.ts';
 
+export class UnsupportedSelectionError extends Error {}
+
+export const hasAliases = (paths: Iterable<string>) => {
+  for (const path of paths) {
+    if (path.includes(':')) {
+      return true;
+    }
+  }
+  return false;
+};
+
 type Group = {
   errors?: ReadonlyArray<FieldError>;
   paths: Set<string>;
@@ -27,7 +38,9 @@ const groupsFor = (
     const start = memberStart?.(parts) ?? -1;
     const suffix = start < 0 ? '' : '.' + parts.splice(start).join('.');
     if (!allowTypeConditions && parts.some(typeCondition)) {
-      throw new Error('fate: viewFor requires a GraphQL selection or a list with multiple types.');
+      throw new UnsupportedSelectionError(
+        'fate: viewFor requires a GraphQL selection or a list with multiple types.',
+      );
     }
     const sources = parts.map(
       (_, index) =>
@@ -208,7 +221,7 @@ export const readAliases = (
   allowTypeConditions = false,
 ) => {
   const paths = new Set(select);
-  if (![...paths].some((path) => path.includes(':'))) {
+  if (!hasAliases(paths)) {
     return fetch(paths, args);
   }
   const groups = groupsFor(paths, memberStart, allowTypeConditions);
@@ -226,7 +239,9 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
     types: ReadonlyMap<string, TypeConfig>;
   },
   dispatch: () => Transport<M> = () => transport,
-): Transport<M> => {
+): Transport<M> & {
+  validateMutationSelection?: (name: string, select: Iterable<string>) => void;
+} => {
   if (transport.supportsAliases) {
     return transport;
   }
@@ -254,7 +269,16 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
           }
           return -1;
         };
-  const mutation = (
+  const mutationGroups = (name: string, select: Iterable<string>) => {
+    const groups = groupsFor(select, members(schema?.mutations.get(name)));
+    if (groups.length > 1) {
+      throw new UnsupportedSelectionError(
+        'fate: This mutation selection requires a transport with native alias support.',
+      );
+    }
+    return groups;
+  };
+  const mutation = async (
     name: string,
     select: ReadonlySet<string>,
     input: unknown,
@@ -265,15 +289,10 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
       selectionArgs?: AnyRecord,
     ) => Promise<unknown>,
   ) => {
-    if (![...select].some((path) => path.includes(':'))) {
+    if (!hasAliases(select)) {
       return execute(select, input, selectionArgs);
     }
-    const groups = groupsFor(select, members(schema?.mutations.get(name)));
-    if (groups.length > 1) {
-      return Promise.reject(
-        new Error('fate: This mutation selection requires a transport with native alias support.'),
-      );
-    }
+    const groups = mutationGroups(name, select);
     const group = groups[0];
     const nextInput =
       !transport.separateMutationSelectionArgs && isRecord(input) && isRecord(input.args)
@@ -362,7 +381,7 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
     subscribeById: transport.subscribeById
       ? (type, id, select, args, handlers) => {
           const paths = new Set(select);
-          if (![...paths].some((path) => path.includes(':'))) {
+          if (!hasAliases(paths)) {
             return dispatch().subscribeById!(type, id, paths, args, handlers);
           }
           const disposers = groupsFor(paths, members(type)).map((group) =>
@@ -385,10 +404,7 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
     subscribeConnection: transport.subscribeConnection
       ? (procedure, type, args, select, selectionArgs, handlers) => {
           const paths = new Set(select);
-          if (
-            transport.mixedLists?.includes(procedure) ||
-            ![...paths].some((path) => path.includes(':'))
-          ) {
+          if (transport.mixedLists?.includes(procedure) || !hasAliases(paths)) {
             return dispatch().subscribeConnection!(
               procedure,
               type,
@@ -425,5 +441,6 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
           return () => disposers.forEach((dispose) => dispose());
         }
       : undefined,
+    validateMutationSelection: mutationGroups,
   };
 };

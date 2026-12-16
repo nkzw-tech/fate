@@ -1,4 +1,5 @@
 import { afterEach, expect, expectTypeOf, test, vi } from 'vite-plus/test';
+import { alias } from '../alias.ts';
 import { clientSchema } from '../client-schema.ts';
 import { createClient } from '../client.ts';
 import { dataView, memo } from '../data-view.ts';
@@ -37,6 +38,7 @@ const setup = (
     mutationMaxAge?: number;
     online?: () => boolean;
     storage?: PersistenceStorage;
+    supportsAliases?: boolean;
   } = {},
 ) => {
   const storage = options.storage ?? memoryStorage();
@@ -64,6 +66,7 @@ const setup = (
       fetchById,
       mutate,
       mutateDurably: options.durable === false ? undefined : mutate,
+      supportsAliases: options.supportsAliases,
     },
     types: [{ fields: { title: 'scalar' }, type: 'Note' }],
   });
@@ -300,6 +303,53 @@ test('failed durable admission rejects the local milestone and permits a later r
   await retry.locallyPersisted;
   current.session.dispose();
   await completion;
+});
+
+const localized = view<Note>()({
+  english: alias('title', { args: { locale: 'en' } }),
+  french: alias('title', { args: { locale: 'fr' } }),
+});
+
+test('an unsupported mutation selection fails before journaling or delivery', async () => {
+  const { client, mutate, session, storage } = setup();
+  await session.ready;
+  const write = vi.spyOn(storage, 'writeBatch');
+  const submission = client.mutations.edit({
+    input: { id: '1', title: 'One' },
+    view: localized,
+  });
+  void submission.catch(() => {});
+  await expect(submission.locallyPersisted).rejects.toThrow(/native alias support/);
+  await expect(submission).rejects.toThrow(/native alias support/);
+  expect(write).not.toHaveBeenCalled();
+  expect(mutate).not.toHaveBeenCalled();
+});
+
+test('an incompatible saved selection fails without blocking the next mutation', async () => {
+  const first = setup({ supportsAliases: true });
+  const pending = first.client.mutations.edit({
+    input: { id: '1', title: 'One' },
+    view: localized,
+  });
+  void pending.catch(() => {});
+  await pending.locallyPersisted;
+  const input = { id: '2', title: 'Two' };
+  const next = first.client.mutations.edit({ input });
+  void next.catch(() => {});
+  await next.locallyPersisted;
+  first.session.dispose();
+
+  const { mutate, session } = setup({ online: () => true, storage: first.storage });
+  await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+  expect(mutate.mock.calls[0][1]).toEqual(input);
+  await queued(session, 1);
+  const [failed] = session.getSnapshot().mutations;
+  expect(failed).toMatchObject({
+    error: expect.stringMatching(/native alias support/),
+    status: 'failed',
+  });
+  await session.discard(failed.id);
+  await queued(session, 0);
 });
 
 test('invalid durable input rejects the local milestone before storage or delivery', async () => {

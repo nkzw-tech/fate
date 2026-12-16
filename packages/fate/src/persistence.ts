@@ -1,3 +1,4 @@
+import { UnsupportedSelectionError } from './alias-transport.ts';
 import { ClientPersistence } from './client-persistence.ts';
 import {
   resolveClientStateOptions,
@@ -1106,7 +1107,11 @@ class Session implements PersistenceRuntime {
         return this.connected;
       }
       const status = error instanceof Error ? getErrorStatusCode(error) : undefined;
-      if (getPartial(error)?.committed || isTerminalDeliveryError(status)) {
+      if (
+        error instanceof UnsupportedSelectionError ||
+        getPartial(error)?.committed ||
+        isTerminalDeliveryError(status)
+      ) {
         await this.fail(entry.id, error);
         return true;
       }

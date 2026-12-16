@@ -427,7 +427,7 @@ export type MutationActionsFor<Mutations extends FateMutations> = MutationTreeFr
   }
 >;
 
-const collectImplicitSelectedPaths = (value: AnyRecord): Set<string> => {
+export const collectImplicitSelectedPaths = (value: AnyRecord): Set<string> => {
   const paths = new Set<string>();
 
   const walk = (current: unknown, prefix: string | null) => {

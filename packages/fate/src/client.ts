@@ -1,4 +1,4 @@
-import { withAliasSupport } from './alias-transport.ts';
+import { hasAliases, withAliasSupport } from './alias-transport.ts';
 import { alias } from './alias.ts';
 import {
   aliasedField,
@@ -76,6 +76,7 @@ import {
 } from './list.ts';
 import { CoverageSelection } from './mask.ts';
 import {
+  collectImplicitSelectedPaths,
   FateMutations,
   getRegisteredOptimisticUpdater,
   InsertPosition,
@@ -1192,7 +1193,9 @@ export class FateClient<
   private readonly clientState = new ClientState(this, this.viewDataCache);
   private remoteWriteDepth = 0;
   private readonly transport: Transport<MutationMapFromDefinitions<Mutations>>;
-  private readonly aliases?: Transport<MutationMapFromDefinitions<Mutations>>;
+  private readonly aliases?: ReturnType<
+    typeof withAliasSupport<MutationMapFromDefinitions<Mutations>>
+  >;
   private observer?: ReturnType<typeof observeTransport<MutationMapFromDefinitions<Mutations>>>;
 
   private get dispatch() {
@@ -2615,6 +2618,16 @@ export class FateClient<
       throw new Error('fate: Persistence is not configured.');
     }
     this.requireDurableMutationTransport(command.key);
+    const { entity, key, optimistic, plan } = command;
+    if (this.aliases && plan && hasAliases(plan.paths)) {
+      const paths = optimistic
+        ? new Set([...plan.paths, ...collectImplicitSelectedPaths(optimistic)])
+        : plan.paths;
+      this.aliases.validateMutationSelection?.(
+        key,
+        entity === '__value__' ? paths : this.remoteSelection(entity, paths, plan),
+      );
+    }
     return this.persistenceRuntime.mutate(command, onPersisted);
   }
 
