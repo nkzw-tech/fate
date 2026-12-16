@@ -227,13 +227,19 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
           .filter(
             (plugin) =>
               plugin.name !== '@nkzw/fate' &&
-              (plugin.resolveId || plugin.load) &&
+              (plugin.resolveId || plugin.load || plugin.transform) &&
               // applyToEnvironment can replace a plugin with new objects. Leave
               // Vite's own environment-specific resolvers to the Node runner.
               (plugins.has(plugin) ||
                 (!config.plugins.includes(plugin) && !/^(vite|builtin):/.test(plugin.name))),
           )
-          .map(({ enforce, load, name, resolveId }) => ({ enforce, load, name, resolveId })),
+          .map(({ enforce, load, name, resolveId, transform }) => ({
+            enforce,
+            load,
+            name,
+            resolveId,
+            transform,
+          })),
         workersBindings,
       ],
       resolve: {
