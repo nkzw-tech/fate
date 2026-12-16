@@ -29,7 +29,7 @@ import {
   sql,
 } from 'drizzle-orm';
 import type { AnyColumn, SQLWrapper, Table, TableRelationalConfig } from 'drizzle-orm';
-import { PgColumn } from 'drizzle-orm/pg-core';
+import { PgColumn, PgTimestamp } from 'drizzle-orm/pg-core';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import {
@@ -345,6 +345,21 @@ const compareColumn = (
   const compare = ascending ? gt(column, value) : lt(column, value);
   return column.notNull || nullsFirst ? compare : or(compare, isNull(column));
 };
+
+// A JavaScript Date truncates PostgreSQL microseconds. Keep the exact cursor
+// value as a bound parameter for both the range and tie-break comparisons.
+const selectCursor = (node: SourcePlanNode<any, any>, columns: ColumnMap) =>
+  Object.fromEntries(
+    node.orderBy.map(({ field }) => {
+      const column = getColumn(columns, field);
+      return [
+        field,
+        is(column, PgTimestamp)
+          ? sql`${column}::text`.mapWith((value: string) => sql.param(value))
+          : column,
+      ];
+    }),
+  );
 
 const buildCursorWhere = ({
   columns,
@@ -961,9 +976,7 @@ export function createDrizzleSourceAdapter<Context>({
     let whereClause = baseWhere;
 
     if (cursor) {
-      const cursorSelection = Object.fromEntries(
-        node.orderBy.map((entry) => [entry.field, getColumn(config.columns, entry.field)]),
-      );
+      const cursorSelection = selectCursor(node, config.columns);
       const [cursorRow] = await runQuery(() =>
         currentDb
           .select(cursorSelection)
@@ -1200,9 +1213,7 @@ export function createDrizzleSourceAdapter<Context>({
     let whereClause: any = eq(through.localColumn, parentKey);
 
     if (cursor) {
-      const cursorSelection = Object.fromEntries(
-        node.orderBy.map((entry) => [entry.field, getColumn(childConfig.columns, entry.field)]),
-      );
+      const cursorSelection = selectCursor(node, childConfig.columns);
       const [cursorRow] = await runQuery(() =>
         currentDb
           .select(cursorSelection)
@@ -1420,9 +1431,7 @@ export function createDrizzleSourceAdapter<Context>({
       const parentKeys = new Set<unknown>(parents);
       let where = inArray(parentColumn, parents);
       if (cursor) {
-        const cursorSelection = Object.fromEntries(
-          node.orderBy.map((entry) => [entry.field, getColumn(config.columns, entry.field)]),
-        );
+        const cursorSelection = selectCursor(node, config.columns);
         const cursorRows = (await runQuery(() =>
           from({ ...cursorSelection, [parentField]: parent }).where(
             and(where, eq(getColumn(config.columns, node.source.id), cursor)),

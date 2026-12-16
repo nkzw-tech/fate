@@ -1,6 +1,6 @@
 import { int, mysqlTable } from 'drizzle-orm/mysql-core';
 import { drizzle as mysql } from 'drizzle-orm/mysql-proxy';
-import { integer, pgTable } from 'drizzle-orm/pg-core';
+import { integer, pgTable, timestamp } from 'drizzle-orm/pg-core';
 import { drizzle as postgres } from 'drizzle-orm/pg-proxy';
 import { expect, test } from 'vite-plus/test';
 import { dataView, list } from '../dataView.ts';
@@ -62,3 +62,40 @@ for (const dialect of ['postgres', 'mysql'] as const) {
     ]);
   });
 }
+
+test('PostgreSQL cursor comparisons preserve timestamp precision', async () => {
+  const time = '2026-12-16 05:38:55.535457';
+  const queries: Array<Array<unknown>> = [];
+  const db = postgres(async (_query, params) => {
+    queries.push(params);
+    return { rows: queries.length === 1 ? [[time, 10]] : [] };
+  });
+  const table = pgTable('Post', {
+    createdAt: timestamp('createdAt').notNull(),
+    id: integer('id').primaryKey(),
+  });
+  const view = dataView<{ createdAt: Date; id: number }>('Post')({ createdAt: true, id: true });
+  const adapter = createDrizzleSourceAdapter({
+    db,
+    views: [
+      {
+        orderBy: [
+          { direction: 'desc', field: 'createdAt' },
+          { direction: 'desc', field: 'id' },
+        ],
+        table,
+        view,
+      },
+    ],
+  });
+  await adapter.resolveConnection({
+    ctx: {},
+    cursor: '10',
+    direction: 'forward',
+    input: { select: ['id'] },
+    take: 5,
+    view,
+  });
+  // Both the range comparison and the equality check before the ID tie-breaker.
+  expect(queries[1].slice(0, 2)).toEqual([time, time]);
+});
