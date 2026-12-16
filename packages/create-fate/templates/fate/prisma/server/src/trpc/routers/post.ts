@@ -90,7 +90,7 @@ export const postRouter = router({
         view: postDataView,
       });
       const findOptions: PostFindManyArgs = {
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select,
         take: direction === 'forward' ? take : -take,
       };
@@ -100,8 +100,7 @@ export const postRouter = router({
         findOptions.skip = skip;
       }
 
-      const items = await ctx.prisma.post.findMany(findOptions);
-      return resolveMany(direction === 'forward' ? items : items.reverse());
+      return resolveMany(await ctx.prisma.post.findMany(findOptions));
     },
   }),
   unlike: procedure

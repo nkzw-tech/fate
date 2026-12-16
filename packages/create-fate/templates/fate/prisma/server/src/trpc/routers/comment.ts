@@ -156,7 +156,7 @@ export const commentRouter = router({
         view: commentDataView,
       });
       const findOptions: CommentFindManyArgs = {
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select,
         take: direction === 'forward' ? take : -take,
         where: {
@@ -172,8 +172,7 @@ export const commentRouter = router({
         findOptions.skip = skip;
       }
 
-      const items = await ctx.prisma.comment.findMany(findOptions);
-      return resolveMany(direction === 'forward' ? items : items.reverse());
+      return resolveMany(await ctx.prisma.comment.findMany(findOptions));
     },
   }),
 });
