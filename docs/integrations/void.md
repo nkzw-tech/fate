@@ -246,6 +246,24 @@ const fate = computed(() =>
 signed-in user changes. Browser requests include credentials when a `userId` is
 present.
 
+## Client State
+
+Pass your [client schema and mutations](/guide/client-state) to `VoidFateClient` to make client-only data like drafts available before the first read. Define them outside the component so their identities stay stable. Changing either creates a new client.
+
+```tsx
+<VoidFateClient clientSchema={schema} clientMutations={defineMutations} persistence userId={userId}>
+  {children}
+</VoidFateClient>
+```
+
+The schema is part of the hydration scope. Pass the same `clientSchema` to `prefetch` and `prefetchPage`, even when the loader only requests server data. Include `clientMutations` if the loader uses them.
+
+```ts
+const result = await prefetchPage(c, (fate) => fate.request(request), { clientSchema: schema });
+```
+
+Use [`ClientOf` and `ClientRegistration`](/guide/client-state#typed-mutation-helpers) to type the hooks and loader client. Pass `ReturnType<typeof createFateClient>` from `react-fate/client` as the third argument to `ClientOf` to keep the generated server types.
+
 ## Persistence
 
 [Persistence](/guide/persistence) keeps loaded data across page reloads and queues mutations while a user is offline. A Void app needs three pieces: the client setting, a table for mutation receipts, and the server's idempotency store.

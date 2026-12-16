@@ -1,9 +1,9 @@
 import type {
   CheckedRequest,
+  ClientSchema,
   Request,
   RequestOptions,
   RequestResult,
-  FateClient as FateClientType,
   FateDehydratedState,
 } from '@nkzw/fate';
 import { createIndexedDBStorage } from '@nkzw/fate-indexeddb';
@@ -28,7 +28,8 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { FateClient, useFateClient, useRequest } from 'react-fate';
-import { createFateClient as createGeneratedFateClient } from 'react-fate/client';
+import { createFateClient } from 'react-fate/client';
+import { type ClientSchemaOptions, createVoidFateClient } from './client.ts';
 import { registerPageClient, requestsFor } from './page-prefetch.ts';
 import {
   type FatePageMode,
@@ -60,21 +61,17 @@ export type VoidFatePersistenceOptions = Omit<
     storage?: PersistenceStorage | undefined;
   }>;
 
-export type VoidFateClientProps = Omit<VoidClientOptions, 'persistence'> & {
-  children: ReactNode;
-  /**
-   * Saves loaded data and queued mutations for the signed-in user in the browser.
-   * Requires `userId`, and a server configured with `createVoidMutationIdempotency`.
-   * Pass stable values for `clientState`, `online` and `storage`: a new object or
-   * function on each render creates a new client.
-   */
-  persistence?: boolean | VoidFatePersistenceOptions | undefined;
-};
-
-// oxlint-disable-next-line quality/no-chained-type-assertions -- The Vite plugin replaces the uncallable placeholder with the generated client factory.
-const createVoidFateClient = createGeneratedFateClient as unknown as (
-  options?: VoidClientOptions,
-) => FateClientType<any, any>;
+export type VoidFateClientProps<S extends ClientSchema = ClientSchema> = ClientSchemaOptions<S> &
+  Omit<VoidClientOptions, 'persistence'> & {
+    children: ReactNode;
+    /**
+     * Saves loaded data and queued mutations for the signed-in user in the browser.
+     * Requires `userId`, and a server configured with `createVoidMutationIdempotency`.
+     * Pass stable values for `clientState`, `online` and `storage`: a new object or
+     * function on each render creates a new client.
+     */
+    persistence?: boolean | VoidFatePersistenceOptions | undefined;
+  };
 
 const sessionKeyPart = (value?: string | null) =>
   value == null ? '-' : `${value.length}:${value}`;
@@ -87,8 +84,10 @@ function useErrorCallback<T>(callback?: (error: T) => void) {
   return useCallback((error: T) => latest.current?.(error), []);
 }
 
-export function VoidFateClient({
+export function VoidFateClient<const S extends ClientSchema>({
   children,
+  clientMutations,
+  clientSchema,
   eventSource,
   fetch,
   headers,
@@ -103,7 +102,7 @@ export function VoidFateClient({
   rpcPath,
   url,
   userId,
-}: VoidFateClientProps) {
+}: VoidFateClientProps<S>) {
   const {
     clientState,
     key,
@@ -127,7 +126,9 @@ export function VoidFateClient({
   const handleLiveError = useErrorCallback(onLiveError);
   const fate = useMemo(
     () =>
-      createVoidFateClient({
+      createVoidFateClient(createFateClient, {
+        clientMutations,
+        clientSchema,
         eventSource,
         fetch,
         headers,
@@ -156,6 +157,8 @@ export function VoidFateClient({
         userId,
       }),
     [
+      clientMutations,
+      clientSchema,
       clientState,
       eventSource,
       fetch,
@@ -284,7 +287,14 @@ function HydrateSnapshot({
   // component first rendered with, including boundaries that hydrate later. A
   // snapshot that arrives later, with a client navigation or a refresh, may be
   // older than the client's data, so children read the client.
-  const [hydrationState] = useState(() => (hydrating ? (snapshot ?? undefined) : undefined));
+  const [initial, setInitial] = useState(() =>
+    hydrating && snapshot ? { client, snapshot } : undefined,
+  );
+  // A replacement client can have a different schema, even in the same session.
+  if (initial && initial.client !== client) {
+    setInitial(undefined);
+  }
+  const hydrationState = initial?.client === client ? initial.snapshot : undefined;
 
   if (snapshot && typeof window === 'undefined') {
     // Each server render has its own client and no subscribers yet.

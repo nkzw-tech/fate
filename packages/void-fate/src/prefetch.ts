@@ -1,15 +1,12 @@
-import type { FateClient, RegisteredClient } from '@nkzw/fate';
-import { createFateClient as createGeneratedFateClient } from '@nkzw/fate/client';
+import type { ClientSchema, FateClient, RegisteredClient } from '@nkzw/fate';
+import { createFateClient } from '@nkzw/fate/client';
+import type { VoidClientOptions } from '@nkzw/fate/codegen';
+import { type ClientSchemaOptions, createVoidFateClient } from './client.ts';
 import type { VoidFateSnapshot } from './page.ts';
 
-// On the server the generated client calls the fate server directly, so only
-// the headers and a custom `fetch` change what a request does.
-export type VoidFatePrefetchOptions = Readonly<{
-  /** Replaces the direct call to your fate server. */
-  fetch?: typeof fetch;
-  /** Headers for each request, available to your fate server's context. */
-  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
-}>;
+export type VoidFatePrefetchOptions<S extends ClientSchema = ClientSchema> = Readonly<
+  Pick<VoidClientOptions, 'fetch' | 'headers'> & ClientSchemaOptions<S>
+>;
 
 export type VoidFatePrefetchResult<T> = Readonly<{
   /** Pass to `<FateHydrate>` or `<FatePage>` to render without fetching again. */
@@ -18,17 +15,12 @@ export type VoidFatePrefetchResult<T> = Readonly<{
   value: T;
 }>;
 
-type GeneratedClient = RegisteredClient<ReturnType<typeof createGeneratedFateClient>>;
+type GeneratedClient = RegisteredClient<ReturnType<typeof createFateClient>>;
 
 /** The generated fate client, or an untyped client when none is registered. */
 export type VoidFatePrefetchClient = [GeneratedClient] extends [never]
   ? FateClient<any, any>
   : GeneratedClient;
-
-// oxlint-disable-next-line quality/no-chained-type-assertions -- The Vite plugin replaces the uncallable placeholder with the generated client factory.
-const createVoidFateClient = createGeneratedFateClient as unknown as (
-  options?: VoidFatePrefetchOptions,
-) => FateClient<any, any>;
 
 /**
  * Loads data on the server with a fresh fate client and returns a snapshot of
@@ -44,11 +36,15 @@ const createVoidFateClient = createGeneratedFateClient as unknown as (
  * });
  * ```
  */
-export async function prefetch<T, Client = VoidFatePrefetchClient>(
+export async function prefetch<
+  T,
+  Client = VoidFatePrefetchClient,
+  const S extends ClientSchema = ClientSchema,
+>(
   load: (client: Client) => T | PromiseLike<T>,
-  options?: VoidFatePrefetchOptions,
+  options?: VoidFatePrefetchOptions<S>,
 ): Promise<VoidFatePrefetchResult<Awaited<T>>> {
-  const client = createVoidFateClient(options);
+  const client = createVoidFateClient(createFateClient, options);
   try {
     const value = await load(client as Client);
     // Void hands pages copies of their data. The ID lets a page recognize them.
@@ -59,10 +55,14 @@ export async function prefetch<T, Client = VoidFatePrefetchClient>(
 }
 
 /** Load a document snapshot, skipping the server read for Void navigations and link prefetches. */
-export async function prefetchPage<T, Client = VoidFatePrefetchClient>(
+export async function prefetchPage<
+  T,
+  Client = VoidFatePrefetchClient,
+  const S extends ClientSchema = ClientSchema,
+>(
   context: { isClientNavigation?(): boolean; readonly req?: unknown },
   load: (client: Client) => T | PromiseLike<T>,
-  options?: VoidFatePrefetchOptions,
+  options?: VoidFatePrefetchOptions<S>,
 ) {
   // Older Void loaders cannot distinguish visits from document requests.
   return context.isClientNavigation?.() ? null : prefetch(load, options);

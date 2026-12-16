@@ -1,4 +1,10 @@
-import { createClient, createHTTPTransport, type HydrationLimits } from '@nkzw/fate';
+import {
+  clientSchema,
+  createClient,
+  createHTTPTransport,
+  dataView,
+  type HydrationLimits,
+} from '@nkzw/fate';
 import type { ClientStatePersistenceOptions } from '@nkzw/fate/persistence';
 // oxlint-disable-next-line workspaces/no-absolute-imports -- Check the declarations that consumers import.
 import {
@@ -14,6 +20,28 @@ declare const snapshot: VoidFateSnapshot;
 declare function allUndefined<T>(): Record<keyof T, undefined>;
 
 export const client = <VoidFateClient fetch={serverFetch}>{null}</VoidFateClient>;
+const schema = clientSchema({
+  types: {
+    Draft: {
+      defaults: (id) => ({ body: '', id }),
+      view: dataView<{ body: string; id: string }>('Draft')({ body: true, id: true }),
+    },
+  },
+});
+export const drafts = (
+  <VoidFateClient
+    clientMutations={({ mutation }) => ({
+      reset: mutation('Draft', {
+        resolve: ({ store }) => store.update('Draft', 'main', { body: '' }),
+      }),
+    })}
+    clientSchema={schema}
+    fetch={serverFetch}
+  >
+    {null}
+  </VoidFateClient>
+);
+
 export const props: VoidFateClientProps = {
   ...allUndefined<VoidFateClientProps>(),
   children: null,

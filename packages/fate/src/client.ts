@@ -297,7 +297,7 @@ class RequestHandles<T> extends Map<ModeKey, FateRequestPromise<T, RequestDescri
  */
 export type RequestOptions = Readonly<{
   /** Fetch deferred fields with this request while preserving deferred references. */
-  deferred?: 'include';
+  deferred?: 'include' | undefined;
   mode?: RequestMode;
   /** Override disk retention in milliseconds; only used with persistence. */
   persist?: RequestPersistenceOptions | undefined;
