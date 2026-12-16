@@ -1013,7 +1013,13 @@ export default class ClientState {
       commit: () => {
         active = false;
         this.client.writeClientRecords(writes);
-        if (!this.client.store.isPreviewing) {
+        if (this.client.store.isPreviewing) {
+          for (const [id, { data }] of patches) {
+            if (data) {
+              this.client.store.capturePreviewAssignment(id, data);
+            }
+          }
+        } else {
           patches.clear();
           writes.length = 0;
         }

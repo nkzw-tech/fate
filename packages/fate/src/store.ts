@@ -61,7 +61,7 @@ export type List = Readonly<{
   windows?: Readonly<Record<string, ListWindow>>;
 }>;
 
-type Snapshot = { deleted: boolean; mask?: FieldMask; record?: AnyRecord };
+type Snapshot = { assigned?: AnyRecord; deleted: boolean; mask?: FieldMask; record?: AnyRecord };
 type OptimisticWrite = { partial: AnyRecord; paths: Set<string>; replacedPaths?: Set<string> };
 
 type OptimisticLayer = {
@@ -84,7 +84,10 @@ type OptimisticSavepoint = Snapshots & {
 
 export type StorePreview = {
   lists: Map<string, readonly [List | undefined, List | undefined]>;
-  records: Map<EntityId, readonly [AnyRecord | undefined, AnyRecord | undefined]>;
+  records: Map<
+    EntityId,
+    readonly [AnyRecord | undefined, AnyRecord | undefined, assigned?: AnyRecord]
+  >;
 };
 
 type Subscription = Readonly<{ fn: () => void; mask: FieldMask | null }>;
@@ -505,6 +508,12 @@ export class Store {
     return this.previewing;
   }
 
+  /** @internal Include explicit assignments even when the store skipped an identical write. */
+  capturePreviewAssignment(id: EntityId, assigned: AnyRecord) {
+    this.captureTransactionRecord(id);
+    this.transactionSnapshots!.records.get(id)!.assigned = assigned;
+  }
+
   /** Run a synchronous update without publishing it or retaining its changes. */
   preview<T>(apply: () => void, read: (changes: StorePreview) => T): T {
     if (this.transactionChanges) {
@@ -525,11 +534,12 @@ export class Store {
             ]),
           ),
           records: new Map(
-            [...changes.records].map(([id, { record }]) => [
+            [...changes.records].map(([id, { assigned, record }]) => [
               id,
               [
                 baseRecords.has(id) ? baseRecords.get(id)?.record : record,
                 this.confirmedRecord(id),
+                assigned,
               ],
             ]),
           ),

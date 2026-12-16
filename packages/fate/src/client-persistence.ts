@@ -64,12 +64,13 @@ const applyEntries = <T>(target: Map<string, T>, changes: ReadonlyMap<string, T 
   }
 };
 
-const recordFieldsChanged = (before: AnyRecord, after: AnyRecord) =>
+const recordFieldsChanged = (before: AnyRecord, after: AnyRecord, assigned?: AnyRecord) =>
   Object.fromEntries(
     Object.entries(after).filter(
       ([key, value]) =>
         key === 'id' ||
         key === '__typename' ||
+        (assigned && Object.hasOwn(assigned, key)) ||
         !Object.hasOwn(before, key) ||
         !areHydrationValuesEqual(before[key], value),
     ),
@@ -697,8 +698,8 @@ export class ClientPersistence {
         }
       }
     };
-    for (const [id, [before, after]] of records) {
-      if (before === after) {
+    for (const [id, [before, after, assigned]] of records) {
+      if (!assigned && before === after) {
         continue;
       }
       if (this.referenceCounts.has(id) || this.client.hasClientReference(id)) {
@@ -706,16 +707,16 @@ export class ClientPersistence {
       }
       const previous = this.client.captureClientRecord(id, before);
       const record = this.client.captureClientRecord(id, after);
-      if (areHydrationValuesEqual(previous, record)) {
+      if ((!assigned || !record) && areHydrationValuesEqual(previous, record)) {
         continue;
       }
       // Defaults are live client fields even when they have no saved record patch.
       addReferences(previous, 0);
       addReferences(record, 0);
       const saved = this.saved.records.get(id);
-      // Merge only fields changed by this mutation, excluding unrelated in-memory edits.
+      // Save explicit assignments and their effects, excluding unrelated in-memory edits.
       const next = record
-        ? { ...saved, ...(previous ? recordFieldsChanged(previous, record) : record) }
+        ? { ...saved, ...(previous ? recordFieldsChanged(previous, record, assigned) : record) }
         : this.client.isInitialClientRecord(id)
           ? null
           : undefined;

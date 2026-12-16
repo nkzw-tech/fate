@@ -267,38 +267,78 @@ test('retrying a failed save persists the assignment without saving memory-only 
   }
 });
 
+const makeNoteClient = (storage: ReturnType<typeof memoryStorage>) =>
+  createClient({
+    persistence: createPersistence({ key: 'notes', storage }),
+  }).registerClientSchema(
+    clientSchema({
+      roots: { note: { id: 'main', type: 'Note' } },
+      types: {
+        Note: {
+          defaults: (id) => ({ count: 0, draft: '', id, title: 'Default' }),
+          view: dataView<{ count: number; draft: string; id: string; title: string }>('Note')({
+            count: true,
+            draft: true,
+            id: true,
+            title: true,
+          }),
+        },
+      },
+    }),
+    ({ mutation }) => ({
+      increment: mutation('Note', {
+        resolve: ({ store }) =>
+          store.update('Note', 'main', { count: store.get('Note', 'main')!.count! + 1 }),
+      }),
+      save: mutation('Note', {
+        input: z.object({
+          count: z.number().optional(),
+          draft: z.string().optional(),
+          title: z.string(),
+        }),
+        resolve: ({ input, store }) => store.update('Note', 'main', input),
+      }),
+    }),
+  );
+
+test.each([false, true])(
+  'explicitly saving a memory-only value survives restart (another field changed = %s)',
+  async (withCount) => {
+    const storage = memoryStorage();
+    const client = makeNoteClient(storage);
+    try {
+      await client.mutations.save({ input: { title: 'Old' } });
+      await client.mutations.save({ input: { draft: 'Private', title: 'New' }, persist: false });
+      const save = client.mutations.save({
+        input: withCount ? { count: 1, title: 'New' } : { title: 'New' },
+        persist: true,
+      });
+      await save.locallyPersisted;
+      await save;
+      const write = vi.spyOn(storage, 'writeBatch');
+      await client.mutations.save({ input: { title: 'New' } });
+      expect(write).not.toHaveBeenCalled();
+      const reopened = makeNoteClient(storage);
+      try {
+        await reopened.persistence!.ready;
+        expect(reopened.store.read('Note:main')).toMatchObject({
+          count: withCount ? 1 : 0,
+          draft: '',
+          title: 'New',
+        });
+      } finally {
+        reopened.persistence!.dispose();
+      }
+    } finally {
+      client.persistence!.dispose();
+    }
+  },
+);
+
 test('a save preserves another tab’s edits without committing an earlier failed write', async () => {
   const storage = memoryStorage();
   const writeBatch = vi.spyOn(storage, 'writeBatch');
-  const make = () =>
-    createClient({
-      persistence: createPersistence({ key: 'notes', storage }),
-    }).registerClientSchema(
-      clientSchema({
-        roots: { note: { id: 'main', type: 'Note' } },
-        types: {
-          Note: {
-            defaults: (id) => ({ count: 0, draft: '', id, title: 'Default' }),
-            view: dataView<{ count: number; draft: string; id: string; title: string }>('Note')({
-              count: true,
-              draft: true,
-              id: true,
-              title: true,
-            }),
-          },
-        },
-      }),
-      ({ mutation }) => ({
-        increment: mutation('Note', {
-          resolve: ({ store }) =>
-            store.update('Note', 'main', { count: store.get('Note', 'main')!.count! + 1 }),
-        }),
-        save: mutation('Note', {
-          input: z.object({ draft: z.string().optional(), title: z.string() }),
-          resolve: ({ input, store }) => store.update('Note', 'main', input),
-        }),
-      }),
-    );
+  const make = () => makeNoteClient(storage);
   const first = make();
   const second = make();
   try {
