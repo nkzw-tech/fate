@@ -335,6 +335,22 @@ To change the defaults, pass options instead of `true`. They are the same as for
 </VoidFateClient>
 ```
 
+Use [`filter`](/guide/persistence#filtering-server-records) to keep selected server record types in memory. Define the function outside the component so renders reuse the same client.
+
+```tsx
+import type { ServerTypeName } from '@nkzw/fate';
+
+const filter = (type: ServerTypeName) => type !== 'PrivateMessage';
+
+function App({ children, userId }: { children: React.ReactNode; userId: string }) {
+  return (
+    <VoidFateClient persistence={{ filter }} userId={userId}>
+      {children}
+    </VoidFateClient>
+  );
+}
+```
+
 ### Receipts Table
 
 Durable mutations need a table for their receipts. Re-export it from your schema for your database:

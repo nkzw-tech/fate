@@ -1,6 +1,7 @@
 import { migrateClientState, type resolveClientStateOptions } from './client-state-migration.ts';
 import type { FateClient } from './client.ts';
 import { decodeHydrationValue, encodeHydrationValue } from './hydration.ts';
+import type { PersistenceCache } from './persistence-cache.ts';
 import {
   persistenceEntrySize,
   persistencePageSize,
@@ -9,6 +10,7 @@ import {
 } from './persistence-utils.ts';
 import type { PersistenceStorage, PersistenceStorageWrite } from './persistence.ts';
 import { isRecord, setRecordValue } from './record.ts';
+import { parseEntityId } from './ref.ts';
 import {
   areHydrationValuesEqual,
   parseListKey,
@@ -237,6 +239,7 @@ export class ClientPersistence {
     private readonly storage: PersistenceStorage,
     private readonly key: string,
     private readonly options: ReturnType<typeof resolveClientStateOptions>,
+    private readonly cache: PersistenceCache,
   ) {
     this.storageKey = JSON.stringify([key, 'client-state-v2']);
     this.prefix = `${this.storageKey}:`;
@@ -283,6 +286,29 @@ export class ClientPersistence {
     });
   }
 
+  // Without room for the policy, tabs can only safely share the typed ID.
+  private reference(id: EntityId, saved: ClientStateReference) {
+    const { type } = parseEntityId(id);
+    return !this.cache.canStoreScope || this.cache.excluded?.has(type)
+      ? { id: saved.id, record: { __typename: type, id: saved.id } }
+      : saved;
+  }
+
+  private filterReferences(next: ClientStateSnapshot, changes?: ClientStatePatch) {
+    if (!this.cache.canStoreScope || this.cache.excluded) {
+      for (const [id, saved] of next.references) {
+        if (saved) {
+          const reference = this.reference(id, saved);
+          if (reference !== saved && !areHydrationValuesEqual(reference, saved)) {
+            next.references.set(id, reference);
+            (changes ??= emptySnapshot()).references.set(id, reference);
+          }
+        }
+      }
+    }
+    return changes;
+  }
+
   private async loadLegacy() {
     const key = JSON.stringify([
       this.key,
@@ -305,6 +331,7 @@ export class ClientPersistence {
         references: decodeEntries(state.references ?? [], isReference),
       };
       migrateClientState(next, 1, this.options);
+      this.filterReferences(next);
       await this.write(next);
       this.publish(next);
     });
@@ -409,6 +436,7 @@ export class ClientPersistence {
       changes ??= emptySnapshot();
       this.expire(next, expired, changes);
     }
+    changes = this.filterReferences(next, changes);
     this.header = header;
     if (changes) {
       await this.write(changes, savedAt);
@@ -578,6 +606,9 @@ export class ClientPersistence {
   }
 
   private async write(changes: ClientStatePatch, timestamps?: ReadonlyMap<EntityId, number>) {
+    if (changes.references.size) {
+      await this.cache.assertCurrent();
+    }
     const writes: Array<PersistenceStorageWrite> = [];
     let now: number | undefined;
     const changed: Array<ChangedEntry> = [];
@@ -709,7 +740,7 @@ export class ClientPersistence {
       const count = (this.referenceCounts.get(id) ?? 0) + delta;
       const reference =
         count || this.client.hasClientReference(id)
-          ? this.client.captureClientReference(id)
+          ? this.reference(id, this.client.captureClientReference(id))
           : undefined;
       if (!areHydrationValuesEqual(this.saved.references.get(id), reference)) {
         changes.references.set(id, reference);

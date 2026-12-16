@@ -67,7 +67,7 @@ export type VoidFateClientProps<S extends ClientSchema = ClientSchema> = ClientS
     /**
      * Saves loaded data and queued mutations for the signed-in user in the browser.
      * Requires `userId`, and a server configured with `createVoidMutationIdempotency`.
-     * Pass stable values for `clientState`, `online` and `storage`: a new object or
+     * Pass stable values for `clientState`, `filter`, `online` and `storage`: a new object or
      * function on each render creates a new client.
      */
     persistence?: boolean | VoidFatePersistenceOptions | undefined;
@@ -105,6 +105,7 @@ export function VoidFateClient<const S extends ClientSchema>({
 }: VoidFateClientProps<S>) {
   const {
     clientState,
+    filter,
     key,
     maxAge,
     maxBytes,
@@ -142,6 +143,7 @@ export function VoidFateClient<const S extends ClientSchema>({
           ? createPersistence({
               autoConnect: false,
               clientState,
+              filter,
               key: persistenceKey,
               maxAge,
               maxBytes,
@@ -162,6 +164,7 @@ export function VoidFateClient<const S extends ClientSchema>({
       clientState,
       eventSource,
       fetch,
+      filter,
       handleFieldError,
       handleLiveError,
       headers,

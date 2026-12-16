@@ -15,6 +15,14 @@ import {
   type VoidFateSnapshot,
 } from 'void-fate/react';
 
+// The generated client registers server types, including nested records.
+declare module 'react-fate/client' {
+  interface ClientTypes {
+    InboxItem: true;
+    PrivateMessage: true;
+  }
+}
+
 declare const serverFetch: typeof fetch | undefined;
 declare const snapshot: VoidFateSnapshot;
 declare function allUndefined<T>(): Record<keyof T, undefined>;
@@ -48,6 +56,9 @@ export const props: VoidFateClientProps = {
 };
 export const persistence: ReadonlyArray<VoidFatePersistenceOptions> = [
   allUndefined<VoidFatePersistenceOptions>(),
+  { filter: (type) => type === 'InboxItem' },
+  // @ts-expect-error The filter only receives registered type names.
+  { filter: (type) => type !== 'PrivateMesage' },
   { clientState: allUndefined<ClientStatePersistenceOptions>() },
   { clientState: { limits: allUndefined<HydrationLimits>() } },
 ];

@@ -27,6 +27,7 @@ const setup = (
   options: {
     durable?: boolean;
     durableMutations?: ReadonlyArray<'edit'>;
+    filter?: (type: string) => boolean;
     key?: string;
     maxBytes?: number;
     mutate?: (
@@ -49,6 +50,7 @@ const setup = (
   const client = createClient<[typeof roots, typeof mutations]>({
     mutations,
     persistence: createPersistence({
+      filter: options.filter,
       key: options.key ?? 'account:1',
       maxBytes: options.maxBytes,
       mutationMaxAge: options.mutationMaxAge,
@@ -544,6 +546,46 @@ test('multiple clients share one delivery lock and both observe confirmation', a
   await queued(second.session, 0);
   expect(first.client.store.read(noteId)?.title).toBe('B');
   expect(second.client.store.read(noteId)?.title).toBe('B');
+});
+
+test('a new filter drops old rollback data and preserves the queued edit', async () => {
+  const first = setup();
+  await first.client.request({ note: { id: '1', view: NoteView } });
+  const pending = first.client.mutations.edit({ input: { id: '1', title: 'Queued' } });
+  const completion = pending.catch(() => {});
+  await pending.locallyPersisted;
+  const { client, session, storage } = setup({ filter: () => false, storage: first.storage });
+  await session.ready;
+  expect(client.store.read(noteId)?.title).toBeUndefined();
+  expect(JSON.stringify(await storage.scan(''))).not.toContain('Server');
+  expect(session.getSnapshot().mutations[0].input).toEqual({ id: '1', title: 'Queued' });
+  first.session.dispose();
+  await completion;
+});
+
+test('a different tab can confirm a filtered mutation without saving its response', async () => {
+  const storage = memoryStorage();
+  const writes = vi.spyOn(storage, 'writeBatch');
+  let online = false;
+  const filter = vi.fn(() => false);
+  const mutate = vi.fn(async () => ({ __typename: 'Note', id: '1', title: 'Server title' }));
+  const first = setup({ filter, mutate, online: () => online, storage });
+  await first.client.request({ note: { id: '1', view: NoteView } });
+  const pending = first.client.mutations.edit({
+    input: { id: '1', title: 'Client title' },
+    view: NoteView,
+  });
+  await pending.locallyPersisted;
+  const second = setup({ filter, mutate, online: () => true, storage });
+  await second.session.ready;
+  await waitFor(() => expect(second.client.store.read(noteId)?.title).toBe('Server title'));
+  online = true;
+  first.session.retry();
+  expect((await pending).result?.title).toBe('Server title');
+  expect(first.client.store.read(noteId)?.title).toBe('Server title');
+  expect(JSON.stringify(writes.mock.calls)).not.toContain('Server');
+  expect(second.mutate).toHaveBeenCalledOnce();
+  expect(first.mutate.mock.calls[0][3]).toMatchObject({ replayOnly: true });
 });
 
 test('cross-tab notifications received during refresh are reconciled', async () => {

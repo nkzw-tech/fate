@@ -81,18 +81,22 @@ test('does not persist without a user or without browser storage', () => {
 });
 
 test('accepts a custom key and storage without recreating the client on render', () => {
+  const filter = vi.fn((type: string) => type !== 'Secret');
   const storage = { custom: true } as never;
   const { update } = render({
-    persistence: { key: 'app:user:u1', maxAge: 10, storage },
+    persistence: { filter, key: 'app:user:u1', maxAge: 10, storage },
     userId: 'u1',
   });
   expect(clients.at(-1)?.persistence?.options).toMatchObject({
+    filter,
     key: 'app:user:u1',
     maxAge: 10,
     storage,
   });
-  update({ persistence: { key: 'app:user:u1', maxAge: 10, storage }, userId: 'u1' });
+  update({ persistence: { filter, key: 'app:user:u1', maxAge: 10, storage }, userId: 'u1' });
   expect(clients).toHaveLength(1);
+  update({ persistence: { key: 'app:user:u1', maxAge: 10, storage }, userId: 'u1' });
+  expect(clients).toHaveLength(2);
 });
 
 test('only the committed Strict Mode client stays connected until unmount', () => {

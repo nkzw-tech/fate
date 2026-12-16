@@ -161,7 +161,7 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       await writeFile(
         path.join(directory, 'usage.ts'),
         `
-      import { alias, viewFor, when, view, type ViewData, type ViewRef, type RefetchArguments } from '@nkzw/fate';
+      import { alias, viewFor, when, view, type ViewData, type ViewRef, type RefetchArguments, type ServerTypeName } from '@nkzw/fate';
       import type { GraphQLEntities, GraphQLInputs, GraphQLResponses, GraphQLTypes } from './client.ts';
       const biome: GraphQLInputs['Biome'] = 'Grassland';
       const response: GraphQLResponses['Price'] = { __typename: 'Price', amount: 1 };
@@ -169,7 +169,20 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       void response;
       type Map = GraphQLEntities['Map'];
       import { createFateClient, type GraphQLFieldArguments } from './client.ts';
-      const client = createFateClient({ url: '/graphql' });
+      import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
+      const serverTypes = { Map: true, Node: true, Replay: false, SearchResult: true } satisfies Record<ServerTypeName, boolean>;
+      // @ts-expect-error Embedded values are not registered server types.
+      const embedded: ServerTypeName = 'Image';
+      void embedded;
+      declare const storage: PersistenceStorage;
+      const persistence = createPersistence({
+        filter: (type) => serverTypes[type],
+        key: 'test',
+        storage,
+      });
+      // @ts-expect-error Unknown server types are not passed to the filter.
+      createPersistence({ filter: (type) => type !== 'Replaay', key: 'test', storage });
+      const client = createFateClient({ persistence, url: '/graphql' });
       client.request({ prices: { value: { amount: true } } });
       client.mutations.end({ input: {} });
       client.mutations.receipt({ input: {}, select: { code: true } });
@@ -373,9 +386,10 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
             noEmit: true,
             noUnusedLocals: true,
             paths: {
-              '@nkzw/fate': [path.join(root, 'packages/fate/src/index.ts')],
+              '@nkzw/fate': [path.join(root, 'packages/fate/lib/index.d.mts')],
               '@nkzw/fate/client': [path.join(root, 'packages/fate/lib/clientStub.d.mts')],
-              '@nkzw/fate/list': [path.join(root, 'packages/fate/src/list.ts')],
+              '@nkzw/fate/list': [path.join(root, 'packages/fate/lib/list.d.mts')],
+              '@nkzw/fate/persistence': [path.join(root, 'packages/fate/lib/persistence.d.mts')],
               react: [path.join(root, 'packages/react-fate/node_modules/@types/react/index.d.ts')],
               'react-fate': [path.join(root, 'packages/react-fate/src/index.tsx')],
               'react-fate/client': [path.join(root, 'packages/react-fate/lib/client.d.mts')],

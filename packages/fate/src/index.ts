@@ -39,6 +39,7 @@ export type {
   Request,
   RequestResult,
   Selection,
+  ServerTypeName,
   TypeConfig,
   View,
   ViewData,

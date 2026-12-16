@@ -9,3 +9,5 @@ export function createFateClient(..._args: Array<never>): never {
 export interface ClientMutations {}
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface ClientRoots {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface ClientTypes {}

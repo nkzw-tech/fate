@@ -66,6 +66,30 @@ The same option works with `fate.request(...)` and Vue's `useRequest`. Objects s
 
 Saved data can outlive the [in-memory cache](/guide/requests#cache-lifetime). fate loads it when a request needs it, rather than restoring the whole cache at startup.
 
+## Filtering Server Records
+
+By default, fate saves all server record types. If an inbox can show private messages but should keep their contents in memory, choose which types to save on the client.
+
+```tsx
+persistence: createPersistence({
+  filter: (type) => type !== 'PrivateMessage',
+  key: `workspace:${workspaceId}:user:${userId}`,
+  storage: createIndexedDBStorage(),
+}),
+```
+
+To save only inbox items, use `filter: (type) => type === 'InboxItem'`. TypeScript infers `type` as the union of server type names registered by generated clients in your TypeScript project. For a standalone filter, import `ServerTypeName` from `@nkzw/fate`. Without a generated client, it falls back to `string`.
+
+fate calls the filter once per registered server type when creating the client. The same decision applies to requests, fields loaded later by a view, live updates and mutation results.
+
+An inbox item can still save a reference to a private message by ID. After a reload, a view that needs the message fetches it again. Saving stops at an excluded record. Embedded fields follow their parent. [Client state](/guide/client-state) relationships keep only the ID for excluded types, or for all server types when `maxBytes` cannot fit the cache metadata. If refetching needs another field, load the record through its root query first.
+
+Keep the filter consistent across tabs sharing a persistence key. Changing the set of excluded types clears the saved read cache and preserves client state and queued edits. Reload older tabs before saving more changes.
+
+The filter applies to normalized server records. Request arguments, IDs, cursors, value roots and data copied into client state can still be stored. Durable mutations save their inputs and optimistic patches. Use [`persist: false`](#skipping-persistence) for a mutation whose input must stay in memory.
+
+When any type is excluded, fate skips raw entity selections made with `value` and keeps raw entity mutation responses out of storage because they can contain nested records. If another tab delivers a queued mutation, the waiting tab can retrieve its result from the server receipt without executing the mutation again.
+
 ## Refreshing Data
 
 Keeping data for three days doesn't mean waiting three days for updates. Request modes still control when to fetch fresh data. For example, to show saved posts immediately and refresh them in the background:

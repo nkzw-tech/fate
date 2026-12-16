@@ -23,7 +23,7 @@ import {
   prepareMutation,
   type MutationCommand,
 } from './mutation.ts';
-import { PersistenceCache } from './persistence-cache.ts';
+import { PersistenceCache, PersistenceScopeError } from './persistence-cache.ts';
 import { deserializePlan, serializePlan } from './persistence-codec.ts';
 import {
   PersistenceJournal,
@@ -37,7 +37,7 @@ import { persistencePageSize, yieldPersistenceTask } from './persistence-utils.t
 import { FateRequestError } from './protocol.ts';
 import type { RequestDescriptor } from './request-descriptor.ts';
 import type { StoreChange } from './store.ts';
-import type { AnyRecord, EntityId } from './types.ts';
+import type { AnyRecord, EntityId, ServerTypeName } from './types.ts';
 
 export type {
   PersistedMutationStatus,
@@ -55,6 +55,7 @@ type Encoded = ReturnType<typeof encodeHydrationValue>;
 type PreparedOperation = Omit<ReturnType<typeof prepareMutation>, 'commit' | 'rollback'> & {
   commit(result: unknown, persist?: boolean): void;
   getCacheUpdates(): Encoded | undefined;
+  localResult?: Encoded;
   rollback(persist?: boolean): void;
   trackPendingReads(): void;
 };
@@ -103,6 +104,8 @@ export type PersistenceOptions = Readonly<{
   autoConnect?: boolean | undefined;
   /** Durable client state configuration, independent of cache schema and expiry. */
   clientState?: ClientStatePersistenceOptions | undefined;
+  /** Choose which normalized server record types to cache. All types are saved by default. */
+  filter?: ((type: ServerTypeName) => boolean) | undefined;
   key: string;
   /** Maximum disk retention since a successful fetch, in milliseconds. Defaults to one day. */
   maxAge?: number | undefined;
@@ -153,6 +156,7 @@ const decodeCommand = (value: Encoded): MutationCommand => {
 export function createPersistence({
   autoConnect = true,
   clientState,
+  filter,
   key,
   maxAge = 86_400_000,
   maxBytes = 25 * 1024 * 1024,
@@ -192,6 +196,7 @@ export function createPersistence({
         clientStateOptions,
         mutationMaxAge,
         autoConnect,
+        filter,
       ),
   };
 }
@@ -244,13 +249,14 @@ class Session implements PersistenceRuntime {
     clientStateOptions: ReturnType<typeof resolveClientStateOptions>,
     private readonly mutationMaxAge: number,
     autoConnect: boolean,
+    filter: PersistenceOptions['filter'],
   ) {
     this.connection = autoConnect ? 'connected' : 'initial';
     this.journal = new PersistenceJournal(storage, key, (entry) => {
       decodeCommand(entry.command);
     });
-    this.cache = new PersistenceCache(client, storage, key, maxAge, maxBytes);
-    this.clientState = new ClientPersistence(client, storage, key, clientStateOptions);
+    this.cache = new PersistenceCache(client, storage, key, maxAge, maxBytes, filter);
+    this.clientState = new ClientPersistence(client, storage, key, clientStateOptions, this.cache);
     try {
       client.validatePersistence();
     } catch (error) {
@@ -425,17 +431,30 @@ class Session implements PersistenceRuntime {
     }
   }
 
-  private loadJournal = () =>
-    this.storage.exclusive(`${this.key}:write`, () => this.journal.load());
+  private loadJournal = (initialize = false) =>
+    this.storage.exclusive(`${this.key}:write`, async () => {
+      const data = await this.journal.load();
+      if (initialize && this.cache.excluded && data.mutations.length) {
+        // Keep offline commands across policy changes, dropping excluded rollback data.
+        for (const entry of data.mutations) {
+          if (isPendingMutation(entry) && entry.base) {
+            entry.base = this.cache.filterBase(entry.base);
+          }
+        }
+        await this.journal.save(data);
+      }
+      return data;
+    });
 
   private updateJournal = <T>(apply: (data: Data) => T | Promise<T>, admit = false): Promise<T> =>
     this.storage.exclusive(`${this.key}:write`, async () => {
       this.assertActive();
+      await this.cache.assertCurrent();
       const data = await this.journal.load();
       const result = await apply(data);
       const plan = await this.journal.prepare(data);
       const { bytes } = plan;
-      if (admit && !(await this.cache.fitsWithoutEviction(bytes))) {
+      if (admit && !this.cache.fitsWithoutEviction(bytes)) {
         throw new Error(
           'fate: Persistence size limit exceeded; unconfirmed mutations have been preserved.',
         );
@@ -459,8 +478,8 @@ class Session implements PersistenceRuntime {
     });
 
   private async restore() {
-    const data = await this.loadJournal();
     await this.cache.initialize();
+    const data = await this.loadJournal(true);
     if (this.disposed) {
       return;
     }
@@ -529,16 +548,21 @@ class Session implements PersistenceRuntime {
         const operation = this.operations.get(entry.id);
         if (entry.status === 'confirmed') {
           this.needsCheckpoint = true;
+          if (entry.cacheUpdates && this.client.isPersistenceScopeCompatible(entry.scope)) {
+            this.needsCacheRecovery = true;
+          }
+          const encoded = entry.result ?? operation?.localResult;
+          if (!encoded) {
+            // Other tabs recover the result from the server receipt during delivery.
+            continue;
+          }
           const result =
             operation || this.waiters.has(entry.id)
-              ? decodeHydrationValue(entry.result, undefined, false, () =>
+              ? decodeHydrationValue(encoded, undefined, false, () =>
                   this.client.noteFieldFailure(),
                 )
               : undefined;
           operation?.commit(result);
-          if (entry.cacheUpdates && this.client.isPersistenceScopeCompatible(entry.scope)) {
-            this.needsCacheRecovery = true;
-          }
           this.waiters.get(entry.id)?.resolve(result);
         } else {
           operation?.rollback();
@@ -912,6 +936,10 @@ class Session implements PersistenceRuntime {
   private async flushCacheOnce() {
     await this.storage.exclusive(`${this.key}:write`, async () => {
       this.assertActive();
+      if (!(await this.cache.active())) {
+        this.cache.reset();
+        return;
+      }
       const data = await this.journal.load();
       await this.reconcile(data);
       // Re-read recovery work under the write lock: another tab may have
@@ -921,8 +949,6 @@ class Session implements PersistenceRuntime {
       await this.checkpointPendingBases(data);
       await this.cache.flush((await this.journal.prepare(data)).bytes);
       this.assertActive();
-      // Incompatible cache scopes were cleared during initialization; their
-      // confirmed patches no longer have a saved cache to repair.
       await this.removeConfirmedEntries(data);
       this.needsCacheRecovery = this.cache.hasChanges;
       this.needsCheckpoint = false;
@@ -945,7 +971,11 @@ class Session implements PersistenceRuntime {
       this.timer = undefined;
       void this.drain().catch((error: unknown) => {
         this.report(error);
-        this.scheduleRetry();
+        if (error instanceof PersistenceScopeError) {
+          this.disconnect();
+        } else {
+          this.scheduleRetry();
+        }
       });
     }, 0);
   }
@@ -980,7 +1010,7 @@ class Session implements PersistenceRuntime {
     this.waiters.delete(id);
   }
 
-  /** Resolve an operation whose journal entry another client already removed. */
+  /** Recover a result that was filtered or already removed by another tab. */
   private async recoverOperation(id: string, operation: PreparedOperation) {
     try {
       const result = await operation.execute({ id, replayOnly: true, scope: this.key });
@@ -1007,8 +1037,13 @@ class Session implements PersistenceRuntime {
     this.forgetOperation(id);
   }
 
-  private async recoverRemovedOperations(data: Data): Promise<boolean> {
-    const retained = new Set(data.mutations.map(({ id }) => id));
+  private async recoverReceipts(data: Data): Promise<boolean> {
+    const retained = new Set<string>();
+    for (const entry of data.mutations) {
+      if (entry.status !== 'confirmed' || entry.result !== null) {
+        retained.add(entry.id);
+      }
+    }
     for (const [id, operation] of this.operations) {
       if (retained.has(id)) {
         continue;
@@ -1052,13 +1087,17 @@ class Session implements PersistenceRuntime {
     if (!cacheUpdates) {
       throw new Error('fate: Mutation confirmation did not capture its cache updates.');
     }
+    // Raw entity results may include nested records outside the filtered cache.
+    if (this.cache.excluded && this.command(entry).entity !== '__value__') {
+      operation.localResult = encodedResult;
+    }
     await this.updateJournal((data) => {
       replaceMutation(data, entry.id, (current): ConfirmedJournalEntry => ({
         attempts: current.attempts,
         cacheUpdates,
         command: current.command,
         id: current.id,
-        result: encodedResult,
+        result: operation.localResult ? null : encodedResult,
         scope: this.client.getPersistenceScope(),
         status: 'confirmed',
       }));
@@ -1123,7 +1162,7 @@ class Session implements PersistenceRuntime {
           await this.reconcile(data);
           // Missing local entries may have been checkpointed while this tab was
           // suspended. A receipt-only lookup also distinguishes discarded work.
-          if (!this.connected || !(await this.recoverRemovedOperations(data))) {
+          if (!this.connected || !(await this.recoverReceipts(data))) {
             return;
           }
           const entry = data.mutations.find(
@@ -1235,12 +1274,7 @@ class Session implements PersistenceRuntime {
   async clearCache() {
     await this.ready;
     this.assertActive();
-    await this.storage.exclusive(`${this.key}:write`, async () => {
-      this.assertActive();
-      await this.cache.clear();
-    });
-    this.assertActive();
-    await this.cache.initialize();
+    await this.cache.initialize('clear');
     this.clearError();
   }
 

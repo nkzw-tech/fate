@@ -1,4 +1,5 @@
 import type { AliasedSelection, AliasedView } from './alias.ts';
+import type { ClientTypes } from './clientStub.ts';
 import type { BoundaryMode, ErrorBoundary, BoundaryValue, FieldResult } from './error-boundary.ts';
 import type { SelectedGraphQLResult, GraphQLSelectedResult } from './graphql-types.ts';
 import { FateMutations } from './mutation.ts';
@@ -9,6 +10,9 @@ import type { ConditionalSelection } from './when.ts';
 
 /** Canonical runtime name for an entity type as returned by the server. */
 export type TypeName = string;
+
+/** Names of registered server types. Falls back to string without a generated client. */
+export type ServerTypeName = keyof ClientTypes extends never ? string : keyof ClientTypes & string;
 
 /** Globally unique identifier for an entity in the normalized cache (`<TypeName>:<id>` format). */
 export type EntityId = string;

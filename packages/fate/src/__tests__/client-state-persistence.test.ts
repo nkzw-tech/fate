@@ -542,7 +542,17 @@ test.each(['fixed', 'query'] as const)(
   },
 );
 
-test.each(['numeric', 'custom-id', 'id-refetch', 'username-refetch'] as const)(
+const relationshipModes = [
+  'numeric',
+  'custom-id',
+  'id-refetch',
+  'username-refetch',
+  'filtered',
+  'new-filter',
+  'no-cache-budget',
+] as const;
+
+test.each(relationshipModes)(
   'persisted client relationships restore server identities (%s)',
   async (mode) => {
     type Person = { __typename: 'Person'; id: string | number; name: string; username: string };
@@ -566,10 +576,17 @@ test.each(['numeric', 'custom-id', 'id-refetch', 'username-refetch'] as const)(
       expect(args).toEqual(mode === 'id-refetch' ? { id: 42 } : { username: 'ada' });
       return { id: 42, name: 'Fresh name', username: 'ada' };
     });
-    const make = () =>
+    const make = (filtered = mode === 'filtered') =>
       createClient({
         gcReleaseBufferSize: 0,
-        persistence: createPersistence({ key: 'relationships', maxAge: 0, storage }),
+        persistence: createPersistence({
+          clientState: { maxBytes: 100_000 },
+          filter: filtered ? () => false : undefined,
+          key: 'relationships',
+          maxAge: 0,
+          maxBytes: mode === 'no-cache-budget' ? 1 : undefined,
+          storage,
+        }),
         transport: { fetchById, fetchQuery },
         types: [
           mode === 'custom-id'
@@ -607,6 +624,23 @@ test.each(['numeric', 'custom-id', 'id-refetch', 'username-refetch'] as const)(
         new Set(['id', 'name', 'username']),
       );
       await first.mutations.choose();
+      if (mode === 'new-filter') {
+        expect(JSON.stringify(await storage.scan(''))).toContain('ada');
+        const next = make(true);
+        try {
+          await next.persistence!.ready;
+          first.write('Person', { id: 42, username: 'ada' }, new Set(['id', 'username']));
+          await expect(first.mutations.choose()).rejects.toThrow(
+            'persistence configuration changed',
+          );
+        } finally {
+          next.persistence!.dispose();
+        }
+      }
+      if (mode === 'filtered' || mode === 'new-filter' || mode === 'no-cache-budget') {
+        expect(JSON.stringify(await storage.scan(''))).not.toContain('ada');
+        return;
+      }
       await first.persistence!.clearCache();
     } finally {
       first.persistence!.dispose();

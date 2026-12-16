@@ -19,7 +19,10 @@ import { createSchema, isDataView } from './schema.ts';
 type ModuleExports = Record<string, any>;
 type ClientModule = '@nkzw/fate' | 'react-fate' | 'vue-fate';
 
-const clientModuleAugmentation = (clientModule: ClientModule) => `
+const clientModuleAugmentation = (
+  clientModule: ClientModule,
+  types: ReadonlyArray<{ type: string }>,
+) => `
 import type {} from '${clientModule}/client';
 
 type GeneratedCreateFateClient = typeof createFateClient;
@@ -27,6 +30,12 @@ type GeneratedCreateFateClient = typeof createFateClient;
 declare module '${clientModule}/client' {
   interface ClientMutations extends GeneratedClientMutations {}
   interface ClientRoots extends GeneratedClientRoots {}
+  interface ClientTypes extends Record<${
+    types
+      .map(({ type }) => JSON.stringify(type))
+      .sort()
+      .join(' | ') || 'never'
+  }, true> {}
 
   export function createFateClient(
     ...args: Parameters<GeneratedCreateFateClient>
@@ -425,7 +434,7 @@ ${liveTransportAssignment}
   });
 };
 
-${clientModuleAugmentation(clientModule)}
+${clientModuleAugmentation(clientModule, types)}
 `;
 };
 
@@ -915,7 +924,7 @@ export const createFateClient = (options: {
     types: ${typesBlock.trimStart()},
   });
 
-${clientModuleAugmentation(clientModule)}
+${clientModuleAugmentation(clientModule, transportTypes)}
 `;
 };
 
@@ -1144,6 +1153,6 @@ const hydrationScope = ${JSON.stringify(getHydrationScope(moduleName, roots, typ
 
 export const createFateClient = (${createClientOptions})${clientSetup};
 
-${clientModuleAugmentation(clientModule)}
+${clientModuleAugmentation(clientModule, types)}
 `;
 };

@@ -258,6 +258,8 @@ test('generates a native HTTP client source', () => {
   expect(sourceText).toContain('createHTTPTransport<FateAPI>');
   expect(sourceText).toContain("from 'react-fate'");
   expect(sourceText).toContain("declare module 'react-fate/client'");
+  expect(sourceText).not.toContain('@nkzw/fate/persistence');
+  expect(sourceText).toContain('interface ClientTypes extends Record<"Post", true>');
   expect(sourceText).not.toContain("declare module '@nkzw/fate/client'");
   expect(sourceText).toContain('live: false');
   expect(sourceText).toContain('type FateAPI = InferFateAPI<typeof fateServer>;');
@@ -482,6 +484,9 @@ test('generates a GraphQL client source with Relay roots and configured mutation
   });
 
   expect(sourceText).toContain('createGraphQLTransport<GraphQLTransportMutations>');
+  expect(sourceText).toContain(
+    'interface ClientTypes extends Record<"Comment" | "Post" | "User", true>',
+  );
   expect(sourceText).toContain('import type { Comment, fateGraphQL, Post, User }');
   expect(sourceText).toContain("'post': clientRoot<Array<Post>, 'Post'>('Post')");
   expect(sourceText).toContain("'posts': clientRoot<{");

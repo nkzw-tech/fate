@@ -26,7 +26,8 @@ export type FailedJournalEntry = JournalEntryBase & {
 };
 export type ConfirmedJournalEntry = JournalEntryBase & {
   cacheUpdates: Encoded;
-  result: Encoded;
+  /** A filtered result is available only from the server receipt. */
+  result: Encoded | null;
   status: 'confirmed';
 };
 export type JournalEntry = PendingJournalEntry | FailedJournalEntry | ConfirmedJournalEntry;

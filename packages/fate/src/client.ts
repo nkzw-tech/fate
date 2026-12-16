@@ -1739,6 +1739,11 @@ export class FateClient<
   }
 
   /** @internal */
+  getPersistenceTypes() {
+    return this.types.keys();
+  }
+
+  /** @internal */
   getPersistenceScope() {
     return this.persistenceScope;
   }

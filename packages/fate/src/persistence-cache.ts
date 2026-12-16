@@ -9,7 +9,7 @@ import {
   type ClientHydrationState,
   type FateDehydratedState,
 } from './hydration.ts';
-import { keyPart } from './key.ts';
+import { keyPart, keyParts } from './key.ts';
 import { getListEntries } from './list.ts';
 import type { MutationCommand } from './mutation.ts';
 import { createNodeRef, getNodeRefId, isNodeRef } from './node-ref.ts';
@@ -30,7 +30,7 @@ import {
   readPersistenceBatch,
   yieldPersistenceTask,
 } from './persistence-utils.ts';
-import type { PersistenceStorage } from './persistence.ts';
+import type { PersistenceOptions, PersistenceStorage } from './persistence.ts';
 import { isRecord, setRecordValue } from './record.ts';
 import { parseEntityId } from './ref.ts';
 import { toEntityId } from './ref.ts';
@@ -44,7 +44,7 @@ import {
   type List,
   type StoreChange,
 } from './store.ts';
-import type { AnyRecord } from './types.ts';
+import type { AnyRecord, ServerTypeName } from './types.ts';
 
 type Encoded = ReturnType<typeof encodeHydrationValue>;
 type Claim = { copied?: true; expiresAt: number; fetchedAt: number; paths: Array<string> };
@@ -474,6 +474,8 @@ const applyListUpdate = (latest: List, before: List, after: List): List => {
   return result;
 };
 
+export class PersistenceScopeError extends Error {}
+
 /** Independently addressable normalized disk data. No in-memory retention roots. */
 export class PersistenceCache {
   private encodeCacheValue(value: unknown) {
@@ -485,6 +487,10 @@ export class PersistenceCache {
   }
 
   private readonly prefix: string;
+  private readonly scope: string | readonly [string, string];
+  private readonly scopeBytes: number;
+  readonly canStoreScope: boolean;
+  readonly excluded?: ReadonlySet<string>;
   private pendingNodes = createNodeChanges();
   private flushingNodes = createNodeChanges();
   private capturing?: Map<string, CacheUpdate>;
@@ -526,22 +532,33 @@ export class PersistenceCache {
     private readonly key: string,
     private readonly maxAge: number,
     private readonly maxBytes: number,
+    filter?: PersistenceOptions['filter'],
   ) {
+    this.scope = client.getPersistenceScope();
+    if (filter) {
+      // Codegen registers these same names in ClientTypes.
+      const excluded = [...client.getPersistenceTypes()].filter(
+        (type) => !filter(type as ServerTypeName),
+      );
+      if (excluded.length) {
+        this.excluded = new Set(excluded);
+        // A policy change invalidates the read cache, independently of queued mutations.
+        this.scope = [this.scope, keyParts(excluded.sort())];
+      }
+    }
     this.prefix = `${JSON.stringify([key, 'cache-v2'])}:`;
+    this.scopeBytes = withStoredSize(`${this.prefix}scope`, this.scope).bytes;
+    this.canStoreScope = this.fitsWithoutEviction(0);
   }
 
-  async initialize() {
+  async initialize(mode: 'open' | 'clear' = 'open') {
     await this.storage.exclusive(`${this.key}:write`, async () => {
-      this.assertActive();
-      const scope = await this.read<string>(`${this.prefix}scope`);
-      if (scope !== this.client.getPersistenceScope()) {
+      const active = await this.active();
+      // An older tab clearing its cache must not reinstall its own policy.
+      if (mode === 'clear' ? active : !active) {
         await this.clear();
-        if (
-          withStoredSize(`${this.prefix}scope`, this.client.getPersistenceScope()).bytes +
-            this.overhead <=
-          this.maxBytes
-        ) {
-          await this.put([[`${this.prefix}scope`, this.client.getPersistenceScope()]]);
+        if (this.canStoreScope) {
+          await this.put([[`${this.prefix}scope`, this.scope]]);
         }
       }
     });
@@ -553,11 +570,42 @@ export class PersistenceCache {
     }
   }
 
-  private async active() {
+  async active() {
     this.assertActive();
-    const scope = await this.read<string>(`${this.prefix}scope`);
+    const scope = await this.read<unknown>(`${this.prefix}scope`);
     this.assertActive();
-    return scope === this.client.getPersistenceScope();
+    // Very small storage budgets may not fit even the cache metadata.
+    return scope === undefined ? !this.canStoreScope : areHydrationValuesEqual(scope, this.scope);
+  }
+
+  async assertCurrent() {
+    if (!(await this.active())) {
+      throw new PersistenceScopeError(
+        'fate: The persistence configuration changed in another tab. Reload to continue.',
+      );
+    }
+  }
+
+  filterBase(base: FateDehydratedState): FateDehydratedState {
+    const state = decodeClientHydrationState(base.data, undefined, true);
+    const { store } = state;
+    const keep = ([id]: readonly [string, unknown]) => !this.skipRecord(id);
+    const records = store.records.filter(keep);
+    if (records.length === store.records.length) {
+      return base;
+    }
+    return {
+      ...base,
+      data: this.encodeCacheValue({
+        ...state,
+        store: {
+          ...store,
+          coverage: store.coverage.filter(keep),
+          records,
+          stale: store.stale?.filter(keep),
+        },
+      }),
+    };
   }
 
   restoreBase(state: ClientHydrationState) {
@@ -650,7 +698,7 @@ export class PersistenceCache {
       }
     };
     for (const id of ids) {
-      if (this.client.isClientOwnedType(parseEntityId(id).type)) {
+      if (this.skipRecord(id)) {
         continue;
       }
       const key = recordKey(id);
@@ -788,11 +836,16 @@ export class PersistenceCache {
     return this.pendingNodes.values.size > 0 || this.recoveryUpdates.size > 0;
   }
 
+  private skipRecord(id: string) {
+    const { type } = parseEntityId(id);
+    return this.client.isClientOwnedType(type) || this.excluded?.has(type);
+  }
+
   changedNode(change?: StoreChange) {
     if (!this.suppressed && change) {
       if (
         change.kind === 'record'
-          ? this.client.isClientOwnedType(parseEntityId(change.key).type)
+          ? this.skipRecord(change.key)
           : this.client.isClientStateList(change.key)
       ) {
         return false;
@@ -898,6 +951,9 @@ export class PersistenceCache {
     this.recoveryUpdates.clear();
     for (const encoded of updates) {
       for (const [key, update] of this.decodeCacheValue(encoded) as Array<[string, CacheUpdate]>) {
+        if (this.excluded && key.startsWith('r:') && this.skipRecord(key.slice(2))) {
+          continue;
+        }
         // Older receipts predate explicit reference metadata. Rebuilding their
         // record roots is conservative and keeps upgrade recovery correct.
         const compatible =
@@ -966,6 +1022,7 @@ export class PersistenceCache {
     const nodes = new Map<string, { paths: Set<string>; value: unknown }>();
     const visited = new Map<SelectionPlan, Map<string, Set<string>>>();
     let complete = true;
+    let filtered = false;
     let fetchedAt = Infinity;
     let exact = true;
     const prefetched = new Map<string, unknown>();
@@ -1115,6 +1172,16 @@ export class PersistenceCache {
       }
     };
     for (const item of request.items) {
+      // A raw entity value can include unnormalized children of any type.
+      if (
+        this.excluded &&
+        (item.kind === 'value'
+          ? item.type !== '__value__'
+          : this.excluded.has(item.type) && !this.client.getTypeConfig(item.type).possibleTypes)
+      ) {
+        filtered = true;
+        continue;
+      }
       const paths = [...this.client.getPersistenceSelection(item.type, item.plan.paths, item.plan)];
       if (item.kind === 'node' || item.kind === 'nodes') {
         for (const id of item.ids) {
@@ -1161,6 +1228,11 @@ export class PersistenceCache {
     for (let index = 0; index < queue.length; index++) {
       const { id, plan, prefix } = queue[index];
       const { type } = parseEntityId(id);
+      if (this.excluded?.has(type)) {
+        // Excluded children prevent restoration but have no claims to renew.
+        filtered = true;
+        continue;
+      }
       const local = this.client.isClientOwnedType(type);
       const locator = getRefetchFields(this.client.getTypeConfig(type).refetch);
       const selected = locator.size
@@ -1188,9 +1260,7 @@ export class PersistenceCache {
           ...new Set(
             queue
               .slice(index, index + 32)
-              .flatMap(({ id }) =>
-                this.client.isClientOwnedType(parseEntityId(id).type) ? [] : [recordKey(id)],
-              ),
+              .flatMap(({ id }) => (this.skipRecord(id) ? [] : [recordKey(id)])),
           ),
         ];
         const diskKeys = keys.map((key) => this.nodeKey(key));
@@ -1270,7 +1340,7 @@ export class PersistenceCache {
         }
       }
     }
-    return { complete, exact, fetchedAt, nodes };
+    return { complete, exact, fetchedAt, filtered, nodes };
   }
 
   // Share one storage lock across concurrent read-only walks. Each reader
@@ -1299,8 +1369,8 @@ export class PersistenceCache {
       if (!(await reads.ready)) {
         return;
       }
-      const { complete, exact, fetchedAt, nodes } = await this.collect(request, 'disk');
-      if (!complete) {
+      const { complete, exact, fetchedAt, filtered, nodes } = await this.collect(request, 'disk');
+      if (!complete || filtered) {
         return;
       }
       {
@@ -1469,7 +1539,7 @@ export class PersistenceCache {
         `${this.prefix}expiry:${stamp(fetchedAt + maxAge)}:${request.key}`,
         request.key,
       ).bytes +
-      withStoredSize(`${this.prefix}scope`, this.client.getPersistenceScope()).bytes;
+      this.scopeBytes;
     for (const [key, node] of nodes) {
       minimum += withStoredSize(this.nodeKey(key), {
         claims: {
@@ -1655,20 +1725,11 @@ export class PersistenceCache {
   }
 
   /** Check fixed cache metadata before evicting any saved requests for a new journal entry. */
-  async fitsWithoutEviction(journalBytes: number) {
-    this.assertActive();
-    const scope = (await this.storage.read(`${this.prefix}scope`)) as
-      | StoredValue<string>
-      | undefined;
-    this.assertActive();
-    return (scope?.bytes ?? 0) + journalBytes + this.overhead <= this.maxBytes;
+  fitsWithoutEviction(journalBytes: number) {
+    return this.scopeBytes + journalBytes + this.overhead <= this.maxBytes;
   }
 
   async flush(journalBytes: number) {
-    if (!(await this.active())) {
-      this.reset();
-      return;
-    }
     await this.prune(journalBytes);
     const pending = this.pendingRequests;
     this.pendingRequests = new Map();
@@ -1869,7 +1930,7 @@ export class PersistenceCache {
     }
   }
 
-  async clear() {
+  private async clear() {
     this.assertActive();
     this.reset();
     while (true) {
@@ -1889,7 +1950,7 @@ export class PersistenceCache {
     this.reset();
   }
 
-  private reset() {
+  reset() {
     this.compactRequests = new WeakMap();
     this.touches.clear();
     this.recoveryUpdates.clear();
