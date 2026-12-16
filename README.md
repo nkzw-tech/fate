@@ -1213,12 +1213,13 @@ export const fate = createFateServer<AppContext>({
 app.all('/fate/*', createHonoFateHandler(fate));
 ```
 
-If a client falls behind, fate closes its connection after 1,000 queued events. You can change the limit with `maxQueueSize`:
+If a client falls behind, fate closes its connection after 1,000 queued events. You can change the limit with `maxQueueSize`. Set `maxConnections` to limit simultaneous native streams per server instance. When full, the server refuses additional streams with HTTP 503. By default there is no connection limit.
 
 ```tsx
 export const fate = createFateServer<AppContext>({
   live: {
     bus: live,
+    maxConnections: 1000,
     maxQueueSize: 500,
   },
   roots: Root,
@@ -1227,6 +1228,12 @@ export const fate = createFateServer<AppContext>({
 ```
 
 Once this is in place, components can switch from `useView` to `useLiveView` without changing their view definitions or return types.
+
+### Upgrading native live clients
+
+Upgrade the server before the client. Each native HTTP stream receives a fresh secret in its initial `ready` event. The client uses it for subscription requests and never falls back to sending it in a URL. Treat live response bodies and control request bodies as sensitive.
+
+Servers also accept older clients that put a connection ID in the URL. These connections use a separate namespace, but anyone with an older client's URL can still control that stream. Avoid logging these URLs and set `live: { bus, allowLegacyConnections: false }` once older clients are retired. This setting does not affect Void or GraphQL.
 
 ### Authorizing subscriptions
 
@@ -1789,6 +1796,30 @@ The same option works with `fate.request(...)` and Vue's `useRequest`. Objects s
 `maxAge` starts when data is fetched successfully. Reading saved data does not extend it. Pass `persist: { maxAge: 0 }` to skip saving a request; other requests may still save data they share with it.
 
 Saved data can outlive the [in-memory cache](/docs/guide/requests.md#cache-lifetime). fate loads it when a request needs it, rather than restoring the whole cache at startup.
+
+### Filtering Server Records
+
+By default, fate saves all server record types. If an inbox can show private messages but should keep their contents in memory, choose which types to save on the client.
+
+```tsx
+persistence: createPersistence({
+  filter: (type) => type !== 'PrivateMessage',
+  key: `workspace:${workspaceId}:user:${userId}`,
+  storage: createIndexedDBStorage(),
+}),
+```
+
+To save only inbox items, use `filter: (type) => type === 'InboxItem'`. TypeScript infers `type` as the union of server type names registered by generated clients in your TypeScript project. For a standalone filter, import `ServerTypeName` from `@nkzw/fate`. Without a generated client, it falls back to `string`.
+
+fate calls the filter once per registered server type when creating the client. The same decision applies to requests, fields loaded later by a view, live updates and mutation results.
+
+An inbox item can still save a reference to a private message by ID. After a reload, a view that needs the message fetches it again. Saving stops at an excluded record. Embedded fields follow their parent. [Client state](/docs/guide/client-state.md) relationships keep only the ID for excluded types, or for all server types when `maxBytes` cannot fit the cache metadata. If refetching needs another field, load the record through its root query first.
+
+Keep the filter consistent across tabs sharing a persistence key. Changing the set of excluded types clears the saved read cache and preserves client state and queued edits. Reload older tabs before saving more changes.
+
+The filter applies to normalized server records. Request arguments, IDs, cursors, value roots and data copied into client state can still be stored. Durable mutations save their inputs and optimistic patches. Use [`persist: false`](#skipping-persistence) for a mutation whose input must stay in memory.
+
+When any type is excluded, fate skips raw entity selections made with `value` and keeps raw entity mutation responses out of storage because they can contain nested records. If another tab delivers a queued mutation, the waiting tab can retrieve its result from the server receipt without executing the mutation again.
 
 ### Refreshing Data
 
@@ -3096,6 +3127,8 @@ export const Root = {
 
 Use `list(...)` for a list resolver and a plain data view for a standard query. In the native protocol, the root key is the operation name used by the client. In the tRPC adapter, `procedure` can point that root at a specific router procedure.
 
+A cursor without a page size (`after` or `before`) requests 20 items by default, including on nested Prisma and Drizzle lists. The adapter reads one additional row to determine whether another page exists.
+
 Each `list(...)` can have its own ordering. For example, the feed can show newest posts first while comments use oldest first. Without `orderBy`, fate sorts by `id asc`. It also adds `id asc` as a tie-breaker when your ordering doesn't include `id`. Use an array when ordering by several fields.
 
 For the above `Root` definitions, you can make the following requests using `useRequest`:
@@ -3277,6 +3310,51 @@ app.all('/fate/live', handler);
 ```
 
 By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The client batches requests made in the same turn, so size the limits for your busiest page.
+
+#### Limiting request complexity
+
+A page size limit applies to each list separately. A request for 100 posts with 100 comments each can still return 10,000 comments. Set `complexity` on `createFateServer` to limit the combined work of a native HTTP request, including requests through [Void](/docs/integrations/void.md#server-setup).
+
+```ts
+export const fate = createFateServer({
+  complexity: {
+    breadth: 300,
+    complexity: 20_000,
+    depth: 20,
+  },
+  maxPageSize: 120,
+  roots: Root,
+  sources,
+});
+```
+
+All three limits are optional positive safe integers. The values above are examples. When you omit `complexity`, fate skips the check.
+
+| Limit        | What fate counts                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `depth`      | The longest selection path. The operation root has depth 1.                                                                                     |
+| `breadth`    | The total number of operation roots and selected fields in the batch. Shared paths count once per operation. Distinct aliases count separately. |
+| `complexity` | The same roots and fields, weighted by the estimated number of records at each level.                                                           |
+
+For example, requesting two posts with three comments each and selecting only `comments.id` has depth 3 and breadth 3. Its complexity is **14** — two posts, six comments and six comment IDs. Adding `comments.body` costs six more units because the two fields share the same comments.
+
+A list uses `first`, `last` or the effective default page size. A by-ID read uses the number of IDs. Each multiplier is at least one. For an unpaginated nested relation with no `maxPageSize`, fate estimates ten rows, and the actual result can be larger. Set [a page size limit](#limiting-page-sizes) to bound these relations. For mixed lists, fate counts all selected type branches conservatively.
+
+The estimate uses registered data views. For custom queries and lists, declare the result `type` when there is no matching root, and set `defaultSize` if a custom list uses a different default. Fields without a known view still count, but fate cannot infer the work inside a resolver. Limit expensive custom queries in the resolver too.
+
+If any limit is exceeded, fate rejects the entire batch with `BAD_REQUEST` before running context, resolvers or mutations. Size the limits for the operations your busiest page batches together, including any live recovery reads.
+
+Native live subscriptions are checked when registered or resumed. Each subscription selects one event record, including any nested lists. The server does no complexity accounting during event delivery. An oversized live control batch receives HTTP 413 so the client can retry in smaller groups. A single over-budget subscription receives HTTP 400. Unsubscribing is free.
+
+#### Limiting page sizes
+
+Pass `maxPageSize: 500` to `createFateServer` to allow up to 500 items per page. The maximum is optional. It applies independently to each root or nested connection, including mixed lists and lists queried by owner. An explicit `first` or `last` above the limit fails with `BAD_REQUEST`. When a maximum is configured, even nested lists without pagination arguments get a page of up to 20 items by default, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
+
+You can set the same option on the Prisma and Drizzle adapters, including `createPrismaFate` and `createDrizzleFate`. When both server and adapter specify a maximum, the smaller one applies. Standalone resolvers accept `createResolver({ maxPageSize, ... })` and tRPC procedures can use `withConnection(procedure, { maxPageSize })`.
+
+Forward the resolver's `input` when reading through a source. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
+
+Live recovery currently refreshes the entire loaded window in one request. A maximum below the number of loaded items can prevent that refresh. Account for how far readers paginate before enabling the limit on live lists.
 
 Configure the Vite plugin with the native transport:
 
@@ -4023,6 +4101,8 @@ Pass `changed` to refresh only those fields, or omit it to refresh the whole sel
 
 Void sends IDs and change metadata with live events. Each subscriber fetches the selected fields using its own credentials.
 
+To limit the work in each Void RPC request, add `complexity: { breadth: 300, complexity: 20_000, depth: 20 }` to `createFateServer`. The [native request limits](/docs/integrations/server.md#limiting-request-complexity) apply to the entire batch, including reads triggered by live events. Void topic subscriptions carry no field selections, so they have no separate selection cost.
+
 To restrict which rows a viewer can read through the template's Drizzle adapter, see [Row-Level Read Access](/docs/integrations/server.md#row-level-read-access).
 
 ### Routes
@@ -4140,6 +4220,24 @@ const fate = computed(() =>
 signed-in user changes. Browser requests include credentials when a `userId` is
 present.
 
+### Client State
+
+Pass your [client schema and mutations](/docs/guide/client-state.md) to `VoidFateClient` to make client-only data like drafts available before the first read. Define them outside the component so their identities stay stable. Changing either creates a new client.
+
+```tsx
+<VoidFateClient clientSchema={schema} clientMutations={defineMutations} persistence userId={userId}>
+  {children}
+</VoidFateClient>
+```
+
+The schema is part of the hydration scope. Pass the same `clientSchema` to `prefetch` and `prefetchPage`, even when the loader only requests server data. Include `clientMutations` if the loader uses them.
+
+```ts
+const result = await prefetchPage(c, (fate) => fate.request(request), { clientSchema: schema });
+```
+
+Use [`ClientOf` and `ClientRegistration`](/docs/guide/client-state.md#typed-mutation-helpers) to type the hooks and loader client. Pass `ReturnType<typeof createFateClient>` from `react-fate/client` as the third argument to `ClientOf` to keep the generated server types.
+
 ### Persistence
 
 [Persistence](/docs/guide/persistence.md) keeps loaded data across page reloads and queues mutations while a user is offline. A Void app needs three pieces: the client setting, a table for mutation receipts, and the server's idempotency store.
@@ -4209,6 +4307,22 @@ To change the defaults, pass options instead of `true`. They are the same as for
 >
   {children}
 </VoidFateClient>
+```
+
+Use [`filter`](/docs/guide/persistence.md#filtering-server-records) to keep selected server record types in memory. Define the function outside the component so renders reuse the same client.
+
+```tsx
+import type { ServerTypeName } from '@nkzw/fate';
+
+const filter = (type: ServerTypeName) => type !== 'PrivateMessage';
+
+function App({ children, userId }: { children: React.ReactNode; userId: string }) {
+  return (
+    <VoidFateClient persistence={{ filter }} userId={userId}>
+      {children}
+    </VoidFateClient>
+  );
+}
 ```
 
 #### Receipts Table
