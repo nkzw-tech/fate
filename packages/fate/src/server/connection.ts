@@ -1,8 +1,8 @@
 import type { TRPCQueryProcedure } from '@trpc/server';
 import { z } from 'zod';
+import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
-import type { DataView } from './dataView.ts';
-import { getScopedArgs } from './queryArgs.ts';
+import type { ViewPlanNode } from './dataView.ts';
 
 export type ConnectionInput = z.infer<typeof connectionInput>;
 
@@ -50,8 +50,9 @@ type AnyRecord = Record<string, unknown>;
 
 type ArrayToConnectionOptions<TNode> = {
   args?: Record<string, unknown>;
-  cursorApplied?: boolean;
+  cursorApplied?: boolean | 'auto';
   getCursor?: (node: TNode) => ConnectionCursor;
+  window?: ConnectionWindow;
 };
 
 type ProcedureLike = {
@@ -110,51 +111,55 @@ export const connectionInput = z.strictObject({
   select: z.array(z.string()),
 });
 
-const paginationArgKeys = new Set(['after', 'before', 'first', 'last']);
+export type ConnectionWindow = {
+  cursor?: string;
+  direction: 'backward' | 'forward';
+  take: number;
+};
 
-const paginationArgsSchema = z
-  .strictObject({
-    after: z.string().optional(),
-    before: z.string().optional(),
-    first: z.number().int().positive().optional(),
-    last: z.number().int().positive().optional(),
-  })
-  .partial()
-  .refine(
-    ({ after, before }) => !(after && before),
-    "Connection args can't include both 'after' and 'before'.",
-  )
-  .refine(
-    ({ first, last }) => !(first && last),
-    "Connection args can't include both 'first' and 'last'.",
-  );
-
-const extractPaginationArgs = (
-  args: Record<string, unknown> | undefined,
-): Record<string, unknown> =>
-  args
-    ? Object.fromEntries(Object.entries(args).filter(([key]) => paginationArgKeys.has(key)))
-    : {};
-
-export function connectionWindow(args?: AnyRecord, defaultSize = 20) {
-  const paginationArgs = paginationArgsSchema.parse(extractPaginationArgs(args));
-  const isBackward = paginationArgs.before !== undefined || paginationArgs.last !== undefined;
-  const cursor = isBackward ? paginationArgs.before : paginationArgs.after;
-  const direction: 'backward' | 'forward' = isBackward ? 'backward' : 'forward';
-  const pageSize = paginationArgs.first ?? paginationArgs.last ?? defaultSize;
-  return { cursor, direction, take: pageSize + 1 };
+export function connectionWindow(
+  { after, before, first, last }: AnyRecord = {},
+  defaultSize = 20,
+): ConnectionWindow {
+  const size = first !== undefined ? first : last !== undefined ? last : defaultSize;
+  if (
+    (after !== undefined && typeof after !== 'string') ||
+    (before !== undefined && typeof before !== 'string') ||
+    (after !== undefined && before !== undefined) ||
+    (first !== undefined && last !== undefined) ||
+    typeof size !== 'number' ||
+    !Number.isSafeInteger(size) ||
+    size < 0 ||
+    size >= Number.MAX_SAFE_INTEGER
+  ) {
+    throw new FateRequestError('BAD_REQUEST', 'Invalid pagination arguments.');
+  }
+  const backward = before !== undefined || last !== undefined;
+  return {
+    cursor: backward ? before : after,
+    direction: backward ? 'backward' : 'forward',
+    take: size + 1,
+  };
 }
 
-type Window = Pick<ReturnType<typeof connectionWindow>, 'direction' | 'take'> & { cursor?: string };
+export function nestedWindow(args?: AnyRecord) {
+  return args &&
+    (args.after !== undefined ||
+      args.before !== undefined ||
+      args.first !== undefined ||
+      args.last !== undefined)
+    ? connectionWindow(args)
+    : undefined;
+}
 
-export function limitPage<T>(items: ReadonlyArray<T>, { direction, take }: Window) {
-  return direction === 'backward' ? items.slice(1 - take) : items.slice(0, take - 1);
+export function limitPage<T>(items: ReadonlyArray<T>, { direction, take }: ConnectionWindow) {
+  return direction === 'backward' && take > 1 ? items.slice(1 - take) : items.slice(0, take - 1);
 }
 
 export function connectionPage<TNode>(
   nodes: Array<TNode>,
   getCursor: (node: TNode) => string,
-  { cursor, direction, take }: Window,
+  { cursor, direction, take }: ConnectionWindow,
   count: number,
 ): ConnectionResult<TNode> {
   const isBackward = direction === 'backward';
@@ -209,20 +214,20 @@ export async function resolveConnection<TContext, TItem, TNode, TInput extends C
  */
 export function arrayToConnection<TNode extends { id: string | number }>(
   nodes?: Array<TNode>,
-  { args, cursorApplied = false, getCursor = getIdCursor }: ArrayToConnectionOptions<TNode> = {},
+  {
+    args,
+    cursorApplied = false,
+    getCursor = getIdCursor,
+    window = nestedWindow(args),
+  }: ArrayToConnectionOptions<TNode> = {},
 ): ConnectionResult<TNode> | undefined {
   if (!nodes) {
     return undefined;
   }
 
-  const paginationArgs = paginationArgsSchema.parse(extractPaginationArgs(args));
-
-  if (Object.keys(paginationArgs).length === 0) {
+  if (!window) {
     return {
-      items: nodes.map((node) => ({
-        cursor: getCursor(node),
-        node,
-      })),
+      items: nodes.map((node) => ({ cursor: getCursor(node), node })),
       pagination: {
         hasNext: false,
         hasPrevious: false,
@@ -232,11 +237,10 @@ export function arrayToConnection<TNode extends { id: string | number }>(
     };
   }
 
-  const isBackward = paginationArgs.before !== undefined || paginationArgs.last !== undefined;
-  const cursor = isBackward ? paginationArgs.before : paginationArgs.after;
-  const pageSize = paginationArgs.first ?? paginationArgs.last ?? nodes.length;
+  const { cursor, direction } = window;
+  const isBackward = direction === 'backward';
   const cursorIndex =
-    cursorApplied || cursor === undefined
+    cursorApplied === true || cursor === undefined
       ? -1
       : nodes.findIndex((node) => getCursor(node) === cursor);
 
@@ -246,31 +250,13 @@ export function arrayToConnection<TNode extends { id: string | number }>(
       : isBackward
         ? nodes.slice(0, cursorIndex)
         : nodes.slice(cursorIndex + 1);
-  const hasNext = selectedNodes.length > pageSize;
-  const hasPrevious = cursorApplied ? cursor !== undefined : cursorIndex >= 0;
-
-  const items = (
-    isBackward
-      ? selectedNodes.slice(Math.max(0, selectedNodes.length - pageSize))
-      : selectedNodes.slice(0, pageSize)
-  ).map((node) => ({ cursor: getCursor(node), node }));
-  const firstItem = items[0];
-  const lastItem = items.at(-1);
-
-  return {
-    items,
-    pagination: {
-      hasNext: isBackward ? hasPrevious : hasNext,
-      hasPrevious: isBackward ? hasNext : hasPrevious,
-      nextCursor: lastItem?.cursor,
-      previousCursor:
-        (isBackward ? hasNext : hasPrevious) && firstItem ? firstItem.cursor : undefined,
-    },
-  };
+  // A database skips the cursor row. A missing cursor in a full array starts a new window.
+  const page =
+    !cursorApplied && cursor !== undefined && cursorIndex < 0
+      ? { ...window, cursor: undefined }
+      : window;
+  return connectionPage(limitPage(selectedNodes, window), getCursor, page, selectedNodes.length);
 }
-
-const isDataViewField = (field: unknown): field is DataView<AnyRecord> =>
-  Boolean(field) && typeof field === 'object' && 'fields' in (field as AnyRecord);
 
 const assignIfChanged = <Value>(
   current: AnyRecord | null,
@@ -290,46 +276,24 @@ const assignIfChanged = <Value>(
   return current;
 };
 
-export function toConnectionResult<Item extends AnyRecord>({
-  args,
-  cursorApplied,
-  item,
-  path,
-  view,
-}: {
-  args?: Record<string, unknown>;
-  cursorApplied?: boolean;
-  item: Item;
-  path?: string;
-  view: DataView<Item>;
-}): Item {
+export function toConnectionResult<Item extends AnyRecord, Context>(
+  item: Item,
+  node: ViewPlanNode<Context>,
+  cursorApplied?: boolean | 'auto',
+): Item {
   if (!isRecord(item)) {
     return item;
   }
 
   let result: AnyRecord | null = null;
 
-  const base = () => (result ? { ...item, ...result } : item);
-
-  for (const [field, config] of Object.entries(view.fields)) {
-    if (!isDataViewField(config)) {
-      continue;
-    }
-
-    const current = base()[field];
-    const nextPath = path ? `${path}.${field}` : field;
-
-    if (config.kind === 'list') {
+  for (const [field, relation] of node.relations) {
+    const current = item[field];
+    if (relation.view.kind === 'list') {
       if (isConnectionResult(current)) {
         const wrappedItems = current.items.map((entry) => ({
           ...entry,
-          node: toConnectionResult({
-            args,
-            cursorApplied,
-            item: entry.node as AnyRecord,
-            path: nextPath,
-            view: config,
-          }),
+          node: toConnectionResult(entry.node as AnyRecord, relation, cursorApplied),
         }));
         const connection =
           wrappedItems.some((entry, index) => entry.node !== current.items[index]?.node) ||
@@ -344,18 +308,10 @@ export function toConnectionResult<Item extends AnyRecord>({
         continue;
       }
 
-      const wrappedItems = current.map((item) =>
-        toConnectionResult({
-          args,
-          cursorApplied,
-          item,
-          path: nextPath,
-          view: config,
-        }),
-      );
+      const wrappedItems = current.map((item) => toConnectionResult(item, relation, cursorApplied));
       const connection = arrayToConnection(wrappedItems, {
-        args: getScopedArgs(args, nextPath),
         cursorApplied,
+        window: relation.window,
       });
       result = assignIfChanged(result, field, connection, current);
       continue;
@@ -363,26 +319,14 @@ export function toConnectionResult<Item extends AnyRecord>({
 
     if (Array.isArray(current)) {
       const wrapped = current.map((entry) =>
-        toConnectionResult({
-          args,
-          cursorApplied,
-          item: entry as AnyRecord,
-          path: nextPath,
-          view: config,
-        }),
+        toConnectionResult(entry as AnyRecord, relation, cursorApplied),
       );
       result = assignIfChanged(result, field, wrapped, current);
       continue;
     }
 
     if (isRecord(current)) {
-      const wrapped = toConnectionResult({
-        args,
-        cursorApplied,
-        item: current,
-        path: nextPath,
-        view: config,
-      });
+      const wrapped = toConnectionResult(current, relation, cursorApplied);
       result = assignIfChanged(result, field, wrapped, current);
     }
   }

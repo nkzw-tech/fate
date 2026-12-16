@@ -75,7 +75,7 @@ test.each([
     cursor: 'post-5',
     ids: ['post-1', 'post-2', 'post-3', 'post-4'],
     rows: ['post-1', 'post-2', 'post-3', 'post-4'],
-    take: -(2 ** 31 - 1),
+    take: -21,
   },
 ])(
   'queries and wraps a nested Prisma page with args $args',

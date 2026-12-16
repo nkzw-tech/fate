@@ -155,3 +155,17 @@ test('a positive fractional concurrency budget still allows queries to make prog
     fixture.close();
   }
 });
+
+test.each([{ first: -1 }, { first: 1.5 }, { first: 2, last: 1 }, { after: 'b', before: 'a' }])(
+  'rejects invalid nested pages before executing Drizzle queries (%j)',
+  async (children) => {
+    const fixture = paginationFixture(2);
+    try {
+      await expect(fixture.run({ args: { children } })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    } finally {
+      fixture.close();
+    }
+  },
+);

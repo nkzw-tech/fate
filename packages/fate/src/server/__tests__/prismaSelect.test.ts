@@ -261,3 +261,41 @@ test('toPrismaSelect applies list order from data view relation fields', () => {
     id: true,
   });
 });
+
+const comment = dataView<{ id: string }>('Comment')({ id: true });
+const post = dataView<{ comments: Array<{ id: string }>; id: string }>('Post')({
+  comments: list(comment),
+  id: true,
+});
+
+test('cursor-only nested Prisma pages use the default size plus one lookahead row', async () => {
+  const { resolve, select } = createResolver({
+    args: { comments: { before: '22' } },
+    select: ['comments.id'],
+    view: post,
+  });
+  expect(select.comments).toMatchObject({ cursor: { id: '22' }, skip: 1, take: -21 });
+  const comments = Array.from({ length: 21 }, (_, i) => ({ id: String(i + 1) }));
+  expect((await resolve({ comments, id: 'p' })).comments).toMatchObject({
+    items: comments.slice(1).map((node) => ({ node })),
+    pagination: { hasNext: true, hasPrevious: true, previousCursor: '2' },
+  });
+});
+
+test('forward nested Prisma pages preserve the previous cursor after Prisma skips it', async () => {
+  const { resolve, select } = createResolver({
+    args: { comments: { after: '1' } },
+    select: ['comments.id'],
+    view: post,
+  });
+  expect(select.comments).toMatchObject({ cursor: { id: '1' }, skip: 1, take: 21 });
+  expect((await resolve({ comments: [{ id: '2' }], id: 'p' })).comments).toMatchObject({
+    pagination: { hasNext: false, hasPrevious: true, previousCursor: '2' },
+  });
+});
+
+test('unpaginated nested Prisma lists still select all rows', () => {
+  expect(createResolver({ select: ['comments.id'], view: post }).select.comments).toEqual({
+    select: { id: true },
+  });
+});

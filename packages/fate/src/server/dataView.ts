@@ -4,7 +4,13 @@ import { optimisticSnapshotKey } from '../optimistic-snapshot.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import { AnyRecord } from '../types.ts';
-import { isConnectionResult, toConnectionResult, type ConnectionResult } from './connection.ts';
+import {
+  isConnectionResult,
+  nestedWindow,
+  toConnectionResult,
+  type ConnectionResult,
+  type ConnectionWindow,
+} from './connection.ts';
 import { fieldBatches, type FieldBatch } from './fieldBatches.ts';
 import { toPrismaSelect } from './prismaSelect.ts';
 import { getScopedArgs } from './queryArgs.ts';
@@ -25,6 +31,7 @@ type SelectedViewNode<Context> = {
   resolvers: Map<string, ResolverField<AnyRecord, any, Context>>;
   selectedFields: Set<string>;
   view: DataView<AnyRecord>;
+  window?: ConnectionWindow;
 };
 
 export type ViewPlanNode<Context = unknown> = SelectedViewNode<Context>;
@@ -389,6 +396,9 @@ const assignPath = <Context>(
     let relationNode = node.relations.get(segment);
     if (!relationNode) {
       relationNode = createSelectedNode(field, nextPath, args);
+      if (field.kind === 'list') {
+        relationNode.window = nestedWindow(relationNode.args);
+      }
       node.relations.set(segment, relationNode);
     }
 
@@ -570,7 +580,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   args?: AnyRecord;
   ctx?: Context;
   fieldFailure?: FieldFailureHandler;
-  nestedCursorApplied?: boolean;
+  nestedCursorApplied?: boolean | 'auto';
   select: Iterable<string>;
   view: DataView<Item>;
 }) {
@@ -588,10 +598,8 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   }
 
   const resolve = async (item: Item, references?: ReferenceValues): Promise<AnyRecord> =>
-    toConnectionResult({
-      args,
-      cursorApplied: nestedCursorApplied,
-      item: filterToViewFields(
+    toConnectionResult(
+      filterToViewFields(
         await resolveNode({
           item,
           node: root,
@@ -600,8 +608,9 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
         root.view,
         selectedPaths,
       ),
-      view: root.view,
-    });
+      root,
+      nestedCursorApplied,
+    );
 
   return {
     args,
@@ -633,7 +642,8 @@ export function createResolver<Item extends AnyRecord, Context = unknown>({
   select: Iterable<string>;
   view: DataView<Item>;
 }) {
-  const plan = createViewPlan({ args, ctx, select, view });
+  // Standalone resolvers accept either the selected Prisma page or an in-memory array.
+  const plan = createViewPlan({ args, ctx, nestedCursorApplied: 'auto', select, view });
   if (plan.root.references) {
     throw new Error('fate: Use createSourcePlan with a registry for reference.');
   }

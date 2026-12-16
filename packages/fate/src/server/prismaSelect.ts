@@ -1,6 +1,5 @@
 import type { ViewPlan, ViewPlanNode } from './dataView.ts';
 import { selectedSibling } from './fieldBatches.ts';
-import { toPrismaArgs } from './queryArgs.ts';
 import { stableStringify } from './stableStringify.ts';
 
 type AnyRecord = Record<string, unknown>;
@@ -171,7 +170,7 @@ const buildNodeSelect = <Context>(node: ViewPlanNode<Context>) => {
 
   for (const [field, relation] of node.relations) {
     const relationSelect = buildNodeSelect(relation);
-    const scopedArgs = relation.args;
+    const { window } = relation;
     const relationConfig =
       'source' in node
         ? (
@@ -195,18 +194,12 @@ const buildNodeSelect = <Context>(node: ViewPlanNode<Context>) => {
             ).orderBy ?? []) as Array<{ direction: 'asc' | 'desc'; field: string }>,
           )
         : [];
-    const next =
-      scopedArgs && Object.keys(scopedArgs).length
-        ? {
-            ...toPrismaArgs(scopedArgs),
-            ...(orderBy.length ? { orderBy } : null),
-            select: relationSelect,
-          }
-        : {
-            ...(orderBy.length ? { orderBy } : null),
-            select: relationSelect,
-          };
-    select[field] = next;
+    select[field] = {
+      ...(window && { take: window.direction === 'backward' ? -window.take : window.take }),
+      ...(window?.cursor !== undefined && { cursor: { id: window.cursor }, skip: 1 }),
+      ...(orderBy.length ? { orderBy } : null),
+      select: relationSelect,
+    };
   }
 
   return select;

@@ -32,7 +32,7 @@ import type { AnyColumn, SQLWrapper, Table, TableRelationalConfig } from 'drizzl
 import { PgColumn } from 'drizzle-orm/pg-core';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
-import { withConnection } from './connection.ts';
+import { connectionPage, limitPage, withConnection, type ConnectionWindow } from './connection.ts';
 import type { ConnectionResult } from './connection.ts';
 import { attachComputedState, isDataView, type DataView } from './dataView.ts';
 import {
@@ -210,13 +210,6 @@ type RegisteredManyToManyConfig = {
   table: DrizzleTable;
 };
 
-type PaginationArgs = {
-  after?: string;
-  before?: string;
-  first?: number;
-  last?: number;
-};
-
 const resolveSource = (source: Source | (() => Source)): Source =>
   typeof source === 'function' ? source() : source;
 
@@ -231,31 +224,6 @@ const getColumn = (columns: ColumnMap, field: string) => {
   }
   return column;
 };
-
-const paginationArgs = (args?: Record<string, unknown>): PaginationArgs => ({
-  after: typeof args?.after === 'string' ? args.after : undefined,
-  before: typeof args?.before === 'string' ? args.before : undefined,
-  first: typeof args?.first === 'number' ? args.first : undefined,
-  last: typeof args?.last === 'number' ? args.last : undefined,
-});
-
-const hasPagination = (args?: Record<string, unknown>) => {
-  const value = paginationArgs(args);
-  return (
-    value.after !== undefined ||
-    value.before !== undefined ||
-    value.first !== undefined ||
-    value.last !== undefined
-  );
-};
-
-const getConnectionDirection = (args?: Record<string, unknown>) =>
-  args?.before !== undefined || typeof args?.last === 'number' ? 'backward' : 'forward';
-
-const getConnectionSize = (fallback: number, args?: Record<string, unknown>) =>
-  (typeof args?.first === 'number' ? args.first : undefined) ??
-  (typeof args?.last === 'number' ? args.last : undefined) ??
-  fallback;
 
 const defaultNestedPaginationConcurrency = 10;
 
@@ -287,38 +255,8 @@ const mapWithConcurrency = async <Input, Output>(
   return results;
 };
 
-const buildConnection = <TNode extends { id: string | number }>({
-  cursor,
-  direction,
-  items,
-  pageSize,
-}: {
-  cursor?: string;
-  direction: 'backward' | 'forward';
-  items: Array<TNode>;
-  pageSize: number;
-}): ConnectionResult<TNode> => {
-  const hasMore = items.length > pageSize;
-  const limitedItems = direction === 'forward' ? items.slice(0, pageSize) : items.slice(-pageSize);
-  const connectionItems = limitedItems.map((node) => ({
-    cursor: String(node.id),
-    node,
-  }));
-  const firstItem = connectionItems[0];
-  const lastItem = connectionItems.at(-1);
-
-  return {
-    items: connectionItems,
-    pagination: {
-      hasNext: direction === 'backward' ? Boolean(cursor) : hasMore,
-      hasPrevious: direction === 'backward' ? hasMore : Boolean(cursor),
-      nextCursor: lastItem?.cursor,
-      previousCursor: (direction === 'backward' ? hasMore : Boolean(cursor))
-        ? firstItem?.cursor
-        : undefined,
-    },
-  };
-};
+const buildConnection = (items: Array<AnyRecord>, window: ConnectionWindow) =>
+  connectionPage(limitPage(items, window), (item) => String(item.id), window, items.length);
 
 const mapByField = <T extends AnyRecord>(items: Array<T>, field: string) =>
   new Map(items.map((item) => [item[field], item]));
@@ -1205,18 +1143,11 @@ export function createDrizzleSourceAdapter<Context>({
     runQuery: RunQuery,
   ): Promise<ConnectionResult<AnyRecord>> => {
     const childConfig = getSourceConfig(resolveSource(sourceRelation.source));
-    const args = paginationArgs(relationNode.args);
-    const direction = getConnectionDirection(args);
-    const pageSize = getConnectionSize(20, args);
-    const cursor = direction === 'forward' ? args.after : args.before;
+    const window = relationNode.window!;
+    const { cursor, direction, take } = window;
 
     if (parentKey === null || parentKey === undefined) {
-      return buildConnection({
-        cursor,
-        direction,
-        items: [],
-        pageSize,
-      });
+      return buildConnection([], window);
     }
 
     const rows = await queryNodePage({
@@ -1226,15 +1157,10 @@ export function createDrizzleSourceAdapter<Context>({
       direction,
       node: relationNode,
       runQuery,
-      take: pageSize + 1,
+      take,
     });
     const hydrated = await hydrateRows(rows, relationNode, ctx, runQuery);
-    return buildConnection({
-      cursor,
-      direction,
-      items: hydrated as Array<AnyRecord & { id: string | number }>,
-      pageSize,
-    });
+    return buildConnection(hydrated, window);
   };
 
   const queryManyToManyPage = async ({
@@ -1323,18 +1249,11 @@ export function createDrizzleSourceAdapter<Context>({
     ctx: Context | undefined,
     runQuery: RunQuery,
   ): Promise<ConnectionResult<AnyRecord>> => {
-    const args = paginationArgs(relationNode.args);
-    const direction = getConnectionDirection(args);
-    const pageSize = getConnectionSize(20, args);
-    const cursor = direction === 'forward' ? args.after : args.before;
+    const window = relationNode.window!;
+    const { cursor, direction, take } = window;
 
     if (parentKey === null || parentKey === undefined) {
-      return buildConnection({
-        cursor,
-        direction,
-        items: [],
-        pageSize,
-      });
+      return buildConnection([], window);
     }
 
     const rows = await queryManyToManyPage({
@@ -1345,16 +1264,11 @@ export function createDrizzleSourceAdapter<Context>({
       parentKey,
       runQuery,
       sourceRelation,
-      take: pageSize + 1,
+      take,
       through,
     });
     const hydrated = await hydrateRows(rows, relationNode, ctx, runQuery);
-    return buildConnection({
-      cursor,
-      direction,
-      items: hydrated as Array<AnyRecord & { id: string | number }>,
-      pageSize,
-    });
+    return buildConnection(hydrated, window);
   };
 
   const fetchManyToManyRelation = async ({
@@ -1460,10 +1374,8 @@ export function createDrizzleSourceAdapter<Context>({
       ]),
     );
     const parent = sql`${parentColumn}`.mapWith(parentColumn).as('__fate_parent');
-    const args = paginationArgs(node.args);
-    const direction = getConnectionDirection(args);
-    const pageSize = getConnectionSize(20, args);
-    const cursor = direction === 'forward' ? args.after : args.before;
+    const window = node.window!;
+    const { cursor, direction, take } = window;
     const from = (fields: Record<string, unknown>) => {
       const query = currentDb.select(fields).from(through?.table ?? config.table);
       return through
@@ -1527,7 +1439,7 @@ export function createDrizzleSourceAdapter<Context>({
         currentDb
           .select()
           .from(ranked)
-          .where(lte(ranked[rankField], pageSize + 1))
+          .where(lte(ranked[rankField], take))
           .orderBy(asc(ranked[rankField])),
       )) as Array<AnyRecord>;
       const owners = rows.map((row) => row[parentField]);
@@ -1560,21 +1472,14 @@ export function createDrizzleSourceAdapter<Context>({
         const group = groups.get(key) ?? [];
         result.set(
           key,
-          buildConnection({
-            cursor,
-            direction,
-            items: (direction === 'backward' ? group.reverse() : group) as Array<
-              AnyRecord & { id: string | number }
-            >,
-            pageSize,
-          }),
+          buildConnection(direction === 'backward' ? group.reverse() : group, window),
         );
       }
     }
     for (const item of items) {
       const key = item[relation.localKey];
       if (!result.has(key)) {
-        result.set(key, buildConnection({ cursor, direction, items: [], pageSize }));
+        result.set(key, buildConnection([], window));
       }
     }
     return result;
@@ -1644,7 +1549,7 @@ export function createDrizzleSourceAdapter<Context>({
             through: throughConfig,
           });
 
-          if (hasPagination(relationNode.args)) {
+          if (relationNode.window) {
             const grouped = await fetchBatchedConnections(
               items,
               relationNode,
@@ -1699,7 +1604,7 @@ export function createDrizzleSourceAdapter<Context>({
           return;
         }
 
-        if (hasPagination(relationNode.args)) {
+        if (relationNode.window) {
           const grouped = await fetchBatchedConnections(
             items,
             relationNode,

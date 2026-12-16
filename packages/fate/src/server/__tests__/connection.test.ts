@@ -211,3 +211,23 @@ test('paginates backward stopping before the provided cursor', () => {
     },
   });
 });
+
+test('a zero-sized backward window only reads the lookahead row', async () => {
+  const query = vi.fn(async () => [{ id: '1' }]);
+  const caller = router({ list: createConnectionProcedure({ query }) }).createCaller({});
+  await expect(caller.list({ args: { last: 0 }, select: [] })).resolves.toMatchObject({
+    items: [],
+    pagination: { hasPrevious: true },
+  });
+  expect(query).toHaveBeenCalledWith(expect.objectContaining({ take: 1 }));
+});
+
+test.each([{ after: 'gone' }, { before: 'gone' }])(
+  'a missing in-memory cursor starts at the edge (%j)',
+  (args) => {
+    expect(arrayToConnection([{ id: '1' }], { args })?.pagination).toMatchObject({
+      hasNext: false,
+      hasPrevious: false,
+    });
+  },
+);
