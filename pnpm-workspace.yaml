@@ -69,3 +69,8 @@ minimumReleaseAgeExclude:
   - '@tsrs/win32-x64@7.1.0-rc.5'
   - tsrs@7.1.0-rc.5
   - miniflare@5.20261210.1
+  - '@cloudflare/runtime-types@1.0.5'
+  - '@cloudflare/test-server@0.2.1'
+  - '@cloudflare/vite-plugin@2.1.1'
+  - '@cloudflare/workers-auth@0.20.2'
+  - '@cloudflare/workers-utils@0.66.0'
