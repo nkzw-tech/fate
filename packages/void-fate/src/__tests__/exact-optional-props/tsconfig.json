@@ -1,5 +1,5 @@
 {
   "extends": "../../../../../tsconfig.json",
   "compilerOptions": { "exactOptionalPropertyTypes": true },
-  "include": ["*.tsx", "../../react.tsx"]
+  "include": ["*.ts", "*.tsx", "../../react.tsx"]
 }
