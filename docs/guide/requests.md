@@ -311,7 +311,7 @@ Use `fate.onOperation` to drive a loading indicator across the client. Register 
 
 ```ts
 let pending = 0;
-const unsubscribe = fate.onOperation(({ kind, name }) => {
+const unsubscribe = fate.onOperation(({ kind, name, select }) => {
   if (++pending === 1) {
     loading.show();
   }
@@ -321,12 +321,12 @@ const unsubscribe = fate.onOperation(({ kind, name }) => {
     if (--pending === 0) {
       loading.hide();
     }
-    metrics.record({ kind, name, duration: performance.now() - start, error });
+    metrics.record({ kind, name, select, duration: performance.now() - start, error });
   };
 });
 ```
 
-The listener runs in a microtask for each call fate makes to the transport. For `byId`, `name` is the entity type. For `query`, `list` and `mutation`, it's the procedure name. Two components sharing a read produce one notification. Two operations in one HTTP batch produce two. A transport that needs separate reads for different aliases produces a notification for each read.
+The listener runs in a microtask for each call fate makes to the transport. For `byId`, `name` is the entity type. For `query`, `list` and `mutation`, it's the procedure name. `select` is a read-only array of field paths sent to the transport for this operation, including the return selection for mutations. It contains no argument values, IDs or mutation inputs. Two components sharing a read produce one notification. Two operations in one HTTP batch produce two. A transport that needs separate reads for different aliases produces a notification for each read.
 
 Cache hits, local mutations and live subscriptions don't trigger the listener. Background refreshes and retries do. A canceled caller only ends shared work when it's the last reader. The callback receives `{}` on success or `{ error }` on failure or cancellation. This reflects the transport outcome, even when an error boundary recovers part of the result.
 

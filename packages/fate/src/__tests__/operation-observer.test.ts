@@ -32,7 +32,11 @@ test('reports shared work once, skips cached reads and observes background refre
   const first = client.request(request);
   const second = client.request(request);
   await vi.waitFor(() =>
-    expect(start).toHaveBeenCalledExactlyOnceWith({ kind: 'query', name: 'profile' }),
+    expect(start).toHaveBeenCalledExactlyOnceWith({
+      kind: 'query',
+      name: 'profile',
+      select: ['id', 'name'],
+    }),
   );
   expect(finish).not.toHaveBeenCalled();
   initial.resolve(ada);
@@ -88,9 +92,9 @@ test('uses the entity type for by-ID reads and the procedure name for roots', as
   await client.request({ person: { id: '1', view: ProfileView } });
   await client.request({ people: { list: ProfileView }, status: { value: true } });
   expect(start).toHaveBeenCalledTimes(3);
-  expect(start).toHaveBeenCalledWith({ kind: 'byId', name: 'Profile' });
-  expect(start).toHaveBeenCalledWith({ kind: 'list', name: 'people' });
-  expect(start).toHaveBeenCalledWith({ kind: 'query', name: 'status' });
+  expect(start).toHaveBeenCalledWith({ kind: 'byId', name: 'Profile', select: ['id', 'name'] });
+  expect(start).toHaveBeenCalledWith({ kind: 'list', name: 'people', select: ['id', 'name'] });
+  expect(start).toHaveBeenCalledWith({ kind: 'query', name: 'status', select: [] });
 });
 
 test('a mutation reports a single lifecycle even with optimistic updates', async () => {
@@ -109,8 +113,12 @@ test('a mutation reports a single lifecycle even with optimistic updates', async
   const finish = vi.fn();
   const start = vi.fn(() => finish);
   client.onOperation(start);
-  await client.mutations.edit({ input: ada, optimistic: ada });
-  expect(start).toHaveBeenCalledExactlyOnceWith({ kind: 'mutation', name: 'edit' });
+  await client.mutations.edit({ input: ada, optimistic: ada, view: ProfileView });
+  expect(start).toHaveBeenCalledExactlyOnceWith({
+    kind: 'mutation',
+    name: 'edit',
+    select: ['id', 'name'],
+  });
   expect(finish).toHaveBeenCalledExactlyOnceWith({});
 });
 
@@ -155,6 +163,9 @@ test('reports split alias reads separately and skips mutations rejected before d
   client.onOperation(start);
   await client.request({ profile: { id: '1', view: names } });
   expect(fetchById).toHaveBeenCalledTimes(2);
+  const operation = { kind: 'byId', name: 'Profile', select: ['name'] };
+  expect(start).toHaveBeenNthCalledWith(1, operation);
+  expect(start).toHaveBeenNthCalledWith(2, operation);
   expect(start).toHaveBeenCalledTimes(2);
   expect(finish).toHaveBeenCalledTimes(2);
   await expect(
@@ -200,9 +211,15 @@ test('observing a lazy transport promise cannot deliver a mutation twice', async
   const finish = vi.fn();
   const start = vi.fn(() => finish);
   client.onOperation(start);
-  await client.executeMutation('edit', ada, new Set(), { identity: { id: '1', scope: 'viewer' } });
+  await client.executeMutation('edit', ada, new Set(['id', 'name']), {
+    identity: { id: '1', scope: 'viewer' },
+  });
   expect(send).toHaveBeenCalledTimes(1);
-  expect(start).toHaveBeenCalledExactlyOnceWith({ kind: 'mutation', name: 'edit' });
+  expect(start).toHaveBeenCalledExactlyOnceWith({
+    kind: 'mutation',
+    name: 'edit',
+    select: ['id', 'name'],
+  });
   expect(finish).toHaveBeenCalledExactlyOnceWith({});
 });
 

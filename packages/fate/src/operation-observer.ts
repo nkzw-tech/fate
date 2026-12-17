@@ -5,7 +5,7 @@ import type { MutationShape } from './types.ts';
 
 type Outcome = Readonly<{ error?: unknown }>;
 export type OperationListener = (
-  operation: Readonly<{ kind: FateOperationKind; name: string }>,
+  operation: Readonly<{ kind: FateOperationKind; name: string; select: ReadonlyArray<string> }>,
 ) => void | ((outcome: Outcome) => void);
 
 export function observeTransport<M extends Record<string, MutationShape>>(
@@ -16,15 +16,18 @@ export function observeTransport<M extends Record<string, MutationShape>>(
   function observe<T>(
     kind: FateOperationKind,
     name: string,
-    execute: () => Promise<T>,
+    paths: Iterable<string>,
+    execute: (select: ReadonlyArray<string>) => Promise<T>,
     signal?: AbortSignal,
   ) {
+    // Snapshot once for all listeners. A read's selection may be a single-use iterable.
+    const select = Object.freeze([...paths]);
     const { promise, resolve } = Promise.withResolvers<Outcome>();
     // Dispatch can happen during render. Keep telemetry off the client's call stack.
     for (const listener of listeners) {
       void Promise.resolve()
         .then(() => {
-          const finish = listener({ kind, name });
+          const finish = listener({ kind, name, select });
           return typeof finish === 'function'
             ? promise.then((outcome) => finish({ ...outcome }))
             : finish;
@@ -36,7 +39,7 @@ export function observeTransport<M extends Record<string, MutationShape>>(
     }
     try {
       // A lazy transport must execute only once when both the observer and client await it.
-      const request = Promise.resolve(execute());
+      const request = Promise.resolve(execute(select));
       const operation = abortable(request, signal);
       void abortable(operation, disposal).then(
         () => resolve({}),
@@ -49,15 +52,34 @@ export function observeTransport<M extends Record<string, MutationShape>>(
     }
   }
   const transport: Transport<M> = {
-    fetchById: (...args) =>
-      observe('byId', args[0], () => getTransport().fetchById(...args), args[4]?.signal),
-    fetchList: (...args) =>
-      observe('list', args[0], () => getTransport().fetchList!(...args), args[3]?.signal),
-    fetchQuery: (...args) =>
-      observe('query', args[0], () => getTransport().fetchQuery!(...args), args[3]?.signal),
-    mutate: (...args) => observe('mutation', args[0], () => getTransport().mutate!(...args)),
+    fetchById: (type, ids, paths, ...rest) =>
+      observe(
+        'byId',
+        type,
+        paths,
+        (select) => getTransport().fetchById(type, ids, select, ...rest),
+        rest[1]?.signal,
+      ),
+    fetchList: (name, paths, ...rest) =>
+      observe(
+        'list',
+        name,
+        paths,
+        (select) => getTransport().fetchList!(name, select, ...rest),
+        rest[1]?.signal,
+      ),
+    fetchQuery: (name, paths, ...rest) =>
+      observe(
+        'query',
+        name,
+        paths,
+        (select) => getTransport().fetchQuery!(name, select, ...rest),
+        rest[1]?.signal,
+      ),
+    mutate: (...args) =>
+      observe('mutation', args[0], args[2], () => getTransport().mutate!(...args)),
     mutateDurably: (...args) =>
-      observe('mutation', args[0], () => getTransport().mutateDurably!(...args)),
+      observe('mutation', args[0], args[2], () => getTransport().mutateDurably!(...args)),
     subscribeById: (...args) => getTransport().subscribeById!(...args),
     subscribeConnection: (...args) => getTransport().subscribeConnection!(...args),
   };
