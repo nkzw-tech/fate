@@ -224,6 +224,7 @@ class Session implements PersistenceRuntime {
     { reject(error: Error): void; resolve(value: unknown): void }
   >();
   private readonly mutationError?: Error;
+  private blocked?: { error: Error; id: string };
   private disposed = false;
   private draining = false;
   private drainRequested = false;
@@ -377,15 +378,20 @@ class Session implements PersistenceRuntime {
 
   private publish(data?: Data) {
     if (data) {
+      const previousError = this.blocked?.error ?? this.mutationError;
+      if (this.blocked && data.mutations.find(isPendingMutation)?.id !== this.blocked.id) {
+        this.blocked = undefined;
+      }
       const deliveryError =
-        this.mutationError && data.mutations.some(isPendingMutation)
+        this.blocked?.error ??
+        (this.mutationError && data.mutations.some(isPendingMutation)
           ? this.mutationError
-          : undefined;
+          : undefined);
       this.snapshot = {
         ...this.snapshot,
         error:
           deliveryError ??
-          (this.snapshot.error === this.mutationError ? undefined : this.snapshot.error),
+          (this.snapshot.error === previousError ? undefined : this.snapshot.error),
         mutations: data.mutations
           .filter((entry) => entry.status !== 'confirmed')
           .map((entry) => ({
@@ -421,8 +427,11 @@ class Session implements PersistenceRuntime {
   }
 
   private clearError() {
-    if (this.snapshot.error && this.snapshot.error !== this.mutationError) {
-      this.snapshot = { ...this.snapshot, error: undefined };
+    if (
+      this.snapshot.error &&
+      this.snapshot.error !== (this.blocked?.error ?? this.mutationError)
+    ) {
+      this.snapshot = { ...this.snapshot, error: this.blocked?.error };
       this.publish();
     }
   }
@@ -590,6 +599,7 @@ class Session implements PersistenceRuntime {
         }
         const command = this.command(entry);
         if (
+          (this.mutationError || this.client.supportsDurableMutations(command.key)) &&
           this.client.hasMutation(command.key, command.entity) &&
           (!command.optimisticUpdater || this.client.getOptimisticUpdater(command.key))
         ) {
@@ -1188,11 +1198,25 @@ class Session implements PersistenceRuntime {
             );
             continue;
           }
+          if (!this.client.supportsDurableMutations(command.key)) {
+            const error = new FateRequestError(
+              'BAD_REQUEST',
+              `Durable delivery for '${command.key}' is disabled. Restore the idempotency adapter to resume delivery.`,
+            );
+            // An attempted write may already have committed. Keep its place in the
+            // queue until a client with the original adapter can recover its receipt.
+            if (entry.attempts) {
+              this.blocked = { error, id: entry.id };
+              this.report(error);
+              return;
+            }
+            await this.fail(entry.id, error);
+            continue;
+          }
           const operation = this.operations.get(entry.id);
           if (!operation) {
             throw new Error(`fate: Missing restored mutation operation '${entry.id}'.`);
           }
-          this.client.validatePersistence(command.key);
           const claimed = await this.claim(entry);
           if (!this.connected) {
             return;

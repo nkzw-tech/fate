@@ -27,7 +27,7 @@ afterEach(() => {
 const setup = (
   options: {
     durable?: boolean;
-    durableMutations?: ReadonlyArray<'edit'>;
+    durableMutations?: ReadonlyArray<'edit' | 'save'>;
     filter?: (type: string) => boolean;
     key?: string;
     maxBytes?: number;
@@ -47,7 +47,8 @@ const setup = (
       options.mutate ? options.mutate(input, identity) : { ...input, __typename: 'Note' },
   );
   const fetchById = vi.fn(async () => [{ __typename: 'Note', id: '1', title: 'Server' }]);
-  const mutations = { edit: mutation<Note, { id: string; title: string }, Note>('Note') };
+  const edit = mutation<Note, { id: string; title: string }, Note>('Note');
+  const mutations = { edit, save: edit };
   const roots = { note: clientRoot('Note') };
   const client = createClient<[typeof roots, typeof mutations]>({
     mutations,
@@ -1763,12 +1764,66 @@ test('only journals mutations supported by a partial durable adapter', async () 
   expect(current.mutate).toHaveBeenCalledTimes(1);
 });
 
-test('keeps previously queued mutations when the adapter stops supporting them', async () => {
-  const original = setup({ durableMutations: ['edit'] });
+test('a disabled unsent mutation preserves its input and lets the next mutation deliver', async () => {
+  const original = setup();
+  const input = { id: '1', title: 'Pending' };
+  const pending = original.client.mutations.edit({ input, optimistic: { title: 'Pending' } });
+  const next = original.client.mutations.save({ input: { id: '2', title: 'Saved' } });
+  const completion = Promise.allSettled([pending, next]);
+  await Promise.all([pending.locallyPersisted, next.locallyPersisted]);
+  original.session.dispose();
+  await completion;
+  const restored = setup({
+    durableMutations: ['save'],
+    online: () => true,
+    storage: original.storage,
+  });
+  await waitFor(() => expect(restored.mutate).toHaveBeenCalledOnce());
+  expect(restored.mutate.mock.calls[0][0]).toBe('save');
+  await queued(restored.session, 1);
+  const [disabled] = restored.session.getSnapshot().mutations;
+  expect(disabled).toMatchObject({ input, name: 'edit', status: 'failed' });
+  expect(restored.client.store.read(noteId)?.title).not.toBe('Pending');
+  await restored.session.discard(disabled.id);
+  await queued(restored.session, 0);
+});
+
+test('discard in another tab does not require a receipt lookup for a disabled mutation', async () => {
+  const storage = { ...memoryStorage(), subscribe: undefined };
+  const original = setup({ storage });
+  const pending = original.client.mutations.edit({
+    input: { id: '1', title: 'Pending' },
+    optimistic: { title: 'Pending' },
+  });
+  const completion = pending.catch(() => {});
+  await pending.locallyPersisted;
+  let online = false;
+  const second = setup({ durableMutations: ['save'], online: () => online, storage });
+  await second.session.ready;
+  await original.session.discard(original.session.getSnapshot().mutations[0].id);
+  await completion;
+  online = true;
+  const save = second.client.mutations.save({ input: { id: '2', title: 'Saved' } });
+  void save.catch(() => {});
+  await waitFor(() => expect(second.mutate).toHaveBeenCalledOnce());
+  await save;
+  expect(second.client.store.read(noteId)?.title).not.toBe('Pending');
+});
+
+test('a disabled mutation with an unknown outcome stays protected until a capable client resumes it', async () => {
+  const original = setup({
+    mutate: async () => {
+      throw new Error('Lost reply');
+    },
+    online: () => true,
+  });
   const pending = original.client.mutations
     .edit({ input: { id: '1', title: 'Pending' } })
     .catch(() => {});
-  await queued(original.session);
+  await waitFor(() =>
+    expect(original.session.getSnapshot().mutations[0]?.error).toBe('Lost reply'),
+  );
+  const [entry] = original.session.getSnapshot().mutations;
   original.session.dispose();
   await pending;
   const restored = setup({ durableMutations: [], online: () => true, storage: original.storage });
@@ -1777,7 +1832,14 @@ test('keeps previously queued mutations when the adapter stops supporting them',
     expect(restored.session.getSnapshot().error?.message).toMatch(/idempotency/i),
   );
   expect(restored.mutate).not.toHaveBeenCalled();
-  expect(restored.session.getSnapshot().mutations).toHaveLength(1);
+  await restored.session.flush();
+  expect(restored.session.getSnapshot().error?.message).toMatch(/idempotency/i);
+  await expect(restored.session.discard(entry.id)).rejects.toThrow(/may have committed/);
+  restored.session.dispose();
+  const repaired = setup({ online: () => true, storage: original.storage });
+  await waitFor(() => expect(repaired.mutate).toHaveBeenCalledOnce());
+  expect(repaired.mutate.mock.calls[0][3]?.id).toBe(entry.id);
+  await queued(repaired.session, 0);
 });
 
 test('concurrent readers of one cached root share a single restore', async () => {

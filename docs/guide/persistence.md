@@ -306,7 +306,7 @@ For a custom GraphQL adapter that supports only some mutations, pass `durableMut
 
 You can use persistence for cached reads and client state before adding a durable mutation adapter. Server mutations send immediately by default in that setup. Pass `persist: true` when a call must be saved before delivery. It fails before sending if persistence or the adapter is missing.
 
-Mutations that were already queued stay saved and report a delivery error until the adapter is available again.
+Without a durable adapter, queued mutations stay saved until the adapter is available again. Use the same list in every tab sharing a persistence key. If you narrow `durableMutations`, an excluded mutation that was never sent is marked as failed. Its input stays available for inspection or removal, and the queue continues. If delivery was already attempted, the server might have applied the change. Delivery pauses until a client that supports that mutation can recover the result using the original ID.
 
 For GraphQL, return a standard `extensions.code` or numeric `extensions.http.status` for terminal client errors. Unrecognized execution errors remain retryable for saved mutations.
 
