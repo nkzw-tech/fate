@@ -101,35 +101,11 @@ export class PersistenceJournal {
 
   async load(): Promise<JournalData> {
     this.assertActive();
-    const value = (await this.storage.read(this.key)) as
-      | Header
-      | { mutations: Array<JournalEntry>; version: 1 }
-      | undefined;
+    const value = (await this.storage.read(this.key)) as Header | undefined;
     this.assertActive();
     if (value == null) {
       this.header = undefined;
       this.entries.clear();
-    } else if (value.version === 1) {
-      if (
-        !Array.isArray(value.mutations) ||
-        value.mutations.some((entry) => !valid(entry)) ||
-        new Set(value.mutations.map(({ id }) => id)).size !== value.mutations.length
-      ) {
-        throw invalid();
-      }
-      let checked = 0;
-      for (const entry of value.mutations) {
-        this.validate?.(entry);
-        if (++checked % persistencePageSize === 0) {
-          await yieldPersistenceTask();
-          this.assertActive();
-        }
-      }
-      // Publish the new header and entries atomically. An interrupted migration
-      // leaves the original journal intact, including its recovery patches.
-      this.header = undefined;
-      this.entries.clear();
-      await this.save({ mutations: value.mutations });
     } else if (
       value.version !== 2 ||
       typeof value.revision !== 'string' ||

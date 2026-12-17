@@ -48,7 +48,7 @@ test('journal updates encode and write only changed entries, preserving order ac
   expect(scan).not.toHaveBeenCalled();
 });
 
-test('migration is atomic and preserves pending work, failures, and cache recovery receipts', async () => {
+test('a restart preserves pending work, failures, and cache recovery receipts', async () => {
   const storage = memoryStorage();
   const entries: Array<JournalEntry> = [
     entry('pending'),
@@ -60,18 +60,7 @@ test('migration is atomic and preserves pending work, failures, and cache recove
       status: 'confirmed',
     },
   ];
-  const legacy = { mutations: entries, version: 1 };
-  await storage.writeBatch([[key, legacy]]);
-  const writeBatch = storage.writeBatch;
-  storage.writeBatch = async () => {
-    throw new Error('Interrupted');
-  };
-  await expect(new PersistenceJournal(storage, key).load()).rejects.toThrow('Interrupted');
-  expect(await storage.read(key)).toEqual(legacy);
-  storage.writeBatch = writeBatch;
-  const journal = new PersistenceJournal(storage, key);
-  expect((await journal.load()).mutations).toEqual(entries);
-  expect(await storage.read(key)).toMatchObject({ version: 2 });
+  await new PersistenceJournal(storage, key).save({ mutations: entries });
   expect((await new PersistenceJournal(storage, key).load()).mutations).toEqual(entries);
 });
 
@@ -109,13 +98,20 @@ test('disposal during a large journal write cancels before storage commits', asy
   expect(await storage.scan(`${JSON.stringify([key, 'journal'])}:`)).toEqual([]);
 });
 
-test('migration validates commands before replacing legacy data', async () => {
+test('rejects unsupported journal versions without overwriting pending work', async () => {
   const storage = memoryStorage();
-  const legacy = { mutations: [entry('invalid')], version: 1 };
-  await storage.writeBatch([[key, legacy]]);
+  const saved = { mutations: [entry('pending')], version: 1 };
+  await storage.writeBatch([[key, saved]]);
+  await expect(new PersistenceJournal(storage, key).load()).rejects.toThrow('Unsupported');
+  expect(await storage.read(key)).toEqual(saved);
+});
+
+test('validates saved commands before restoring them', async () => {
+  const storage = memoryStorage();
+  await new PersistenceJournal(storage, key).save({ mutations: [entry('invalid')] });
   const journal = new PersistenceJournal(storage, key, () => {
     throw new Error('Invalid command');
   });
   await expect(journal.load()).rejects.toThrow('Invalid command');
-  expect(await storage.read(key)).toEqual(legacy);
+  expect((await new PersistenceJournal(storage, key).load()).mutations).toEqual([entry('invalid')]);
 });

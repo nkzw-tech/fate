@@ -76,9 +76,11 @@ If you construct requests by hand, update the protocol `version` to `4` in both 
 
 Remove `live.allowLegacyConnections`. Custom native live clients must open the stream without a `connectionId` query parameter and use the secret from the `ready` event as `connectionId` in control POST bodies. Get a new secret on every reconnect. Void and GraphQL use their own live transports.
 
-### Saved client state
+### Saved data from development builds
 
 Remove `clientState.legacyScope`. Only early development builds stored client state under the hydration scope. If you used one, open the app with fate 2.9.1 and the original scope first to import the data. Apps using released versions can keep their existing storage keys, schema versions and migrations.
+
+The mutation journal has used format 2 since persistence shipped in 1.5.0. If you still have a format 1 journal from a development build, let fate 2.9.1 migrate it and finish pending writes before upgrading. Version 3.0 rejects unsupported journals and leaves them untouched.
 
 ## Deploying the upgrade
 
