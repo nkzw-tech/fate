@@ -184,6 +184,9 @@ test('generates the same client source for the Prisma and Drizzle examples', asy
   try {
     const moduleName = '@nkzw/fate-example-server';
 
+    expect(
+      createClientSource({ clientModule: 'vue-fate', moduleExports: prismaModule, moduleName }),
+    ).not.toMatch(/['"]@nkzw\/fate['"/]/);
     expect(createClientSource({ moduleExports: drizzleModule, moduleName })).toEqual(
       createClientSource({ moduleExports: prismaModule, moduleName }),
     );
@@ -264,7 +267,7 @@ test('generates a native HTTP client source', () => {
   expect(sourceText).toContain('durableMutations: options.durableMutations');
   expect(sourceText).toContain("from 'react-fate'");
   expect(sourceText).toContain("declare module 'react-fate/client'");
-  expect(sourceText).not.toContain('@nkzw/fate/persistence');
+  expect(sourceText).not.toMatch(/['"]@nkzw\/fate['"/]/);
   expect(sourceText).toContain('interface ClientTypes extends Record<"Post", true>');
   expect(sourceText).not.toContain("declare module '@nkzw/fate/client'");
   expect(sourceText).toContain('live: false');

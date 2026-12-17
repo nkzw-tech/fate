@@ -144,6 +144,9 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       });
       expect(source).toContain('schema: graphQL.schema');
       expect(source).not.toContain('buildSchema');
+      if (clientModule !== '@nkzw/fate') {
+        expect(source).not.toMatch(/['"]@nkzw\/fate['"/]/);
+      }
       await writeFile(path.join(directory, 'client.ts'), source);
       await writeFile(path.join(directory, 'package.json'), '{"type":"module"}');
       await writeFile(

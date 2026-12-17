@@ -51,6 +51,7 @@ export {
   type Persistence,
   type PersistenceSession,
   type PersistenceSnapshot,
+  type RequestMode,
   type ViewRef,
   type InferFateAPI,
   viewFor,

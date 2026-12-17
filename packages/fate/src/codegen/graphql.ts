@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import type { GraphQLInterfaceType, GraphQLSchema } from 'graphql';
 import type { GraphQLArgumentSchema, GraphQLArguments } from '../graphqlSchema.ts';
+import type { ClientSourceOptions } from './client.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -179,6 +180,7 @@ const connectionNode = (name: string, schema: GraphQLArgumentSchema) => {
 export const createGraphQLSchemaSource = (
   source: string | GraphQLSchema | GraphQLArgumentSchema,
   scalars: GraphQLScalarTypes = {},
+  clientModule: ClientSourceOptions['clientModule'] = '@nkzw/fate',
 ): string => {
   const schema =
     typeof source === 'object' && 'queryType' in source
@@ -198,7 +200,7 @@ export const createGraphQLSchemaSource = (
       : node
         ? map === 'GraphQLEntities'
           ? `Array<${map}[${JSON.stringify(node)}]>`
-          : `{ items: Array<{ cursor: string | undefined; node: ${map}[${JSON.stringify(node)}] }>; pagination: import('@nkzw/fate').Pagination }`
+          : `{ items: Array<{ cursor: string | undefined; node: ${map}[${JSON.stringify(node)}] }>; pagination: import('${clientModule}').Pagination }`
         : schema.outputs?.[name] || schema.unions?.[name]
           ? `${map}[${JSON.stringify(name)}]`
           : schema.inputs[name]?.kind === 'enum'
