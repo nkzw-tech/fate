@@ -226,6 +226,7 @@ class Session implements PersistenceRuntime {
   private readonly mutationError?: Error;
   private disposed = false;
   private draining = false;
+  private drainRequested = false;
   private timer?: ReturnType<typeof setTimeout>;
   private saveTimer?: ReturnType<typeof setTimeout>;
   private flushRequested = false;
@@ -948,12 +949,12 @@ class Session implements PersistenceRuntime {
   }
 
   retry() {
-    if (
-      !this.connected ||
-      this.mutationError ||
-      this.snapshot.status !== 'ready' ||
-      this.draining
-    ) {
+    if (!this.connected || this.mutationError || this.snapshot.status !== 'ready') {
+      return;
+    }
+    if (this.draining) {
+      // A commit can land after the last journal read but before the delivery lock releases.
+      this.drainRequested = true;
       return;
     }
     if (this.timer) {
@@ -1154,6 +1155,7 @@ class Session implements PersistenceRuntime {
     try {
       await this.storage.exclusive(`${this.key}:delivery`, async () => {
         while (this.connected && this.online()) {
+          this.drainRequested = false;
           const data = await this.loadJournal();
           await this.reconcile(data);
           // Missing local entries may have been checkpointed while this tab was
@@ -1208,6 +1210,10 @@ class Session implements PersistenceRuntime {
       }
     } finally {
       this.draining = false;
+      if (this.drainRequested && !this.timer) {
+        this.drainRequested = false;
+        this.retry();
+      }
     }
   }
 

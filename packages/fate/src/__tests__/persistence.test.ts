@@ -250,6 +250,25 @@ test.each(['scope', 'mutation'] as const)(
   },
 );
 
+test('a mutation saved as delivery finishes wakes the queue without storage notifications', async () => {
+  const storage = memoryStorage();
+  storage.subscribe = undefined;
+  const { client, mutate } = setup({
+    mutate: async () => {
+      throw new FateRequestError('BAD_REQUEST', 'Invalid input');
+    },
+    online: () => true,
+    storage,
+  });
+  const input = { id: '1', title: 'Saved' };
+  expect((await client.mutations.edit({ input })).error).toMatchObject({ code: 'BAD_REQUEST' });
+  const second = client.mutations.edit({ input });
+  void second.catch(() => {});
+  await second.locallyPersisted;
+  await waitFor(() => expect(mutate).toHaveBeenCalledTimes(2));
+  expect((await second).error).toMatchObject({ code: 'BAD_REQUEST' });
+});
+
 test('a failed journal reread after saving preserves both mutation promises', async () => {
   const storage = memoryStorage();
   const { read, writeBatch } = storage;
