@@ -604,6 +604,9 @@ test('generates the client from a server module with plugin-resolved imports', a
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-virtual-import-')));
   let server: Awaited<ReturnType<typeof createServer>> | undefined;
   try {
+    const declaration = path.join(root, '.fate/client.d.ts');
+    await mkdir(path.dirname(declaration));
+    await writeFile(declaration, 'export type AppId = string;');
     server = await createVirtualImportApp(root, [
       fate({ module: './graphql.ts', transport: 'graphql' }),
     ]);
@@ -613,6 +616,7 @@ test('generates the client from a server module with plugin-resolved imports', a
     expect(await readFile(path.join(root, '.fate/client.generated.ts'), 'utf8')).toContain(
       'prices',
     );
+    expect(await readFile(declaration, 'utf8')).toBe('export type AppId = string;');
   } finally {
     await server?.close();
     await rm(root, { force: true, recursive: true });

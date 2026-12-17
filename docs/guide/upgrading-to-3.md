@@ -82,6 +82,10 @@ Remove `clientState.legacyScope`. Only early development builds stored client st
 
 The mutation journal has used format 2 since persistence shipped in 1.5.0. If you still have a format 1 journal from a development build, let fate 2.9.1 migrate it and finish pending writes before upgrading. Version 3.0 rejects unsupported journals and leaves them untouched.
 
+### Generated declarations
+
+Vite leaves `.fate/client.d.ts` untouched. If an early generator created this file in your app, remove that generated declaration when you regenerate the client. Keep any declarations you wrote yourself.
+
 ## Deploying the upgrade
 
 1. Let pending offline mutations finish against the old server before switching clients. Keep their receipts and avoid clearing the mutation journal.

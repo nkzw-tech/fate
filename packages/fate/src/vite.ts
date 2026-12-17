@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
@@ -28,7 +28,6 @@ export type FateVitePluginOptions = {
 const defaultClientRuntime = '@nkzw/fate';
 const defaultClientModule = `${defaultClientRuntime}/client`;
 const defaultGeneratedFile = '.fate/client.generated.ts';
-const legacyDeclarationFile = '.fate/client.d.ts';
 const defaultTsconfigFile = '.fate/tsconfig.json';
 const resolvedClientModule = `\0${defaultClientModule}.ts`;
 
@@ -89,16 +88,6 @@ const writeIfChanged = async (file: string, contents: string) => {
 
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, contents);
-};
-
-const removeIfExists = async (file: string) => {
-  try {
-    await rm(file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw error;
-    }
-  }
 };
 
 // Only the Node codegen runner needs this fallback. App plugins get first
@@ -196,7 +185,6 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
         transport: options.transport ?? 'trpc',
       }),
     );
-    await removeIfExists(path.resolve(config.root, legacyDeclarationFile));
 
     const tsconfigFile = getTsconfigFile();
     if (!tsconfigFile) {
