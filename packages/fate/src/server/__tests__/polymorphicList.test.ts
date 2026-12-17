@@ -20,6 +20,7 @@ import { createLiveEventBus } from '../live.ts';
 import { createPrismaSourceAdapter } from '../prisma.ts';
 import type { SourceDefinition } from '../source.ts';
 import { bindViewProcedures } from '../sourceRouter.ts';
+import { openLiveStream } from './fixtures/live.ts';
 
 test.each(['native', 'trpc'] as const)(
   'loads and paginates a mixed connection through %s',
@@ -320,25 +321,12 @@ test('refreshes mixed live lists through the subscriber’s scoped list query', 
     },
     sources,
   });
-  const url = 'http://test.local/fate/live';
-  const stream = await server.handleLiveRequest(new Request(`${url}?connectionId=feed`));
-  const reader = stream.body!.getReader();
+  const { control, reader } = await openLiveStream(server);
   const select = ['fate_type_4_Post_title:title:Post'];
   try {
-    await reader.read();
-    await server.handleLiveRequest(
-      new Request(url, {
-        body: JSON.stringify({
-          connectionId: 'feed',
-          operations: [
-            { id: 'sub', kind: 'subscribeConnection', procedure: 'feed', select, type: 'FeedItem' },
-          ],
-          version: 3,
-        }),
-        headers: { 'content-type': 'application/json' },
-        method: 'POST',
-      }),
-    );
+    await control([
+      { id: 'sub', kind: 'subscribeConnection', procedure: 'feed', select, type: 'FeedItem' },
+    ]);
     live.connection('feed').appendNode('Post', 'post', { eventId: 'update' });
     const message = new TextDecoder().decode((await reader.read()).value);
     expect(message).toContain('id: update');

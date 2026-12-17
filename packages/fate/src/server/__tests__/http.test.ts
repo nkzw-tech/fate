@@ -13,6 +13,7 @@ import { createSourceRegistry, type SourceByIdsHandler } from '../executor.ts';
 import { createFateFetchHandler, createFateServer, createHonoFateHandler } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
 import type { SourceDefinition } from '../source.ts';
+import { openLiveStream } from './fixtures/live.ts';
 
 type Post = {
   __typename: 'Post';
@@ -542,30 +543,20 @@ test('rejects invalid native live requests before streaming', async () => {
 
 test('streams live updates over SSE', async () => {
   const { fate, live } = createServer();
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
+  const { control, reader } = await openLiveStream(fate);
   await expect(
-    fate.handleLiveRequest(
-      postJSON('http://local/fate/live', {
-        connectionId: 'c1',
-        operations: [
-          {
-            entityId: '1',
-            id: 'sub-1',
-            kind: 'subscribe',
-            select: ['id', 'title'],
-            type: 'Post',
-          },
-        ],
-        version: 3,
-      }),
-    ),
+    control([
+      {
+        entityId: '1',
+        id: 'sub-1',
+        kind: 'subscribe',
+        select: ['id', 'title'],
+        type: 'Post',
+      },
+    ]),
   ).resolves.toHaveProperty('status', 200);
 
   live.update('Post', '1', { eventId: 'evt-1' });
-  await reader.read();
   const { value } = await reader.read();
   const chunk = new TextDecoder().decode(value);
 
@@ -578,31 +569,21 @@ test('streams live updates over SSE', async () => {
 
 test('refetches supplied live update data for the subscription selection', async () => {
   const { fate, live } = createServer();
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
-  await fate.handleLiveRequest(
-    postJSON('http://local/fate/live', {
-      connectionId: 'c1',
-      operations: [
-        {
-          entityId: '1',
-          id: 'sub-1',
-          kind: 'subscribe',
-          select: ['id', 'title'],
-          type: 'Post',
-        },
-      ],
-      version: 3,
-    }),
-  );
+  const { control, reader } = await openLiveStream(fate);
+  await control([
+    {
+      entityId: '1',
+      id: 'sub-1',
+      kind: 'subscribe',
+      select: ['id', 'title'],
+      type: 'Post',
+    },
+  ]);
 
   live.update('Post', '1', {
     data: { __typename: 'Post', id: '1', likes: 99, title: 'One from event' },
     eventId: 'evt-1',
   });
-  await reader.read();
   const first = new TextDecoder().decode((await reader.read()).value);
 
   expect(first).toContain('"event":{"data":{"id":"1","title":"One"}}');
@@ -628,35 +609,25 @@ test('live updates with changed paths fetch only intersecting selections', async
       return posts.filter((post) => ids.includes(post.id));
     },
   });
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
-  await fate.handleLiveRequest(
-    postJSON('http://local/fate/live', {
-      connectionId: 'c1',
-      operations: [
-        {
-          entityId: '1',
-          id: 'sub-title',
-          kind: 'subscribe',
-          select: ['id', 'title'],
-          type: 'Post',
-        },
-        {
-          entityId: '1',
-          id: 'sub-likes',
-          kind: 'subscribe',
-          select: ['id', 'title', 'likes'],
-          type: 'Post',
-        },
-      ],
-      version: 3,
-    }),
-  );
+  const { control, reader } = await openLiveStream(fate);
+  await control([
+    {
+      entityId: '1',
+      id: 'sub-title',
+      kind: 'subscribe',
+      select: ['id', 'title'],
+      type: 'Post',
+    },
+    {
+      entityId: '1',
+      id: 'sub-likes',
+      kind: 'subscribe',
+      select: ['id', 'title', 'likes'],
+      type: 'Post',
+    },
+  ]);
 
   live.update('Post', '1', { changed: ['likes'], eventId: 'evt-1' });
-  await reader.read();
   const chunk = new TextDecoder().decode((await reader.read()).value);
 
   expect(chunk).toContain('"id":"sub-likes"');
@@ -673,28 +644,18 @@ test('sends queued live errors to the affected subscription', async () => {
       throw new Error('Database unavailable.');
     },
   });
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
-  await fate.handleLiveRequest(
-    postJSON('http://local/fate/live', {
-      connectionId: 'c1',
-      operations: [
-        {
-          entityId: '1',
-          id: 'sub-1',
-          kind: 'subscribe',
-          select: ['id', 'title'],
-          type: 'Post',
-        },
-      ],
-      version: 3,
-    }),
-  );
+  const { control, reader } = await openLiveStream(fate);
+  await control([
+    {
+      entityId: '1',
+      id: 'sub-1',
+      kind: 'subscribe',
+      select: ['id', 'title'],
+      type: 'Post',
+    },
+  ]);
 
   live.update('Post', '1', { eventId: 'evt-error' });
-  await reader.read();
   const chunk = new TextDecoder().decode((await reader.read()).value);
 
   expect(chunk).toContain('event: error');
@@ -705,36 +666,26 @@ test('sends queued live errors to the affected subscription', async () => {
 
 test('routes live updates only to matching subscriptions on one SSE stream', async () => {
   const { fate, live } = createServer();
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
+  const { control, reader } = await openLiveStream(fate);
 
-  await fate.handleLiveRequest(
-    postJSON('http://local/fate/live', {
-      connectionId: 'c1',
-      operations: [
-        {
-          entityId: '1',
-          id: 'sub-1',
-          kind: 'subscribe',
-          select: ['id', 'title'],
-          type: 'Post',
-        },
-        {
-          entityId: '2',
-          id: 'sub-2',
-          kind: 'subscribe',
-          select: ['id', 'title'],
-          type: 'Post',
-        },
-      ],
-      version: 3,
-    }),
-  );
+  await control([
+    {
+      entityId: '1',
+      id: 'sub-1',
+      kind: 'subscribe',
+      select: ['id', 'title'],
+      type: 'Post',
+    },
+    {
+      entityId: '2',
+      id: 'sub-2',
+      kind: 'subscribe',
+      select: ['id', 'title'],
+      type: 'Post',
+    },
+  ]);
 
   live.update('Post', '2', { eventId: 'evt-2' });
-  await reader.read();
   const { value } = await reader.read();
   const chunk = new TextDecoder().decode(value);
 
@@ -746,47 +697,31 @@ test('routes live updates only to matching subscriptions on one SSE stream', asy
 
 test('skips queued live events for replaced subscriptions', async () => {
   const { fate, live } = createServer();
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
+  const { control, reader } = await openLiveStream(fate);
 
-  await fate.handleLiveRequest(
-    postJSON('http://local/fate/live', {
-      connectionId: 'c1',
-      operations: [
-        {
-          entityId: '1',
-          id: 'sub-1',
-          kind: 'subscribe',
-          select: ['id', 'title'],
-          type: 'Post',
-        },
-      ],
-      version: 3,
-    }),
-  );
+  await control([
+    {
+      entityId: '1',
+      id: 'sub-1',
+      kind: 'subscribe',
+      select: ['id', 'title'],
+      type: 'Post',
+    },
+  ]);
 
   live.update('Post', '1', { eventId: 'evt-old' });
 
-  await fate.handleLiveRequest(
-    postJSON('http://local/fate/live', {
-      connectionId: 'c1',
-      operations: [
-        {
-          entityId: '2',
-          id: 'sub-1',
-          kind: 'subscribe',
-          select: ['id', 'title'],
-          type: 'Post',
-        },
-      ],
-      version: 3,
-    }),
-  );
+  await control([
+    {
+      entityId: '2',
+      id: 'sub-1',
+      kind: 'subscribe',
+      select: ['id', 'title'],
+      type: 'Post',
+    },
+  ]);
 
   live.update('Post', '2', { eventId: 'evt-new' });
-  await reader.read();
   const chunk = new TextDecoder().decode((await reader.read()).value);
 
   expect(chunk).toContain('id: evt-new');
@@ -798,48 +733,33 @@ test('skips queued live events for replaced subscriptions', async () => {
 
 test('closes live entity streams when the queued event limit is exceeded', async () => {
   const { fate, live } = createServer({ liveMaxQueueSize: 1 });
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
+  const { control, reader } = await openLiveStream(fate);
 
   await expect(
-    fate.handleLiveRequest(
-      postJSON('http://local/fate/live', {
-        connectionId: 'c1',
-        operations: [
-          {
-            entityId: '1',
-            id: 'sub-1',
-            kind: 'subscribe',
-            select: ['id', 'title'],
-            type: 'Post',
-          },
-        ],
-        version: 3,
-      }),
-    ),
+    control([
+      {
+        entityId: '1',
+        id: 'sub-1',
+        kind: 'subscribe',
+        select: ['id', 'title'],
+        type: 'Post',
+      },
+    ]),
   ).resolves.toHaveProperty('status', 200);
 
   live.update('Post', '1', { eventId: 'evt-1' });
   live.update('Post', '1', { eventId: 'evt-2' });
 
   await expect(
-    fate.handleLiveRequest(
-      postJSON('http://local/fate/live', {
-        connectionId: 'c1',
-        operations: [
-          {
-            entityId: '1',
-            id: 'sub-2',
-            kind: 'subscribe',
-            select: ['id', 'title'],
-            type: 'Post',
-          },
-        ],
-        version: 3,
-      }),
-    ),
+    control([
+      {
+        entityId: '1',
+        id: 'sub-2',
+        kind: 'subscribe',
+        select: ['id', 'title'],
+        type: 'Post',
+      },
+    ]),
   ).resolves.toHaveProperty('status', 404);
 
   await reader.cancel();
@@ -847,50 +767,35 @@ test('closes live entity streams when the queued event limit is exceeded', async
 
 test('closes live connection streams when the queued event limit is exceeded', async () => {
   const { fate, live } = createServer({ liveMaxQueueSize: 1 });
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
+  const { control, reader } = await openLiveStream(fate);
 
   await expect(
-    fate.handleLiveRequest(
-      postJSON('http://local/fate/live', {
-        connectionId: 'c1',
-        operations: [
-          {
-            args: { categoryId: 'fruit' },
-            id: 'sub-1',
-            kind: 'subscribeConnection',
-            procedure: 'posts',
-            select: ['id', 'title'],
-            type: 'Post',
-          },
-        ],
-        version: 3,
-      }),
-    ),
+    control([
+      {
+        args: { categoryId: 'fruit' },
+        id: 'sub-1',
+        kind: 'subscribeConnection',
+        procedure: 'posts',
+        select: ['id', 'title'],
+        type: 'Post',
+      },
+    ]),
   ).resolves.toHaveProperty('status', 200);
 
   live.connection('posts', { categoryId: 'fruit' }).appendEdge('Post', '1');
   live.connection('posts', { categoryId: 'fruit' }).appendEdge('Post', '2');
 
   await expect(
-    fate.handleLiveRequest(
-      postJSON('http://local/fate/live', {
-        connectionId: 'c1',
-        operations: [
-          {
-            args: { categoryId: 'fruit' },
-            id: 'sub-2',
-            kind: 'subscribeConnection',
-            procedure: 'posts',
-            select: ['id', 'title'],
-            type: 'Post',
-          },
-        ],
-        version: 3,
-      }),
-    ),
+    control([
+      {
+        args: { categoryId: 'fruit' },
+        id: 'sub-2',
+        kind: 'subscribeConnection',
+        procedure: 'posts',
+        select: ['id', 'title'],
+        type: 'Post',
+      },
+    ]),
   ).resolves.toHaveProperty('status', 404);
 
   await reader.cancel();
@@ -898,35 +803,25 @@ test('closes live connection streams when the queued event limit is exceeded', a
 
 test('streams live connection events over SSE', async () => {
   const { fate, live } = createServer();
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
+  const { control, reader } = await openLiveStream(fate);
 
   await expect(
-    fate.handleLiveRequest(
-      postJSON('http://local/fate/live', {
-        connectionId: 'c1',
-        operations: [
-          {
-            args: { categoryId: 'fruit' },
-            id: 'sub-1',
-            kind: 'subscribeConnection',
-            procedure: 'posts',
-            select: ['id', 'title'],
-            type: 'Post',
-          },
-        ],
-        version: 3,
-      }),
-    ),
+    control([
+      {
+        args: { categoryId: 'fruit' },
+        id: 'sub-1',
+        kind: 'subscribeConnection',
+        procedure: 'posts',
+        select: ['id', 'title'],
+        type: 'Post',
+      },
+    ]),
   ).resolves.toHaveProperty('status', 200);
 
   live.connection('posts', { categoryId: 'fruit' }).appendEdge('Post', '1', {
     cursor: 'cursor-1',
     eventId: 'evt-1',
   });
-  await reader.read();
   const { value } = await reader.read();
   const chunk = new TextDecoder().decode(value);
 
@@ -946,45 +841,11 @@ test('controls live subscriptions when adapter execution context is unavailable'
       throw new Error('This context has no ExecutionContext');
     },
   });
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
+  const { control, reader } = await openLiveStream(fate);
 
   await expect(
-    fate.handleLiveRequest(
-      postJSON('http://local/fate/live', {
-        connectionId: 'c1',
-        operations: [
-          {
-            args: { categoryId: 'fruit' },
-            id: 'sub-1',
-            kind: 'subscribeConnection',
-            procedure: 'posts',
-            select: ['id', 'title'],
-            type: 'Post',
-          },
-        ],
-        version: 3,
-      }),
-      adapterContext,
-    ),
-  ).resolves.toHaveProperty('status', 200);
-
-  await reader.cancel();
-});
-
-test('refetches supplied live connection nodes for the subscription selection', async () => {
-  const { fate, live } = createServer();
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=c1'),
-  );
-  const reader = response.body!.getReader();
-
-  await fate.handleLiveRequest(
-    postJSON('http://local/fate/live', {
-      connectionId: 'c1',
-      operations: [
+    control(
+      [
         {
           args: { categoryId: 'fruit' },
           id: 'sub-1',
@@ -994,16 +855,33 @@ test('refetches supplied live connection nodes for the subscription selection', 
           type: 'Post',
         },
       ],
-      version: 3,
-    }),
-  );
+      adapterContext,
+    ),
+  ).resolves.toHaveProperty('status', 200);
+
+  await reader.cancel();
+});
+
+test('refetches supplied live connection nodes for the subscription selection', async () => {
+  const { fate, live } = createServer();
+  const { control, reader } = await openLiveStream(fate);
+
+  await control([
+    {
+      args: { categoryId: 'fruit' },
+      id: 'sub-1',
+      kind: 'subscribeConnection',
+      procedure: 'posts',
+      select: ['id', 'title'],
+      type: 'Post',
+    },
+  ]);
 
   live.connection('posts', { categoryId: 'fruit' }).appendEdge('Post', '1', {
     cursor: 'cursor-1',
     eventId: 'evt-1',
     node: { __typename: 'Post', id: '1', likes: 99, title: 'One from event' },
   });
-  await reader.read();
   const first = new TextDecoder().decode((await reader.read()).value);
 
   expect(first).toContain('"node":{"id":"1","title":"One"}');

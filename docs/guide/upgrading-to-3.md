@@ -66,6 +66,12 @@ A custom adapter receives a flat `SelectionArgs` map keyed by paths in `select`.
 - **tRPC** includes `selectionArgs` in `byIdInput` and `withConnection`. Add the optional `selectionArgs` schema from `@nkzw/fate/server` next to `select` in custom query and mutation input schemas. Otherwise Zod may silently strip it. Reserve both names for the transport.
 - **Custom transports** receive root arguments as the third parameter of `fetchQuery` and `fetchList`, and field arguments in `context?.selectionArgs`. For `fetchById` and `subscribeById` the fourth parameter is the field map. For `mutate` it is the fourth parameter, and for `mutateDurably` it is the fifth, after the identity. Remove `separateMutationSelectionArgs`. Include field arguments when comparing retries for a durable mutation.
 
+### Native HTTP and live connections
+
+If you construct requests by hand, update the protocol `version` to `4` in both request batches and live control messages. This includes test fixtures and deployment checks. The generated client handles both automatically.
+
+Remove `live.allowLegacyConnections`. Custom native live clients must open the stream without a `connectionId` query parameter and use the secret from the `ready` event as `connectionId` in control POST bodies. Get a new secret on every reconnect. Void and GraphQL use their own live transports.
+
 ## Deploying the upgrade
 
 1. Let pending offline mutations finish against the old server before switching clients. Keep their receipts and avoid clearing the mutation journal.

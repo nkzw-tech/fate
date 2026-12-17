@@ -91,11 +91,9 @@ export const fate = createFateServer<AppContext>({
 
 Once this is in place, components can switch from `useView` to `useLiveView` without changing their view definitions or return types.
 
-## Upgrading native live clients
+## Native live connections
 
-Upgrade the server before the client. Each native HTTP stream receives a fresh secret in its initial `ready` event. The client uses it for subscription requests and never falls back to sending it in a URL. Treat live response bodies and control request bodies as sensitive.
-
-Servers also accept older clients that put a connection ID in the URL. These connections use a separate namespace, but anyone with an older client's URL can still control that stream. Avoid logging these URLs and set `live: { bus, allowLegacyConnections: false }` once older clients are retired. This setting does not affect Void or GraphQL.
+Each native HTTP stream receives a fresh secret in its initial `ready` event. The client sends it in the body of each subscription request. The server rejects connection IDs in the stream URL. Keep live response bodies and control request bodies out of logs.
 
 ## Authorizing subscriptions
 

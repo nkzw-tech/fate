@@ -3,6 +3,7 @@ import type { ComplexityLimits } from '../complexity.ts';
 import { dataView, list, reference, type DataView } from '../dataView.ts';
 import { createFateServer } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
+import { openLiveStream } from './fixtures/live.ts';
 
 const comment = dataView<{ id: string }>('Comment')({ id: true });
 const post = dataView<{ id: string }>('Post')({
@@ -198,16 +199,7 @@ test('follows aliases and type branches through mixed lists and owner lists', as
 test('enforces native live selections before registration and leaves unsubscribe free', async () => {
   const { live, server } = setup({ complexity: 5 });
   const listen = vi.spyOn(live, 'listen');
-  const stream = await server.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=test'),
-  );
-  const control = (...operations: Array<unknown>) =>
-    server.handleLiveRequest(
-      new Request('http://local/fate/live', {
-        body: JSON.stringify({ connectionId: 'test', operations, version: 3 }),
-        method: 'POST',
-      }),
-    );
+  const { control, reader } = await openLiveStream(server);
   const subscription = {
     entityId: '1',
     id: 'a',
@@ -217,46 +209,54 @@ test('enforces native live selections before registration and leaves unsubscribe
   };
   const args = { comments: { first: 2 } };
   try {
-    expect((await control(subscription)).status).toBe(400);
+    expect((await control([subscription])).status).toBe(400);
     expect(
       (
-        await control({
-          ...subscription,
-          args,
-          kind: 'subscribeConnection',
-          procedure: 'posts',
-          selectionArgs: { comments: { first: 3 } },
-        })
+        await control([
+          {
+            ...subscription,
+            args,
+            kind: 'subscribeConnection',
+            procedure: 'posts',
+            selectionArgs: { comments: { first: 3 } },
+          },
+        ])
       ).status,
     ).toBe(400);
     expect(
       (
-        await control(
+        await control([
           { ...subscription, selectionArgs: args },
           { ...subscription, id: 'b', selectionArgs: args },
-        )
+        ])
       ).status,
     ).toBe(413);
     for (const procedure of ['posts', 'User.posts']) {
       expect(
         (
-          await control({
-            ...subscription,
-            kind: 'subscribeConnection',
-            procedure,
-            type: 'Comment',
-          })
+          await control([
+            {
+              ...subscription,
+              kind: 'subscribeConnection',
+              procedure,
+              type: 'Comment',
+            },
+          ])
         ).status,
       ).toBe(400);
     }
     expect(listen).not.toHaveBeenCalled();
     expect(
-      (await control({ ...subscription, selectionArgs: args }, { id: 'b', kind: 'unsubscribe' }))
-        .status,
+      (
+        await control([
+          { ...subscription, selectionArgs: args },
+          { id: 'b', kind: 'unsubscribe' },
+        ])
+      ).status,
     ).toBe(200);
     expect(listen).toHaveBeenCalledOnce();
   } finally {
-    await stream.body?.cancel();
+    await reader.cancel();
   }
 });
 

@@ -5,6 +5,7 @@ import { createSourceRegistry } from '../executor.ts';
 import { createFateServer } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
 import type { SourceDefinition } from '../source.ts';
+import { openLiveStream } from './fixtures/live.ts';
 
 for (const queued of [true, false]) {
   for (const connection of [false, true]) {
@@ -53,28 +54,18 @@ for (const queued of [true, false]) {
         });
         byIds.mockClear();
 
-        const stream = await server.handleLiveRequest(
-          new Request('http://local/fate/live?connectionId=c1', { headers }),
-        );
-        const reader = stream.body!.getReader();
+        const { control, reader } = await openLiveStream(server, headers);
         try {
-          await reader.read();
-          await server.handleLiveRequest(
-            post({
-              connectionId: 'c1',
-              operations: [
-                {
-                  id: 's',
-                  select: ['id', 'title'],
-                  type: 'Post',
-                  ...(connection
-                    ? { kind: 'subscribeConnection', procedure: 'posts' }
-                    : { entityId: 'secret', kind: 'subscribe' }),
-                },
-              ],
-              version: 3,
-            }),
-          );
+          await control([
+            {
+              id: 's',
+              select: ['id', 'title'],
+              type: 'Post',
+              ...(connection
+                ? { kind: 'subscribeConnection', procedure: 'posts' }
+                : { entityId: 'secret', kind: 'subscribe' }),
+            },
+          ]);
           const data = { id: 'secret', title: 'CONFIDENTIAL' };
           if (connection) {
             bus.connection('posts').appendNode('Post', 'secret', { node: data });

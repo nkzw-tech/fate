@@ -6,6 +6,7 @@ import { createSourceRegistry } from '../executor.ts';
 import { createFateServer } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
 import type { SourceDefinition } from '../source.ts';
+import { openLiveStream } from './fixtures/live.ts';
 
 type Viewer = { __typename: 'Viewer'; id: string };
 
@@ -14,7 +15,7 @@ const viewerSource: SourceDefinition<Viewer> = { id: 'id', view: viewerView };
 
 const createServer = (
   limits: { maxBodyBytes?: number; maxOperations?: number } = {},
-  live: { allowLegacyConnections?: boolean; maxConnections?: number } = {},
+  live: { maxConnections?: number } = {},
 ) => {
   const resolve = vi.fn(() => ({ __typename: 'Viewer' as const, id: 'v1' }));
   const context = vi.fn(() => ({}));
@@ -178,7 +179,7 @@ test('live control POSTs enforce both limits before looking up a connection', as
             kind: 'unsubscribe',
           })),
           padding,
-          version: 3,
+          version: 4,
         }),
       ),
     );
@@ -205,14 +206,11 @@ test('the native transport reports oversized requests as bad requests', async ()
   });
 });
 
-const openLive = (id?: string) =>
-  new Request('http://local/fate/live' + (id ? `?connectionId=${id}` : ''));
+const liveUrl = 'http://local/fate/live';
 
-test('legacy and server-issued live IDs cannot control or replace each other', async () => {
+test('only accepts version 4 controls for an active server-issued live ID', async () => {
   const { fate } = createServer();
-  const reader = (await fate.handleLiveRequest(openLive())).body!.getReader();
-  const ready = new TextDecoder().decode((await reader.read()).value);
-  const connectionId = /^event: ready\ndata: (.+)\n\n$/.exec(ready)![1];
+  const { connectionId, reader } = await openLiveStream(fate);
   const control = async (version: number) =>
     (
       await fate.handleLiveRequest(
@@ -222,42 +220,40 @@ test('legacy and server-issued live IDs cannot control or replace each other', a
       )
     ).status;
   expect(await control(2)).toBe(400);
-  expect(await control(3)).toBe(404);
-  const legacy = await fate.handleLiveRequest(openLive(connectionId));
-  expect(await control(3)).toBe(200);
-  await legacy.body!.cancel();
-  expect(await control(3)).toBe(404);
+  expect(await control(3)).toBe(400);
+  expect(
+    (await fate.handleLiveRequest(new Request(`${liveUrl}?connectionId=${connectionId}`))).status,
+  ).toBe(400);
   expect(await control(4)).toBe(200);
   await reader.cancel();
   expect(await control(4)).toBe(404);
 });
 
-test('legacy live connections can be disabled without disabling native streams', async () => {
-  const { context, fate } = createServer({}, { allowLegacyConnections: false });
-  expect((await fate.handleLiveRequest(openLive('old'))).status).toBe(400);
+test('rejects client-provided live IDs before creating context', async () => {
+  const { context, fate } = createServer();
+  for (const id of ['', 'old']) {
+    expect(
+      (await fate.handleLiveRequest(new Request(`${liveUrl}?connectionId=${id}`))).status,
+    ).toBe(400);
+  }
   expect(context).not.toHaveBeenCalled();
-  const response = await fate.handleLiveRequest(openLive());
-  expect(response.status).toBe(200);
-  await response.body!.cancel();
 });
 
-test('native and legacy streams share capacity and release it on cancel or disconnect', async () => {
+test('live streams release capacity on cancel or disconnect', async () => {
   const { fate } = createServer({}, { maxConnections: 1 });
   const abort = new AbortController();
   const [first, second] = await Promise.all([
-    fate.handleLiveRequest(new Request(openLive(), { signal: abort.signal })),
-    fate.handleLiveRequest(openLive('old')),
+    fate.handleLiveRequest(new Request(liveUrl, { signal: abort.signal })),
+    fate.handleLiveRequest(new Request(liveUrl)),
   ]);
   expect(first.status).toBe(200);
   expect(second.status).toBe(503);
   abort.abort();
-  const legacy = await fate.handleLiveRequest(openLive('old'));
-  expect(legacy.status).toBe(200);
-  const replacement = await fate.handleLiveRequest(openLive('old'));
+  const replacement = await fate.handleLiveRequest(new Request(liveUrl));
   expect(replacement.status).toBe(200);
-  expect((await fate.handleLiveRequest(openLive())).status).toBe(503);
+  expect((await fate.handleLiveRequest(new Request(liveUrl))).status).toBe(503);
   await replacement.body!.cancel();
-  const next = await fate.handleLiveRequest(openLive());
+  const next = await fate.handleLiveRequest(new Request(liveUrl));
   expect(next.status).toBe(200);
   await next.body!.cancel();
 });

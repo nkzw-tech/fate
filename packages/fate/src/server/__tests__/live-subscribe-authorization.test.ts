@@ -7,6 +7,7 @@ import { createSourceRegistry } from '../executor.ts';
 import { createFateServer } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
 import type { SourceDefinition } from '../source.ts';
+import { openLiveStream } from './fixtures/live.ts';
 
 type User = { id: string; name: string; threads?: Array<Thread> };
 type Thread = { id: string; title: string };
@@ -205,27 +206,10 @@ test('an unrelated authorize method on a bare bus never enables connector access
 
 const openAs = async (server: ReturnType<typeof createServer>['server'], userId: string) => {
   const headers = { 'content-type': 'application/json', 'x-user': userId };
-  const connectionId = `connection-${userId}`;
-  const stream = await server.handleLiveRequest(
-    new Request(`http://local/fate/live?connectionId=${connectionId}`, { headers }),
-  );
-  const reader = stream.body!.getReader();
-  // The first chunk opens the stream.
-  await reader.read();
-
+  const { control, reader } = await openLiveStream(server, headers);
   const send = async (...operations: Array<Record<string, unknown>>) => {
-    const control = await server.handleLiveRequest(
-      new Request('http://local/fate/live', {
-        body: JSON.stringify({
-          connectionId,
-          operations,
-          version: 3,
-        }),
-        headers,
-        method: 'POST',
-      }),
-    );
-    const { results } = (await control.json()) as {
+    const response = await control(operations);
+    const { results } = (await response.json()) as {
       results: Array<{ error?: { code: string }; id: string; ok: boolean }>;
     };
 

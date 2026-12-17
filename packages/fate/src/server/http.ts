@@ -244,8 +244,6 @@ type MutationDefinition<Context, Input = unknown, Output = unknown> = {
 type LiveConfig<Context> =
   | LiveEventBus
   | {
-      /** Accept native clients that send their connection ID in the URL. */
-      allowLegacyConnections?: boolean | undefined;
       /** Decide once for each subscription and resubscription. */
       authorize?: LiveAuthorization<Context> | undefined;
       bus: LiveEventBus;
@@ -694,7 +692,7 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
 const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
   if (
     !isRecord(value) ||
-    (value.version !== 3 && value.version !== 4) ||
+    value.version !== 4 ||
     typeof value.connectionId !== 'string' ||
     !Array.isArray(value.operations)
   ) {
@@ -913,7 +911,6 @@ export function createFateServer<
   const maxPageSize = pageLimit(limitPerPage, sources.maxPageSize);
   const liveConfig = live && ('subscribe' in live ? { bus: live } : live);
   const {
-    allowLegacyConnections = true,
     authorize,
     bus: liveBus,
     maxConnections = Number.MAX_SAFE_INTEGER,
@@ -1658,7 +1655,7 @@ export function createFateServer<
     adapterContext?: AdapterContext,
   ): Promise<FateProtocolResponse> => {
     const body = assertLiveControlRequest(await parseJSON(request, maxBodyBytes, maxOperations));
-    const connection = liveConnections.get(`${body.version}:${body.connectionId}`);
+    const connection = liveConnections.get(body.connectionId);
     if (!connection || connection.closed) {
       throw new FateRequestError('NOT_FOUND', 'Live connection not found.');
     }
@@ -1776,13 +1773,7 @@ export function createFateServer<
           });
         }
 
-        if (request.method !== 'GET') {
-          throw new FateRequestError('BAD_REQUEST', 'Invalid fate live request.');
-        }
-
-        const url = new URL(request.url);
-        const legacy = url.searchParams.get('connectionId');
-        if (legacy !== null && (!allowLegacyConnections || !legacy)) {
+        if (request.method !== 'GET' || new URL(request.url).searchParams.has('connectionId')) {
           throw new FateRequestError('BAD_REQUEST', 'Invalid fate live request.');
         }
 
@@ -1790,18 +1781,13 @@ export function createFateServer<
         if (request.signal.aborted) {
           throw new FateRequestError('BAD_REQUEST', 'Live request was aborted.', { status: 499 });
         }
-        // A legacy client must never be able to replace a server-issued stream.
-        const secret = legacy === null ? crypto.randomUUID() : null;
-        const connectionId = secret ? `4:${secret}` : `3:${legacy}`;
-        if (!secret) {
-          cleanupLiveConnection(connectionId);
-        }
         if (liveConnections.size >= maxConnections) {
           throw new FateRequestError('INTERNAL_ERROR', 'Live service unavailable.', {
             status: 503,
           });
         }
 
+        const connectionId = crypto.randomUUID();
         const liveController = new AbortController();
         const abortLive = () => liveController.abort();
         request.signal.addEventListener('abort', abortLive, { once: true });
@@ -1828,11 +1814,7 @@ export function createFateServer<
             };
             connection.drainInterval = setInterval(() => void drainLiveConnection(connection), 100);
             liveConnections.set(connectionId, connection);
-            controller.enqueue(
-              encoder.encode(
-                secret ? `event: ready\ndata: ${secret}\n\n` : sseComment('connected'),
-              ),
-            );
+            controller.enqueue(encoder.encode(`event: ready\ndata: ${connectionId}\n\n`));
           },
         });
 

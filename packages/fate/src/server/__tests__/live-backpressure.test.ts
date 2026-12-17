@@ -5,6 +5,7 @@ import { createSourceRegistry } from '../executor.ts';
 import { createFateServer } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
 import type { SourceDefinition } from '../source.ts';
+import { openLiveStream } from './fixtures/live.ts';
 
 const setup = async (iterable: boolean, connection: boolean, finite = false) => {
   const postView = dataView<{ id: string; title: string }>('Post')({ id: true, title: true });
@@ -51,19 +52,7 @@ const setup = async (iterable: boolean, connection: boolean, finite = false) => 
       registry: createSourceRegistry([[source, { byIds }]]),
     },
   });
-  const response = await fate.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=pressure'),
-  );
-  const reader = response.body!.getReader();
-  await reader.read();
-  const control = (operations: Array<object>) =>
-    fate.handleLiveRequest(
-      new Request('http://local/fate/live', {
-        body: JSON.stringify({ connectionId: 'pressure', operations, version: 3 }),
-        headers: { 'content-type': 'application/json' },
-        method: 'POST',
-      }),
-    );
+  const { control, reader } = await openLiveStream(fate);
   await control([
     {
       id: 'subscription',
@@ -173,16 +162,10 @@ test('does not allocate a live connection when the request aborts during context
     sources: { getSource: vi.fn(), registry: createSourceRegistry([]) },
   });
   const response = await server.handleLiveRequest(
-    new Request('http://local/fate/live?connectionId=aborted', { signal: controller.signal }),
+    new Request('http://local/fate/live', { signal: controller.signal }),
   );
   try {
-    const control = await server.handleLiveRequest(
-      new Request('http://local/fate/live', {
-        body: JSON.stringify({ connectionId: 'aborted', operations: [], version: 3 }),
-        method: 'POST',
-      }),
-    );
-    expect(control.status).toBe(404);
+    expect(response.status).toBe(499);
     expect(vi.getTimerCount()).toBe(0);
   } finally {
     await response.body?.cancel();

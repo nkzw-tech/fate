@@ -124,8 +124,7 @@ export type FateLiveControlOperation =
 export type FateLiveControlRequest = Readonly<{
   connectionId: string;
   operations: Array<FateLiveControlOperation>;
-  /** 3 uses a client ID, 4 uses the secret from the stream's ready event. */
-  version: 3 | 4;
+  version: FateProtocolVersion;
 }>;
 
 export type FateLiveMessage =
