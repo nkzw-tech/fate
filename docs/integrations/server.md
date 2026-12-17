@@ -248,6 +248,21 @@ fate batches distinct IDs from the visible page at each level. A source that cho
 
 A server `memo` can select a field through a chain of references, such as `field('author.team.name')`. Select a specific field, including `id` if that's all you need. Paths that mix references with embedded relations or lists aren't supported as memo dependencies.
 
+### Batching reads by ID
+
+When several components read individual records, the native client can send their operations in one HTTP request. Prisma and Drizzle combine matching `byId` operations into one `byIds` lookup per source, selection and set of arguments. Each operation receives its rows in the requested order and runs its own field checks. Requests containing a mutation skip this optimization.
+
+Custom sources can opt in when their backend supports bulk lookups.
+
+```ts
+registry.set(users, {
+  batchByIds: true,
+  byIds: ({ ctx, ids, plan }) => ctx.api.visibleUsers(ids, plan.root.selectedFields),
+});
+```
+
+Return rows with an `id` in any order. Omit missing or inaccessible records. Throwing fails every operation sharing the lookup, so leave batching off if errors need to be isolated per operation. Direct calls to `resolveSourceByIds` keep the source's ordering and run independently.
+
 ## Native fate protocol
 
 Create a source adapter for your ORM, pass it to `createFateServer`, and add a route for the HTTP handler:

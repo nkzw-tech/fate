@@ -236,9 +236,7 @@ test('preserves ID order across cached, pending and missing rows', async () => {
     ids.flatMap((id) => (id === 'missing' ? [] : [{ id }])),
   );
   const read = (ids: Array<string>) =>
-    readReferences(scope, users, new Set(['name']), undefined, ids, fetch, (error) => {
-      throw error;
-    });
+    readReferences(scope, users, { select: ['name'] }, ids, fetch);
   await read(['a', 'c']);
   expect(await read(['b', 'a', 'missing', 'c', 'b'])).toEqual([
     { id: 'b' },
@@ -247,4 +245,16 @@ test('preserves ID order across cached, pending and missing rows', async () => {
     { id: 'b' },
   ]);
   expect(fetch.mock.calls).toEqual([[['a', 'c']], [['b', 'missing']]]);
+});
+
+test('a reference with a lower page limit cannot truncate another read', async () => {
+  const scope = { ctx: undefined, registry: new Map() };
+  const read = (maxPageSize: number) =>
+    readReferences(scope, users, { maxPageSize, select: ['id', 'things.id'] }, ['a'], async () => [
+      { id: 'a', take: maxPageSize + 1 },
+    ]);
+  expect(await Promise.all([read(1), read(4)])).toEqual([
+    [{ id: 'a', take: 2 }],
+    [{ id: 'a', take: 5 }],
+  ]);
 });

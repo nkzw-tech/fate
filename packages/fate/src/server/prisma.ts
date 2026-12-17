@@ -613,6 +613,7 @@ export function createPrismaSourceAdapter<Context>({
     sourceDefinitions.map((source) => [
       source as Source,
       {
+        batchByIds: true,
         byId: ({ ctx, extra, id, plan }) =>
           fetchById({ ctx, extra: extra as PrismaQueryExtra | undefined, id, plan }),
         byIds: ({ ctx, extra, ids, plan }) =>

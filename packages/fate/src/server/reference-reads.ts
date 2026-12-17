@@ -1,7 +1,7 @@
 import { hashArgs } from '../args.ts';
 import { keyPart, keyParts } from '../key.ts';
 import type { AnyRecord } from '../types.ts';
-import type { SourceDefinition } from './source.ts';
+import type { SourceDefinition, SourceInput } from './source.ts';
 
 // Forwarded with SourceInput, never attached to an application's context or registry.
 export const referenceScope = Symbol('fate.referenceScope');
@@ -56,18 +56,20 @@ function schedule(group: Group, fetch: FetchRows): Batch {
 export async function readReferences(
   scope: ReferenceScope,
   source: SourceDefinition,
-  select: Set<string>,
-  args: AnyRecord | undefined,
+  { args, maxPageSize, select }: SourceInput,
   ids: ReadonlyArray<string>,
   fetch: FetchRows,
-  onError: (error: unknown, ids: Array<string>) => void,
+  onError?: (error: unknown, ids: Array<string>) => void,
 ) {
   const groups = (scope.groups ??= new Map());
   let bySelection = groups.get(source);
   if (!bySelection) {
     groups.set(source, (bySelection = new Map()));
   }
-  const key = keyPart(args && hashArgs(args)) + keyParts([...select].sort());
+  const key =
+    keyPart(maxPageSize?.toString()) +
+    keyPart(args && hashArgs(args)) +
+    keyParts([...select].sort());
   let group = bySelection.get(key);
   if (!group) {
     group = { reads: new Map() };
@@ -100,6 +102,9 @@ export async function readReferences(
           }
         }
       } catch (error) {
+        if (!onError) {
+          throw error;
+        }
         onError(
           error,
           requested.map((index) => ids[index]),

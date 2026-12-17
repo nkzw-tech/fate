@@ -51,6 +51,9 @@ export type SourceExecutor<
   ByIdsExtra = unknown,
   ConnectionExtra = unknown,
 > = {
+  /** Combine matching native byId reads. Return rows keyed by id and omit missing rows.
+   * A thrown error fails every operation sharing the batch. */
+  batchByIds?: boolean;
   byId?: SourceByIdHandler<Context, ByIdExtra, Item>;
   byIds?: SourceByIdsHandler<Context, ByIdsExtra, Item>;
   connection?: SourceConnectionHandler<Context, ConnectionExtra, Item>;

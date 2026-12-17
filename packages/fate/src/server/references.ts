@@ -94,8 +94,7 @@ export async function resolveReferences<Context>(
       const rows = await readReferences(
         scope,
         source,
-        select,
-        plan.args,
+        { args: plan.args, maxPageSize: input.maxPageSize, select },
         [...targets.keys()],
         (ids) => executor.byIds!({ ctx, ids, plan }),
         (error, ids) => {

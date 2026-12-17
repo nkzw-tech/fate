@@ -13,7 +13,9 @@ test('Drizzle resolves numeric primary keys', async () => {
   sqlite.exec(
     "CREATE TABLE Post (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO Post VALUES (1, 'Hello');",
   );
+  const sizes: Array<number> = [];
   const db = drizzle(async (sql, params) => {
+    sizes.push(params.length);
     const statement = sqlite.prepare(sql);
     statement.setReturnArrays(true);
     return { rows: statement.all(...params) };
@@ -25,6 +27,31 @@ test('Drizzle resolves numeric primary keys', async () => {
     expect(
       await adapter.resolveById({ ctx: {}, id: '1', input: { select: ['title'] }, view }),
     ).toEqual({ id: 1, title: 'Hello' });
+    const server = createFateServer({ roots: { posts: list(view) }, sources: adapter });
+    const operations = [1, 41, 81].map((id) => ({
+      id: String(id),
+      ids: Array.from({ length: 40 }, (_, i) => id + i),
+      kind: 'byId',
+      select: ['title'],
+      type: 'Post',
+    }));
+    sizes.length = 0;
+    const response = await server.handleRequest(
+      new Request('http://local/fate', {
+        body: JSON.stringify({ operations, version: 1 }),
+        method: 'POST',
+      }),
+    );
+    expect(await response.json()).toMatchObject({
+      results: [
+        { data: [{ id: 1, title: 'Hello' }], ok: true },
+        { data: [], ok: true },
+        { data: [], ok: true },
+      ],
+    });
+    // D1 accepts at most 100 bound parameters per statement.
+    expect(sizes).toHaveLength(2);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
   } finally {
     sqlite.close();
   }

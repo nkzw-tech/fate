@@ -36,7 +36,7 @@ const posts = [
 const pick = <Row extends { id: string }>(rows: Array<Row>, ids: Array<string>) =>
   rows.filter((row) => ids.includes(row.id));
 
-const createServer = (fieldErrors = false) => {
+const createServer = (fieldErrors = false, exposeUsers = false) => {
   const postByIds = vi.fn<SourceByIdsHandler<unknown>>(async ({ ids }) => pick(posts, ids));
   const userByIds = vi.fn<SourceByIdsHandler<unknown>>(async ({ ids }) => pick(users, ids));
   const teamByIds = vi.fn<SourceByIdsHandler<unknown>>(async ({ ids }) => pick(teams, ids));
@@ -49,7 +49,7 @@ const createServer = (fieldErrors = false) => {
 
   const fate = createFateServer({
     fieldErrors,
-    roots: { posts: list(postView) },
+    roots: { posts: list(postView), ...(exposeUsers && { users: list(userView) }) },
     sources: {
       getSource: <Item extends AnyRecord>(target: DataView<Item> | SourceDefinition<Item>) =>
         ('view' in target ? target : sourcesByFields.get(target.fields)!) as SourceDefinition<Item>,
@@ -62,7 +62,7 @@ const createServer = (fieldErrors = false) => {
           },
         ],
         [teamSource as SourceDefinition<AnyRecord>, { byIds: teamByIds }],
-        [userSource as SourceDefinition<AnyRecord>, { byIds: userByIds }],
+        [userSource as SourceDefinition<AnyRecord>, { batchByIds: true, byIds: userByIds }],
       ]),
     },
   });
@@ -347,4 +347,16 @@ test('a failed batch reports each affected field and keeps the rest of the page'
   const denied = await request(fate, [operation]);
   expect(denied).toMatchObject({ results: [{ error: { code: 'FORBIDDEN' }, ok: false }] });
   expect(denied).not.toHaveProperty('results.0.data');
+});
+
+test('top-level and reference reads share rows when id is implicit', async () => {
+  const { fate, userByIds } = createServer(false, true);
+  const result = await request(fate, [
+    { id: 'user', ids: ['u1'], kind: 'byId', select: ['name'], type: 'User' },
+    { id: 'post', ids: ['p1'], kind: 'byId', select: ['author.name'], type: 'Post' },
+  ]);
+  expect(result).toMatchObject({
+    results: [{ data: [{ name: 'Ada' }] }, { data: [{ author: { name: 'Ada' } }] }],
+  });
+  expect(userByIds).toHaveBeenCalledOnce();
 });

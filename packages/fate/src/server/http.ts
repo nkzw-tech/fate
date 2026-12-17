@@ -41,8 +41,9 @@ import { createLiveAuthorization, type LiveAuthorization } from './live-authoriz
 import { parseLiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
-import { referenceScope, type ReferenceScope } from './reference-reads.ts';
+import { readReferences, referenceScope, type ReferenceScope } from './reference-reads.ts';
 import {
+  createSourcePlan,
   getDataViewSourceConfig,
   type SourceDefinition,
   type SourceInput,
@@ -1018,7 +1019,7 @@ export function createFateServer<
   const executeOperation = async (
     operation: FateOperation,
     ctx: Context,
-    scope?: ReferenceScope,
+    scope?: ReferenceScope & { batchByIds: boolean },
   ): Promise<FateOperationResult> => {
     try {
       const capture = fieldErrors && operation.kind !== 'mutation' ? sourceFailures() : undefined;
@@ -1041,19 +1042,28 @@ export function createFateServer<
           throw new FateRequestError('NOT_FOUND', `No source registered for '${operation.type}'.`);
         }
 
-        return {
-          data: collect(
-            await resolveSourceByIds({
-              ctx,
-              ids: operation.ids.map(String),
-              input,
-              registry: sources.registry,
-              source,
-            }),
-          ),
-          id: operation.id,
-          ok: true,
-        };
+        const ids = operation.ids.map(String);
+        const { registry } = sources;
+        const executor = scope?.batchByIds ? registry.get(source) : undefined;
+        let data;
+        if (scope && executor?.batchByIds && executor.byIds) {
+          const plan = createSourcePlan({ ...input, ctx, registry, source });
+          const select = new Set(input.select);
+          if (source.view.fields.id === true) {
+            select.add('id');
+          }
+          const rows = await readReferences(
+            scope,
+            source,
+            { args: input.args, maxPageSize, select },
+            ids,
+            (ids) => executor.byIds!({ ctx, ids, plan }),
+          );
+          data = await plan.resolveMany(rows);
+        } else {
+          data = await resolveSourceByIds({ ctx, ids, input, registry, source });
+        }
+        return { data: collect(data), id: operation.id, ok: true };
       }
 
       if (!operation.name) {
@@ -1856,7 +1866,7 @@ export function createFateServer<
         checkComplexity?.(body.operations);
         const ctx = await getContext(request, adapterContext);
         const scope = !body.operations.some((op) => op.kind === 'mutation')
-          ? { ctx, registry: sources.registry }
+          ? { batchByIds: body.operations.length > 1, ctx, registry: sources.registry }
           : undefined;
         const results = await Promise.all(
           body.operations.map(async (operation) =>

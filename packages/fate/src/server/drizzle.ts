@@ -30,6 +30,7 @@ import {
 } from 'drizzle-orm';
 import type { AnyColumn, SQLWrapper, Table, TableRelationalConfig } from 'drizzle-orm';
 import { PgColumn, PgTimestamp } from 'drizzle-orm/pg-core';
+import { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import {
@@ -1417,13 +1418,14 @@ export function createDrizzleSourceAdapter<Context>({
       return undefined;
     }
     const result = new Map<unknown, ConnectionResult<AnyRecord>>();
-    // Bound both IN lists and lexicographic cursor predicates for SQLite bind limits.
+    // Reserve a binding for the cursor lookup or rank limit on D1.
+    const budget = is(config.table, SQLiteTable) ? 99 : 500;
     const orderSize = node.orderBy.length;
     const batchSize = Math.max(
       1,
       Math.min(
         128,
-        Math.floor(500 / (cursor ? (orderSize * (orderSize + 1)) / 2 + orderSize + 1 : 1)),
+        Math.floor(budget / (cursor ? (orderSize * (orderSize + 1)) / 2 + orderSize + 1 : 1)),
       ),
     );
     for (let offset = 0; offset < keys.length; offset += batchSize) {
@@ -1755,10 +1757,22 @@ export function createDrizzleSourceAdapter<Context>({
     sourceDefinitions.map((source) => [
       source as Source,
       {
+        batchByIds: true,
         byId: ({ ctx, extra, id, plan }) =>
           fetchById({ ctx, extra: extra as DrizzleQueryExtra | undefined, id, plan }),
-        byIds: ({ ctx, extra, ids, plan }) =>
-          fetchByIds({ ctx, extra: extra as DrizzleQueryExtra | undefined, ids, plan }),
+        async byIds({ ctx, extra, ids, plan }) {
+          // D1 accepts up to 100 bound parameters per statement. Keep the
+          // combined SQLite lookups and their relation hydration bounded.
+          const limit = 100;
+          if (ids.length <= limit || !is(getSourceConfig(plan.source).table, SQLiteTable)) {
+            return fetchByIds({ ctx, extra, ids, plan });
+          }
+          const items: Array<AnyRecord> = [];
+          for (let i = 0; i < ids.length; i += limit) {
+            items.push(...(await fetchByIds({ ctx, extra, ids: ids.slice(i, i + limit), plan })));
+          }
+          return items;
+        },
         connection: ({ ctx, cursor, direction, extra, plan, take }) =>
           fetchConnection({
             ctx,
