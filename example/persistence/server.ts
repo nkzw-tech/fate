@@ -161,7 +161,7 @@ export function createBackend(filename: string) {
             const data = (await response.json()) as { results: Array<unknown> };
             results.push(...data.results);
           }
-          return Response.json({ results, version: 1 });
+          return Response.json({ results, version: 4 });
         });
       tail = task;
       return task;

@@ -66,9 +66,9 @@ test('skip nested records outside the selected window', async () => {
   );
   const registry = createSourceRegistry([[users, { byIds }]]);
   const plan = createSourcePlan({
-    args: { posts: { after: '1', first: 1 } },
     registry,
     select: ['posts.author.name'],
+    selectionArgs: { posts: { after: '1', first: 1 } },
     source: { id: 'id', view: feed },
   });
   expect(await plan.resolve({ id: 'feed', posts })).toMatchObject({
@@ -178,9 +178,9 @@ test('reference memos only run on visible owners, including nested pages', async
     posts: list(item),
   });
   const nested = createSourcePlan({
-    args: { posts: { last: 1 } },
     registry,
     select: ['posts.label'],
+    selectionArgs: { posts: { last: 1 } },
     source: { id: 'id', view: feed },
   });
   expect(await nested.resolve({ id: 'f', posts })).toMatchObject({

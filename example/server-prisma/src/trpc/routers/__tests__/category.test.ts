@@ -90,9 +90,9 @@ test.each([
     });
 
     const categories = await caller.category.byId({
-      args: { posts: args },
       ids: ['category-1'],
       select: ['posts.id'],
+      selectionArgs: { posts: args },
     });
 
     expect(findMany).toHaveBeenCalledWith(

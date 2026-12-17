@@ -534,7 +534,8 @@ export class PersistenceCache {
     private readonly maxBytes: number,
     filter?: PersistenceOptions['filter'],
   ) {
-    this.scope = client.getPersistenceScope();
+    // Earlier caches may contain fields resolved with root or sibling arguments.
+    this.scope = '3:' + client.getPersistenceScope();
     if (filter) {
       // Codegen registers these same names in ClientTypes.
       const excluded = [...client.getPersistenceTypes()].filter(
@@ -1195,10 +1196,7 @@ export class PersistenceCache {
           }
           continue;
         }
-        let id = await readNode(queryKey(item.queryKey));
-        if (id === undefined && item.legacyQueryKey) {
-          id = await readNode(queryKey(item.legacyQueryKey));
-        }
+        const id = await readNode(queryKey(item.queryKey));
         if (id === undefined) {
           complete = false;
           continue;
@@ -1396,7 +1394,7 @@ export class PersistenceCache {
               if (
                 item.kind === 'list' &&
                 item.listKey === id &&
-                !filterConnectionArgs(item.listArgs)
+                !filterConnectionArgs(item.argsPayload)
               ) {
                 (state.rootLists as Array<unknown>).push([item.type, [id]]);
               }

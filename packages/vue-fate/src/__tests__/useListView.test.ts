@@ -252,7 +252,7 @@ test('stable row boundaries observe recovery without a membership change', async
               ok: false,
             },
           ],
-          version: 1,
+          version: 4,
         }),
       live: false,
       url: '/fate',

@@ -3,7 +3,7 @@ import type { MemoField, MemoSelection, DataField, DataView, ResolverField } fro
 import { optimisticSnapshotKey } from '../optimistic-snapshot.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
-import { AnyRecord } from '../types.ts';
+import { SelectionArgs, AnyRecord } from '../types.ts';
 import {
   isConnectionResult,
   nestedWindow,
@@ -24,6 +24,7 @@ type SelectedViewNode<Context> = {
   args?: AnyRecord;
   batches?: Array<FieldBatch<Context>>;
   computeds: Map<string, MemoField<AnyRecord, any, Context>>;
+  fieldArgs?: Record<string, AnyRecord>;
   ownerLists?: Map<string, { list: OwnerList; select: Set<string> }>;
   path: string | null;
   referenceFields?: Map<string, string>;
@@ -229,7 +230,6 @@ type ResolveOptions<Item extends AnyRecord, Context> = {
   item: Item;
   node: SelectedViewNode<Context>;
   options: {
-    args?: AnyRecord;
     context?: Context;
     fieldFailure?: FieldFailureHandler;
     references?: ReferenceValues;
@@ -241,7 +241,7 @@ const createSelectedNode = <Context>(
   path: string | null,
   args?: AnyRecord,
 ): SelectedViewNode<Context> => ({
-  args: path ? getScopedArgs(args, path) : args,
+  args,
   computeds: new Map(),
   path,
   relations: new Map(),
@@ -302,7 +302,7 @@ const assignPath = <Context>(
   node: SelectedViewNode<Context>,
   segments: Array<string>,
   path: string | null,
-  args: AnyRecord | undefined,
+  selectionArgs: SelectionArgs | undefined,
   selectedPaths: Set<string>,
   view: DataView<AnyRecord>,
   maxPageSize?: number,
@@ -330,6 +330,12 @@ const assignPath = <Context>(
     return;
   }
 
+  if (selectionArgs && !rest.length) {
+    const args = getScopedArgs(selectionArgs, nextPath);
+    if (args) {
+      (node.fieldArgs ??= Object.create(null))[segment] = args;
+    }
+  }
   if (isResolverField(field)) {
     if (rest.length === 0) {
       node.resolvers.set(segment, field);
@@ -351,7 +357,17 @@ const assignPath = <Context>(
         }
         const parts = dep.path.split('.');
         if (referenceDependency(view, parts)) {
-          assignPath(node, parts, path, args, selectedPaths, view, maxPageSize, root, true);
+          assignPath(
+            node,
+            parts,
+            path,
+            selectionArgs,
+            selectedPaths,
+            view,
+            maxPageSize,
+            root,
+            true,
+          );
         }
       }
       node.computeds.set(segment, field);
@@ -397,7 +413,7 @@ const assignPath = <Context>(
   if (isDataViewField(field)) {
     let relationNode = node.relations.get(segment);
     if (!relationNode) {
-      relationNode = createSelectedNode(field, nextPath, args);
+      relationNode = createSelectedNode(field, nextPath, getScopedArgs(selectionArgs, nextPath));
       if (field.kind === 'list') {
         relationNode.window = nestedWindow(relationNode.args, maxPageSize);
       }
@@ -414,7 +430,16 @@ const assignPath = <Context>(
       return;
     }
 
-    assignPath(relationNode, rest, nextPath, args, selectedPaths, field, maxPageSize, root);
+    assignPath(
+      relationNode,
+      rest,
+      nextPath,
+      selectionArgs,
+      selectedPaths,
+      field,
+      maxPageSize,
+      root,
+    );
   }
 };
 
@@ -457,9 +482,10 @@ const resolveNode = async <Item extends AnyRecord, Context>(
   const getItem = () => result ?? item;
 
   if (node.resolvers.size || node.computeds.size) {
-    const { args, context, fieldFailure } = resolverOptions;
+    const { context, fieldFailure } = resolverOptions;
     const resolveField = async ([field, definition]: FieldBatch<Context>[number]) => {
       const source = getItem();
+      const args = node.fieldArgs?.[field];
       if (definition.authorize && !(await definition.authorize(source, context, args))) {
         return { field, value: null };
       }
@@ -578,6 +604,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   maxPageSize,
   nestedCursorApplied,
   select: initialSelect,
+  selectionArgs,
   view,
 }: {
   args?: AnyRecord;
@@ -586,6 +613,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   maxPageSize?: number;
   nestedCursorApplied?: boolean | 'auto';
   select: Iterable<string>;
+  selectionArgs?: SelectionArgs;
   view: DataView<Item>;
 }) {
   const selectedPaths = new Set<string>();
@@ -598,7 +626,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
       continue;
     }
 
-    assignPath(root, path.split('.'), null, args, selectedPaths, view, maxPageSize);
+    assignPath(root, path.split('.'), null, selectionArgs, selectedPaths, view, maxPageSize);
   }
 
   const resolve = async (item: Item, references?: ReferenceValues): Promise<AnyRecord> =>
@@ -607,7 +635,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
         await resolveNode({
           item,
           node: root,
-          options: { args, context: ctx, fieldFailure, references },
+          options: { context: ctx, fieldFailure, references },
         }),
         root.view,
         selectedPaths,
@@ -640,12 +668,14 @@ export function createResolver<Item extends AnyRecord, Context = unknown>({
   ctx,
   maxPageSize,
   select,
+  selectionArgs,
   view,
 }: {
   args?: AnyRecord;
   ctx?: Context;
   maxPageSize?: number;
   select: Iterable<string>;
+  selectionArgs?: SelectionArgs;
   view: DataView<Item>;
 }) {
   // Standalone resolvers accept either the selected Prisma page or an in-memory array.
@@ -655,6 +685,7 @@ export function createResolver<Item extends AnyRecord, Context = unknown>({
     maxPageSize: pageLimit(maxPageSize),
     nestedCursorApplied: 'auto',
     select,
+    selectionArgs,
     view,
   });
   if (plan.root.references) {

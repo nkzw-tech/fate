@@ -66,7 +66,8 @@ test('client extensions preserve embedded paths, arguments and values', async ()
       'character.detail.name',
       'character.unitId',
     ]),
-    { character: { locale: 'en' } },
+    undefined,
+    { selectionArgs: { character: { locale: 'en' } } },
   );
   const Name = view<EntityOf<typeof client, 'User'>>()({ characterName: true });
   const { viewer: named } = await client.request({ viewer: { view: Name } });

@@ -93,9 +93,10 @@ export const isConnectionResult = <TNode>(value: unknown): value is ConnectionRe
   typeof value.pagination.hasNext === 'boolean' &&
   typeof value.pagination.hasPrevious === 'boolean';
 
-const args: z.ZodType<Record<string, unknown>> = z
-  .object({})
-  .catchall(z.union([z.unknown(), z.lazy(() => args)]));
+const args = z.record(z.string(), z.unknown());
+
+/** Per-field argument objects keyed by selection path. */
+export const selectionArgs = z.record(z.string(), args).optional();
 
 /**
  * Zod schema for connection args (`after`, `before`, `first`, `last`, etc.).
@@ -105,6 +106,7 @@ export const connectionArgs = args.optional();
 export const connectionInput = z.strictObject({
   args: connectionArgs,
   select: z.array(z.string()),
+  selectionArgs,
 });
 
 export type ConnectionWindow = {

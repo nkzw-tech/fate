@@ -4312,10 +4312,14 @@ test(`'request' forwards nested selection args to list transports`, async () => 
     },
   });
 
-  expect(fetchList).toHaveBeenCalledWith('posts', new Set(['comments.id', 'id']), {
-    comments: { first: 1 },
-    first: 1,
-  });
+  expect(fetchList).toHaveBeenCalledWith(
+    'posts',
+    new Set(['comments.id', 'id']),
+    {
+      first: 1,
+    },
+    { selectionArgs: { comments: { first: 1 } } },
+  );
 });
 
 test(`'request' returns connection metadata for root lists and paginates via 'loadConnection'`, async () => {
@@ -5799,42 +5803,42 @@ test(`mutation results with connections reuse view args and hydrate nodes`, asyn
   };
 
   const fetchById = vi.fn(async () => []);
-  const mutate = vi.fn(async (key: 'updatePost', input: unknown, select: Set<string>) => {
-    expect(key).toBe('updatePost');
-    expect(select).toBeInstanceOf(Set);
-    expect(input).toEqual({
-      args: { comments: { first: 1 } },
-      id: 'post-1',
-    });
+  const mutate = vi.fn(
+    async (key: 'updatePost', input: unknown, select: Set<string>, selectionArgs?: unknown) => {
+      expect(key).toBe('updatePost');
+      expect(select).toBeInstanceOf(Set);
+      expect(selectionArgs).toEqual({ comments: { first: 1 } });
+      expect(input).toEqual({ id: 'post-1' });
 
-    return {
-      __typename: 'Post',
-      comments: {
-        items: [
-          {
-            cursor: 'comment-1',
-            node: {
-              __typename: 'Comment',
-              author: {
-                __typename: 'User',
-                id: 'user-1',
-                name: 'Alice',
+      return {
+        __typename: 'Post',
+        comments: {
+          items: [
+            {
+              cursor: 'comment-1',
+              node: {
+                __typename: 'Comment',
+                author: {
+                  __typename: 'User',
+                  id: 'user-1',
+                  name: 'Alice',
+                },
+                content: 'Banana from mutation',
+                id: 'comment-1',
               },
-              content: 'Banana from mutation',
-              id: 'comment-1',
             },
+          ],
+          pagination: {
+            hasNext: false,
+            hasPrevious: false,
+            nextCursor: undefined,
+            previousCursor: undefined,
           },
-        ],
-        pagination: {
-          hasNext: false,
-          hasPrevious: false,
-          nextCursor: undefined,
-          previousCursor: undefined,
         },
-      },
-      id: 'post-1',
-    } satisfies UpdatePostResult;
-  });
+        id: 'post-1',
+      } satisfies UpdatePostResult;
+    },
+  );
 
   const mutations = {
     updatePost: mutation<Post, UpdatePostInput, UpdatePostResult>('Post'),
@@ -5875,14 +5879,9 @@ test(`mutation results with connections reuse view args and hydrate nodes`, asyn
     view: PostView,
   });
 
-  expect(mutate).toHaveBeenCalledWith(
-    'updatePost',
-    {
-      args: { comments: { first: 1 } },
-      id: 'post-1',
-    },
-    expect.any(Set),
-  );
+  expect(mutate).toHaveBeenCalledWith('updatePost', { id: 'post-1' }, expect.any(Set), {
+    comments: { first: 1 },
+  });
   expect(fetchById).not.toHaveBeenCalled();
 
   const commentEntityId = toEntityId('Comment', 'comment-1');

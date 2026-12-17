@@ -1,11 +1,5 @@
 import { aliasedField, isAliasedSelection } from './alias.ts';
-import {
-  applyArgsPayloadToPlan,
-  combineArgsPayload,
-  hashConnectionArgs,
-  hashArgs,
-  resolvedArgsFromPlan,
-} from './args.ts';
+import { combineArgsPayload, hashConnectionArgs, hashArgs, resolvedArgsFromPlan } from './args.ts';
 import { isBoundary } from './error-boundary.ts';
 import { keyPart, keyParts } from './key.ts';
 import { getListWindowKey } from './list.ts';
@@ -81,8 +75,8 @@ const createViewSignature = (view: unknown): string => {
   return viewNames.size ? [...viewNames].sort().join(',') : '';
 };
 
-const getRootDescriptorKey = (name: string, plan: SelectionPlan, argsKey?: string) =>
-  argsKey === undefined ? name : getListKey('__root__', name, plan.args.get('')?.hash ?? argsKey);
+const getRootDescriptorKey = (name: string, argsKey?: string) =>
+  argsKey === undefined ? name : getListKey('__root__', name, argsKey);
 
 export const hasCursorArgs = (argsPayload: ResolvedArgsPayload | undefined): boolean =>
   Boolean(
@@ -105,13 +99,11 @@ export type QueryRequestDescriptor = Readonly<{
   argsKey?: string;
   argsPayload: ResolvedArgsPayload | undefined;
   kind: 'query';
-  legacyQueryKey?: string;
   name: string;
   plan: SelectionPlan;
   procedure: string;
   queryKey: string;
   refViewNames: ReadonlySet<string>;
-  rootArgs: ResolvedArgsPayload | undefined;
   type: string;
   viewSignature: string;
 }>;
@@ -133,7 +125,6 @@ export type ListRequestDescriptor = Readonly<{
   argsPayload: ResolvedArgsPayload | undefined;
   hasItems: boolean;
   kind: 'list';
-  listArgs: ResolvedArgsPayload | undefined;
   listKey: string;
   name: string;
   nodeRefViewNames: ReadonlySet<string>;
@@ -145,7 +136,7 @@ export type ListRequestDescriptor = Readonly<{
 
 export const getRootListWindowKey = (item: ListRequestDescriptor): string =>
   getListWindowKey(
-    item.listArgs,
+    item.argsPayload,
     JSON.stringify([item.name, item.viewSignature, orderedPaths(item.plan).sorted]),
   );
 
@@ -243,7 +234,7 @@ export const createRequestDescriptor = (
         item.value === true
           ? { args: new Map(), live: new Map(), paths: new Set<string>() }
           : getSelectionPlan(item.value as View<any, any>, null);
-      const argsKey = item.args && hashArgs(item.args);
+      const argsKey = operationArgsKey(item.args && hashArgs(item.args), plan);
       items.push({
         argsKey,
         argsPayload: item.args,
@@ -251,7 +242,7 @@ export const createRequestDescriptor = (
         name,
         plan,
         procedure,
-        queryKey: `${getRootDescriptorKey(procedure, plan, argsKey)}#${orderedPaths(plan).sorted.join(',')}`,
+        queryKey: `${getRootDescriptorKey(procedure, argsKey)}#${orderedPaths(plan).sorted.join(',')}`,
         refViewNames: new Set(),
         type,
       });
@@ -277,12 +268,9 @@ export const createRequestDescriptor = (
 
     if (isQueryItem(item)) {
       const { argsPayload, plan } = resolveSelectionPlan(item.view, item.args, options);
-      const rootArgs = combineArgsPayload(item.args, plan.args.get('')?.value);
-      const argsKey = argsPayload && hashArgs(argsPayload);
-      const legacyQueryKey = getRootDescriptorKey(procedure, plan, argsKey);
-      const queryKey = plan.args.size
-        ? getRootDescriptorKey(procedure, plan, rootArgs && hashArgs(rootArgs))
-        : legacyQueryKey;
+      const rootKey = argsPayload && hashArgs(argsPayload);
+      const argsKey = operationArgsKey(rootKey, plan);
+      const queryKey = getRootDescriptorKey(procedure, rootKey);
       const descriptor: RequestItemDescriptor = {
         argsKey,
         argsPayload,
@@ -292,32 +280,25 @@ export const createRequestDescriptor = (
         procedure,
         queryKey,
         refViewNames: getRootViewNames(item.view),
-        rootArgs,
         type,
         viewSignature: getViewSignature(item.view),
       };
-      items.push(legacyQueryKey !== queryKey ? { ...descriptor, legacyQueryKey } : descriptor);
+      items.push(descriptor);
       continue;
     }
 
     const { argsPayload, plan } = resolveSelectionPlan(item.list, item.args, options);
-    // Deferred arguments belong to child fields, not the root list identity.
-    const listArgs =
-      options?.deferred && plan.args.size
-        ? resolveSelectionPlan(item.list, item.args).argsPayload
-        : argsPayload;
     const hasItems = item.list && typeof item.list === 'object' && 'items' in item.list;
     const nodeView = (
       hasItems && item.list.items ? ((item.list.items as AnyRecord).node ?? item.list) : item.list
     ) as View<any, any>;
 
     items.push({
-      argsKey: argsPayload && hashArgs(argsPayload),
+      argsKey: operationArgsKey(argsPayload && hashArgs(argsPayload), plan),
       argsPayload,
       hasItems,
       kind: 'list',
-      listArgs,
-      listKey: getRootDescriptorKey(procedure, plan, listArgs && hashConnectionArgs(listArgs)),
+      listKey: getRootDescriptorKey(procedure, argsPayload && hashConnectionArgs(argsPayload)),
       name,
       nodeRefViewNames: getRootViewNames(
         isBoundary(nodeView) ? (nodeView.selection as View<any, any>) : nodeView,
@@ -341,9 +322,12 @@ export const resolveSelectionPlan = (
   options?: { deferred?: 'include' },
 ) => {
   const plan = getSelectionPlan(view, null, options);
-  const argsPayload = combineArgsPayload(args, resolvedArgsFromPlan(plan));
-  if (argsPayload) {
-    applyArgsPayloadToPlan(plan, argsPayload);
-  }
+  const argsPayload = combineArgsPayload(args, plan.args.get('')?.value);
   return { argsPayload, plan };
 };
+
+// Different field arguments can share a normalized root but not an in-flight read.
+function operationArgsKey(root: string | undefined, plan: SelectionPlan) {
+  const fields = resolvedArgsFromPlan(plan);
+  return fields ? keyPart(root) + hashArgs(fields) : root;
+}

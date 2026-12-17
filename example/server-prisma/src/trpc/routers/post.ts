@@ -1,4 +1,4 @@
-import { connectionArgs, toPrismaSelect } from '@nkzw/fate/server';
+import { selectionArgs, toPrismaSelect } from '@nkzw/fate/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import type {
@@ -16,9 +16,9 @@ export const postRouter = router({
   add: procedure
     .input(
       z.object({
-        args: connectionArgs,
         content: z.string().min(1, 'Content is required'),
         select: z.array(z.string()),
+        selectionArgs,
         title: z.string().min(1, 'Title is required'),
       }),
     )
@@ -51,10 +51,10 @@ export const postRouter = router({
   like: procedure
     .input(
       z.object({
-        args: connectionArgs,
         error: z.enum(['boundary', 'callSite']).optional(),
         id: z.string().min(1, 'Post id is required.'),
         select: z.array(z.string()),
+        selectionArgs,
         slow: z.boolean().optional(),
       }),
     )
@@ -115,9 +115,9 @@ export const postRouter = router({
   unlike: procedure
     .input(
       z.object({
-        args: connectionArgs,
         id: z.string().min(1, 'Post id is required.'),
         select: z.array(z.string()),
+        selectionArgs,
       }),
     )
     .mutation(async ({ ctx, input }) => {

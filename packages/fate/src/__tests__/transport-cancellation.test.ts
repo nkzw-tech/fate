@@ -27,7 +27,7 @@ const setup = (kind: 'graphql' | 'http') => {
                   { data: 'one', id: '1', ok: true },
                   { data: 'two', id: '2', ok: true },
                 ],
-                version: 1,
+                version: 4,
               },
         ),
       ),
@@ -106,7 +106,7 @@ test('HTTP read cancellation keeps a mutation in the same batch alive', async ()
   expect(await read).toMatchObject({ name: 'AbortError' });
   expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
   response.resolve(
-    new Response(JSON.stringify({ results: [{ data: true, id: '2', ok: true }], version: 1 })),
+    new Response(JSON.stringify({ results: [{ data: true, id: '2', ok: true }], version: 4 })),
   );
   await expect(mutation).resolves.toBe(true);
 });

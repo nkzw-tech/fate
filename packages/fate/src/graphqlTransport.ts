@@ -1,5 +1,6 @@
 import { withAliasSupport } from './alias-transport.ts';
 import { responseField, schemaField, typeCondition } from './alias.ts';
+import { getArgsAtPath } from './args.ts';
 import type { FieldError } from './error-boundary.ts';
 import { isFieldFailure, partialError, recoverMappedRecords } from './field-errors.ts';
 import { GraphQLRequestError, type GraphQLErrorPayload } from './graphql-error.ts';
@@ -22,8 +23,15 @@ import type { MutationIdentity } from './persistence-types.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isDate, isRecord } from './record.ts';
 import { encodeRefetchArgs, getRefetchFields } from './refetch.ts';
-import type { ReadContext, ResolvedArgsPayload, Transport } from './transport.ts';
-import type { AnyRecord, Entity, MutationShape, Pagination, TypeConfig } from './types.ts';
+import type { ReadContext, Transport } from './transport.ts';
+import type {
+  SelectionArgs,
+  AnyRecord,
+  Entity,
+  MutationShape,
+  Pagination,
+  TypeConfig,
+} from './types.ts';
 
 type TransportMutations = Record<string, MutationShape>;
 type EmptyTransportMutations = Record<never, MutationShape>;
@@ -189,7 +197,7 @@ type GraphQLSSESink<T> = {
 
 type GraphQLSSEClient = {
   subscribe<T>(
-    request: { query: string },
+    request: { query: string; variables?: Record<string, unknown> },
     sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, T>>>,
   ): () => void;
 };
@@ -369,71 +377,12 @@ const argsToGraphQL = (args?: Record<string, unknown>) => {
     .join(', ')})`;
 };
 
-const getArgsAtPath = (
-  args: Record<string, unknown> | undefined,
-  path: string,
-): Record<string, unknown> | undefined => {
-  if (!args) {
-    return undefined;
-  }
-
-  if (!path) {
-    return args;
-  }
-
-  let current: unknown = args;
-  for (const segment of path.split('.')) {
-    if (!isRecord(current)) {
-      return undefined;
-    }
-    current = current[segment];
-  }
-
-  return isRecord(current) ? current : undefined;
-};
-
 const getTypeConfig = (types: ReadonlyMap<string, TypeConfig>, type: string): TypeConfig => {
   const config = types.get(type);
   if (!config) {
     throw new Error(`fate(graphql): Unknown entity type '${type}'.`);
   }
   return config;
-};
-
-const rootArgsToGraphQL = ({
-  args,
-  argumentsForField,
-  field,
-  schema,
-  type,
-  types,
-}: {
-  args?: Record<string, unknown>;
-  argumentsForField: ArgumentsForField;
-  field: string;
-  schema?: GraphQLArgumentSchema;
-  type: string;
-  types: ReadonlyMap<string, TypeConfig>;
-}) => {
-  if (schema) {
-    return argumentsForField(schema.queryType, field, args, type);
-  }
-  if (type === '__value__' || ['Boolean', 'Int', 'Float', 'String', 'ID'].includes(type)) {
-    return argumentsForField('Query', field, args);
-  }
-  const fields = getTypeConfig(types, type).fields ?? {};
-  const rootArgs = Object.fromEntries(
-    Object.entries(args ?? {}).filter(([key]) => {
-      const descriptor = fields[schemaField(key)];
-      return !(
-        descriptor &&
-        typeof descriptor === 'object' &&
-        ('listOf' in descriptor || 'type' in descriptor || 'embedded' in descriptor)
-      );
-    }),
-  );
-
-  return argumentsForField('Query', field, rootArgs);
 };
 
 const buildSelectionTree = (select: Iterable<string>): SelectionTree => {
@@ -485,12 +434,7 @@ const concreteFieldName = (tree: SelectionTree, field: string, type: string): st
   return `${assertIdentifier(alias, 'alias')}: ${assertIdentifier(schemaField(field), 'field')}`;
 };
 
-type ArgumentsForField = (
-  type: string,
-  field: string,
-  args?: Record<string, unknown>,
-  resultType?: string,
-) => string;
+type ArgumentsForField = (type: string, field: string, args?: Record<string, unknown>) => string;
 
 const buildRecordSelection = ({
   args,
@@ -502,7 +446,7 @@ const buildRecordSelection = ({
   type,
   types,
 }: {
-  args?: Record<string, unknown>;
+  args?: SelectionArgs;
   argumentsForField: ArgumentsForField;
   embedded?: boolean;
   path: string;
@@ -584,19 +528,10 @@ const buildRecordSelection = ({
           selections.push(fieldName);
           continue;
         }
-        const resultType =
-          descriptor && typeof descriptor === 'object'
-            ? 'type' in descriptor
-              ? descriptor.type
-              : 'embedded' in descriptor
-                ? descriptor.embedded
-                : descriptor.listOf
-            : undefined;
         const fieldArguments = argumentsForField(
           fieldType,
           sourceField,
           getArgsAtPath(args, fieldPath),
-          resultType,
         );
 
         if (descriptor && typeof descriptor === 'object' && 'type' in descriptor) {
@@ -974,7 +909,7 @@ export function createGraphQLTransport<
   const operationArguments = (durable = false) => {
     let nextDurableVariableId = 0;
     const variables: NonNullable<PendingOperation['variables']> = {};
-    const argumentsForField: ArgumentsForField = (type, field, args, resultType) => {
+    const argumentsForField: ArgumentsForField = (type, field, args) => {
       if (!schema) {
         return argsToGraphQL(args);
       }
@@ -982,32 +917,7 @@ export function createGraphQLTransport<
       if (!definitions) {
         throw new Error(`fate(graphql): Unknown field '${type}.${field}'.`);
       }
-      const fieldArgs =
-        resultType && args
-          ? Object.fromEntries(
-              Object.entries(args).filter(([key, value]) => {
-                if (Object.hasOwn(definitions, key) || !isRecord(value)) {
-                  return true;
-                }
-                const sourceField = schemaField(key);
-                const acceptsNestedArgs = (childType: string) => {
-                  const nestedArguments = schema.fields[childType]?.[sourceField];
-                  const relation = types.get(childType)?.fields?.[sourceField];
-                  return (
-                    nestedArguments &&
-                    (Object.keys(nestedArguments).length > 0 ||
-                      (relation && typeof relation === 'object'))
-                  );
-                };
-                const condition = typeCondition(key);
-                const members = condition ? undefined : schema.unions?.[resultType];
-                return members?.length
-                  ? !members.every(acceptsNestedArgs)
-                  : !acceptsNestedArgs(condition ?? resultType);
-              }),
-            )
-          : args;
-      const values = validateGraphQLArguments(schema, definitions, fieldArgs, `${type}.${field}`);
+      const values = validateGraphQLArguments(schema, definitions, args, `${type}.${field}`);
       const entries = Object.entries(values).map(([key, value]) => {
         const name = `v${durable ? ++nextDurableVariableId : ++nextVariableId}`;
         variables[name] = { type: definitions[key].type, value };
@@ -1218,7 +1128,7 @@ export function createGraphQLTransport<
     name: K,
     input: Mutations[K]['input'],
     select: ReadonlySet<string>,
-    selectionArgs?: ResolvedArgsPayload,
+    selectionArgs?: SelectionArgs,
     identity?: MutationIdentity,
   ) => {
     const mutation = mutations?.[name];
@@ -1344,7 +1254,7 @@ export function createGraphQLTransport<
       const field = assertIdentifier(root.field ?? name, 'field');
       const tree = buildSelectionTree(select);
       const selection = buildRecordSelection({
-        args,
+        args: context?.selectionArgs,
         argumentsForField,
         path: '',
         schema,
@@ -1352,14 +1262,7 @@ export function createGraphQLTransport<
         type: root.type,
         types,
       });
-      const rootArgs = rootArgsToGraphQL({
-        args,
-        argumentsForField,
-        field,
-        schema,
-        type: root.type,
-        types,
-      });
+      const rootArgs = argumentsForField(schema?.queryType ?? 'Query', field, args);
       return enqueue({
         kind: 'query',
         selection: `${field}${rootArgs} { edges { cursor node { ${selection} } } pageInfo { endCursor hasNextPage hasPreviousPage startCursor } }`,
@@ -1404,7 +1307,7 @@ export function createGraphQLTransport<
         schema?.scalars?.includes(root.type)
           ? ''
           : buildRecordSelection({
-              args,
+              args: context?.selectionArgs,
               argumentsForField,
               embedded: root.embedded,
               path: '',
@@ -1413,14 +1316,7 @@ export function createGraphQLTransport<
               type: root.type,
               types,
             });
-      const rootArgs = rootArgsToGraphQL({
-        args,
-        argumentsForField,
-        field,
-        schema,
-        type: root.type,
-        types,
-      });
+      const rootArgs = argumentsForField(schema?.queryType ?? 'Query', field, args);
       return enqueue({
         kind: 'query',
         selection: `${field}${rootArgs}${selection ? ` { ${selection} }` : ''}`,
@@ -1446,7 +1342,6 @@ export function createGraphQLTransport<
         ? (name, input, select, identity, selectionArgs) =>
             mutate(name, input, select, selectionArgs, identity)
         : undefined),
-    separateMutationSelectionArgs: true,
     supportsAliases: true,
     supportsFieldErrors: true,
   };
@@ -1474,6 +1369,7 @@ export function createGraphQLTransport<
     const subscribeLive = <Data>(
       query: string,
       sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, Data>>>,
+      selectionArgs?: SelectionArgs,
     ) => {
       let disposed = false;
       let unsubscribe: (() => void) | undefined;
@@ -1483,7 +1379,10 @@ export function createGraphQLTransport<
             return;
           }
 
-          unsubscribe = client.subscribe({ query }, sink);
+          unsubscribe = client.subscribe(
+            { query, variables: { selectionArgs: selectionArgs ?? null } },
+            sink,
+          );
           if (disposed) {
             unsubscribe();
           }
@@ -1502,11 +1401,11 @@ export function createGraphQLTransport<
 
     transport.subscribeById = (type, id, select, args, handlers) => {
       const field = assertIdentifier(liveOptions.entityField ?? 'fateLiveNode', 'subscription');
-      const query = `subscription FateLiveNode { ${field}(type: ${graphQLLiteral(
+      const query = `subscription FateLiveNode($selectionArgs: JSON) { ${field}(type: ${graphQLLiteral(
         type,
       )}, id: ${graphQLLiteral(encodeNodeId(type, id))}, select: ${graphQLLiteral([
         ...select,
-      ])}, args: ${graphQLLiteral(args ?? null)}) { data delete id select${errorSelection} } }`;
+      ])}, args: $selectionArgs) { data delete id select${errorSelection} } }`;
       const sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, LiveEntityPayload>>> = {
         complete() {},
         error: (error) => handlers.onError?.(error),
@@ -1545,7 +1444,7 @@ export function createGraphQLTransport<
         },
       };
 
-      return subscribeLive(query, sink);
+      return subscribeLive(query, sink, args);
     };
 
     transport.subscribeConnection = (procedure, type, args, select, selectionArgs, handlers) => {
@@ -1555,13 +1454,11 @@ export function createGraphQLTransport<
         liveOptions.connectionField ?? 'fateLiveConnection',
         'subscription',
       );
-      const query = `subscription FateLiveConnection { ${field}(procedure: ${graphQLLiteral(
+      const query = `subscription FateLiveConnection($selectionArgs: JSON) { ${field}(procedure: ${graphQLLiteral(
         procedure,
       )}, type: ${graphQLLiteral(type)}, args: ${graphQLLiteral(
         args ?? null,
-      )}, select: ${graphQLLiteral(refreshMembership ? [] : [...select])}, selectionArgs: ${graphQLLiteral(
-        refreshMembership ? null : (selectionArgs ?? null),
-      )}) { cursor id node nodeType targetCursor type${errorSelection} } }`;
+      )}, select: ${graphQLLiteral(refreshMembership ? [] : [...select])}, selectionArgs: $selectionArgs) { cursor id node nodeType targetCursor type${errorSelection} } }`;
       const sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, LiveConnectionPayload>>> =
         {
           complete() {},
@@ -1615,7 +1512,7 @@ export function createGraphQLTransport<
           },
         };
 
-      return subscribeLive(query, sink);
+      return subscribeLive(query, sink, refreshMembership ? undefined : selectionArgs);
     };
   }
 

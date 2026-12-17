@@ -18,9 +18,9 @@ test('returns pagination metadata for comment connections', async () => {
   });
 
   const result = await caller.post.byId({
-    args: { comments: { first: 1 } },
     ids: ['post-1'],
     select: ['comments.id'],
+    selectionArgs: { comments: { first: 1 } },
   });
 
   expect(findMany).toHaveBeenCalledWith(

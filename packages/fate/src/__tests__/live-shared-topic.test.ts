@@ -24,7 +24,7 @@ const createLiveClient = (refuse: ReadonlyArray<string> = []) => {
     transport: createHTTPTransport({
       fetch: vi.fn(
         async () =>
-          new Response(JSON.stringify({ results: [], version: 1 }), {
+          new Response(JSON.stringify({ results: [], version: 4 }), {
             headers: { 'content-type': 'application/json' },
           }),
       ),

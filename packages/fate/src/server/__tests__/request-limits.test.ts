@@ -57,7 +57,7 @@ test('the default batch limit is inclusive', async () => {
     post(
       JSON.stringify({
         operations: Array.from({ length: 250 }, (_, i) => operation(i)),
-        version: 1,
+        version: 4,
       }),
     ),
   );
@@ -74,7 +74,7 @@ test('rejects an oversized body with 413 before running it', async () => {
   const body = JSON.stringify({
     operations: [operation(1)],
     padding: 'x'.repeat(2 * MiB),
-    version: 1,
+    version: 4,
   });
 
   const response = await fate.handleRequest(post(body));
@@ -101,7 +101,7 @@ test('stops reading a streamed body without Content-Length once it passes the li
         controller.enqueue(chunk);
       } else {
         controller.enqueue(
-          new TextEncoder().encode(JSON.stringify({ operations: [operation(1)], version: 1 })),
+          new TextEncoder().encode(JSON.stringify({ operations: [operation(1)], version: 4 })),
         );
         controller.close();
       }
@@ -121,7 +121,7 @@ test('rejects a request with too many operations with 413 before running any', a
   const { context, fate, resolve } = createServer();
   const operations = Array.from({ length: 251 }, (_, index) => operation(index));
 
-  const response = await fate.handleRequest(post(JSON.stringify({ operations, version: 1 })));
+  const response = await fate.handleRequest(post(JSON.stringify({ operations, version: 4 })));
 
   expect(response.status).toBe(413);
   expect(context).not.toHaveBeenCalled();
@@ -132,13 +132,13 @@ test('lets the app configure both limits on createFateServer', async () => {
   const { fate, resolve } = createServer({ maxBodyBytes: 1024, maxOperations: 2 });
 
   const tooLarge = await fate.handleRequest(
-    post(JSON.stringify({ operations: [operation(1)], padding: 'x'.repeat(2048), version: 1 })),
+    post(JSON.stringify({ operations: [operation(1)], padding: 'x'.repeat(2048), version: 4 })),
   );
   const tooMany = await fate.handleRequest(
-    post(JSON.stringify({ operations: [operation(1), operation(2), operation(3)], version: 1 })),
+    post(JSON.stringify({ operations: [operation(1), operation(2), operation(3)], version: 4 })),
   );
   const withinLimits = await fate.handleRequest(
-    post(JSON.stringify({ operations: [operation(1), operation(2)], version: 1 })),
+    post(JSON.stringify({ operations: [operation(1), operation(2)], version: 4 })),
   );
 
   expect([tooLarge.status, tooMany.status, withinLimits.status]).toEqual([413, 413, 200]);
@@ -147,7 +147,7 @@ test('lets the app configure both limits on createFateServer', async () => {
 
 test('counts UTF-8 bytes across chunks even when Content-Length is wrong', async () => {
   const bytes = new TextEncoder().encode(
-    JSON.stringify({ operations: [{ ...operation(1), id: '🍎' }], version: 1 }),
+    JSON.stringify({ operations: [{ ...operation(1), id: '🍎' }], version: 4 }),
   );
   const { context, fate } = createServer({ maxBodyBytes: bytes.length });
   const body = new ReadableStream<Uint8Array>({
@@ -178,7 +178,7 @@ test('live control POSTs enforce both limits before looking up a connection', as
             kind: 'unsubscribe',
           })),
           padding,
-          version: 1,
+          version: 3,
         }),
       ),
     );
@@ -221,14 +221,15 @@ test('legacy and server-issued live IDs cannot control or replace each other', a
         ),
       )
     ).status;
-  expect(await control(1)).toBe(404);
+  expect(await control(2)).toBe(400);
+  expect(await control(3)).toBe(404);
   const legacy = await fate.handleLiveRequest(openLive(connectionId));
-  expect(await control(1)).toBe(200);
+  expect(await control(3)).toBe(200);
   await legacy.body!.cancel();
-  expect(await control(1)).toBe(404);
-  expect(await control(2)).toBe(200);
+  expect(await control(3)).toBe(404);
+  expect(await control(4)).toBe(200);
   await reader.cancel();
-  expect(await control(2)).toBe(404);
+  expect(await control(4)).toBe(404);
 });
 
 test('legacy live connections can be disabled without disabling native streams', async () => {

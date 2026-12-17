@@ -1,4 +1,4 @@
-import { connectionArgs } from '@nkzw/fate/server';
+import { selectionArgs } from '@nkzw/fate/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { auth } from '../../lib/auth.ts';
@@ -9,13 +9,13 @@ export const userRouter = router({
   update: procedure
     .input(
       z.object({
-        args: connectionArgs,
         name: z
           .string()
           .trim()
           .min(2, 'Name must be at least 2 characters.')
           .max(50, 'Name must be at most 32 characters.'),
         select: z.array(z.string()),
+        selectionArgs,
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -50,6 +50,7 @@ export const userRouter = router({
     .input(
       z.object({
         select: z.array(z.string()),
+        selectionArgs,
       }),
     )
     .query(async ({ ctx, input }) => {

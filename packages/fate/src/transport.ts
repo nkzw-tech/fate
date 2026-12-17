@@ -2,14 +2,19 @@ import type { TRPCClient } from '@trpc/client';
 import type { AnyRouter } from '@trpc/server';
 import type { FieldError } from './error-boundary.ts';
 import type { MutationIdentity } from './persistence-types.ts';
-import { AnyRecord, Pagination, type MutationShape } from './types.ts';
+import { SelectionArgs, AnyRecord, Pagination, type MutationShape } from './types.ts';
 
 /**
  * Normalized representation of args passed to a transport.
  */
 export type ResolvedArgsPayload = AnyRecord;
 
-export type ReadContext = Readonly<{ refetch?: string; signal?: AbortSignal }>;
+export type ReadContext = Readonly<{
+  refetch?: string;
+  /** Arguments for each selected field, keyed by its full path in select. */
+  selectionArgs?: SelectionArgs;
+  signal?: AbortSignal;
+}>;
 
 /** The ID a server can associate with the effects of an immediate mutation. */
 export type MutationContext = Readonly<{ mutationId: string }>;
@@ -78,7 +83,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
     type: string,
     ids: Array<string | number>,
     select: Iterable<string>,
-    args?: ResolvedArgsPayload,
+    selectionArgs?: SelectionArgs,
     context?: ReadContext,
   ): Promise<Array<unknown>>;
   fetchList?(
@@ -102,7 +107,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
     proc: K,
     input: Mutations[K]['input'],
     select: ReadonlySet<string>,
-    selectionArgs?: ResolvedArgsPayload,
+    selectionArgs?: SelectionArgs,
     context?: MutationContext,
   ): Promise<Mutations[K]['output']>;
   /**
@@ -114,15 +119,13 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
     input: Mutations[K]['input'],
     select: ReadonlySet<string>,
     identity: MutationIdentity,
-    selectionArgs?: ResolvedArgsPayload,
+    selectionArgs?: SelectionArgs,
   ): Promise<Mutations[K]['output']>;
-  /** Receive mutation selection arguments separately from the mutation input. */
-  separateMutationSelectionArgs?: boolean;
   subscribeById?(
     type: string,
     id: string | number,
     select: Iterable<string>,
-    args: ResolvedArgsPayload | undefined,
+    selectionArgs: SelectionArgs | undefined,
     handlers: LiveEventHandlers,
   ): () => void;
   subscribeConnection?(
@@ -130,7 +133,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
     type: string,
     args: ResolvedArgsPayload | undefined,
     select: Iterable<string>,
-    selectionArgs: ResolvedArgsPayload | undefined,
+    selectionArgs: SelectionArgs | undefined,
     handlers: LiveConnectionEventHandlers,
   ): () => void;
   /** Accept resultName:schemaField selection paths and return records with those encoded keys. */
@@ -145,9 +148,9 @@ export type TRPCByIdResolvers<AppRouter extends AnyRouter> = Record<
   string,
   (client: TRPCClient<AppRouter>) => (
     input: {
-      args?: ResolvedArgsPayload;
       ids: Array<string | number>;
       select: Array<string>;
+      selectionArgs?: SelectionArgs;
     },
     options?: Pick<ReadContext, 'signal'>,
   ) => Promise<unknown>
@@ -168,10 +171,12 @@ export type TRPCListResolvers<AppRouter extends AnyRouter> = Record<
  */
 export type TRPCQueryResolvers<AppRouter extends AnyRouter> = Record<
   string,
-  (
-    client: TRPCClient<AppRouter>,
-  ) => (
-    input: { args?: ResolvedArgsPayload; select: Array<string> },
+  (client: TRPCClient<AppRouter>) => (
+    input: {
+      args?: ResolvedArgsPayload;
+      select: Array<string>;
+      selectionArgs?: SelectionArgs;
+    },
     options?: Pick<ReadContext, 'signal'>,
   ) => Promise<unknown>
 >;
@@ -231,9 +236,9 @@ export function createTRPCTransport<
       }
       return (await resolver(client)(
         {
-          args,
           ids,
           select: [...select],
+          selectionArgs: args,
         },
         ...(context?.signal ? [{ signal: context.signal }] : []),
       )) as Array<unknown>;
@@ -250,6 +255,7 @@ export function createTRPCTransport<
         {
           args,
           select: [...select],
+          selectionArgs: context?.selectionArgs,
         },
         ...(context?.signal ? [{ signal: context.signal }] : []),
       )) as {
@@ -271,6 +277,7 @@ export function createTRPCTransport<
         {
           args,
           select: [...select],
+          selectionArgs: context?.selectionArgs,
         },
         ...(context?.signal ? [{ signal: context.signal }] : []),
       );
@@ -283,6 +290,7 @@ export function createTRPCTransport<
     procedure: K,
     input: MutationMapFromResolvers<Mutations>[K]['input'],
     select: ReadonlySet<string>,
+    selectionArgs?: SelectionArgs,
   ) => {
     const resolver = mutations?.[procedure];
     if (!resolver) {
@@ -291,6 +299,7 @@ export function createTRPCTransport<
     return await resolver(client)({
       ...(input as AnyRecord),
       select: [...select],
+      selectionArgs,
     });
   };
 

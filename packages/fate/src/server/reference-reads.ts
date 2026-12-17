@@ -56,7 +56,7 @@ function schedule(group: Group, fetch: FetchRows): Batch {
 export async function readReferences(
   scope: ReferenceScope,
   source: SourceDefinition,
-  { args, maxPageSize, select }: SourceInput,
+  { args, maxPageSize, select, selectionArgs }: SourceInput,
   ids: ReadonlyArray<string>,
   fetch: FetchRows,
   onError?: (error: unknown, ids: Array<string>) => void,
@@ -69,6 +69,7 @@ export async function readReferences(
   const key =
     keyPart(maxPageSize?.toString()) +
     keyPart(args && hashArgs(args)) +
+    keyPart(selectionArgs && hashArgs(selectionArgs)) +
     keyParts([...select].sort());
   let group = bySelection.get(key);
   if (!group) {

@@ -1,10 +1,10 @@
 import { isRecord } from '../record.ts';
-import type { AnyRecord } from '../types.ts';
+import type { SelectionArgs, AnyRecord } from '../types.ts';
 import { arrayToConnection, isConnectionResult, nestedWindow } from './connection.ts';
 import { isDataView, getBaseDataView, type DataView, type ViewPlanNode } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveListPages } from './polymorphicList.ts';
-import { getScopedArgs } from './queryArgs.ts';
+import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope } from './reference-reads.ts';
 import type { SourceDefinition, SourceInput } from './source.ts';
 
@@ -12,15 +12,21 @@ export function ownersAt(
   rows: Array<AnyRecord>,
   path: Array<string>,
   source?: SourceDefinition,
-  args?: AnyRecord,
+  selectionArgs?: SelectionArgs,
   maxPageSize?: number,
 ) {
+  let prefix = '';
   let view = source?.view;
   for (const part of path) {
     const field = view?.fields[part];
     view = isDataView(field) ? field : undefined;
-    args = getScopedArgs(args, part);
-    const window = view?.kind === 'list' ? nestedWindow(args, maxPageSize) : undefined;
+    if (selectionArgs) {
+      prefix = prefix ? prefix + '.' + part : part;
+    }
+    const window =
+      view?.kind === 'list'
+        ? nestedWindow(getScopedArgs(selectionArgs, prefix), maxPageSize)
+        : undefined;
     const next: Array<AnyRecord> = [];
     for (const row of rows) {
       const raw = row[part];
@@ -102,7 +108,7 @@ export async function resolveOwnerLists<Context>(
         }
       }
       const ownerIds = [...ids.keys()];
-      const args = getScopedArgs(input.args, path);
+      const args = getScopedArgs(input.selectionArgs, path);
       const { fieldFailure } = input;
       const pages = await resolveListPages(
         {
@@ -113,6 +119,7 @@ export async function resolveOwnerLists<Context>(
             maxPageSize: input.maxPageSize,
             [referenceScope]: input[referenceScope],
             select,
+            selectionArgs: nestedArgs(input.selectionArgs, path),
           },
           list,
           sources,

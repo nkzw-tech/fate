@@ -22,7 +22,7 @@ import {
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isRecord } from './record.ts';
 import type { Transport } from './transport.ts';
-import type { MutationShape, Pagination } from './types.ts';
+import type { SelectionArgs, MutationShape, Pagination } from './types.ts';
 
 type TransportMutations = Record<string, MutationShape>;
 type EmptyTransportMutations = Record<never, MutationShape>;
@@ -87,7 +87,6 @@ type PendingOperation = {
 };
 
 type LiveSubscription = {
-  args: Record<string, unknown> | undefined;
   handlers:
     | Parameters<NonNullable<Transport['subscribeById']>>[4]
     | Parameters<NonNullable<Transport['subscribeConnection']>>[5];
@@ -96,7 +95,7 @@ type LiveSubscription = {
   recover: (signal: AbortSignal) => Promise<void> | void;
   reset?: () => void;
   select: Array<string>;
-  selectionArgs?: Record<string, unknown> | undefined;
+  selectionArgs?: SelectionArgs | undefined;
   targetId?: string | number;
   type: string;
 };
@@ -403,7 +402,7 @@ const responseError = async (response: Response): Promise<Error> => {
 const assertProtocolResponse = (value: unknown): FateProtocolResponse => {
   if (
     !isRecord(value) ||
-    (value.version !== 1 && value.version !== 2 && value.version !== 3) ||
+    value.version !== 4 ||
     !Array.isArray(value.results) ||
     value.results.some((entry) => !isRecord(entry) || typeof entry.id !== 'string')
   ) {
@@ -520,11 +519,7 @@ export function createHTTPTransport<
       const response = await fetchImpl(endpoint, {
         body: JSON.stringify({
           operations: batch.map((entry) => entry.operation),
-          version: batch.some((entry) => entry.operation.mutation?.id.startsWith('fate:'))
-            ? 3
-            : batch.some((entry) => entry.operation.mutation)
-              ? 2
-              : 1,
+          version: 4,
         } satisfies FateProtocolRequest),
         headers: requestHeadersValue,
         method: 'POST',
@@ -569,10 +564,10 @@ export function createHTTPTransport<
     fetchById(type, ids, select, args, context) {
       return enqueue(
         {
-          args,
           ids,
           kind: 'byId',
           select: [...select],
+          selectionArgs: args,
           type,
         },
         context?.signal,
@@ -585,6 +580,7 @@ export function createHTTPTransport<
           kind: 'list',
           name,
           select: [...select],
+          selectionArgs: context?.selectionArgs,
         },
         context?.signal,
       ) as Promise<{
@@ -599,27 +595,30 @@ export function createHTTPTransport<
           kind: 'query',
           name,
           select: [...select],
+          selectionArgs: context?.selectionArgs,
         },
         context?.signal,
       );
     },
     mixedLists,
-    mutate(name, input, select, _args, context) {
+    mutate(name, input, select, selectionArgs, context) {
       return enqueue({
         input,
         kind: 'mutation',
+        selectionArgs,
         ...(context && { mutationId: context.mutationId }),
         name,
         select: [...select],
       }) as Promise<Mutations[Extract<keyof Mutations, string>]['output']>;
     },
-    mutateDurably(name, input, select, identity) {
+    mutateDurably(name, input, select, identity, selectionArgs) {
       return enqueue({
         input,
         kind: 'mutation',
         mutation: identity,
         name,
         select: [...select],
+        selectionArgs,
       }) as Promise<Mutations[Extract<keyof Mutations, string>]['output']>;
     },
     supportsFieldErrors: true,
@@ -866,7 +865,7 @@ export function createHTTPTransport<
               body: JSON.stringify({
                 connectionId,
                 operations: activeOperations,
-                version: 2,
+                version: 4,
               } satisfies FateLiveControlRequest),
               headers: controlHeaders,
               method: 'POST',
@@ -1069,7 +1068,7 @@ export function createHTTPTransport<
       type: string,
       id: string | number,
       select: ReadonlyArray<string>,
-      args: Record<string, unknown> | undefined,
+      args: SelectionArgs | undefined,
       signal: AbortSignal,
     ): Promise<{ errors?: ReadonlyArray<FieldError>; record: unknown }> => {
       try {
@@ -1103,7 +1102,7 @@ export function createHTTPTransport<
           type,
           id,
           select ?? subscription.select,
-          subscription.args,
+          subscription.selectionArgs,
           signal,
         );
         if (!signal.aborted) {
@@ -1115,19 +1114,19 @@ export function createHTTPTransport<
         }
       };
       const subscription: LiveSubscription = {
-        args,
         handlers,
         recover: handlers.onRecover ?? ((signal) => fetchAndDeliver(subscription.select, signal)),
         select: [...select],
+        selectionArgs: args,
         targetId: id,
         type,
       };
       liveSubscriptions.set(liveId, subscription);
       if (!liveConnector) {
         getNativeLiveClient().add({
-          args,
           entityId: id,
           id: liveId,
+          selectionArgs: args,
           ...(handlers.fieldErrors && { fieldErrors: true }),
           kind: 'subscribe',
           select: subscription.select,
@@ -1185,7 +1184,6 @@ export function createHTTPTransport<
     transport.subscribeConnection = (procedure, type, args, select, selectionArgs, handlers) => {
       const liveId = String(++liveNextId);
       const subscription: LiveSubscription = {
-        args,
         handlers,
         procedure,
         recover: (signal) =>

@@ -26,7 +26,7 @@ const subscribeToPost = (byId: () => ByIdResult, onUnsubscribe?: () => Promise<v
     return new Response(
       JSON.stringify({
         results: operations.map((operation: { id: string }) => ({ ...byId(), id: operation.id })),
-        version: 1,
+        version: 4,
       }),
       { headers: { 'content-type': 'application/json' } },
     );

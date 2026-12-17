@@ -15,7 +15,7 @@ import type {
 } from '../protocol.ts';
 import { FateRequestError, toProtocolError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
-import type { AnyRecord } from '../types.ts';
+import type { SelectionArgs, AnyRecord } from '../types.ts';
 import { createComplexityCheck, type ComplexityLimits } from './complexity.ts';
 import {
   connectionWindow,
@@ -63,9 +63,10 @@ type RootConfig = ServerRootView | { procedure?: string; view: ServerRootView };
 
 type RootMap = Record<string, RootConfig>;
 
-type OperationInput = {
-  args?: Record<string, unknown>;
+type OperationInput<Args = AnyRecord> = {
+  args?: Args;
   select: Array<string>;
+  selectionArgs?: SelectionArgs;
 };
 
 type ResolverContext<Context, Input = unknown> = {
@@ -213,7 +214,7 @@ type ListResolver<Context, Args = Record<string, unknown> | undefined, Output = 
 ) => MaybePromise<ConnectionResult<Output> | PartialData<ConnectionResult<Output>>>;
 
 type MutationResolver<Context, Input = unknown, Output = unknown> = (
-  options: ResolverContext<Context, Input> & { mutationId?: string },
+  options: ResolverContext<Context, Input> & { mutationId?: string; selectionArgs?: SelectionArgs },
 ) => MaybePromise<Output>;
 
 type QueryDefinition<Context, Args = Record<string, unknown> | undefined, Output = unknown> = {
@@ -411,7 +412,7 @@ type RootQueries<Roots extends RootMap> = {
 type QueryAPI<Queries extends Record<string, QueryDefinition<any, any, any>>> = {
   [K in keyof Queries]: Queries[K] extends QueryDefinition<any, infer Args, infer Output>
     ? {
-        input: { args?: Args; select: Array<string> };
+        input: OperationInput<Args>;
         output: Resolved<Awaited<Output>>;
       }
     : never;
@@ -420,7 +421,7 @@ type QueryAPI<Queries extends Record<string, QueryDefinition<any, any, any>>> = 
 type ListAPI<Lists extends Record<string, ListDefinition<any, any, any>>> = {
   [K in keyof Lists]: Lists[K] extends ListDefinition<any, infer Args, infer Output>
     ? {
-        input: { args?: Args; select: Array<string> };
+        input: OperationInput<Args>;
         output: ConnectionResult<Awaited<Output>>;
       }
     : never;
@@ -620,14 +621,14 @@ const isStringArray = (value: unknown): value is Array<string> =>
 const isProtocolId = (value: unknown): value is string | number =>
   typeof value === 'string' || typeof value === 'number';
 
+function validSelectionArgs(value: unknown) {
+  return value === undefined || (isRecord(value) && Object.values(value).every(isRecord));
+}
+
 const operationKinds = new Set(['byId', 'list', 'mutation', 'query']);
 
 const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
-  if (
-    !isRecord(value) ||
-    (value.version !== 1 && value.version !== 2 && value.version !== 3) ||
-    !Array.isArray(value.operations)
-  ) {
+  if (!isRecord(value) || value.version !== 4 || !Array.isArray(value.operations)) {
     throw new FateRequestError('BAD_REQUEST', 'Invalid fate protocol request.');
   }
 
@@ -638,7 +639,9 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
       typeof operation.kind !== 'string' ||
       !operationKinds.has(operation.kind) ||
       !isStringArray(operation.select) ||
-      ('args' in operation && operation.args !== undefined && !isRecord(operation.args))
+      !validSelectionArgs(operation.selectionArgs) ||
+      (operation.args !== undefined &&
+        (operation.kind === 'byId' || operation.kind === 'mutation' || !isRecord(operation.args)))
     ) {
       throw new FateRequestError('BAD_REQUEST', 'Invalid fate protocol operation.');
     }
@@ -656,8 +659,7 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
 
     if (
       operation.mutation !== undefined &&
-      ((value.version !== 2 && value.version !== 3) ||
-        operation.kind !== 'mutation' ||
+      (operation.kind !== 'mutation' ||
         !isRecord(operation.mutation) ||
         (operation.mutation.replayOnly !== undefined && operation.mutation.replayOnly !== true) ||
         typeof operation.mutation.id !== 'string' ||
@@ -692,7 +694,7 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
 const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
   if (
     !isRecord(value) ||
-    (value.version !== 1 && value.version !== 2) ||
+    (value.version !== 3 && value.version !== 4) ||
     typeof value.connectionId !== 'string' ||
     !Array.isArray(value.operations)
   ) {
@@ -712,7 +714,8 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
       if (
         typeof operation.type !== 'string' ||
         !isProtocolId(operation.entityId) ||
-        ('args' in operation && operation.args !== undefined && !isRecord(operation.args)) ||
+        !validSelectionArgs(operation.selectionArgs) ||
+        'args' in operation ||
         (operation.resume !== undefined && operation.resume !== true) ||
         ('lastEventId' in operation &&
           operation.lastEventId !== undefined &&
@@ -729,9 +732,7 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
         typeof operation.type !== 'string' ||
         typeof operation.procedure !== 'string' ||
         ('args' in operation && operation.args !== undefined && !isRecord(operation.args)) ||
-        ('selectionArgs' in operation &&
-          operation.selectionArgs !== undefined &&
-          !isRecord(operation.selectionArgs)) ||
+        !validSelectionArgs(operation.selectionArgs) ||
         (operation.resume !== undefined && operation.resume !== true) ||
         ('lastEventId' in operation &&
           operation.lastEventId !== undefined &&
@@ -1030,6 +1031,7 @@ export function createFateServer<
         args: operation.args,
         maxPageSize,
         select: operation.select,
+        selectionArgs: operation.selectionArgs,
       };
 
       if (operation.kind === 'byId') {
@@ -1052,12 +1054,8 @@ export function createFateServer<
           if (source.view.fields.id === true) {
             select.add('id');
           }
-          const rows = await readReferences(
-            scope,
-            source,
-            { args: input.args, maxPageSize, select },
-            ids,
-            (ids) => executor.byIds!({ ctx, ids, plan }),
+          const rows = await readReferences(scope, source, { ...input, select }, ids, (ids) =>
+            executor.byIds!({ ctx, ids, plan }),
           );
           data = await plan.resolveMany(rows);
         } else {
@@ -1146,6 +1144,7 @@ export function createFateServer<
           input: await parseInput(mutation.input, operation.input),
           ...(mutationId && { mutationId }),
           select: operation.select,
+          selectionArgs: operation.selectionArgs,
         });
       if (operation.mutation && !idempotency) {
         throw new FateRequestError(
@@ -1162,6 +1161,7 @@ export function createFateServer<
               name: operation.name,
               resolve,
               select: operation.select,
+              selectionArgs: operation.selectionArgs,
             })
           : await resolve(ctx),
         id: operation.id,
@@ -1411,9 +1411,9 @@ export function createFateServer<
             }
 
             const input = {
-              args: operation.args,
               maxPageSize,
               select: select ?? operation.select,
+              selectionArgs: operation.selectionArgs,
             };
             const capture =
               fieldErrors && operation.fieldErrors === true ? sourceFailures() : undefined;
@@ -1471,9 +1471,9 @@ export function createFateServer<
                     id: event.id,
                     input: {
                       ...(capture && { fieldFailure: capture.fieldFailure }),
-                      args: operation.selectionArgs,
                       maxPageSize,
                       select: operation.select,
+                      selectionArgs: operation.selectionArgs,
                     },
                     registry: sources.registry,
                     source,
@@ -1745,7 +1745,7 @@ export function createFateServer<
         }
       }),
     );
-    return { results, version: 1 };
+    return { results, version: 4 };
   };
 
   const server: FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext> = {
@@ -1792,7 +1792,7 @@ export function createFateServer<
         }
         // A legacy client must never be able to replace a server-issued stream.
         const secret = legacy === null ? crypto.randomUUID() : null;
-        const connectionId = secret ? `2:${secret}` : `1:${legacy}`;
+        const connectionId = secret ? `4:${secret}` : `3:${legacy}`;
         if (!secret) {
           cleanupLiveConnection(connectionId);
         }
@@ -1851,7 +1851,7 @@ export function createFateServer<
         return Response.json(
           {
             results: [{ error: protocolError, id: 'live', ok: false }],
-            version: 1,
+            version: 4,
           } satisfies FateProtocolResponse,
           {
             headers: jsonHeaders,
@@ -1877,7 +1877,7 @@ export function createFateServer<
         return Response.json(
           {
             results,
-            version: 1,
+            version: 4,
           } satisfies FateProtocolResponse,
           { headers: jsonHeaders },
         );
@@ -1886,7 +1886,7 @@ export function createFateServer<
         return Response.json(
           {
             results: [{ error: protocolError, id: 'request', ok: false }],
-            version: 1,
+            version: 4,
           } satisfies FateProtocolResponse,
           {
             headers: jsonHeaders,

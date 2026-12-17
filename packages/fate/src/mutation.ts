@@ -208,8 +208,6 @@ type MutationBaseOptions<
   V = unknown,
   S = unknown,
 > = {
-  /** Optional arguments to pass to the mutation resolver. */
-  args?: Record<string, unknown> | undefined;
   /** If true, deletes the record with the ID specified in the input. */
   delete?: boolean | undefined;
   insert?: MutationInsertion<MutationEntity<Identifier>['__typename']> | undefined;
@@ -511,7 +509,6 @@ const cachedOptimisticRecord = (client: FateClient<any, any>, id: EntityId) => {
 
 /** @internal Serializable input to a live or restored mutation. */
 export type MutationCommand = {
-  args?: AnyRecord;
   delete?: boolean;
   entity: string;
   input: AnyRecord;
@@ -547,17 +544,7 @@ export function prepareMutation(
   config: TypeConfig | undefined,
   options: { durable?: boolean; id?: string; updater?: RecordUpdater } = {},
 ) {
-  const {
-    args,
-    delete: deleteRecord,
-    entity,
-    input,
-    insert,
-    key,
-    optimistic,
-    plan,
-    remove,
-  } = command;
+  const { delete: deleteRecord, entity, input, insert, key, optimistic, plan, remove } = command;
   const { durable, id: mutationId } = options;
   const position = typeof insert === 'string' ? insert : 'none';
   validateMutationCommand(command, config);
@@ -598,7 +585,7 @@ export function prepareMutation(
         }),
       entityId: null,
       execute: (identity?: MutationIdentity) =>
-        client.executeMutation(key, input, plan?.paths ?? new Set(), { args, identity, plan }),
+        client.executeMutation(key, input, plan?.paths ?? new Set(), { identity, plan }),
       rollback: () => finish(),
     };
   }
@@ -662,7 +649,7 @@ export function prepareMutation(
     ...(optimisticSelection ?? []),
     ...(!durable && initialPatch ? collectImplicitSelectedPaths(initialPatch) : []),
   ]);
-  const local = client.prepareClientMutation(key, input, selection, plan, args);
+  const local = client.prepareClientMutation(key, input, selection, plan);
   const release = client.retainMutationTargets(command);
   let settle: ReturnType<typeof client.store.optimisticUpdate>;
   let firstApply = true;
@@ -793,7 +780,7 @@ export function prepareMutation(
     execute: (identity?: MutationIdentity) =>
       local
         ? local.execute()
-        : client.executeMutation(key, input, selection, { args, identity, mutationId, plan }),
+        : client.executeMutation(key, input, selection, { identity, mutationId, plan }),
     rollback: () => {
       try {
         local?.rollback();
@@ -815,7 +802,6 @@ export function wrapMutation<
 
   return ((
     {
-      args,
       delete: deleteRecord,
       input = {} as Omit<MutationInput<I>, 'select'>,
       insert = 'none',
@@ -831,7 +817,6 @@ export function wrapMutation<
       const updater = typeof optimistic === 'function' ? (optimistic as RecordUpdater) : undefined;
       const entityResult = identifier.entity !== '__value__';
       const command: MutationCommand = {
-        args,
         delete: deleteRecord,
         entity: identifier.entity,
         input,

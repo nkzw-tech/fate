@@ -1,19 +1,10 @@
 import { expect, test, vi } from 'vite-plus/test';
-import { hashArgs } from '../args.ts';
 import { createClient } from '../client.ts';
 import { defer } from '../defer.ts';
-import {
-  decodeHydrationValue,
-  encodeHydrationValue,
-  type ClientHydrationState,
-} from '../hydration.ts';
 import { mutation } from '../mutation.ts';
-import { PersistenceCache } from '../persistence-cache.ts';
 import { createPersistence } from '../persistence.ts';
-import { createRequestDescriptor } from '../request-descriptor.ts';
 import { clientRoot } from '../root.ts';
 import { getSelectionPlan } from '../selection.ts';
-import { getListKey } from '../store.ts';
 import type { Transport } from '../transport.ts';
 import type { SelectionOf } from '../types.ts';
 import { view } from '../view.ts';
@@ -144,9 +135,9 @@ test('keeps argument-sensitive fields and links isolated inside normalized relat
     roots: { game: clientRoot<Game, 'Game'>('Game') },
     transport: {
       fetchById: vi.fn(),
-      fetchQuery: async (_name, _select, args) => ({
+      fetchQuery: async (_name, _select, _args, context) => ({
         id: '1',
-        map: { id: '1', state: args?.map ? 'editor' : 'public' },
+        map: { id: '1', state: context?.selectionArgs?.map ? 'editor' : 'public' },
       }),
     },
     types: [
@@ -470,101 +461,34 @@ test('normalized query identity shares child selections while keeping actual roo
   expect(fetchQuery).toHaveBeenCalledTimes(1);
 });
 
-test('legacy persisted query keys remain readable and retain their entities', async () => {
-  const fetchQuery = vi.fn<NonNullable<Transport['fetchQuery']>>(async () => ({
-    id: 'one',
-    state: 'editor',
-  }));
-  const roots = { map: clientRoot<MapData, 'Map'>('Map') };
-  const client = createClient({
-    roots,
-    transport: { fetchById: async () => [], fetchQuery },
-    types: [{ type: 'Map' }],
-  });
-  const request = { map: { args: { slug: 'one' }, view: EditorMap } };
-  await client.request(request);
-  const state = client.dehydrate();
-  const decoded = decodeHydrationValue(state.data) as ClientHydrationState;
-  const legacyKey = getListKey(
-    '__root__',
-    'map',
-    hashArgs({ slug: 'one', state: { editor: true } }),
-  );
-  const restored = createClient({
-    gcReleaseBufferSize: 0,
-    roots,
-    transport: { fetchById: async () => [], fetchQuery },
-    types: [{ type: 'Map' }],
-  });
-  restored.hydrate({
-    ...state,
-    data: encodeHydrationValue({ ...decoded, rootRequests: [[legacyKey, 'Map:one']] }),
-  });
-  const observer = restored.observeRequest(request, { mode: 'cache-only' });
-  const dispose = observer.subscribe(() => {});
-  restored.gc();
-  expect(observer.getSnapshot()).toMatchObject({ data: { map: { id: 'one' } }, status: 'ready' });
-  expect(restored.store.read('Map:one')).toBeDefined();
-  expect(fetchQuery).toHaveBeenCalledTimes(1);
-  fetchQuery.mockResolvedValueOnce(null);
-  await restored.request(request, { mode: 'network-only' });
-  expect(observer.getSnapshot()).toMatchObject({ data: { map: null }, status: 'ready' });
-  dispose();
-});
-
-test.each([false, true])(
-  'restores legacy query keys from disk while offline (null: %s)',
-  async (nullable) => {
-    const storage = memoryStorage();
-    const roots = { map: clientRoot<MapData | null, 'Map'>('Map') };
-    const fetchQuery = vi.fn<NonNullable<Transport['fetchQuery']>>(async () =>
-      nullable ? null : { id: 'one', state: 'editor' },
-    );
-    const options = {
-      roots,
-      transport: { fetchById: async () => [], fetchQuery },
+test('opening the cache discards records from the merged argument format', async () => {
+  const storage = memoryStorage();
+  const prefix = '["field-args","cache-v2"]:';
+  const fetchById = vi.fn(async () => [{ id: '1', state: 'fresh' }]);
+  const setup = () =>
+    createClient({
+      persistence: createPersistence({ key: 'field-args', online: () => false, storage }),
+      roots: { map: clientRoot<MapData, 'Map'>('Map') },
+      transport: { fetchById },
       types: [{ type: 'Map' }],
-    };
-    const first = createClient(options);
-    const request = { map: { args: { slug: 'one' }, view: EditorMap } };
+    });
+  const first = setup();
+  const request = { map: { id: '1', view: EditorMap } };
+  try {
     await first.request(request);
-    const descriptor = createRequestDescriptor(request, () => 'Map');
-    const item = descriptor.items[0];
-    if (item.kind !== 'query' || !item.legacyQueryKey) {
-      throw new Error('Expected a query with a legacy key');
-    }
-    const legacy = {
-      ...descriptor,
-      items: [{ ...item, legacyQueryKey: undefined, queryKey: item.legacyQueryKey }],
-    };
-    const state = first.dehydrate();
-    first.hydrate({
-      ...state,
-      data: encodeHydrationValue({
-        ...(decodeHydrationValue(state.data) as ClientHydrationState),
-        rootRequests: [[item.legacyQueryKey, nullable ? null : 'Map:one']],
-      }),
-    });
-    const cache = new PersistenceCache(first, storage, 'legacy-query', 60_000, 1024 * 1024);
-    try {
-      await cache.initialize();
-      cache.fetched(legacy);
-      await cache.flush(0);
-    } finally {
-      cache.dispose();
-    }
-    fetchQuery.mockClear();
-    fetchQuery.mockRejectedValue(new Error('Offline'));
-    const restored = createClient({
-      ...options,
-      persistence: createPersistence({ key: 'legacy-query', online: () => false, storage }),
-    });
-    try {
-      const result = await restored.request(request);
-      expect(result.map).toEqual(nullable ? null : expect.objectContaining({ id: 'one' }));
-      expect(fetchQuery).not.toHaveBeenCalled();
-    } finally {
-      restored.persistence!.dispose();
-    }
-  },
-);
+    await first.persistence!.flush();
+    const scope = await storage.read(prefix + 'scope');
+    await storage.writeBatch([
+      [prefix + 'scope', { ...(scope as object), value: first.getPersistenceScope() }],
+    ]);
+  } finally {
+    first.persistence!.dispose();
+  }
+  const next = setup();
+  try {
+    await next.request(request);
+    expect(fetchById).toHaveBeenCalledTimes(2);
+  } finally {
+    next.persistence!.dispose();
+  }
+});

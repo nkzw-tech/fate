@@ -265,7 +265,7 @@ const customReads = async (fieldErrors = true) => {
           { id: '3', kind: 'query', name: 'mixed', select },
           { id: '4', kind: 'query', name: 'nested', select: ['user.name', 'user.status'] },
         ],
-        version: 1,
+        version: 4,
       }),
       headers: { 'content-type': 'application/json' },
       method: 'POST',
@@ -424,10 +424,20 @@ test('only visible failures get nested page indices, without inspecting opaque s
     new Request('http://localhost/api', {
       body: JSON.stringify({
         operations: [
-          { ...operation, args: { last: 1, members: { last: 1 } }, id: 'visible' },
-          { ...operation, args: { first: 1, members: { first: 1 } }, id: 'hidden' },
+          {
+            ...operation,
+            args: { last: 1 },
+            id: 'visible',
+            selectionArgs: { members: { last: 1 } },
+          },
+          {
+            ...operation,
+            args: { first: 1 },
+            id: 'hidden',
+            selectionArgs: { members: { first: 1 } },
+          },
         ],
-        version: 1,
+        version: 4,
       }),
       headers: { 'content-type': 'application/json' },
       method: 'POST',
@@ -483,7 +493,7 @@ test('aliased by-ID errors follow the merged record when an alias group changes 
             ok: false,
           },
         ],
-        version: 1,
+        version: 4,
       }),
     live: false,
     url: '/fate',

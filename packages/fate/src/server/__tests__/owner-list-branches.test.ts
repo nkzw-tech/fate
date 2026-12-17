@@ -21,8 +21,7 @@ const post = dataView<Post>('Post')({ id: true, title: true });
 const issue = dataView<Issue>('Issue')({
   id: true,
   name: resolver<Issue, string>({
-    resolve: (row, _ctx, args) =>
-      String((args?.name as { prefix: string } | undefined)?.prefix) + row.id,
+    resolve: (row, _ctx, args) => String(args?.prefix) + row.id,
   }),
   status: resolver({
     resolve: () => {

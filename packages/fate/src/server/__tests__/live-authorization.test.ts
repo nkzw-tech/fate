@@ -45,7 +45,7 @@ for (const queued of [true, false]) {
             operations: [
               { id: 'q', ids: ['secret'], kind: 'byId', select: ['id', 'title'], type: 'Post' },
             ],
-            version: 1,
+            version: 4,
           }),
         );
         expect(await response.json()).toMatchObject({
@@ -72,7 +72,7 @@ for (const queued of [true, false]) {
                     : { entityId: 'secret', kind: 'subscribe' }),
                 },
               ],
-              version: 1,
+              version: 3,
             }),
           );
           const data = { id: 'secret', title: 'CONFIDENTIAL' };

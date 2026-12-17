@@ -270,8 +270,8 @@ const post = dataView<{ comments: Array<{ id: string }>; id: string }>('Post')({
 
 test('cursor-only nested Prisma pages use the default size plus one lookahead row', async () => {
   const { resolve, select } = createResolver({
-    args: { comments: { before: '22' } },
     select: ['comments.id'],
+    selectionArgs: { comments: { before: '22' } },
     view: post,
   });
   expect(select.comments).toMatchObject({ cursor: { id: '22' }, skip: 1, take: -21 });
@@ -284,8 +284,8 @@ test('cursor-only nested Prisma pages use the default size plus one lookahead ro
 
 test('forward nested Prisma pages preserve the previous cursor after Prisma skips it', async () => {
   const { resolve, select } = createResolver({
-    args: { comments: { after: '1' } },
     select: ['comments.id'],
+    selectionArgs: { comments: { after: '1' } },
     view: post,
   });
   expect(select.comments).toMatchObject({ cursor: { id: '1' }, skip: 1, take: 21 });
@@ -303,7 +303,7 @@ test('unpaginated nested Prisma lists still select all rows', () => {
 test('the nested Prisma limit applies even without explicit pagination arguments', () => {
   const options = { maxPageSize: 3, select: ['comments.id'], view: post };
   expect(createResolver(options).select.comments).toMatchObject({ take: 4 });
-  expect(() => createResolver({ ...options, args: { comments: { last: 4 } } })).toThrow(
+  expect(() => createResolver({ ...options, selectionArgs: { comments: { last: 4 } } })).toThrow(
     /pagination/,
   );
 });

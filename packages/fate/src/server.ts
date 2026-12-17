@@ -77,7 +77,7 @@ export {
   reference,
   resolver,
 } from './server/dataView.ts';
-export { withConnection, connectionArgs } from './server/connection.ts';
+export { withConnection, connectionArgs, selectionArgs } from './server/connection.ts';
 export { createLiveEventBus } from './server/live.ts';
 export { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
 export {
@@ -102,6 +102,7 @@ export {
   createNestedSourcePlan,
   createSourcePlan,
   getNestedSelection,
+  getNestedSourceInput,
   hasNestedSelection,
 } from './server/source.ts';
 export { createFateServerTypes } from './server/context.ts';

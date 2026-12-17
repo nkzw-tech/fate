@@ -30,7 +30,7 @@ test('Vue unwraps deferred boundary refs and observes recovery', async () => {
               ok: false,
             },
           ],
-          version: 1,
+          version: 4,
         }),
       live: false,
       url: '/http',

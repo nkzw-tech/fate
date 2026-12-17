@@ -1,6 +1,6 @@
-import type { FateRecord } from '@nkzw/fate';
+import type { FateRecord, SelectionArgs } from '@nkzw/fate';
 import type { LiveConnectionSourceEvent, LiveSourceEvent } from '@nkzw/fate/server';
-import { isRecord } from '@nkzw/fate/server';
+import { isRecord, selectionArgs as selectionArgsSchema } from '@nkzw/fate/server';
 import builder, { JSONScalar } from './builder.tsx';
 import type { AppContext } from './context.tsx';
 import { fate, live, viewsByType } from './fate.ts';
@@ -62,7 +62,7 @@ const resolveNodePayload = async ({
   select,
   type,
 }: {
-  args?: FateRecord;
+  args?: SelectionArgs;
   context: AppContext;
   event: LiveSourceEvent;
   select: Array<string>;
@@ -84,8 +84,8 @@ const resolveNodePayload = async ({
       ctx: context,
       id: String(event.id),
       input: {
-        args,
         select: liveSelect,
+        selectionArgs: args,
       },
       view: viewsByType[viewType] as never,
     }));
@@ -108,7 +108,7 @@ const resolveConnectionPayload = async ({
   context: AppContext;
   event: LiveConnectionSourceEvent;
   select: Array<string>;
-  selectionArgs?: FateRecord;
+  selectionArgs?: SelectionArgs;
   type: string;
 }): Promise<LiveConnectionPayload> => {
   if (event.type === 'invalidate') {
@@ -132,8 +132,8 @@ const resolveConnectionPayload = async ({
           ctx: context,
           id: String(event.id),
           input: {
-            args: selectionArgs,
             select,
+            selectionArgs,
           },
           view: viewsByType[nodeType] as never,
         }));
@@ -228,7 +228,7 @@ builder.subscriptionFields((t) => ({
         context,
         event: event as LiveConnectionSourceEvent,
         select,
-        selectionArgs: asRecord(selectionArgs),
+        selectionArgs: selectionArgsSchema.parse(selectionArgs ?? undefined),
         type,
       }),
     subscribe: (_root, { args, procedure }) => connectionEvents(procedure, asRecord(args)),
@@ -243,7 +243,7 @@ builder.subscriptionFields((t) => ({
     },
     resolve: (event, { args, select, type }, context) =>
       resolveNodePayload({
-        args: asRecord(args),
+        args: selectionArgsSchema.parse(args ?? undefined),
         context,
         event: event as LiveSourceEvent,
         select,

@@ -59,7 +59,7 @@ const setup = async (iterable: boolean, connection: boolean, finite = false) => 
   const control = (operations: Array<object>) =>
     fate.handleLiveRequest(
       new Request('http://local/fate/live', {
-        body: JSON.stringify({ connectionId: 'pressure', operations, version: 1 }),
+        body: JSON.stringify({ connectionId: 'pressure', operations, version: 3 }),
         headers: { 'content-type': 'application/json' },
         method: 'POST',
       }),
@@ -178,7 +178,7 @@ test('does not allocate a live connection when the request aborts during context
   try {
     const control = await server.handleLiveRequest(
       new Request('http://local/fate/live', {
-        body: JSON.stringify({ connectionId: 'aborted', operations: [], version: 1 }),
+        body: JSON.stringify({ connectionId: 'aborted', operations: [], version: 3 }),
         method: 'POST',
       }),
     );

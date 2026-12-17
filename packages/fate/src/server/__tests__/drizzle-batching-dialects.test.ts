@@ -49,8 +49,8 @@ for (const dialect of ['postgres', 'mysql'] as const) {
       ],
     });
     const plan = createSourcePlan({
-      args: { children: { first: 1 } },
       select: ['children.id'],
+      selectionArgs: { children: { first: 1 } },
       source: adapter.getSource(parent),
     });
     const result = await adapter.fetchByIds({ ids: ['1', '2'], plan });

@@ -155,7 +155,11 @@ export function paginationFixture(
         { orderBy: [{ direction, field: 'rank' }], table: tagTable, view: tag },
       ],
     });
-    const plan = createSourcePlan({ args, select: fields, source: adapter.getSource(parent) });
+    const plan = createSourcePlan({
+      select: fields,
+      selectionArgs: args,
+      source: adapter.getSource(parent),
+    });
     queries.length = 0;
     peak = 0;
     rowsRead = 0;

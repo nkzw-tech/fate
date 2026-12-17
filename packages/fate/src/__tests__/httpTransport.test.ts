@@ -17,7 +17,7 @@ const requestHeadersFor = async (
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
     jsonResponse({
       results: [{ data: { id: '1' }, id: '1', ok: true }],
-      version: 1,
+      version: 4,
     }),
   );
   const transport = createHTTPTransport<{ mutations: Record<never, never> }>({
@@ -99,7 +99,7 @@ const liveControlFetch = () =>
           ...(operation.topic && { topic: operation.topic }),
         }),
       ),
-      version: 1,
+      version: 4,
     });
   });
 
@@ -200,7 +200,7 @@ test('batches native HTTP operations in the same microtask', async () => {
           ok: true,
         },
       ],
-      version: 1,
+      version: 4,
     }),
   );
   const transport = createHTTPTransport<{ mutations: Record<never, never> }>({
@@ -231,7 +231,7 @@ test('batches native HTTP operations in the same microtask', async () => {
         select: ['id'],
       },
     ],
-    version: 1,
+    version: 4,
   });
 });
 
@@ -265,7 +265,7 @@ test('raises protocol errors from failed operation results', async () => {
           ok: false,
         },
       ],
-      version: 1,
+      version: 4,
     }),
   );
   const transport = createHTTPTransport<{ mutations: Record<never, never> }>({
@@ -289,7 +289,7 @@ test('handles named native SSE live entity events emitted by the server', async 
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
     jsonResponse({
       results: [{ data: null, id: '1', ok: true }],
-      version: 1,
+      version: 4,
     }),
   );
   const onData = vi.fn();
@@ -320,7 +320,7 @@ test('handles named native SSE live entity events emitted by the server', async 
         type: 'Post',
       },
     ],
-    version: 2,
+    version: 4,
   });
 
   source.message(
@@ -382,7 +382,7 @@ test('closes the native SSE stream without unsubscribing from a closed connectio
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
     jsonResponse({
       results: [{ data: null, id: '1', ok: true }],
-      version: 1,
+      version: 4,
     }),
   );
   const transport = createHTTPTransport<{ mutations: Record<never, never> }>({
@@ -546,7 +546,7 @@ test('handles named native SSE live connection events emitted by the server', as
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
     jsonResponse({
       results: [{ data: null, id: '1', ok: true }],
-      version: 1,
+      version: 4,
     }),
   );
   const onEvent = vi.fn();
@@ -611,7 +611,7 @@ test('handles named native SSE protocol errors emitted by the server', async () 
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
     jsonResponse({
       results: [{ data: null, id: '1', ok: true }],
-      version: 1,
+      version: 4,
     }),
   );
   const onError = vi.fn();
@@ -788,7 +788,7 @@ test.each(['delete', 'dispose'] as const)(
         expect(fetch.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
       }
       pending.resolve(
-        jsonResponse({ results: [{ data: [{ id: 'post-1' }], id: '1', ok: true }], version: 1 }),
+        jsonResponse({ results: [{ data: [{ id: 'post-1' }], id: '1', ok: true }], version: 4 }),
       );
       await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -829,7 +829,7 @@ test('uses the live event node type to fetch connection records without data', a
           ok: true,
         },
       ],
-      version: 1,
+      version: 4,
     });
   });
   const onEvent = vi.fn();
@@ -919,7 +919,7 @@ test('fetches entity records for live connector events without data', async () =
 
     return jsonResponse({
       results: [{ data: [{ id: '1', title: 'Fetched' }], id: body.operations[0].id, ok: true }],
-      version: 1,
+      version: 4,
     });
   });
   const onData = vi.fn();
@@ -968,7 +968,7 @@ test('delivers live entity updates in event order when a read is delayed', async
   const reply = (id: string, title: string) =>
     jsonResponse({
       results: [{ data: [{ id: event.data.id, title }], id, ok: true }],
-      version: 1,
+      version: 4,
     });
 
   try {
@@ -1025,7 +1025,7 @@ test.each(['delete', 'dispose'] as const)(
       pending.resolve(
         jsonResponse({
           results: [{ data: [{ id: '1', title: 'Old' }], id: '1', ok: true }],
-          version: 1,
+          version: 4,
         }),
       );
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1060,7 +1060,7 @@ test('fetches only changed selected paths for live connector events', async () =
       results: [
         { data: [{ id: '1', likes: 5, title: 'Fetched' }], id: body.operations[0].id, ok: true },
       ],
-      version: 1,
+      version: 4,
     });
   });
   const onData = vi.fn();
@@ -1257,7 +1257,7 @@ test('unsubscribes after an in-flight native registration reaches the server', a
     }
     return jsonResponse({
       results: operations.map(({ id }) => ({ data: null, id, ok: true })),
-      version: 1,
+      version: 4,
     });
   });
   const transport = createHTTPTransport({
@@ -1313,7 +1313,7 @@ test.each(['entity', 'connection'] as const)(
     const reply = (id: string, title: string) =>
       jsonResponse({
         results: [{ data: [{ id: event.subscriptionId, title }], id, ok: true }],
-        version: 1,
+        version: 4,
       });
 
     try {
@@ -1380,7 +1380,7 @@ test('reopens the native live stream if a disposed registration never settles', 
     ]);
     expect(fetch.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
   } finally {
-    pending.resolve(jsonResponse({ results: [], version: 1 }));
+    pending.resolve(jsonResponse({ results: [], version: 4 }));
     keep();
     vi.useRealTimers();
   }
@@ -1390,7 +1390,7 @@ test('a native entity refusal ends only its view, and shared control errors end 
   const fetch = liveControlFetch();
   const error = { code: 'NOT_FOUND', message: 'Missing.' };
   fetch.mockResolvedValueOnce(
-    Response.json({ results: [{ error, id: 'live', ok: false }], version: 1 }, { status: 404 }),
+    Response.json({ results: [{ error, id: 'live', ok: false }], version: 4 }, { status: 404 }),
   );
   const onLiveError = vi.fn();
   const client = createClient({
@@ -1465,7 +1465,7 @@ test.each(['entity', 'connection'])(
               ok: false,
             },
           ],
-          version: 1,
+          version: 4,
         }),
       );
       source.message({
@@ -1545,7 +1545,7 @@ test('a native control refusal on reconnect reaches only the denied subscription
           ? { error: { code: 'FORBIDDEN', message: 'Refused' }, id, ok: false }
           : { data: null, id, ok: true },
       ),
-      version: 1,
+      version: 4,
     });
   });
   const transport = createHTTPTransport({
@@ -1576,7 +1576,7 @@ test('a transient list registration failure retries on reconnect', async () => {
   fetch.mockResolvedValueOnce(
     jsonResponse({
       results: [{ error: { code: 'INTERNAL_ERROR', message: 'Unavailable' }, id: '1', ok: false }],
-      version: 1,
+      version: 4,
     }),
   );
   const onLiveError = vi.fn();
@@ -1644,7 +1644,7 @@ test('native recovery orders new events after the snapshot and cancels on delete
             id,
             ok: true,
           })),
-          version: 1,
+          version: 4,
         });
       }
       reads.push(init!.signal!);
@@ -1662,7 +1662,7 @@ test('native recovery orders new events after the snapshot and cancels on delete
     source.message({ event: { data: { title: 'Newer' } }, id: '1', kind: 'next' });
     expect(onData).not.toHaveBeenCalled();
     first.resolve(
-      jsonResponse({ results: [{ data: [{ title: 'Snapshot' }], id: '1', ok: true }], version: 1 }),
+      jsonResponse({ results: [{ data: [{ title: 'Snapshot' }], id: '1', ok: true }], version: 4 }),
     );
     await waitFor(() =>
       expect(onData.mock.calls.map(([data]) => data.title)).toEqual(['Snapshot', 'Newer']),
@@ -1678,7 +1678,7 @@ test('native recovery orders new events after the snapshot and cancels on delete
     expect(reads[2].aborted).toBe(true);
   } finally {
     dispose();
-    next.resolve(jsonResponse({ results: [], version: 1 }));
+    next.resolve(jsonResponse({ results: [], version: 4 }));
   }
 });
 

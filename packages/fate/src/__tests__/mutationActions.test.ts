@@ -279,13 +279,17 @@ test('rejects conflicting bound field arguments and execution-time selection ove
   mutate.mockResolvedValueOnce({ 'desert:state': 'desert', id: '1', state: 'grassland' });
   await aliased(null, { input: { id: '1' } });
   expect(new Set(mutate.mock.calls[0][2])).toEqual(new Set(['state', 'desert:state']));
+  expect(mutate.mock.calls[0][3]).toEqual({
+    'desert:state': { biome: 'Desert' },
+    state: { biome: 'Grassland' },
+  });
   expect(mutate.mock.calls[0][1]).toEqual({
-    args: { 'desert:state': { biome: 'Desert' }, state: { biome: 'Grassland' } },
     id: '1',
   });
   mutate.mockResolvedValueOnce({ id: '1', state: 'grassland' });
   await client.actions.edit.with(StateView({ biome: 'Grassland' }))(null, { input: { id: '1' } });
-  expect(mutate.mock.calls[1][1]).toEqual({ args: { state: { biome: 'Grassland' } }, id: '1' });
+  expect(mutate.mock.calls[1][1]).toEqual({ id: '1' });
+  expect(mutate.mock.calls[1][3]).toEqual({ state: { biome: 'Grassland' } });
 });
 
 test('inputless mutations and actions can omit input and retain selection options', async () => {

@@ -10,7 +10,7 @@ const procedure = t.procedure;
 
 const createConnectionProcedure = withConnection(procedure);
 
-test('allows nested connection args', async () => {
+test('keeps root filters separate from nested connection args', async () => {
   const query = vi.fn(async () => [] as Array<unknown>);
   const list = createConnectionProcedure({ query });
   const appRouter = router({ list });
@@ -22,8 +22,9 @@ test('allows nested connection args', async () => {
 
   await expect(
     caller.list({
-      args: { comments: { first: 2 } },
+      args: { comments: { category: 'recent' } },
       select: [],
+      selectionArgs: { comments: { first: 2 } },
     }),
   ).resolves.toEqual({
     items: [],
@@ -40,7 +41,8 @@ test('allows nested connection args', async () => {
       cursor: undefined,
       direction: 'forward',
       input: expect.objectContaining({
-        args: { comments: { first: 2 } },
+        args: { comments: { category: 'recent' } },
+        selectionArgs: { comments: { first: 2 } },
       }),
       skip: undefined,
       take: 21,

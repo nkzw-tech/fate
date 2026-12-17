@@ -1,11 +1,10 @@
 import { schemaField, typeCondition } from './alias.ts';
-import { isArgumentRecord } from './args.ts';
 import type { FieldError } from './error-boundary.ts';
 import { getPartial, partialError } from './field-errors.ts';
 import { isRecord } from './record.ts';
 import { addSelectionPath, projectChildren, type SelectionTree } from './selection-tree.ts';
-import type { Transport } from './transport.ts';
-import type { AnyRecord, MutationShape, TypeConfig, FateRoots } from './types.ts';
+import type { ReadContext, Transport } from './transport.ts';
+import type { SelectionArgs, AnyRecord, MutationShape, TypeConfig, FateRoots } from './types.ts';
 
 export class UnsupportedSelectionError extends Error {}
 
@@ -36,7 +35,7 @@ const groupsFor = (
   for (const path of select) {
     const parts = path.split('.');
     const start = memberStart?.(parts) ?? -1;
-    const suffix = start < 0 ? '' : '.' + parts.splice(start).join('.');
+    const suffix = start < 0 ? undefined : parts.splice(start);
     if (!allowTypeConditions && parts.some(typeCondition)) {
       throw new UnsupportedSelectionError(
         'fate: viewFor requires a GraphQL selection or a list with multiple types.',
@@ -62,11 +61,16 @@ const groupsFor = (
     for (const [key, value] of sources) {
       group.sources.set(key, value);
     }
-    const lowered = parts.map(schemaField).join('.') + suffix;
-    group.paths.add(lowered);
+    let lowered = parts.map(schemaField).join('.');
     if (suffix) {
-      group.sources.set(lowered, path);
+      let original = parts.join('.');
+      for (const part of suffix) {
+        lowered += '.' + part;
+        original += '.' + part;
+        group.sources.set(lowered, original);
+      }
     }
+    group.paths.add(lowered);
     addSelectionPath(group.tree, parts);
   }
   return groups;
@@ -75,28 +79,21 @@ const groupsFor = (
 const project = (value: unknown, tree: SelectionTree): unknown =>
   projectChildren(value, tree, project, schemaField);
 
-const scopedArgs = (args: AnyRecord | undefined, group: Group): AnyRecord | undefined => {
+function scopedContext(context: ReadContext, selectionArgs?: SelectionArgs) {
+  return selectionArgs === context.selectionArgs ? context : { ...context, selectionArgs };
+}
+
+const scopedArgs = (args: SelectionArgs | undefined, group: Group): SelectionArgs | undefined => {
   if (!args) {
     return undefined;
   }
-  const walk = (value: AnyRecord, prefix: string, tree: SelectionTree): AnyRecord =>
-    Object.fromEntries(
-      Object.entries(value).flatMap(([key, child]) => {
-        const sourcePath = prefix ? `${prefix}.${schemaField(key)}` : schemaField(key);
-        const selected = group.sources.get(sourcePath);
-        if ((selected || key.includes(':')) && selected?.split('.').at(-1) !== key) {
-          return [];
-        }
-        const subtree = tree.get(key);
-        return [
-          [
-            schemaField(key),
-            subtree?.size && isArgumentRecord(child) ? walk(child, sourcePath, subtree) : child,
-          ],
-        ];
-      }),
-    );
-  return walk(args, '', group.tree);
+  let result: SelectionArgs | undefined;
+  for (const [field, source] of group.sources) {
+    if (Object.hasOwn(args, source)) {
+      (result ??= Object.create(null))[field] = args[source];
+    }
+  }
+  return result;
 };
 
 type MergedIndexes = Map<Array<unknown>, Array<number>>;
@@ -211,10 +208,10 @@ async function projectGroups(groups: Array<Group>, fetch: (group: Group) => Prom
 
 export const readAliases = (
   select: Iterable<string>,
-  args: AnyRecord | undefined,
+  args: SelectionArgs | undefined,
   fetch: (
     select: Set<string>,
-    args?: AnyRecord,
+    args?: SelectionArgs,
     sources?: ReadonlyMap<string, string>,
   ) => Promise<unknown>,
   memberStart?: MemberStart,
@@ -282,11 +279,11 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
     name: string,
     select: ReadonlySet<string>,
     input: unknown,
-    selectionArgs: AnyRecord | undefined,
+    selectionArgs: SelectionArgs | undefined,
     execute: (
       select: ReadonlySet<string>,
       input: unknown,
-      selectionArgs?: AnyRecord,
+      selectionArgs?: SelectionArgs,
     ) => Promise<unknown>,
   ) => {
     if (!hasAliases(select)) {
@@ -294,16 +291,8 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
     }
     const groups = mutationGroups(name, select);
     const group = groups[0];
-    const nextInput =
-      !transport.separateMutationSelectionArgs && isRecord(input) && isRecord(input.args)
-        ? { ...input, args: scopedArgs(input.args, group) }
-        : input;
     return projectGroups(groups, () =>
-      execute(
-        group.paths,
-        nextInput,
-        transport.separateMutationSelectionArgs ? scopedArgs(selectionArgs, group) : selectionArgs,
-      ),
+      execute(group.paths, input, scopedArgs(selectionArgs, group)),
     );
   };
   return {
@@ -327,11 +316,11 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
           }
           return readAliases(
             select,
-            args,
+            context?.selectionArgs,
             (fields, scoped) =>
               context
-                ? dispatch().fetchList!(name, fields, scoped, context)
-                : dispatch().fetchList!(name, fields, scoped),
+                ? dispatch().fetchList!(name, fields, args, scopedContext(context, scoped))
+                : dispatch().fetchList!(name, fields, args),
             members(schema?.roots[name]?.type),
           ) as ReturnType<NonNullable<Transport<M>['fetchList']>>;
         }
@@ -340,11 +329,11 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
       ? (name, select, args, context) =>
           readAliases(
             select,
-            args,
+            context?.selectionArgs,
             (fields, scoped) =>
               context
-                ? dispatch().fetchQuery!(name, fields, scoped, context)
-                : dispatch().fetchQuery!(name, fields, scoped),
+                ? dispatch().fetchQuery!(name, fields, args, scopedContext(context, scoped))
+                : dispatch().fetchQuery!(name, fields, args),
             members(schema?.roots[name]?.type),
           )
       : undefined,
@@ -352,14 +341,8 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
       ? (name, input, select, selectionArgs, context) =>
           mutation(name, select, input, selectionArgs, (fields, nextInput, nextSelectionArgs) =>
             context
-              ? dispatch().mutate!(
-                  name,
-                  nextInput as never,
-                  fields,
-                  transport.separateMutationSelectionArgs ? nextSelectionArgs : undefined,
-                  context,
-                )
-              : transport.separateMutationSelectionArgs
+              ? dispatch().mutate!(name, nextInput as never, fields, nextSelectionArgs, context)
+              : nextSelectionArgs
                 ? dispatch().mutate!(name, nextInput as never, fields, nextSelectionArgs)
                 : dispatch().mutate!(name, nextInput as never, fields),
           ) as never
@@ -367,7 +350,7 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
     mutateDurably: transport.mutateDurably
       ? (name, input, select, identity, selectionArgs) =>
           mutation(name, select, input, selectionArgs, (fields, nextInput, nextSelectionArgs) =>
-            transport.separateMutationSelectionArgs
+            nextSelectionArgs
               ? dispatch().mutateDurably!(
                   name,
                   nextInput as never,

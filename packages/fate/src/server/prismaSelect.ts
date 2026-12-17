@@ -136,16 +136,17 @@ const applyComputedSelections = <Context>(node: ViewPlanNode<Context>, select: A
 const collectResolverSelections = <Context>(
   node: ViewPlanNode<Context>,
   select: AnyRecord,
-  args?: Record<string, unknown>,
   context?: Context,
 ) => {
-  for (const resolver of node.resolvers.values()) {
+  for (const [field, resolver] of node.resolvers) {
     if (!resolver.select) {
       continue;
     }
 
     const addition =
-      typeof resolver.select === 'function' ? resolver.select({ args, context }) : resolver.select;
+      typeof resolver.select === 'function'
+        ? resolver.select({ args: node.fieldArgs?.[field], context })
+        : resolver.select;
 
     if (addition && typeof addition === 'object' && !Array.isArray(addition)) {
       const target = ensureRelationSelect(select, node.path);
@@ -154,7 +155,7 @@ const collectResolverSelections = <Context>(
   }
 
   for (const relation of node.relations.values()) {
-    collectResolverSelections(relation, select, args, context);
+    collectResolverSelections(relation, select, context);
   }
 };
 
@@ -210,6 +211,6 @@ export function toPrismaSelect<Item extends AnyRecord, Context = unknown>(
 ): AnyRecord {
   const select = buildNodeSelect(plan.root);
   applyComputedSelections(plan.root, select);
-  collectResolverSelections(plan.root, select, plan.args, plan.ctx);
+  collectResolverSelections(plan.root, select, plan.ctx);
   return select;
 }

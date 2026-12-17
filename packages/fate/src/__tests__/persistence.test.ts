@@ -43,7 +43,7 @@ const setup = (
 ) => {
   const storage = options.storage ?? memoryStorage();
   const mutate = vi.fn(
-    async (_name: string, input: any, _select: Set<string>, identity?: MutationIdentity) =>
+    async (_name: string, input: any, _select: ReadonlySet<string>, identity?: MutationIdentity) =>
       options.mutate ? options.mutate(input, identity) : { ...input, __typename: 'Note' },
   );
   const fetchById = vi.fn(async () => [{ __typename: 'Note', id: '1', title: 'Server' }]);
@@ -65,7 +65,7 @@ const setup = (
     transport: {
       durableMutations: options.durableMutations,
       fetchById,
-      mutate,
+      mutate: (name, input, select) => mutate(name, input, select),
       mutateDurably: options.durable === false ? undefined : mutate,
       supportsAliases: options.supportsAliases,
     },

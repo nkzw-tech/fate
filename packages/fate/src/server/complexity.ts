@@ -11,9 +11,9 @@ import {
   type FateLiveControlOperation,
   type FateOperation,
 } from '../protocol.ts';
-import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import { isPaginated, requestedPageSize } from './connection.ts';
+import { getScopedArgs } from './queryArgs.ts';
 
 export type ComplexityLimits = {
   /** Total selected fields across the batch, including operation roots. */
@@ -31,7 +31,6 @@ type Root = { defaultSize?: number; fallback?: View; view?: View | { views: List
 // Remember the weight and schema at each shared prefix as we check it. No
 // recursion or materialization of the rest of a rejected selection.
 type Selection = {
-  args?: AnyRecord;
   children?: Map<string, Selection>;
   views?: [View] | Set<View>;
   weight: number;
@@ -49,10 +48,13 @@ function addView(node: Selection, view: View) {
   }
 }
 
-function childSelection(parent: Selection, key: string, maxPageSize?: number): Selection {
-  const value = parent.args?.[key];
-  const args = isRecord(value) ? value : undefined;
-  const child: Selection = { args, weight: parent.weight };
+function childSelection(
+  parent: Selection,
+  key: string,
+  args?: AnyRecord,
+  maxPageSize?: number,
+): Selection {
+  const child: Selection = { weight: parent.weight };
   if (!parent.views) {
     return child;
   }
@@ -116,13 +118,6 @@ export function createComplexityCheck(
       const root: Selection = { weight: 1 };
       if (complexity !== Infinity) {
         const { defaultSize, fallback, view } = rootFor(operation);
-        const args =
-          operation.kind === 'subscribeConnection'
-            ? operation.selectionArgs
-            : operation.kind === 'mutation'
-              ? undefined
-              : operation.args;
-        root.args = args;
         if (view) {
           root.views = 'views' in view ? new Set(Object.values(view.views)) : [view];
         }
@@ -130,7 +125,10 @@ export function createComplexityCheck(
           addView(root, fallback);
         }
         if (operation.kind === 'list') {
-          root.weight = Math.max(1, requestedPageSize(args, defaultSize, maxPageSize) ?? 20);
+          root.weight = Math.max(
+            1,
+            requestedPageSize(operation.args, defaultSize, maxPageSize) ?? 20,
+          );
         } else if (operation.kind === 'byId') {
           root.weight = Math.max(1, operation.ids!.length);
         }
@@ -150,7 +148,13 @@ export function createComplexityCheck(
             const children = (node.children ??= new Map<string, Selection>());
             let child = children.get(key);
             if (!child) {
-              child = childSelection(node, key, maxPageSize);
+              child = childSelection(
+                node,
+                key,
+                operation.selectionArgs &&
+                  getScopedArgs(operation.selectionArgs, end < 0 ? path : path.slice(0, end)),
+                maxPageSize,
+              );
               charge(child.weight);
               children.set(key, child);
             }

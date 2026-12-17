@@ -341,12 +341,12 @@ test('Drizzle nested paginated relations limit concurrent child queries', async 
     ],
   });
   const plan = createSourcePlan({
-    args: {
+    select: ['comments.content'],
+    selectionArgs: {
       comments: {
         first: 1,
       },
     },
-    select: ['comments.content'],
     source: adapter.getSource(postView),
   });
 
@@ -574,12 +574,12 @@ test('Drizzle many-to-many relations support nested pagination', async () => {
     ],
   });
   const plan = createSourcePlan({
-    args: {
+    select: ['tags.name'],
+    selectionArgs: {
       tags: {
         first: 1,
       },
     },
-    select: ['tags.name'],
     source: adapter.getSource(postView),
   });
 

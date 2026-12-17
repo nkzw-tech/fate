@@ -156,19 +156,19 @@ export async function resolveListPages<Context, Views extends ListViews>(
         const select = new Set([...shared, ...(branches.get(type) ?? [])]);
         const rows = (await readAliases(
           select,
-          input.args,
-          (select, args, aliases) =>
+          input.selectionArgs,
+          (select, selectionArgs, aliases) =>
             resolveSourceByIds({
               ctx,
               ids: [...ids],
               input: {
                 ...input,
-                args,
                 fieldFailure:
                   fieldFailure && aliases
                     ? (error, path) => fieldFailure(error, aliases.get(path) ?? path)
                     : fieldFailure,
                 select,
+                selectionArgs,
               },
               registry: sources.registry,
               source,

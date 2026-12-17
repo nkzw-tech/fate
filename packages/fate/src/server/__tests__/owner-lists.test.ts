@@ -246,13 +246,13 @@ test.each(['forward', 'backward'])(
         ctx: { tenant: 'tenant' },
         ids: ['a', 'b', 'empty'],
         input: {
-          args: {
+          select,
+          selectionArgs: {
             threads:
               direction === 'forward'
                 ? { after: 'cursor', first: 2 }
                 : { before: 'cursor', last: 2 },
           },
-          select,
         },
         registry,
         source: user,
@@ -393,7 +393,7 @@ test('tRPC procedures and custom source plans share list hydration below a relat
   const t = initTRPC.create();
   const fate = createPrismaFate({ procedure: t.procedure, views: { team } });
   const ctx = { prisma };
-  const input = { args: { users: { first: 1 } }, select: ['users.threads.title'] };
+  const input = { select: ['users.threads.title'], selectionArgs: { users: { first: 1 } } };
   const plan = fate.createPlan({ ...input, ctx, view: team });
   const result = await plan.resolve({ id: 'team', users });
   expect(result).toMatchObject({
@@ -422,7 +422,11 @@ test('tRPC rejects oversized owner and mixed list pages before querying membersh
     code: 'BAD_REQUEST',
   });
   await expect(
-    caller.user({ args: { threads: { first: 2 } }, ids: ['ada'], select: ['threads.title'] }),
+    caller.user({
+      ids: ['ada'],
+      select: ['threads.title'],
+      selectionArgs: { threads: { first: 2 } },
+    }),
   ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   expect(membership).not.toHaveBeenCalled();
 });

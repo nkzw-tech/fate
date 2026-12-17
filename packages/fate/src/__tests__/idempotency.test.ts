@@ -174,9 +174,9 @@ test('durable HTTP calls reject on a legacy server before its resolver can execu
   });
   await expect(transport.mutateDurably!('increment', {}, new Set(), identity)).rejects.toThrow();
   expect(effect).not.toHaveBeenCalled();
-  await transport.mutate!('increment', {}, new Set());
-  expect(effect).toHaveBeenCalledTimes(1);
-  expect(versions).toEqual([2, 1]);
+  await expect(transport.mutate!('increment', {}, new Set())).rejects.toThrow();
+  expect(effect).not.toHaveBeenCalled();
+  expect(versions).toEqual([4, 4]);
 });
 
 test('durable identity metadata cannot be sent as an ignorable version 1 extension', async () => {
@@ -269,11 +269,11 @@ test('receipt-only recovery never executes an absent mutation and replays an exi
   ).rejects.toMatchObject({ status: 400 });
   expect(resolve).toHaveBeenCalledTimes(1);
   expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).version)).toEqual([
-    2, 2, 2, 2,
+    4, 4, 4, 4,
   ]);
 });
 
-test.each([1, 4])(
+test.each([1, 2, 3, 5])(
   'receipt-only metadata rejects unsupported protocol version %s',
   async (version) => {
     const { fetch, resolve } = setup();
@@ -404,4 +404,17 @@ test('rechecks expiry after waiting for the receipt lock', async () => {
   } finally {
     clock.mockRestore();
   }
+});
+
+test('durable mutations bind receipts to the selected field arguments', async () => {
+  const { resolve, transport } = setup();
+  const selectionArgs = { value: { format: 'decimal' } };
+  const send = (fields: typeof selectionArgs) =>
+    transport.mutateDurably!('increment', {}, new Set(['value']), identity, fields);
+  await send(selectionArgs);
+  await send(selectionArgs);
+  await expect(send({ value: { format: 'hex' } })).rejects.toMatchObject({ status: 400 });
+  expect(resolve).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ input: {}, selectionArgs }),
+  );
 });

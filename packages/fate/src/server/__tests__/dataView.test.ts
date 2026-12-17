@@ -323,8 +323,8 @@ test('list fields are wrapped into connections recursively using scoped args', a
   });
 
   const { resolve } = createResolver({
-    args: { comments: { first: 2, replies: { before: 'reply-2', last: 1 } } },
     select: ['comments.replies.author.name'],
+    selectionArgs: { comments: { first: 2 }, 'comments.replies': { before: 'reply-2', last: 1 } },
     view: postView,
   });
 
@@ -530,29 +530,15 @@ test('createViewPlan exposes scoped args for nested relations', () => {
   });
 
   const plan = createViewPlan({
-    args: {
-      comments: {
-        first: 2,
-        replies: {
-          before: 'reply-2',
-          last: 1,
-        },
-      },
-    },
     select: ['comments.replies.author.name'],
+    selectionArgs: { comments: { first: 2 }, 'comments.replies': { before: 'reply-2', last: 1 } },
     view: postView,
   });
 
   const commentsNode = plan.root.relations.get('comments');
   const repliesNode = commentsNode?.relations.get('replies');
 
-  expect(commentsNode?.args).toEqual({
-    first: 2,
-    replies: {
-      before: 'reply-2',
-      last: 1,
-    },
-  });
+  expect(commentsNode?.args).toEqual({ first: 2 });
   expect(repliesNode?.args).toEqual({
     before: 'reply-2',
     last: 1,

@@ -5,7 +5,7 @@ import type { AnyRecord } from '../types.ts';
 import { filterToViewFields } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { ownersAt, sourceForView } from './owner-lists.ts';
-import { getScopedArgs } from './queryArgs.ts';
+import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, readReferences, type ReferenceScope } from './reference-reads.ts';
 import { createSourcePlan, type SourceInput, type SourceDefinition } from './source.ts';
 
@@ -58,7 +58,7 @@ export async function resolveReferences<Context>(
         items,
         path.split('.').slice(0, -1),
         input.source,
-        input.args,
+        input.selectionArgs,
         input.maxPageSize,
       );
       const links = new Map<AnyRecord, Target | null>();
@@ -81,20 +81,22 @@ export async function resolveReferences<Context>(
         return;
       }
       const { fieldFailure } = input;
+      const selectionArgs = nestedArgs(input.selectionArgs, path);
       const plan = createSourcePlan({
-        args: getScopedArgs(input.args, path),
+        args: getScopedArgs(input.selectionArgs, path),
         ctx,
         fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
         maxPageSize: input.maxPageSize,
         [referenceScope]: scope,
         registry,
         select,
+        selectionArgs,
         source,
       });
       const rows = await readReferences(
         scope,
         source,
-        { args: plan.args, maxPageSize: input.maxPageSize, select },
+        { args: plan.args, maxPageSize: input.maxPageSize, select, selectionArgs },
         [...targets.keys()],
         (ids) => executor.byIds!({ ctx, ids, plan }),
         (error, ids) => {

@@ -2,8 +2,7 @@ import {
   createFateServer,
   createSourcePlan,
   FateRequestError,
-  getNestedSelection,
-  getScopedArgs,
+  getNestedSourceInput,
   hasNestedSelection,
   type SourceInput,
 } from '@nkzw/fate/server';
@@ -30,6 +29,7 @@ type ResolverOptions<Input> = {
   ctx: AppContext;
   input: Input;
   select: Array<string>;
+  selectionArgs?: SourceInput['selectionArgs'];
 };
 
 type ReadOptions = ResolverOptions<SourceInput>;
@@ -119,6 +119,7 @@ export const fateServer = createFateServer({
         ctx,
         input,
         select,
+        selectionArgs,
       }: ResolverOptions<{ content: string; postId: string }>) => {
         const user = requireUser(ctx);
         const post = await source.resolveById({
@@ -147,6 +148,7 @@ export const fateServer = createFateServer({
           id: commentId,
           input: {
             select: select.filter((field) => field !== 'post' && !field.startsWith('post.')),
+            selectionArgs,
           },
           view: commentDataView,
         })) as (CommentItem & { post?: PostItem | null }) | null;
@@ -159,10 +161,7 @@ export const fateServer = createFateServer({
           created.post = (await source.resolveById<PostItem>({
             ctx,
             id: input.postId,
-            input: {
-              args: getScopedArgs(undefined, 'post'),
-              select: getNestedSelection(select, 'post'),
-            },
+            input: getNestedSourceInput({ select, selectionArgs }, 'post'),
             view: postDataView,
           })) as PostItem | null;
         }
@@ -178,10 +177,11 @@ export const fateServer = createFateServer({
       input: z.object({
         id: z.string().min(1, 'Comment id is required'),
       }),
-      resolve: async ({ ctx, input, select }: ResolverOptions<{ id: string }>) => {
+      resolve: async ({ ctx, input, select, selectionArgs }: ResolverOptions<{ id: string }>) => {
         const plan = createSourcePlan({
           ctx,
           select,
+          selectionArgs,
           source: source.getSource(commentDataView),
         });
         const commentSelection = getCommentDeleteFetchSelection(select);
@@ -193,6 +193,7 @@ export const fateServer = createFateServer({
           plan: createSourcePlan({
             ctx,
             select: commentSelection,
+            selectionArgs,
             source: source.getSource(commentDataView),
           }),
         });
@@ -210,9 +211,8 @@ export const fateServer = createFateServer({
             ctx,
             id: existing.postId,
             plan: createSourcePlan({
-              args: getScopedArgs(undefined, 'post'),
+              ...getNestedSourceInput({ select, selectionArgs }, 'post'),
               ctx,
-              select: getNestedSelection(select, 'post'),
               source: source.getSource(postDataView),
             }),
           });
@@ -242,6 +242,7 @@ export const fateServer = createFateServer({
         ctx,
         input,
         select,
+        selectionArgs,
       }: ResolverOptions<{ content: string; title: string }>) => {
         const user = requireUser(ctx);
         const postId = await createPostRecord({
@@ -257,7 +258,7 @@ export const fateServer = createFateServer({
         const post = await source.resolveById({
           ctx,
           id: postId,
-          input: { select },
+          input: { select, selectionArgs },
           view: postDataView,
         });
 
@@ -281,6 +282,7 @@ export const fateServer = createFateServer({
         ctx,
         input,
         select,
+        selectionArgs,
       }: ResolverOptions<{ error?: 'boundary' | 'callSite'; id: string; slow?: boolean }>) => {
         if (input.slow) {
           await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -301,7 +303,7 @@ export const fateServer = createFateServer({
         const post = await source.resolveById({
           ctx,
           id: input.id,
-          input: { select },
+          input: { select, selectionArgs },
           view: postDataView,
         });
 
@@ -319,7 +321,7 @@ export const fateServer = createFateServer({
       input: z.object({
         id: z.string().min(1, 'Post id is required.'),
       }),
-      resolve: async ({ ctx, input, select }: ResolverOptions<{ id: string }>) => {
+      resolve: async ({ ctx, input, select, selectionArgs }: ResolverOptions<{ id: string }>) => {
         const updated = await unlikePostRecord(input.id);
         if (!updated) {
           throw new Error('Post not found.');
@@ -328,7 +330,7 @@ export const fateServer = createFateServer({
         const post = await source.resolveById({
           ctx,
           id: input.id,
-          input: { select },
+          input: { select, selectionArgs },
           view: postDataView,
         });
 
@@ -350,7 +352,7 @@ export const fateServer = createFateServer({
           .min(2, 'Name must be at least 2 characters.')
           .max(50, 'Name must be at most 32 characters.'),
       }),
-      resolve: async ({ ctx, input, select }: ResolverOptions<{ name: string }>) => {
+      resolve: async ({ ctx, input, select, selectionArgs }: ResolverOptions<{ name: string }>) => {
         const user = requireUser(ctx);
 
         await db
@@ -361,7 +363,7 @@ export const fateServer = createFateServer({
         const updated = await source.resolveById({
           ctx,
           id: user.id,
-          input: { select },
+          input: { select, selectionArgs },
           view: userDataView,
         });
 

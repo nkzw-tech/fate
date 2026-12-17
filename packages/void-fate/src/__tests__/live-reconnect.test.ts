@@ -65,7 +65,7 @@ const setup = (cursors = true, refusal = 'FORBIDDEN') => {
       const data = await read();
       return Response.json({
         results: operations.map(({ id }: Operation) => ({ data, id, ok: true })),
-        version: 1,
+        version: 4,
       });
     },
     live: (url, options) => connectLiveStream(new URL(url), options),

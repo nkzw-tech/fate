@@ -937,10 +937,14 @@ test('keeps nested selection args off root GraphQL fields', async () => {
     url: '/graphql',
   });
 
-  await transport.fetchList?.('posts', new Set(['id', 'comments.id']), {
-    comments: { first: 3 },
-    first: 10,
-  });
+  await transport.fetchList?.(
+    'posts',
+    new Set(['id', 'comments.id']),
+    {
+      first: 10,
+    },
+    { selectionArgs: { comments: { first: 3 } } },
+  );
 
   const body = getRequestBody(fetch);
   expect(body.query).toContain('posts(first: 10)');
@@ -979,10 +983,14 @@ test('omits empty GraphQL argument lists after filtering undefined values', asyn
     url: '/graphql',
   });
 
-  await transport.fetchList?.('posts', new Set(['id', 'comments.id']), {
-    comments: { first: undefined },
-    first: undefined,
-  });
+  await transport.fetchList?.(
+    'posts',
+    new Set(['id', 'comments.id']),
+    {
+      first: undefined,
+    },
+    { selectionArgs: { comments: { first: undefined } } },
+  );
 
   const body = getRequestBody(fetch);
   expect(body.query).toContain('posts {');
@@ -1042,11 +1050,12 @@ test('multiplexes live GraphQL subscriptions over one SSE client', async () => {
   });
   const onData = vi.fn();
   const onEvent = vi.fn();
+  const selectionArgs = { 'author.label:name': { locale: 'ja' } };
   const unsubscribeNodeResult = transport.subscribeById?.(
     'Post',
     'p1',
-    new Set(['id', 'title']),
-    undefined,
+    new Set(['id', 'title', 'author.label:name']),
+    selectionArgs,
     {
       onData,
     },
@@ -1055,8 +1064,8 @@ test('multiplexes live GraphQL subscriptions over one SSE client', async () => {
     'posts',
     'Post',
     undefined,
-    new Set(['id', 'title']),
-    undefined,
+    new Set(['id', 'title', 'author.label:name']),
+    selectionArgs,
     {
       onEvent,
     },
@@ -1078,6 +1087,10 @@ test('multiplexes live GraphQL subscriptions over one SSE client', async () => {
     'subscription FateLiveConnection',
   );
 
+  for (const [operation] of graphQLSSE.subscribe.mock.calls) {
+    expect(operation.variables).toEqual({ selectionArgs: { 'author.name': { locale: 'ja' } } });
+    expect(() => parse(operation.query)).not.toThrow();
+  }
   sinks[0]?.next({
     data: {
       fateLiveNode: {
@@ -1339,11 +1352,20 @@ const createArgumentTransport = () => {
 test('batches independent variables and preserves input defaults and explicit nulls', async () => {
   const { fetch, maps, transport } = createArgumentTransport();
   const [list, map] = await Promise.all([
-    transport.fetchList?.('maps', new Set(['name', 'state']), {
-      filter: { biome: 'Grassland', biomes: ['Grassland', 'Desert'], limit: undefined, next: null },
-      first: undefined,
-      state: { biome: 'Desert' },
-    }),
+    transport.fetchList?.(
+      'maps',
+      new Set(['name', 'state']),
+      {
+        filter: {
+          biome: 'Grassland',
+          biomes: ['Grassland', 'Desert'],
+          limit: undefined,
+          next: null,
+        },
+        first: undefined,
+      },
+      { selectionArgs: { state: { biome: 'Desert' } } },
+    ),
     transport.fetchQuery?.('map', new Set(['name']), { biome: 'Desert' }),
   ]);
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -1475,10 +1497,14 @@ test('declares node IDs using the schema variable type', async () => {
 test('separates arguments at every nested selection level', async () => {
   const { transport } = createArgumentTransport();
   await expect(
-    transport.fetchQuery?.('map', new Set(['related.name', 'related.state']), {
-      biome: 'Grassland',
-      related: { biome: 'Desert', state: { biome: 'Grassland' } },
-    }),
+    transport.fetchQuery?.(
+      'map',
+      new Set(['related.name', 'related.state']),
+      {
+        biome: 'Grassland',
+      },
+      { selectionArgs: { related: { biome: 'Desert' }, 'related.state': { biome: 'Grassland' } } },
+    ),
   ).resolves.toMatchObject({ related: { name: 'Desert', state: 'Grassland' } });
 });
 

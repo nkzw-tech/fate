@@ -1,9 +1,4 @@
-import {
-  connectionArgs,
-  getNestedSelection,
-  getScopedArgs,
-  hasNestedSelection,
-} from '@nkzw/fate/server';
+import { selectionArgs, getNestedSourceInput, hasNestedSelection } from '@nkzw/fate/server';
 import { TRPCError } from '@trpc/server';
 import { ilike } from 'drizzle-orm';
 import { z } from 'zod';
@@ -27,10 +22,10 @@ export const commentRouter = router({
   add: procedure
     .input(
       z.object({
-        args: connectionArgs,
         content: z.string().min(1, 'Content is required'),
         postId: z.string().min(1, 'Post id is required'),
         select: z.array(z.string()),
+        selectionArgs,
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -91,9 +86,9 @@ export const commentRouter = router({
   delete: procedure
     .input(
       z.object({
-        args: connectionArgs.optional(),
         id: z.string().min(1, 'Comment id is required'),
         select: z.array(z.string()).default([]),
+        selectionArgs,
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -131,9 +126,8 @@ export const commentRouter = router({
           ctx,
           id: comment.postId,
           plan: fate.createPlan({
-            args: getScopedArgs(input.args, 'post'),
+            ...getNestedSourceInput(input, 'post'),
             ctx,
-            select: getNestedSelection(input.select, 'post'),
             view: postDataView,
           }),
         });

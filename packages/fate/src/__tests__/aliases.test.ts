@@ -728,8 +728,8 @@ test('lowers aliases for custom abstract lists without wire alias support', asyn
 
   const { feed } = await client.request({ feed: { list: ItemView } });
 
-  expect(fetchList).toHaveBeenCalledExactlyOnceWith('feed', new Set(['name']), {
-    name: { prefix: '@' },
+  expect(fetchList).toHaveBeenCalledExactlyOnceWith('feed', new Set(['name']), undefined, {
+    selectionArgs: { name: { prefix: '@' } },
   });
   expect((await client.readView(ItemView, feed[0])).data).toMatchObject({ label: 'Ada' });
 });

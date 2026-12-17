@@ -1,9 +1,9 @@
 import type { FieldError } from './error-boundary.ts';
 import type { MutationIdentity } from './persistence-types.ts';
-import type { Pagination } from './types.ts';
+import type { SelectionArgs, Pagination } from './types.ts';
 
-/** Version 2 requires durable identities; version 3 also requires enforcement of identity expiry. */
-export type FateProtocolVersion = 1 | 2 | 3;
+// Version 4 separates operation arguments from selection arguments.
+export type FateProtocolVersion = 4;
 
 export type FateOperationKind = 'byId' | 'list' | 'mutation' | 'query';
 
@@ -17,6 +17,7 @@ export type FateOperation = Readonly<{
   mutationId?: string;
   name?: string;
   select: Array<string>;
+  selectionArgs?: SelectionArgs;
   type?: string;
 }>;
 
@@ -86,7 +87,6 @@ export type FateLiveConnectionEvent =
     }>;
 
 export type FateLiveSubscribeOperation = Readonly<{
-  args?: Record<string, unknown>;
   entityId: string | number;
   fieldErrors?: true;
   id: string;
@@ -94,6 +94,7 @@ export type FateLiveSubscribeOperation = Readonly<{
   lastEventId?: string;
   resume?: true;
   select: Array<string>;
+  selectionArgs?: SelectionArgs;
   type: string;
 }>;
 
@@ -106,7 +107,7 @@ export type FateLiveConnectionSubscribeOperation = Readonly<{
   procedure: string;
   resume?: true;
   select: Array<string>;
-  selectionArgs?: Record<string, unknown>;
+  selectionArgs?: SelectionArgs;
   type: string;
 }>;
 
@@ -123,8 +124,8 @@ export type FateLiveControlOperation =
 export type FateLiveControlRequest = Readonly<{
   connectionId: string;
   operations: Array<FateLiveControlOperation>;
-  /** 1 uses a client ID, 2 uses the secret from the stream's ready event. */
-  version: 1 | 2;
+  /** 3 uses a client ID, 4 uses the secret from the stream's ready event. */
+  version: 3 | 4;
 }>;
 
 export type FateLiveMessage =

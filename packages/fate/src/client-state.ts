@@ -1,5 +1,5 @@
 import { responseField, schemaField, typeBranchField, typeCondition } from './alias.ts';
-import { cloneArgs, combineArgsPayload, hashArgs, resolvedArgsFromPlan } from './args.ts';
+import { cloneArgs, hashArgs } from './args.ts';
 import type ViewDataCache from './cache.ts';
 import type { ViewDependencies } from './cache.ts';
 import type { ClientStateReference } from './client-persistence.ts';
@@ -20,7 +20,13 @@ import { isOptimisticFieldKey, optimisticSnapshotKey } from './optimistic-snapsh
 import { isDate, isRecord, setRecordValue } from './record.ts';
 import { parseEntityId, toEntityId } from './ref.ts';
 import type { SelectionPlan } from './selection.ts';
-import type { AnyRecord, EntityId, RelationDescriptor, TypeConfig } from './types.ts';
+import type {
+  SelectionArgs,
+  AnyRecord,
+  EntityId,
+  RelationDescriptor,
+  TypeConfig,
+} from './types.ts';
 import {
   addViewCoverage,
   mergeViewCoverage,
@@ -446,42 +452,31 @@ export default class ClientState {
     return result;
   }
 
-  remoteArgs(
-    type: string,
-    args?: AnyRecord,
-    paths?: ReadonlySet<string>,
-    plan?: SelectionPlan,
-    prefix = '',
-  ): AnyRecord | undefined {
-    if (!prefix) {
-      args = combineArgsPayload(args, resolvedArgsFromPlan(plan));
-    }
+  remoteArgs(type: string, args?: SelectionArgs, plan?: SelectionPlan): SelectionArgs | undefined {
     if (!args || !this.definitions.size || type === '__value__') {
       return args;
     }
-    const result: AnyRecord = {};
-    for (const [key, value] of Object.entries(args)) {
-      const current = typeCondition(key) ?? type;
-      const name = schemaField(key);
-      const path = `${prefix}${key}`;
-      if (
-        plan?.args.get(path)?.hash === 'object:{}' &&
-        isRecord(value) &&
-        !Object.keys(value).length
-      ) {
+    let result: SelectionArgs | undefined;
+    paths: for (const [path, value] of Object.entries(args)) {
+      if (plan?.args.get(path)?.hash === 'object:{}' && !Object.keys(value).length) {
         continue;
       }
-      if (
-        this.isLocalField(current, name) &&
-        (!paths || [...paths].some((field) => field === path || field.startsWith(`${path}.`)))
-      ) {
-        continue;
+      let current = type;
+      for (const segment of path.split('.')) {
+        current = typeCondition(segment) ?? current;
+        const name = schemaField(segment);
+        if (this.isLocalField(current, name)) {
+          continue paths;
+        }
+        const child = relationType(this.client.getTypeConfig(current).fields?.[name]);
+        if (!child) {
+          break;
+        }
+        current = child;
       }
-      const child = relationType(this.client.getTypeConfig(current).fields?.[name]);
-      result[key] =
-        child && isRecord(value) ? this.remoteArgs(child, value, paths, plan, `${path}.`) : value;
+      (result ??= Object.create(null))[path] = value;
     }
-    return Object.keys(result).length ? result : undefined;
+    return result;
   }
 
   sanitize(type: string, value: unknown): any {
@@ -674,7 +669,7 @@ export default class ClientState {
     executeRemoteMutation: (
       key: string,
       input: unknown,
-      options?: Pick<MutationOptions<any>, 'args' | 'select' | 'view'>,
+      options?: Pick<MutationOptions<any>, 'select' | 'view'>,
     ) => Promise<{ plan?: SelectionPlan; result: unknown }>,
   ) {
     const definition = this.mutations.get(key);

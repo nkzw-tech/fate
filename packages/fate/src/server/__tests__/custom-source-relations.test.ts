@@ -76,7 +76,7 @@ const request = async (
 ) => {
   const response = await fate.handleRequest(
     new Request('http://local/fate', {
-      body: JSON.stringify({ operations, version: 1 }),
+      body: JSON.stringify({ operations, version: 4 }),
       headers: { 'content-type': 'application/json' },
       method: 'POST',
     }),
@@ -235,11 +235,11 @@ test('de-duplicates related records across operations in one request', async () 
 });
 
 const read = (id: string, ids: Array<string>, lang: string, select = ['author.name']) => ({
-  args: { author: { lang } },
   id,
   ids,
   kind: 'byId',
   select,
+  selectionArgs: { author: { lang } },
   type: 'Post',
 });
 

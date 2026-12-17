@@ -88,7 +88,7 @@ test('native root lists sharing a view use their own ordering', async () => {
             name,
             select: ['id'],
           })),
-          version: 1,
+          version: 4,
         }),
         method: 'POST',
       }),
@@ -245,7 +245,7 @@ test('handles native batched operations', async () => {
           select: ['id', 'likes'],
         },
       ],
-      version: 1,
+      version: 4,
     }),
   );
 
@@ -264,7 +264,7 @@ test('handles native batched operations', async () => {
       { data: { id: 'u1', name: 'Ada' }, id: '3', ok: true },
       { data: { id: '1', likes: 1 }, id: '4', ok: true },
     ],
-    version: 1,
+    version: 4,
   });
 });
 
@@ -344,13 +344,13 @@ test('keeps the richest source for native by-id operations when a type has neste
           type: 'Post',
         },
       ],
-      version: 1,
+      version: 4,
     }),
   );
 
   await expect(response.json()).resolves.toMatchObject({
     results: [{ data: [{ id: '1', title: 'One' }], id: 'post', ok: true }],
-    version: 1,
+    version: 4,
   });
 });
 
@@ -366,7 +366,7 @@ test('returns per-operation protocol errors', async () => {
           select: [],
         },
       ],
-      version: 1,
+      version: 4,
     }),
   );
 
@@ -381,7 +381,7 @@ test('returns per-operation protocol errors', async () => {
         ok: false,
       },
     ],
-    version: 1,
+    version: 4,
   });
 });
 
@@ -398,7 +398,7 @@ test('maps native mutation validation errors to protocol validation errors', asy
           select: ['id'],
         },
       ],
-      version: 1,
+      version: 4,
     }),
   );
 
@@ -413,7 +413,7 @@ test('maps native mutation validation errors to protocol validation errors', asy
         ok: false,
       },
     ],
-    version: 1,
+    version: 4,
   });
 });
 
@@ -430,7 +430,7 @@ test('preserves explicit native operation protocol errors', async () => {
           select: ['id'],
         },
       ],
-      version: 1,
+      version: 4,
     }),
   );
 
@@ -445,7 +445,7 @@ test('preserves explicit native operation protocol errors', async () => {
         ok: false,
       },
     ],
-    version: 1,
+    version: 4,
   });
 });
 
@@ -462,7 +462,7 @@ test('sanitizes unexpected native operation errors', async () => {
           select: ['id'],
         },
       ],
-      version: 1,
+      version: 4,
     }),
   );
 
@@ -477,7 +477,7 @@ test('sanitizes unexpected native operation errors', async () => {
         ok: false,
       },
     ],
-    version: 1,
+    version: 4,
   });
 });
 
@@ -493,7 +493,7 @@ test('rejects invalid native protocol operations before execution', async () => 
           select: ['id'],
         },
       ],
-      version: 1,
+      version: 4,
     }),
   );
 
@@ -509,7 +509,7 @@ test('rejects invalid native protocol operations before execution', async () => 
         ok: false,
       },
     ],
-    version: 1,
+    version: 4,
   });
 });
 
@@ -520,7 +520,7 @@ test('rejects invalid native live requests before streaming', async () => {
       id: '1',
       select: [1],
       type: 'Post',
-      version: 1,
+      version: 4,
     }),
   );
 
@@ -536,7 +536,7 @@ test('rejects invalid native live requests before streaming', async () => {
         ok: false,
       },
     ],
-    version: 1,
+    version: 4,
   });
 });
 
@@ -559,7 +559,7 @@ test('streams live updates over SSE', async () => {
             type: 'Post',
           },
         ],
-        version: 1,
+        version: 3,
       }),
     ),
   ).resolves.toHaveProperty('status', 200);
@@ -594,7 +594,7 @@ test('refetches supplied live update data for the subscription selection', async
           type: 'Post',
         },
       ],
-      version: 1,
+      version: 3,
     }),
   );
 
@@ -651,7 +651,7 @@ test('live updates with changed paths fetch only intersecting selections', async
           type: 'Post',
         },
       ],
-      version: 1,
+      version: 3,
     }),
   );
 
@@ -689,7 +689,7 @@ test('sends queued live errors to the affected subscription', async () => {
           type: 'Post',
         },
       ],
-      version: 1,
+      version: 3,
     }),
   );
 
@@ -729,7 +729,7 @@ test('routes live updates only to matching subscriptions on one SSE stream', asy
           type: 'Post',
         },
       ],
-      version: 1,
+      version: 3,
     }),
   );
 
@@ -763,7 +763,7 @@ test('skips queued live events for replaced subscriptions', async () => {
           type: 'Post',
         },
       ],
-      version: 1,
+      version: 3,
     }),
   );
 
@@ -781,7 +781,7 @@ test('skips queued live events for replaced subscriptions', async () => {
           type: 'Post',
         },
       ],
-      version: 1,
+      version: 3,
     }),
   );
 
@@ -816,7 +816,7 @@ test('closes live entity streams when the queued event limit is exceeded', async
             type: 'Post',
           },
         ],
-        version: 1,
+        version: 3,
       }),
     ),
   ).resolves.toHaveProperty('status', 200);
@@ -837,7 +837,7 @@ test('closes live entity streams when the queued event limit is exceeded', async
             type: 'Post',
           },
         ],
-        version: 1,
+        version: 3,
       }),
     ),
   ).resolves.toHaveProperty('status', 404);
@@ -866,7 +866,7 @@ test('closes live connection streams when the queued event limit is exceeded', a
             type: 'Post',
           },
         ],
-        version: 1,
+        version: 3,
       }),
     ),
   ).resolves.toHaveProperty('status', 200);
@@ -888,7 +888,7 @@ test('closes live connection streams when the queued event limit is exceeded', a
             type: 'Post',
           },
         ],
-        version: 1,
+        version: 3,
       }),
     ),
   ).resolves.toHaveProperty('status', 404);
@@ -917,7 +917,7 @@ test('streams live connection events over SSE', async () => {
             type: 'Post',
           },
         ],
-        version: 1,
+        version: 3,
       }),
     ),
   ).resolves.toHaveProperty('status', 200);
@@ -965,7 +965,7 @@ test('controls live subscriptions when adapter execution context is unavailable'
             type: 'Post',
           },
         ],
-        version: 1,
+        version: 3,
       }),
       adapterContext,
     ),
@@ -994,7 +994,7 @@ test('refetches supplied live connection nodes for the subscription selection', 
           type: 'Post',
         },
       ],
-      version: 1,
+      version: 3,
     }),
   );
 
@@ -1028,7 +1028,7 @@ test('creates fetch and Hono-compatible handlers', async () => {
   const honoHandler = createHonoFateHandler(fate);
   const request = postJSON('http://local/fate', {
     operations: [{ id: '1', ids: ['1'], kind: 'byId', select: ['id'], type: 'Post' }],
-    version: 1,
+    version: 4,
   });
 
   await expect(fetchHandler(request.clone() as Request)).resolves.toHaveProperty('status', 200);
@@ -1085,7 +1085,7 @@ test('registers self-referential data views and resolves finite recursive select
       operations: [
         { id: 'q', ids: ['child'], kind: 'byId', select: ['parent.parent.id'], type: 'Category' },
       ],
-      version: 1,
+      version: 4,
     }),
   );
   expect(await response.json()).toMatchObject({
@@ -1129,7 +1129,7 @@ test('a native page limit rejects oversized operations independently and bounds 
         name: 'posts',
         select: ['id'],
       })),
-      version: 1,
+      version: 4,
     }),
   );
   const error = { error: { code: 'BAD_REQUEST' }, ok: false };

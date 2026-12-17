@@ -81,11 +81,14 @@ export function isViewTag(key: string): key is ViewTag {
 /** Alias for a loose record used throughout the fate's internals. */
 export type AnyRecord = Record<string, unknown>;
 
+/** Each key is a full selection path. Each value contains only that field's arguments. */
+export type SelectionArgs = Record<string, AnyRecord>;
+
 type Nullish<T> = Extract<T, null | undefined>;
 type NonNullish<T> = Exclude<T, null | undefined>;
 type WithNullish<T, R> = R | Nullish<T>;
 
-type SelectionArgs = Readonly<{ args: AnyRecord }>;
+type FieldWithArgs = Readonly<{ args: AnyRecord }>;
 
 export type ConnectionLivePolicy = Readonly<{
   append?: 'edge' | 'visible';
@@ -224,7 +227,7 @@ type ConnectionSelectionBase<T extends Entity> = Readonly<{
 /** Selection shape for a connection-style list, including pagination metadata and optional arguments. */
 export type ConnectionSelection<T extends Entity> =
   | ConnectionSelectionBase<T>
-  | (SelectionArgs & ConnectionSelectionBase<T>);
+  | (FieldWithArgs & ConnectionSelectionBase<T>);
 
 type BaseSelectionFieldValue<T extends Entity, K extends keyof T> =
   NonNullable<T[K]> extends Array<infer U extends Entity>
@@ -237,8 +240,8 @@ type BaseSelectionFieldValue<T extends Entity, K extends keyof T> =
 
 type SelectionFieldValue<T extends Entity, K extends keyof T> =
   | BaseSelectionFieldValue<T, K>
-  | SelectionArgs
-  | (SelectionArgs & Extract<BaseSelectionFieldValue<T, K>, object>);
+  | FieldWithArgs
+  | (FieldWithArgs & Extract<BaseSelectionFieldValue<T, K>, object>);
 
 type BoundField<T extends Entity, K extends keyof T> =
   | SelectionFieldValue<T, K>
@@ -274,7 +277,7 @@ type InvalidSelectedValue<T, S> = S extends true
   ? never
   : S extends DeferredSelection<infer Value> | ErrorBoundary<infer Value>
     ? InvalidSelectedValue<T, Value>
-    : S extends SelectionArgs
+    : S extends FieldWithArgs
       ? Exclude<keyof S, 'args'> extends never
         ? never
         : InvalidSelectionObject<T, S>
@@ -474,7 +477,7 @@ type MaskField<T, S> =
   S extends ErrorBoundary<infer Value, infer Mode>
     ? BoundaryValue<Mask<T, Value>, Mode>
     : Mask<T, S>;
-export type Mask<T, S> = S extends SelectionArgs
+export type Mask<T, S> = S extends FieldWithArgs
   ? Exclude<keyof S, 'args'> extends never
     ? T
     : WithNullish<T, MaskNonNullish<NonNullish<T>, S>>

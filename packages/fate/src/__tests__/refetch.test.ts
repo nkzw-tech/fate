@@ -175,7 +175,12 @@ const native = (refetch: RefetchConfig = recipe) => {
     throw new Error('Unexpected ID lookup');
   });
   const fetchQuery = vi.fn(
-    (_name: string, _select: Iterable<string>, _args?: Record<string, unknown>) => pending.promise,
+    (
+      _name: string,
+      _select: Iterable<string>,
+      _args?: Record<string, unknown>,
+      _context?: unknown,
+    ) => pending.promise,
   );
   const client = createClient({
     roots: { first: clientRoot<User, 'User'>('User'), second: clientRoot<User, 'User'>('User') },
@@ -190,6 +195,22 @@ const native = (refetch: RefetchConfig = recipe) => {
   return { client, fetchById, fetchQuery, pending };
 };
 const identityRequest = { first: { id: '1', view: Profile } };
+
+test('a refetch locator can have the same name as a parameterized field', async () => {
+  const { client, fetchQuery, pending } = native({
+    args: { bio: { field: 'username' } },
+    root: 'user',
+  });
+  const Localized = view<User>()({ bio: { args: { locale: 'ja' } } });
+  const read = client.request({ first: { id: '1', view: Localized } });
+  expect(fetchQuery.mock.calls[0][2]).toEqual({ bio: 'old' });
+  expect(fetchQuery.mock.calls[0][3]).toMatchObject({
+    refetch: 'User',
+    selectionArgs: { bio: { locale: 'ja' } },
+  });
+  pending.resolve({ __typename: 'User', bio: 'Biography', id: '1', username: 'old' });
+  await read;
+});
 
 test('deduplicates pending locator queries across requests and never falls back to IDs', async () => {
   const { client, fetchById, fetchQuery, pending } = native();

@@ -1591,74 +1591,66 @@ test('local relationships preserve numeric server identities when loading missin
   expect(fetchById).toHaveBeenCalledOnce();
 });
 
-test.each([false, true])(
-  'remote calls scope selections to their own entity (separate args: %s)',
-  async (separateMutationSelectionArgs) => {
-    const mutate = vi.fn(
-      async (
-        _name: string,
-        input: { args?: unknown; id: string },
-        selection: Iterable<string>,
-        args?: unknown,
-      ) => {
-        expect([...selection].every((field) => field === 'id' || field === 'title')).toBe(true);
-        expect((separateMutationSelectionArgs ? args : input.args) ?? {}).not.toHaveProperty(
-          'count',
+test('remote calls scope selections to their own entity', async () => {
+  const mutate = vi.fn(
+    async (
+      _name: string,
+      input: { args?: unknown; id: string },
+      selection: Iterable<string>,
+      args?: unknown,
+    ) => {
+      expect([...selection].every((field) => field === 'id' || field === 'title')).toBe(true);
+      expect(args ?? {}).not.toHaveProperty('count');
+      return { __typename: 'Post' as const, id: input.id, title: 'Remote' };
+    },
+  );
+  const mutations = { save: mutation<ServerPost, { id: string }, ServerPost>('Post') };
+  const client = createClient<[Record<never, never>, typeof mutations]>({
+    mutations,
+    transport: {
+      fetchById: async () => [],
+      mutate: mutate as any,
+    },
+    types: [{ type: 'Post' }],
+  }).registerClientSchema(schema, ({ mutation }) => ({
+    sync: mutation('UI', {
+      resolve: async ({ mutateRemote, store }) => {
+        await mutateRemote('save', { id: 'p' });
+        return store.update('UI', 'main', { count: 1 });
+      },
+    }),
+    syncSelected: mutation('UI', {
+      resolve: async ({ mutateRemote, store }) => {
+        await mutateRemote('save', { id: 'p' }, { select: { title: { args: { locale: 'en' } } } });
+        return store.update('UI', 'main', { count: 2 });
+      },
+    }),
+    syncView: mutation('UI', {
+      resolve: async ({ mutateRemote, store }) => {
+        await mutateRemote(
+          'save',
+          { id: 'p' },
+          {
+            view: view<ServerPost>()({ title: { args: { locale: 'ja' } } }),
+          },
         );
-        return { __typename: 'Post' as const, id: input.id, title: 'Remote' };
+        return store.update('UI', 'main', { count: 3 });
       },
-    );
-    const mutations = { save: mutation<ServerPost, { id: string }, ServerPost>('Post') };
-    const client = createClient<[Record<never, never>, typeof mutations]>({
-      mutations,
-      transport: {
-        fetchById: async () => [],
-        mutate: mutate as any,
-        separateMutationSelectionArgs,
-      },
-      types: [{ type: 'Post' }],
-    }).registerClientSchema(schema, ({ mutation }) => ({
-      sync: mutation('UI', {
-        resolve: async ({ mutateRemote, store }) => {
-          await mutateRemote('save', { id: 'p' });
-          return store.update('UI', 'main', { count: 1 });
-        },
-      }),
-      syncSelected: mutation('UI', {
-        resolve: async ({ mutateRemote, store }) => {
-          await mutateRemote(
-            'save',
-            { id: 'p' },
-            { select: { title: { args: { locale: 'en' } } } },
-          );
-          return store.update('UI', 'main', { count: 2 });
-        },
-      }),
-      syncView: mutation('UI', {
-        resolve: async ({ mutateRemote, store }) => {
-          await mutateRemote(
-            'save',
-            { id: 'p' },
-            {
-              view: view<ServerPost>()({ title: { args: { locale: 'ja' } } }),
-            },
-          );
-          return store.update('UI', 'main', { count: 3 });
-        },
-      }),
-    }));
-    const options = { args: { count: { format: 'hex' } }, view: UIView };
-    await client.mutations.sync(options);
-    await client.mutations.syncSelected(options);
-    await client.mutations.syncView(options);
-    expect(mutate.mock.calls.map((call) => [...call[2]])).toEqual([['id'], ['title'], ['title']]);
-    expect(
-      mutate.mock.calls.map((call) => (separateMutationSelectionArgs ? call[3] : call[1].args)),
-    ).toEqual([undefined, { title: { locale: 'en' } }, { title: { locale: 'ja' } }]);
-    expect(client.store.read('UI:main')?.count).toBe(3);
-    expect(client.store.read('Post:p')?.title).toBe('Remote');
-  },
-);
+    }),
+  }));
+  const options = { view: UIView };
+  await client.mutations.sync(options);
+  await client.mutations.syncSelected(options);
+  await client.mutations.syncView(options);
+  expect(mutate.mock.calls.map((call) => [...call[2]])).toEqual([['id'], ['title'], ['title']]);
+  expect(mutate.mock.calls.map((call) => call[3])).toEqual([
+    undefined,
+    { title: { locale: 'en' } },
+    { title: { locale: 'ja' } },
+  ]);
+  expect(client.store.read('UI:main')?.count).toBe(3);
+  expect(client.store.read('Post:p')?.title).toBe('Remote');
+});
 
 test.each(['query', 'list'] as const)(
   '%s requests load client relationships without refetching query-only parents',
@@ -1732,32 +1724,28 @@ const translatedPost = (locale: string) => ({
   translatedTitle: alias('title', { args: { locale } }),
 });
 
-test.each([false, true])(
-  'mutation input arguments respect transport mode (separate: %s)',
-  async (separateMutationSelectionArgs) => {
-    type Input = { args: { displayTitle: { upper: boolean } }; id: string };
-    const mutations = { save: mutation<ServerPost, Input, ServerPost>('Post') };
-    const saved: ServerPost = { __typename: 'Post', id: 'p', title: 'Saved' };
-    const mutate = vi.fn(async (_name: 'save', _input: Input) => saved);
-    const client = createClient<[typeof roots, typeof mutations]>({
-      mutations,
-      roots,
-      transport: {
-        fetchById: async () => [],
-        mutate: mutate as any,
-        separateMutationSelectionArgs,
-      },
-      types: [{ type: 'Post' }],
-    }).registerClientSchema(postSchema);
-    const Display = view<EntityOf<typeof client, 'Post'>>()({
-      displayTitle: { args: { upper: true } },
-    });
-    const input = { args: { displayTitle: { upper: true } }, id: 'p' };
+test('mutation input arguments stay separate from field arguments', async () => {
+  type Input = { args: { displayTitle: { upper: boolean } }; id: string };
+  const mutations = { save: mutation<ServerPost, Input, ServerPost>('Post') };
+  const saved: ServerPost = { __typename: 'Post', id: 'p', title: 'Saved' };
+  const mutate = vi.fn(async (_name: 'save', _input: Input) => saved);
+  const client = createClient<[typeof roots, typeof mutations]>({
+    mutations,
+    roots,
+    transport: {
+      fetchById: async () => [],
+      mutate: mutate as any,
+    },
+    types: [{ type: 'Post' }],
+  }).registerClientSchema(postSchema);
+  const Display = view<EntityOf<typeof client, 'Post'>>()({
+    displayTitle: { args: { upper: true } },
+  });
+  const input = { args: { displayTitle: { upper: true } }, id: 'p' };
 
-    await client.mutations.save({ input, view: Display });
-    expect(mutate.mock.calls[0][1]).toEqual(separateMutationSelectionArgs ? input : { id: 'p' });
-  },
-);
+  await client.mutations.save({ input, view: Display });
+  expect(mutate.mock.calls[0][1]).toEqual(input);
+});
 
 test.each(['inherit', 'view', 'select'] as const)(
   'mixed mutations preserve field arguments from the %s selection',
@@ -1775,8 +1763,13 @@ test.each(['inherit', 'view', 'select'] as const)(
       mutations,
       transport: {
         fetchById,
-        mutate: (async (_name: string, input: { args: { title: { locale: string } } }) => {
-          const { locale } = input.args.title;
+        mutate: (async (
+          _name: string,
+          _input: unknown,
+          _select: unknown,
+          args: { title: { locale: string } },
+        ) => {
+          const { locale } = args.title;
           return {
             author: { id: 'a', name: `Author ${locale}` },
             id: 'p',

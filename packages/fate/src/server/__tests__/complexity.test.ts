@@ -49,7 +49,7 @@ const setup = (limits?: ComplexityLimits, maxPageSize?: number) => {
   const request = (...operations: Array<unknown>) =>
     server.handleRequest(
       new Request('http://local/fate', {
-        body: JSON.stringify({ operations, version: 1 }),
+        body: JSON.stringify({ operations, version: 4 }),
         method: 'POST',
       }),
     );
@@ -93,13 +93,20 @@ test.each([{ breadth: 5 }, { complexity: 5 }])(
 
 test('uses the actual page sizes and multiplies nested lists across rows', async () => {
   // Two posts, each with three comments and their IDs.
-  const operation = { ...posts, args: { comments: { last: 3 }, first: 2 } };
+  const operation = { ...posts, args: { first: 2 }, selectionArgs: { comments: { last: 3 } } };
   expect((await setup({ complexity: 13 }).request(operation)).status).toBe(400);
   const { request, search } = setup({ complexity: 14 });
   expect((await request({ ...operation, name: 'search' })).status).toBe(200);
   expect(search).toHaveBeenCalledOnce();
   expect(
-    (await request({ ...operation, args: { comments: { first: 3 } }, name: 'search' })).status,
+    (
+      await request({
+        ...operation,
+        args: undefined,
+        name: 'search',
+        selectionArgs: { comments: { first: 3 } },
+      })
+    ).status,
   ).toBe(400);
   expect(search).toHaveBeenCalledOnce();
 });
@@ -108,7 +115,7 @@ test('charges mutations for their selected output before writing', async () => {
   const { request, resolve } = setup({ complexity: 20 });
   const response = await request({
     ...save,
-    args: { comments: { first: 1 } },
+    input: { args: { comments: { first: 1 } } },
     select: ['comments.id'],
   });
   expect(response.status).toBe(400);
@@ -128,8 +135,8 @@ test('prices implicit windows, unbounded relations, references and ID reads', as
     (
       await request({
         ...viewer,
-        args: { latest: { comments: { first: 9 } } },
         select: ['latest.comments.id'],
+        selectionArgs: { 'latest.comments': { first: 9 } },
       })
     ).status,
   ).toBe(200);
@@ -137,8 +144,8 @@ test('prices implicit windows, unbounded relations, references and ID reads', as
     (
       await request({
         ...viewer,
-        args: { latest: { comments: { before: 'c' } } },
         select: ['latest.comments.id'],
+        selectionArgs: { 'latest.comments': { before: 'c' } },
       })
     ).status,
   ).toBe(400);
@@ -165,18 +172,26 @@ test('prices implicit windows, unbounded relations, references and ID reads', as
 test('follows aliases and type branches through mixed lists and owner lists', async () => {
   const { request } = setup({ complexity: 25 });
   const field = 'other:comments:Post';
-  const args = { [field]: { first: 13 }, first: 1 };
+  const args = { first: 1 };
+  const selectionArgs = { [field]: { first: 13 } };
   const select = [field + '.id'];
-  const smaller = { [field]: { first: 12 }, first: 1 };
+  const smaller = { [field]: { first: 12 } };
   expect(
-    await (await request({ ...posts, args: smaller, name: 'feed', select })).json(),
+    await (await request({ ...posts, args, name: 'feed', select, selectionArgs: smaller })).json(),
   ).toMatchObject({ results: [{ ok: true }] });
-  expect((await request({ ...posts, args, name: 'feed', select })).status).toBe(400);
+  expect((await request({ ...posts, args, name: 'feed', select, selectionArgs })).status).toBe(400);
   expect(
-    (await request({ ...viewer, args: { feed: args }, select: ['feed.' + select[0]] })).status,
+    (
+      await request({
+        ...viewer,
+        select: ['feed.' + select[0]],
+        selectionArgs: { ['feed.' + field]: selectionArgs[field], feed: args },
+      })
+    ).status,
   ).toBe(400);
   expect(
-    (await request({ ...posts, args: { comments: { first: 13 }, first: 1 }, name: 'feed' })).status,
+    (await request({ ...posts, args, name: 'feed', selectionArgs: { comments: { first: 13 } } }))
+      .status,
   ).toBe(400);
 });
 
@@ -189,7 +204,7 @@ test('enforces native live selections before registration and leaves unsubscribe
   const control = (...operations: Array<unknown>) =>
     server.handleLiveRequest(
       new Request('http://local/fate/live', {
-        body: JSON.stringify({ connectionId: 'test', operations, version: 1 }),
+        body: JSON.stringify({ connectionId: 'test', operations, version: 3 }),
         method: 'POST',
       }),
     );
@@ -215,7 +230,12 @@ test('enforces native live selections before registration and leaves unsubscribe
       ).status,
     ).toBe(400);
     expect(
-      (await control({ ...subscription, args }, { ...subscription, args, id: 'b' })).status,
+      (
+        await control(
+          { ...subscription, selectionArgs: args },
+          { ...subscription, id: 'b', selectionArgs: args },
+        )
+      ).status,
     ).toBe(413);
     for (const procedure of ['posts', 'User.posts']) {
       expect(
@@ -231,7 +251,8 @@ test('enforces native live selections before registration and leaves unsubscribe
     }
     expect(listen).not.toHaveBeenCalled();
     expect(
-      (await control({ ...subscription, args }, { id: 'b', kind: 'unsubscribe' })).status,
+      (await control({ ...subscription, selectionArgs: args }, { id: 'b', kind: 'unsubscribe' }))
+        .status,
     ).toBe(200);
     expect(listen).toHaveBeenCalledOnce();
   } finally {
@@ -243,7 +264,8 @@ test('depth alone handles long paths and ignores page sizes', async () => {
   const { request } = setup({ depth: 3 });
   expect((await request({ ...viewer, select: ['posts.'.repeat(20_000) + 'id'] })).status).toBe(400);
   expect(
-    (await request({ ...viewer, args: { posts: { first: 1000 } }, select: ['posts.id'] })).status,
+    (await request({ ...viewer, select: ['posts.id'], selectionArgs: { posts: { first: 1000 } } }))
+      .status,
   ).toBe(200);
 });
 

@@ -1,5 +1,5 @@
 import { isRecord } from '../record.ts';
-import type { AnyRecord } from '../types.ts';
+import type { SelectionArgs, AnyRecord } from '../types.ts';
 import { limitPage, pageLimit } from './connection.ts';
 import {
   createViewPlan,
@@ -14,7 +14,7 @@ import {
 } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveOwnerLists } from './owner-lists.ts';
-import { getScopedArgs } from './queryArgs.ts';
+import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, type ReferenceScope } from './reference-reads.ts';
 import { resolveReferences } from './references.ts';
 
@@ -25,6 +25,7 @@ export type SourceInput<Args = Record<string, unknown> | undefined> = {
   maxPageSize?: number | undefined;
   [referenceScope]?: ReferenceScope;
   select: Iterable<string>;
+  selectionArgs?: SelectionArgs;
 };
 
 export type OrderDirection = 'asc' | 'desc';
@@ -368,14 +369,15 @@ export const getNestedSelection = (select: Iterable<string>, field: string): Arr
 };
 
 export const getNestedSourceInput = (
-  { args, fieldFailure, maxPageSize, [referenceScope]: scope, select }: SourceInput,
+  { fieldFailure, maxPageSize, [referenceScope]: scope, select, selectionArgs }: SourceInput,
   field: string,
 ): SourceInput => ({
-  args: getScopedArgs(args, field),
+  args: getScopedArgs(selectionArgs, field),
   fieldFailure: fieldFailure && ((error, path) => fieldFailure(error, `${field}.${path}`)),
   maxPageSize,
   [referenceScope]: scope,
   select: getNestedSelection(select, field),
+  selectionArgs: nestedArgs(selectionArgs, field),
 });
 
 const resolveSourceReference = <Adapter = unknown>(
@@ -439,6 +441,7 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
     maxPageSize,
     nestedCursorApplied: source.nestedCursorApplied,
     select,
+    selectionArgs: options.selectionArgs,
     view: source.view,
   });
   const result: SourcePlan<Item, Context, Adapter> = {

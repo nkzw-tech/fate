@@ -9,7 +9,7 @@ import {
 import type { DataView, ListViews, PolymorphicList } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveSourceByIds, resolveSourcePage } from './executor.ts';
-import { byIdInput } from './input.ts';
+import { byIdInput, type ByIdInput } from './input.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import { getDataViewSourceConfig, type SourceDefinition, type SourceOrder } from './source.ts';
 
@@ -25,10 +25,7 @@ type ConnectionProcedureLike = (options: {
     ctx: unknown;
     cursor?: string;
     direction: 'backward' | 'forward';
-    input: {
-      args?: Record<string, unknown>;
-      select: Array<string>;
-    };
+    input: ConnectionInput;
     skip?: number;
     take: number;
   }) => Promise<Array<AnyRecord>>;
@@ -138,18 +135,9 @@ export function createSourceProcedures<
   const procedures: Record<string, any> = {};
 
   if (byId !== false) {
-    procedures.byId = procedure.input(byIdInput).query(
-      async ({
-        ctx,
-        input,
-      }: {
-        ctx: Context;
-        input: {
-          args?: Record<string, unknown>;
-          ids: Array<string>;
-          select: Array<string>;
-        };
-      }) =>
+    procedures.byId = procedure
+      .input(byIdInput)
+      .query(async ({ ctx, input }: { ctx: Context; input: ByIdInput }) =>
         resolveSourceByIds({
           ctx,
           ids: input.ids,
@@ -157,7 +145,7 @@ export function createSourceProcedures<
           registry,
           source,
         }).catch(rethrowProcedureError),
-    );
+      );
   }
 
   if (list !== false) {

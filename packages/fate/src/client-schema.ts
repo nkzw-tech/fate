@@ -299,7 +299,7 @@ export type ClientMutationContext<
   mutateRemote<K extends keyof M & string>(
     key: K,
     input: Omit<MutationInput<M[K]>, 'select'>,
-    options?: Pick<MutationOptions<M[K] & { key: K }>, 'args' | 'select' | 'view'>,
+    options?: Pick<MutationOptions<M[K] & { key: K }>, 'select' | 'view'>,
   ): Promise<MutationResult<M[K]>>;
   store: ClientStore<Entities, S>;
 };

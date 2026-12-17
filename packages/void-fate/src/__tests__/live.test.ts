@@ -311,7 +311,7 @@ test('the Void RPC route checks the whole selection batch before resolving it', 
         raw: new Request('https://example.com/fate', {
           body: JSON.stringify({
             operations: [{ id: 'q', kind: 'query', name: 'viewer', select }],
-            version: 1,
+            version: 4,
           }),
           method: 'POST',
         }),

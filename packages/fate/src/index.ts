@@ -16,6 +16,7 @@ export { alias, type AliasedSelection, type AliasedView } from './alias.ts';
 
 export type {
   AnyRecord as FateRecord,
+  SelectionArgs,
   CheckedRequest,
   ConnectionMetadata,
   ConnectionRef,

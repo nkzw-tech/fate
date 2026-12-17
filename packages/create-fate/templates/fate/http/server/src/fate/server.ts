@@ -20,6 +20,7 @@ type ResolverOptions<Input> = {
   ctx: AppContext;
   input: Input;
   select: Array<string>;
+  selectionArgs?: SourceInput['selectionArgs'];
 };
 
 type ReadOptions = ResolverOptions<SourceInput>;
@@ -43,15 +44,17 @@ const resolvePost = async ({
   ctx,
   id,
   select,
+  selectionArgs,
 }: {
   ctx: AppContext;
   id: string;
   select: Array<string>;
+  selectionArgs?: SourceInput['selectionArgs'];
 }) => {
   const post = await source.resolveById({
     ctx,
     id,
-    input: { select },
+    input: { select, selectionArgs },
     view: postDataView,
   });
 
@@ -122,6 +125,7 @@ export const fateServer = createFateServer({
         ctx,
         input,
         select,
+        selectionArgs,
       }: ResolverOptions<{ content: string; postId: string }>) => {
         const user = requireUser(ctx);
         if (!(await postExists(input.postId))) {
@@ -141,7 +145,7 @@ export const fateServer = createFateServer({
         const result = await source.resolveById({
           ctx,
           id: commentId,
-          input: { select },
+          input: { select, selectionArgs },
           view: commentDataView,
         });
         if (!result) {
@@ -186,6 +190,7 @@ export const fateServer = createFateServer({
         ctx,
         input,
         select,
+        selectionArgs,
       }: ResolverOptions<{ error?: 'boundary' | 'callSite'; id: string; slow?: boolean }>) => {
         if (input.slow) {
           await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -203,7 +208,7 @@ export const fateServer = createFateServer({
           throw new FateRequestError('NOT_FOUND', 'Post not found.');
         }
 
-        return resolvePost({ ctx, id: input.id, select });
+        return resolvePost({ ctx, id: input.id, select, selectionArgs });
       },
       type: 'Post',
     },
@@ -211,13 +216,13 @@ export const fateServer = createFateServer({
       input: z.object({
         id: z.string().min(1, 'Post id is required.'),
       }),
-      resolve: async ({ ctx, input, select }: ResolverOptions<{ id: string }>) => {
+      resolve: async ({ ctx, input, select, selectionArgs }: ResolverOptions<{ id: string }>) => {
         const updated = await unlikePostRecord(input.id);
         if (!updated) {
           throw new FateRequestError('NOT_FOUND', 'Post not found.');
         }
 
-        return resolvePost({ ctx, id: input.id, select });
+        return resolvePost({ ctx, id: input.id, select, selectionArgs });
       },
       type: 'Post',
     },
@@ -229,7 +234,7 @@ export const fateServer = createFateServer({
           .min(2, 'Name must be at least 2 characters.')
           .max(50, 'Name must be at most 32 characters.'),
       }),
-      resolve: async ({ ctx, input, select }: ResolverOptions<{ name: string }>) => {
+      resolve: async ({ ctx, input, select, selectionArgs }: ResolverOptions<{ name: string }>) => {
         const user = requireUser(ctx);
 
         await auth.api.updateUser({
@@ -240,7 +245,7 @@ export const fateServer = createFateServer({
         const result = await source.resolveById({
           ctx,
           id: user.id,
-          input: { select },
+          input: { select, selectionArgs },
           view: userDataView,
         });
         if (!result) {

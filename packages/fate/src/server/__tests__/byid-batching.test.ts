@@ -44,7 +44,7 @@ const requestFor =
   async (operations: Array<FateOperation>) => {
     const response = await server.handleRequest(
       new Request('http://localhost/fate', {
-        body: JSON.stringify({ operations, version: 1 }),
+        body: JSON.stringify({ operations, version: 4 }),
         headers: { 'content-type': 'application/json' },
         method: 'POST',
       }),
@@ -147,9 +147,9 @@ test('does not merge byId operations with different selections', async () => {
 
 test('only combines equal arguments in read-only requests', async () => {
   const { byIds, request } = setup();
-  const a = { ...byId('1', ['a']), args: { locale: 'en' } };
-  const b = { ...byId('2', ['b']), args: { locale: 'fr' } };
-  await request([a, b, { ...byId('3', ['c']), args: { locale: 'en' } }]);
+  const a = { ...byId('1', ['a']), selectionArgs: { name: { locale: 'en' } } };
+  const b = { ...byId('2', ['b']), selectionArgs: { name: { locale: 'fr' } } };
+  await request([a, b, { ...byId('3', ['c']), selectionArgs: { name: { locale: 'en' } } }]);
   expect(byIds.mock.calls.map(([{ ids }]) => ids)).toEqual([['a', 'c'], ['b']]);
   byIds.mockClear();
   await request([

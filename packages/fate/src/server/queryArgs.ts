@@ -1,23 +1,18 @@
-import { isRecord } from '../record.ts';
-import type { AnyRecord } from '../types.ts';
+import type { SelectionArgs } from '../types.ts';
 
-/**
- * Narrows nested args to the slice relevant for a particular selection path.
- */
-export function getScopedArgs(args: AnyRecord | undefined, path: string): AnyRecord | undefined {
-  if (!args) {
-    return undefined;
+export { getArgsAtPath as getScopedArgs } from '../args.ts';
+
+// A nested source starts its own selection at the reference or list.
+export function nestedArgs(selectionArgs: SelectionArgs | undefined, path: string) {
+  if (!selectionArgs) {
+    return;
   }
-
-  const segments = path.split('.');
-  let current: unknown = args;
-
-  for (const segment of segments) {
-    if (!isRecord(current)) {
-      return undefined;
+  const prefix = path + '.';
+  let result: SelectionArgs | undefined;
+  for (const key of Object.keys(selectionArgs)) {
+    if (key.startsWith(prefix)) {
+      (result ??= Object.create(null))[key.slice(prefix.length)] = selectionArgs[key];
     }
-    current = current[segment];
   }
-
-  return isRecord(current) ? current : undefined;
+  return result;
 }

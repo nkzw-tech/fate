@@ -1,10 +1,9 @@
 import { isDate, isRecord } from './record.ts';
 import { SelectionPlan } from './selection.ts';
 import { ResolvedArgsPayload } from './transport.ts';
-import { AnyRecord } from './types.ts';
+import { SelectionArgs, AnyRecord } from './types.ts';
 
-export const isArgumentRecord = (value: unknown): value is AnyRecord =>
-  isRecord(value) && !isDate(value);
+const isArgumentRecord = (value: unknown): value is AnyRecord => isRecord(value) && !isDate(value);
 
 const ensureSerializable = (value: unknown, path: string) => {
   const type = typeof value;
@@ -144,47 +143,16 @@ const mergeArgs = (target: AnyRecord, source: AnyRecord) => {
   }
 };
 
-export const resolvedArgsFromPlan = (plan?: SelectionPlan): ResolvedArgsPayload | undefined => {
-  if (!plan || plan.args.size === 0) {
-    return undefined;
+export const resolvedArgsFromPlan = (plan?: SelectionPlan): SelectionArgs | undefined => {
+  if (!plan?.args.size) {
+    return;
   }
-
-  const result: AnyRecord = Object.create(null);
-
-  for (const [path, entry] of plan.args.entries()) {
-    if (path === '') {
-      mergeArgs(result, entry.value);
-      continue;
+  let result: SelectionArgs | undefined;
+  for (const [path, entry] of plan.args) {
+    if (path) {
+      (result ??= Object.create(null))[path] = entry.value;
     }
-
-    const segments = path.split('.');
-    let current = result;
-
-    segments.forEach((segment, index) => {
-      const isLeaf = index === segments.length - 1;
-
-      if (isLeaf) {
-        const existing = current[segment];
-        if (isArgumentRecord(existing)) {
-          mergeArgs(existing, entry.value);
-        } else {
-          current[segment] = cloneArgs(entry.value, path);
-        }
-        return;
-      }
-
-      const existing = current[segment];
-      if (isArgumentRecord(existing)) {
-        current = existing;
-        return;
-      }
-
-      const next: AnyRecord = Object.create(null);
-      current[segment] = next;
-      current = next;
-    });
   }
-
   return result;
 };
 
@@ -208,74 +176,28 @@ export const combineArgsPayload = (
   return result;
 };
 
-export const getArgsAtPath = (
-  payload: ResolvedArgsPayload | undefined,
-  path: string,
-): AnyRecord | undefined => {
-  if (!payload) {
-    return undefined;
+export const scopeArgsPayload = (
+  args: AnyRecord | undefined,
+  scope: string,
+  plan?: SelectionPlan,
+) => {
+  let result: SelectionArgs | undefined;
+  if (args) {
+    result = Object.create(null) as SelectionArgs;
+    result[scope] = args;
   }
-
-  if (path === '') {
-    return payload;
-  }
-
-  const segments = path.split('.');
-  let current: unknown = payload;
-
-  for (const segment of segments) {
-    if (!isArgumentRecord(current) || !Object.hasOwn(current, segment)) {
-      return undefined;
-    }
-    current = current[segment];
-    if (current === undefined) {
-      return undefined;
-    }
-  }
-
-  return isArgumentRecord(current) ? current : undefined;
-};
-
-export const applyArgsPayloadToPlan = (plan: SelectionPlan, payload: ResolvedArgsPayload) => {
-  for (const [path, entry] of plan.args.entries()) {
-    const actual = path === '' ? payload : getArgsAtPath(payload, path);
-    if (!actual) {
-      continue;
-    }
-    const cloned = cloneArgs(actual, path);
-    const prefix = path ? `${path}.` : '';
-    for (const childPath of plan.args.keys()) {
-      if (childPath !== path && childPath.startsWith(prefix)) {
-        const child = childPath.slice(prefix.length).split('.')[0];
-        if (!Object.hasOwn(entry.value, child)) {
-          delete cloned[child];
-        }
+  if (plan) {
+    for (const [path, entry] of plan.args) {
+      if (path) {
+        (result ??= Object.create(null))[scope + '.' + path] = entry.value;
       }
     }
-    const ignoreKeys = entry.ignoreKeys ? getConnectionWindowIgnoreKeys(cloned) : undefined;
-    const hash = ignoreKeys ? hashConnectionArgs(cloned, ignoreKeys) : hashArgs(cloned);
-    plan.args.set(path, { hash, ignoreKeys, value: cloned });
   }
-};
-
-export const scopeArgsPayload = (
-  args: ResolvedArgsPayload,
-  scope: string,
-): ResolvedArgsPayload | undefined => {
-  const segments = scope.split('.');
-  const result: AnyRecord = Object.create(null);
-  let current = result;
-
-  segments.forEach((segment, index) => {
-    if (index === segments.length - 1) {
-      current[segment] = args;
-      return;
-    }
-
-    const next: AnyRecord = Object.create(null);
-    current[segment] = next;
-    current = next;
-  });
-
   return result;
 };
+
+export function getArgsAtPath(selectionArgs: AnyRecord | undefined, path: string) {
+  const value =
+    selectionArgs && Object.hasOwn(selectionArgs, path) ? selectionArgs[path] : undefined;
+  return isRecord(value) ? value : undefined;
+}

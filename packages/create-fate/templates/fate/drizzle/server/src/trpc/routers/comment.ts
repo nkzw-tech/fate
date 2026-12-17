@@ -1,4 +1,4 @@
-import { connectionArgs } from '@nkzw/fate/server';
+import { selectionArgs } from '@nkzw/fate/server';
 import type { DrizzleQueryExtra } from '@nkzw/fate/server/drizzle';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -22,10 +22,10 @@ export const commentRouter = router({
   add: procedure
     .input(
       z.object({
-        args: connectionArgs,
         content: z.string().min(1, 'Content is required'),
         postId: z.string().min(1, 'Post id is required'),
         select: z.array(z.string()),
+        selectionArgs,
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -77,9 +77,9 @@ export const commentRouter = router({
   delete: procedure
     .input(
       z.object({
-        args: connectionArgs.optional(),
         id: z.string().min(1, 'Comment id is required'),
         select: z.array(z.string()).default([]),
+        selectionArgs,
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -98,7 +98,7 @@ export const commentRouter = router({
       const post = await fate.resolveById({
         ctx,
         id: postId,
-        input: { args: input.args, select: ['commentCount', 'id'] },
+        input: { select: ['commentCount', 'id'], selectionArgs: input.selectionArgs },
         view: postSummaryDataView,
       });
 

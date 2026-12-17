@@ -139,7 +139,7 @@ test('custom native lists receive bounded defaults and cannot overread through a
     new Request('http://local/fate', {
       body: JSON.stringify({
         operations: [{ id: '1', kind: 'list', name: 'search', select: ['id'] }],
-        version: 1,
+        version: 4,
       }),
       method: 'POST',
     }),

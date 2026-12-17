@@ -318,6 +318,7 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
 
       client.request({ selectedMap: { args: { filter: { biome: 'Grassland' } }, view: MapView } });
       client.request({ selectedMap: { args: { filter: { biome: 'Desert', biomes: ['Grassland'], next: null } }, view: MapView } });
+      // @ts-expect-error Field arguments belong on the view, even if the root has no arguments.
       client.request({ viewer: { args: { state: { biome: 'Desert' } }, view: MapView } });
       client.request({ viewer: { view: MapView } });
       client.request({ optionalMap: { view: MapView } });

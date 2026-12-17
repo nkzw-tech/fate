@@ -38,7 +38,7 @@ test('Drizzle resolves numeric primary keys', async () => {
     sizes.length = 0;
     const response = await server.handleRequest(
       new Request('http://local/fate', {
-        body: JSON.stringify({ operations, version: 1 }),
+        body: JSON.stringify({ operations, version: 4 }),
         method: 'POST',
       }),
     );
@@ -75,7 +75,7 @@ test('native Drizzle lists can paginate using cursors from numeric primary keys'
         new Request('http://local/fate', {
           body: JSON.stringify({
             operations: [{ args, id: '1', kind: 'list', name: 'posts', select: ['id'] }],
-            version: 1,
+            version: 4,
           }),
           method: 'POST',
         }),
@@ -139,7 +139,7 @@ test('nested Drizzle lists can paginate using cursors from numeric primary keys'
         await adapter.resolveById({
           ctx: {},
           id: 'post',
-          input: { args: { comments: args }, select: ['comments.id'] },
+          input: { select: ['comments.id'], selectionArgs: { comments: args } },
           view: postView,
         })
       )?.comments as ConnectionResult<Comment>;

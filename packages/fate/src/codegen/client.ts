@@ -295,7 +295,7 @@ export const createClientSource = ({
     ({ entityType, name, procedure, router }) =>
       `'${name}': mutation<
   ${entityType},
-  RouterInputs['${router}']['${procedure}'],
+  Omit<RouterInputs['${router}']['${procedure}'], 'select' | 'selectionArgs'>,
   RouterOutputs['${router}']['${procedure}']
 >('${entityType}'),`,
   );
@@ -303,12 +303,12 @@ export const createClientSource = ({
   const byIdLines = byIdEntries.map(
     ({ entityType, router }) =>
       `${entityType}: (client: TRPCClientType) => ({
-  args,
+  selectionArgs,
   ids,
   select,
-}: { args?: Record<string, unknown>; ids: Array<string | number>; select: Array<string> }) =>
+}: { selectionArgs?: Record<string,Record<string,unknown>>; ids: Array<string | number>; select: Array<string> }) =>
   client.${router}.byId.query({
-    args,
+    selectionArgs,
     ids: ids.map(String),
     select,
   }),`,
@@ -613,10 +613,6 @@ const createGraphQLClientSource = ({
       argumentSchema,
     );
   }
-  const selectionTypes = [
-    ...transportTypes,
-    ...inferredTypes.filter((entry) => !transportTypes.some((type) => type.type === entry.type)),
-  ];
   const mutationInputType = (name: string, field: string, inputArg?: false | string) => {
     if (!argumentSchema) {
       return `GraphQLMutationInput<typeof ${graphQLConfigExportName}.mutations['${name}']>`;
@@ -659,45 +655,15 @@ const createGraphQLClientSource = ({
       }
     }
   }
-  const selectionArguments = argumentSchema
-    ? `
-export type GraphQLSelectionArguments = {
-${selectionTypes
-  .map(
-    ({ fields, type }) => `  ${JSON.stringify(type)}: {
-${Object.entries(argumentSchema.fields[type] ?? {})
-  .flatMap(([field, args]) => {
-    const relation = fields?.[field];
-    const child =
-      relation &&
-      ('type' in relation
-        ? relation.type
-        : 'embedded' in relation
-          ? relation.embedded
-          : relation.listOf);
-    if (!child && !Object.keys(args).length) {
-      return [];
-    }
-    const contract = Object.keys(args).length
-      ? `GraphQLFieldArguments[${JSON.stringify(type)}][${JSON.stringify(field)}]`
-      : '';
-    return [
-      `    ${JSON.stringify(field)}?: ${[contract, child ? `GraphQLSelectionArguments[${JSON.stringify(child)}]` : ''].filter(Boolean).join(' & ')};`,
-    ];
-  })
-  .join('\n')}
-  };`,
-  )
-  .join('\n')}
-};`
-    : '';
-  const rootArgumentsType = (name: string, type: string) => {
+  const rootArgumentsType = (name: string) => {
     if (!argumentSchema) {
       return '';
     }
     const field = graphQLConfig.roots?.[name]?.field ?? name;
-    const args = argumentSchema.fields[argumentSchema.queryType][field];
-    return `, ${Object.keys(args).length ? `GraphQLFieldArguments[${JSON.stringify(argumentSchema.queryType)}][${JSON.stringify(field)}] & ` : ''}GraphQLSelectionArguments[${JSON.stringify(type)}]`;
+    if (!Object.keys(argumentSchema.fields[argumentSchema.queryType][field]).length) {
+      return ', Record<never, never>';
+    }
+    return `, GraphQLFieldArguments[${JSON.stringify(argumentSchema.queryType)}][${JSON.stringify(field)}]`;
   };
   const byIdTypes = argumentSchema
     ? [
@@ -749,7 +715,7 @@ ${Object.entries(argumentSchema.fields[type] ?? {})
   pagination: import('${clientModule}').Pagination;
 }${nullableRoot(name) ? ' | null' : ''}`
             : `${root.type}${nullableRoot(name) || !argumentSchema ? ' | null' : ''}`
-        }, '${root.type}'${rootArgumentsType(name, root.type)}>('${root.type}'),`,
+        }, '${root.type}'${rootArgumentsType(name)}>('${root.type}'),`,
       })),
     ...Object.entries(graphQLConfig.roots ?? {})
       .filter(([, root]) => root.embedded)
@@ -757,7 +723,7 @@ ${Object.entries(argumentSchema.fields[type] ?? {})
         name,
         type: '__value__',
         value: argumentSchema
-          ? `'${name}': clientValueRoot<GraphQLSelectedResult<GraphQLResponses[${JSON.stringify(argumentSchema.queryType)}][${JSON.stringify(graphQLConfig.roots?.[name]?.field ?? name)}]>, GraphQLFieldArguments[${JSON.stringify(argumentSchema.queryType)}][${JSON.stringify(graphQLConfig.roots?.[name]?.field ?? name)}]>(),`
+          ? `'${name}': clientValueRoot<GraphQLSelectedResult<GraphQLResponses[${JSON.stringify(argumentSchema.queryType)}][${JSON.stringify(graphQLConfig.roots?.[name]?.field ?? name)}]>${rootArgumentsType(name)}>(),`
           : `'${name}': clientValueRoot<GraphQLRootOutput<typeof ${graphQLConfigExportName}.roots['${name}']>, GraphQLRootInput<typeof ${graphQLConfigExportName}.roots['${name}']>>(),`,
       })),
   ].sort((a, b) => a.name.localeCompare(b.name));
@@ -870,7 +836,6 @@ ${typeImportLine}import { clientRoot, createClient, createGraphQLTransport${Obje
 
 ${argumentSchema ? createGraphQLSchemaSource(argumentSchema, graphQLConfig.scalars) : ''}
 ${entityAliases}
-${selectionArguments}
 type GraphQLTransportMutations = ${mutationMapType};
 
 const graphQL = ${formatGraphQLObject(graphQLRuntimeConfig)} as const;

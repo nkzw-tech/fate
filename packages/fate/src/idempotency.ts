@@ -64,6 +64,7 @@ export function createMutationIdempotency<
       name,
       resolve,
       select,
+      selectionArgs,
     }: MutationIdempotencyOptions<Context, Result>): Promise<Result> {
       const scope = await options.scope(ctx);
       if (!scope || scope !== identity.scope) {
@@ -102,7 +103,14 @@ export function createMutationIdempotency<
       };
       validateLifetime();
       const fingerprint = JSON.stringify(
-        encodeHydrationValue(sortObjectKeys({ input, name, select: [...select].sort() })),
+        encodeHydrationValue(
+          sortObjectKeys({
+            input,
+            name,
+            select: [...select].sort(),
+            ...(selectionArgs && { selectionArgs }),
+          }),
+        ),
       );
       return options.store.transaction(ctx, scope, identity.id, async (transaction) => {
         validateLifetime();

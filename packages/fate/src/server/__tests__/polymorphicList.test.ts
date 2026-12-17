@@ -161,7 +161,7 @@ test.each(['native', 'trpc'] as const)(
       expect.objectContaining({
         ids: ['1'],
         plan: expect.objectContaining({
-          args: expect.objectContaining({ name: { prefix: '@' } }),
+          args: { first: 3 },
           selectedPaths: new Set(['id', 'name', 'privateLabel']),
         }),
       }),
@@ -237,7 +237,7 @@ test('keeps mixed-list-only sources out of native by-ID reads', async () => {
           { id: '2', ids: ['secret'], kind: 'byId', select: ['body'], type: 'Document' },
           { id: '3', ids: ['public'], kind: 'byId', select: ['id'], type: 'Post' },
         ],
-        version: 1,
+        version: 4,
       }),
       headers: { 'content-type': 'application/json' },
       method: 'POST',
@@ -333,7 +333,7 @@ test('refreshes mixed live lists through the subscriber’s scoped list query', 
           operations: [
             { id: 'sub', kind: 'subscribeConnection', procedure: 'feed', select, type: 'FeedItem' },
           ],
-          version: 1,
+          version: 3,
         }),
         headers: { 'content-type': 'application/json' },
         method: 'POST',

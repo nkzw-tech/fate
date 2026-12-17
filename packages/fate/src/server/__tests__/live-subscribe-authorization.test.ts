@@ -86,7 +86,7 @@ test('the fixture lets each user read only their own User record', async () => {
       new Request('http://local/fate', {
         body: JSON.stringify({
           operations: [{ id: 'q', ids: ['alice'], kind: 'byId', select: ['id'], type: 'User' }],
-          version: 1,
+          version: 4,
         }),
         headers: { 'content-type': 'application/json', 'x-user': userId },
         method: 'POST',
@@ -219,7 +219,7 @@ const openAs = async (server: ReturnType<typeof createServer>['server'], userId:
         body: JSON.stringify({
           connectionId,
           operations,
-          version: 1,
+          version: 3,
         }),
         headers,
         method: 'POST',

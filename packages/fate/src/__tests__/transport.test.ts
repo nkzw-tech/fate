@@ -13,14 +13,15 @@ test('passes selection when fetching by id', async () => {
     client,
   });
 
-  await transport.fetchById('Post', ['post-1'], new Set(['content', 'author.id']));
+  const selectionArgs = { 'author.id': { format: 'hex' } };
+  await transport.fetchById('Post', ['post-1'], new Set(['content', 'author.id']), selectionArgs);
 
   expect(byIdResolver).toHaveBeenCalledWith(client);
   expect(call).toHaveBeenCalledTimes(1);
   expect(call).toHaveBeenCalledWith({
-    args: undefined,
     ids: ['post-1'],
     select: ['content', 'author.id'],
+    selectionArgs,
   });
 });
 
@@ -135,11 +136,13 @@ test('passes selection when fetching queries', async () => {
     },
   });
 
-  await transport.fetchQuery?.('viewer', new Set(['id', 'name']), { greeting: 'hi' });
+  const args = { name: { startsWith: 'A' } };
+  const selectionArgs = { name: { locale: 'ja' } };
+  await transport.fetchQuery?.('viewer', new Set(['id', 'name']), args, { selectionArgs });
 
   expect(queryResolver).toHaveBeenCalledWith(client);
   expect(call).toHaveBeenCalledTimes(1);
-  expect(call).toHaveBeenCalledWith({ args: { greeting: 'hi' }, select: ['id', 'name'] });
+  expect(call).toHaveBeenCalledWith({ args, select: ['id', 'name'], selectionArgs });
 });
 
 test('throws when fetching queries without configured resolvers', async () => {
@@ -172,16 +175,19 @@ test('passes selection when invoking mutations', async () => {
 
   await transport.mutate?.(
     'post.create',
-    { content: 'Kiwi', id: 'post-1' },
+    { args: { content: 'raw' }, content: 'Kiwi', id: 'post-1' },
     new Set(['id', 'content']),
+    { content: { format: 'html' } },
   );
 
   expect(mutationResolver).toHaveBeenCalledWith(client);
   expect(call).toHaveBeenCalledTimes(1);
   expect(call).toHaveBeenCalledWith({
+    args: { content: 'raw' },
     content: 'Kiwi',
     id: 'post-1',
     select: ['id', 'content'],
+    selectionArgs: { content: { format: 'html' } },
   });
 });
 
@@ -216,7 +222,10 @@ test('forwards read signals to tRPC query options without adding them to inputs'
   await transport.fetchById('Post', ['1'], ['id'], undefined, { signal });
   await transport.fetchList!('posts', ['id'], undefined, { signal });
   await transport.fetchQuery!('viewer', ['id'], undefined, { signal });
-  expect(byId).toHaveBeenCalledWith({ args: undefined, ids: ['1'], select: ['id'] }, { signal });
+  expect(byId).toHaveBeenCalledWith(
+    { ids: ['1'], select: ['id'], selectionArgs: undefined },
+    { signal },
+  );
   expect(list).toHaveBeenCalledWith({ args: undefined, select: ['id'] }, { signal });
   expect(query).toHaveBeenCalledWith({ args: undefined, select: ['id'] }, { signal });
 });

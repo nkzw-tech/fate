@@ -52,7 +52,7 @@ const requestProfiles = async (view: DataView<Profile>, select: Array<string>) =
       new Request('http://localhost/fate', {
         body: JSON.stringify({
           operations: [{ id: 'op', ids: ['1'], kind: 'byId', select, type: 'Profile' }],
-          version: 1,
+          version: 4,
         }),
         headers: { 'content-type': 'application/json' },
         method: 'POST',

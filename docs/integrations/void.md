@@ -608,7 +608,7 @@ export default function PostPage(props: Props) {
 }
 ```
 
-Set `requestMode` on `VoidFateClient` to choose a [default request mode](/guide/requests#request-modes), for example `requestMode={{ staleAfter: 60_000 }}`. Equivalent inline values keep the same client. Changing the policy creates a new client.
+Set `requestMode` on `VoidFateClient` to choose a [default request mode](/guide/requests#request-modes), for example by passing `{ staleAfter: 60_000 }`. Equivalent inline values keep the same client. Changing the policy creates a new client.
 
 `usePageRequest` inherits the nearest `FatePage` mode and uses the client default outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook shares the visit's revalidation unless the effective mode is `network-only`. Plain `useRequest` uses the client default unless you pass a mode.
 
