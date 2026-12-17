@@ -4,7 +4,7 @@ import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { sqliteTable, text as sqliteText } from 'drizzle-orm/sqlite-core';
 import { drizzle } from 'drizzle-orm/sqlite-proxy';
 import { expect, test } from 'vite-plus/test';
-import { computed, count, dataView, list, memo, resolver } from '../dataView.ts';
+import { count, dataView, list, memo, resolver } from '../dataView.ts';
 import { createDrizzleSourceAdapter } from '../drizzle.ts';
 import { createSourcePlan } from '../source.ts';
 
@@ -632,7 +632,7 @@ test('Drizzle computed counts can use hidden schema relations', async () => {
   }));
 
   const postSummaryView = dataView<{ commentCount?: number; id: string }>('Post')({
-    commentCount: computed<{ commentCount?: number; id: string }, number>({
+    commentCount: memo<{ commentCount?: number; id: string }, number>({
       resolve: (_item, deps) => (deps.count as number) ?? 0,
       select: {
         count: count('comments'),
@@ -713,7 +713,7 @@ test('Drizzle computed counts support many-to-many relations', async () => {
   let countWhereColumns: Record<string, unknown> | undefined;
   const postView = dataView<{ id: string; tagCount?: number }>('Post')({
     id: true,
-    tagCount: computed<{ id: string; tagCount?: number }, number>({
+    tagCount: memo<{ id: string; tagCount?: number }, number>({
       resolve: (_item, deps) => (deps.count as number) ?? 0,
       select: {
         count: count('tags', {

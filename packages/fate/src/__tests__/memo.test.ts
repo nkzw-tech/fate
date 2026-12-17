@@ -1,24 +1,9 @@
 import { expect, expectTypeOf, test } from 'vite-plus/test';
-import { computed, memo } from '../index.ts';
-import {
-  computed as serverComputed,
-  memo as serverMemo,
-  type ComputedField,
-  type ComputedSelection,
-  type MemoField,
-  type MemoSelection,
-} from '../server.ts';
+import { memo } from '../index.ts';
+import { memo as serverMemo } from '../server.ts';
 
-test('memo preserves the legacy helper and field types across client and server exports', () => {
-  expect(computed).toBe(memo);
+test('memo infers dependencies across client and server exports', () => {
   expect(serverMemo).toBe(memo);
-  expect(serverComputed).toBe(memo);
-  expectTypeOf(computed).toEqualTypeOf(memo);
-  expectTypeOf<ComputedField<{ value: number }, number, unknown>>().toEqualTypeOf<
-    MemoField<{ value: number }, number, unknown>
-  >();
-  expectTypeOf<ComputedSelection>().toEqualTypeOf<MemoSelection>();
-
   const field = serverMemo({
     resolve: (_item: { value: number }, { value }): number => {
       expectTypeOf(value).toEqualTypeOf<number>();

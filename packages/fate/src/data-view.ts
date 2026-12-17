@@ -407,12 +407,6 @@ export function memo<
   };
 }
 
-/**
- * @deprecated Use `memo` instead.
- * @hidden
- */
-export const computed = memo;
-
 type NonNullish<T> = Exclude<T, null | undefined>;
 
 type WithNullish<Original, Value> = null extends Original
@@ -494,20 +488,3 @@ export type Entity<
   Name extends string,
   Replacements extends Record<string, unknown> = Record<never, never>,
 > = WithTypename<Omit<DataViewResult<TView>, keyof Replacements> & Replacements, Name>;
-
-/**
- * @deprecated Use `MemoField` instead.
- * @hidden
- */
-export type ComputedField<
-  Item extends AnyRecord,
-  Result,
-  Context,
-  Select extends Record<string, MemoSelection> | undefined = Record<string, MemoSelection>,
-> = MemoField<Item, Result, Context, Select>;
-
-/**
- * @deprecated Use `MemoSelection` instead.
- * @hidden
- */
-export type ComputedSelection = MemoSelection;

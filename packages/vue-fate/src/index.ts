@@ -83,7 +83,6 @@ export {
   clientSchema,
   dataView,
   list,
-  computed,
   memo,
   field,
   type ClientSchema,

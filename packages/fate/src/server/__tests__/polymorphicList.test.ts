@@ -13,7 +13,7 @@ import type { AnyRecord, ViewRef } from '../../types.ts';
 import { view } from '../../view.ts';
 import { viewFor } from '../../viewFor.ts';
 import { withConnection } from '../connection.ts';
-import { computed, dataView, list, type DataView } from '../dataView.ts';
+import { memo, dataView, list, type DataView } from '../dataView.ts';
 import { createSourceRegistry } from '../executor.ts';
 import { createFateServer, type InferFateAPI } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
@@ -31,7 +31,7 @@ test.each(['native', 'trpc'] as const)(
     const userView = dataView<User>('User')({
       id: true,
       name: true,
-      privateLabel: computed<User, string>({
+      privateLabel: memo<User, string>({
         authorize: () => false,
         resolve: () => 'private',
       }),

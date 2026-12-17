@@ -4,7 +4,7 @@ import { alias } from '../alias.ts';
 import { clientSchema, type EntityOf } from '../client-schema.ts';
 import { createClient } from '../client.ts';
 import { createGraphQLArgumentSchema } from '../codegen/graphql.ts';
-import { computed, dataView, field } from '../data-view.ts';
+import { memo, dataView, field } from '../data-view.ts';
 import { graphQLOutputRelations } from '../graphqlSchema.ts';
 import { createGraphQLTransport, graphqlValueRoot } from '../graphqlTransport.ts';
 import { mutation, valueMutation } from '../mutation.ts';
@@ -2073,7 +2073,7 @@ test.each([false, true])(
           Post: {
             defaults: () => ({}),
             view: dataView<{ title: string }>('Post')({
-              displayTitle: computed<{ title: string }, string>({
+              displayTitle: memo<{ title: string }, string>({
                 resolve: (_item, { title }) => `Title: ${title}`,
                 select: {
                   title: field('title', parameterized ? { args: { locale: 'ja' } } : undefined),

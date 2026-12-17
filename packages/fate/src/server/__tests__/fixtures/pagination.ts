@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { drizzle } from 'drizzle-orm/sqlite-proxy';
-import { computed, count as countOf, dataView, list } from '../../dataView.ts';
+import { memo, count as countOf, dataView, list } from '../../dataView.ts';
 import { createDrizzleSourceAdapter } from '../../drizzle.ts';
 import { createSourcePlan } from '../../source.ts';
 
@@ -85,7 +85,7 @@ export function paginationFixture(
     tags: Array<{ id: number }>;
   }>('Parent')({
     children: list(child),
-    filtered: computed({
+    filtered: memo({
       resolve: (_, deps) => deps.matching as number,
       select: { matching: countOf('children', { where: { rank: 2 } }) },
     }),

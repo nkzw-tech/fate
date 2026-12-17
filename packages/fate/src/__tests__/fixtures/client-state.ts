@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { clientSchema } from '../../client-schema.ts';
 import { createClient } from '../../client.ts';
-import { computed, dataView, field, list } from '../../server/dataView.ts';
+import { memo, dataView, field, list } from '../../server/dataView.ts';
 import { view } from '../../view.ts';
 
 export type Item = { __typename: 'Item'; done: boolean; id: string; title: string };
@@ -35,7 +35,7 @@ export function createClientStateFixture(recordCount: number) {
     count: true,
     id: true,
     items: list(item),
-    titles: computed({
+    titles: memo({
       resolve: (_item: State, { titles = [] }) => titles.join(', '),
       select: { titles: field('items.title') },
     }),

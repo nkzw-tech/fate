@@ -11,7 +11,7 @@ import { mutation } from '../mutation.ts';
 import { createPersistence } from '../persistence.ts';
 import type { RefetchConfig } from '../refetch.ts';
 import { clientRoot } from '../root.ts';
-import { computed, dataView, field } from '../server/dataView.ts';
+import { memo, dataView, field } from '../server/dataView.ts';
 import type { Transport } from '../transport.ts';
 import { ConnectionTag, type ConnectionMetadata } from '../types.ts';
 import type { ViewSelection } from '../types.ts';
@@ -149,7 +149,7 @@ test('computed relationships include the locators needed to refetch their childr
         User: {
           defaults: () => ({}),
           view: dataView<User>('User')({
-            friendIds: computed({
+            friendIds: memo({
               resolve: (_user: User, { ids = [] }) => ids.join(', '),
               select: { ids: field('friends.id') },
             }),

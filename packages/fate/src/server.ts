@@ -18,8 +18,6 @@ export type {
   MemoSelectInput,
   NormalizeMemoSelect,
   ResolverField,
-  ComputedField,
-  ComputedSelection,
   MemoField,
   MemoSelection,
   CountSelection,
@@ -67,7 +65,6 @@ export type {
 
 export { FateRequestError } from './protocol.ts';
 export {
-  computed,
   memo,
   count,
   createResolver,

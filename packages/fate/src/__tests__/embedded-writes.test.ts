@@ -5,7 +5,7 @@ import { createClient } from '../client.ts';
 import { createPersistence } from '../persistence.ts';
 import { clientRoot } from '../root.ts';
 import { getSelectionPlan } from '../selection.ts';
-import { computed, dataView, field } from '../server/dataView.ts';
+import { memo, dataView, field } from '../server/dataView.ts';
 import { ConnectionTag, type ConnectionMetadata, type SelectionOf } from '../types.ts';
 import { view } from '../view.ts';
 import { memoryStorage } from './persistenceStorage.ts';
@@ -39,7 +39,7 @@ test('client extensions preserve embedded paths, arguments and values', async ()
         User: {
           defaults: () => ({}),
           view: dataView<User>('User')({
-            characterName: computed({
+            characterName: memo({
               resolve: (_user: User, { name }) => name,
               select: { name: field('character.detail.name') },
             }),

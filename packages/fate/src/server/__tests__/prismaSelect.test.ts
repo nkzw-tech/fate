@@ -1,6 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 import {
-  computed,
+  memo,
   count,
   createResolver,
   createViewPlan,
@@ -44,7 +44,7 @@ test('toPrismaSelect matches createResolver output for view plans', () => {
 
 test('toPrismaSelect includes computed dependencies', () => {
   const userView = dataView<{ email: string; id: string }>('User')({
-    email: computed<{ email: string; id: string }, string>({
+    email: memo<{ email: string; id: string }, string>({
       resolve: (_item, deps) => deps.email as string,
       select: {
         email: field('email'),
@@ -54,7 +54,7 @@ test('toPrismaSelect includes computed dependencies', () => {
   });
 
   const postView = dataView<{ _count?: { comments: number }; id: string }>('Post')({
-    commentCount: computed<{ _count?: { comments: number }; id: string }, number>({
+    commentCount: memo<{ _count?: { comments: number }; id: string }, number>({
       resolve: (_item, deps) => (deps.count as number) ?? 0,
       select: {
         count: count('comments'),
@@ -90,7 +90,7 @@ test('toPrismaSelect includes computed dependencies', () => {
 
 test('toPrismaSelect skips conflicting filtered counts on the same relation', () => {
   const eventView = dataView<{ id: string }>('Event')({
-    goingCount: computed<{ id: string }, number>({
+    goingCount: memo<{ id: string }, number>({
       resolve: (_item, deps) => (deps.count as number) ?? 0,
       select: {
         count: count('attendees', {
@@ -99,7 +99,7 @@ test('toPrismaSelect skips conflicting filtered counts on the same relation', ()
       },
     }),
     id: true,
-    waitlistCount: computed<{ id: string }, number>({
+    waitlistCount: memo<{ id: string }, number>({
       resolve: (_item, deps) => (deps.count as number) ?? 0,
       select: {
         count: count('attendees', {
@@ -126,7 +126,7 @@ test.each([true, false])(
   (equal) => {
     type Post = { id: string };
     const since = (date: string) =>
-      computed<Post, number>({
+      memo<Post, number>({
         resolve: (_item, deps) => deps.count as number,
         select: { count: count('comments', { where: { createdAt: { gte: new Date(date) } } }) },
       });

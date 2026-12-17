@@ -15,6 +15,10 @@ Start with the callbacks that can change what a user is allowed to see. TypeScri
 3. **Check mutations.** Put write parameters in `input`. Put arguments for returned fields on `view` or `select`. The top-level mutation option `args` has been removed. A real property named `input.args` remains part of the write.
 4. **Check custom integrations.** Search for `createResolver`, `createSourcePlan`, `getScopedArgs`, `fetchQuery`, `fetchList`, `separateMutationSelectionArgs` and `GraphQLSelectionArguments`. See the [adapter changes](#adapter-changes) below.
 
+### Renaming memo helpers
+
+Replace the deprecated fate exports `computed`, `ComputedField` and `ComputedSelection` with `memo`, `MemoField` and `MemoSelection`, respectively. Keep `computed` imports from Vue unchanged.
+
 ### Moving arguments onto fields
 
 In 2.x, a request could pass `args: { id, name: { locale } }` to `user` and select `name: true`. In 3.0 that entire object goes to the root. To localize two fields, bind the locale to both.

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import { clientSchema, type EntityOf } from '../../client-schema.ts';
 import { createClient } from '../../client.ts';
-import { computed, dataView } from '../../server/dataView.ts';
+import { memo, dataView } from '../../server/dataView.ts';
 import { view } from '../../view.ts';
 
 const collect = globalThis.gc;
@@ -15,7 +15,7 @@ const schema = clientSchema({
     Payload: {
       defaults: (id) => ({ id, payload: { values: [] } }),
       view: dataView<{ id: string; payload: { values: Array<number> } }>('Payload')({
-        first: computed({
+        first: memo({
           resolve: () => {
             const result = { values: Array.from({ length: 1000 }, (_, i) => i) };
             watched.push(new WeakRef(result));
@@ -24,7 +24,7 @@ const schema = clientSchema({
         }),
         id: true,
         payload: true,
-        second: computed({
+        second: memo({
           resolve: () => {
             const result = { values: Array.from({ length: 1000 }, (_, i) => i + 1) };
             watched.push(new WeakRef(result));
