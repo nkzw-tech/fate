@@ -15,8 +15,6 @@ export interface ClientStateMigrationState {
 }
 
 export type ClientStatePersistenceOptions = Readonly<{
-  /** Previous hydration scope when importing an existing scope-keyed client graph. */
-  legacyScope?: string | undefined;
   /** Serialization limits for each saved entry. */
   limits?: HydrationLimitOptions | undefined;
   /** Separate budget for saved client state. Defaults to the persistence maxBytes. */
@@ -33,13 +31,7 @@ export function resolveClientStateOptions(
   options: ClientStatePersistenceOptions | undefined,
   defaultMaxBytes: number,
 ) {
-  const {
-    legacyScope,
-    limits,
-    maxBytes = defaultMaxBytes,
-    migrations = {},
-    version = 1,
-  } = options ?? {};
+  const { limits, maxBytes = defaultMaxBytes, migrations = {}, version = 1 } = options ?? {};
   if (!validVersion(version)) {
     throw new Error('fate: Client state version must be a positive safe integer.');
   }
@@ -54,7 +46,7 @@ export function resolveClientStateOptions(
     }
     steps.set(target, step);
   }
-  return { legacyScope, limits: resolveHydrationLimits(limits), maxBytes, steps, version };
+  return { limits: resolveHydrationLimits(limits), maxBytes, steps, version };
 }
 
 export function migrateClientState(

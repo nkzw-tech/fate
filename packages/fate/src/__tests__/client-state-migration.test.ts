@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { clientSchema, type EntityOf } from '../client-schema.ts';
 import { createClient } from '../client.ts';
 import { dataView, list } from '../data-view.ts';
-import { encodeHydrationValue } from '../hydration.ts';
 import {
   createPersistence,
   type ClientStateMigration,
@@ -268,31 +267,16 @@ test.each(['missing migration', 'throw', 'write failure'] as const)(
   },
 );
 
-test('imports a scope-keyed graph before upgrading and leaves the original copy intact', async () => {
+test('a fresh install reads only the current client state header', async () => {
   const storage = memoryStorage();
-  const legacyScope = 'old-scope';
-  const key = JSON.stringify(['workspace', 'client-state-v1', legacyScope]);
-  const legacy = encodeHydrationValue({
-    lists: [],
-    records: [['Workspace:main', { id: 'main', title: 'Legacy' }]],
-  });
-  await storage.writeBatch([[key, legacy]]);
-  const options = {
-    legacyScope,
-    migrations: { 2: (state) => state.renameField('Workspace', 'title', 'name') },
-    version: 2,
-  } satisfies ClientStatePersistenceOptions;
-  const first = openV2(storage, options);
+  const read = vi.spyOn(storage, 'read');
+  const client = openV2(storage, { version: 2 });
   try {
-    expect(await read(first)).toMatchObject({ archived: false, name: 'Legacy' });
+    await client.persistence!.ready;
+    expect(read.mock.calls.flat().filter((key) => key.includes('client-state-'))).toEqual([
+      JSON.stringify(['workspace', 'client-state-v2']),
+    ]);
   } finally {
-    first.persistence!.dispose();
-  }
-  expect(await storage.read(key)).toEqual(legacy);
-  const reopened = openV2(storage, { version: 2 });
-  try {
-    expect(await read(reopened)).toMatchObject({ archived: false, name: 'Legacy' });
-  } finally {
-    reopened.persistence!.dispose();
+    client.persistence!.dispose();
   }
 });

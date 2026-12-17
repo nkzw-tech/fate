@@ -462,8 +462,6 @@ fate runs migrations in order before views read the saved data, then saves the c
 
 If a migration fails, the previous saved version stays on disk. A tab running an older version reports an error if it tries to open or write data that has already been upgraded. New installations start at the configured version.
 
-_If you tested a development build that saved client state under its hydration scope, fate imports data for the current scope on first open. If the schema has changed since then, set `clientState.legacyScope` to the previous client's `dehydrate().scope`. The import treats that data as version 1 and keeps the original copy. Close tabs running the earlier build before importing._
-
 ## Client-only Template
 
 You can start with a complete client-only app using `create-fate`:

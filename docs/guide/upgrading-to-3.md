@@ -76,6 +76,10 @@ If you construct requests by hand, update the protocol `version` to `4` in both 
 
 Remove `live.allowLegacyConnections`. Custom native live clients must open the stream without a `connectionId` query parameter and use the secret from the `ready` event as `connectionId` in control POST bodies. Get a new secret on every reconnect. Void and GraphQL use their own live transports.
 
+### Saved client state
+
+Remove `clientState.legacyScope`. Only early development builds stored client state under the hydration scope. If you used one, open the app with fate 2.9.1 and the original scope first to import the data. Apps using released versions can keep their existing storage keys, schema versions and migrations.
+
 ## Deploying the upgrade
 
 1. Let pending offline mutations finish against the old server before switching clients. Keep their receipts and avoid clearing the mutation journal.

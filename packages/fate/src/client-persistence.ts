@@ -113,29 +113,6 @@ const getChanges = (
   };
 };
 
-const decodeEntries = <T>(
-  entries: unknown,
-  validate: (value: unknown) => value is T,
-): Map<string, T | null> => {
-  if (!Array.isArray(entries)) {
-    throw new Error('fate: Invalid persisted client state.');
-  }
-  const result = new Map<string, T | null>();
-  for (const entry of entries) {
-    if (
-      !Array.isArray(entry) ||
-      entry.length !== 2 ||
-      typeof entry[0] !== 'string' ||
-      result.has(entry[0]) ||
-      (entry[1] !== null && !validate(entry[1]))
-    ) {
-      throw new Error('fate: Invalid persisted client state entry.');
-    }
-    result.set(entry[0], entry[1]);
-  }
-  return result;
-};
-
 const isList = (value: unknown): value is List =>
   isRecord(value) && Array.isArray(value.ids) && value.ids.every((id) => typeof id === 'string');
 
@@ -238,7 +215,7 @@ export class ClientPersistence {
   constructor(
     private readonly client: FateClient<any, any, any>,
     private readonly storage: PersistenceStorage,
-    private readonly key: string,
+    key: string,
     private readonly options: ReturnType<typeof resolveClientStateOptions>,
     private readonly cache: PersistenceCache,
   ) {
@@ -310,34 +287,6 @@ export class ClientPersistence {
     return changes;
   }
 
-  private async loadLegacy() {
-    const key = JSON.stringify([
-      this.key,
-      'client-state-v1',
-      this.options.legacyScope ?? this.client.getPersistenceScope(),
-    ]);
-    await this.storage.exclusive(key, async () => {
-      const raw = await this.storage.read(key);
-      this.client.assertPersistenceActive();
-      if (raw === undefined) {
-        return;
-      }
-      const state = decodeHydrationValue(raw as Encoded);
-      if (!isRecord(state)) {
-        throw invalidState();
-      }
-      const next = {
-        lists: decodeEntries(state.lists, isList),
-        records: decodeEntries(state.records, isRecord),
-        references: decodeEntries(state.references ?? [], isReference),
-      };
-      migrateClientState(next, 1, this.options);
-      this.filterReferences(next);
-      await this.write(next);
-      this.publish(next);
-    });
-  }
-
   private async load(now?: number) {
     const header = await this.storage.read(this.storageKey);
     this.client.assertPersistenceActive();
@@ -345,7 +294,6 @@ export class ClientPersistence {
       if (this.header) {
         throw invalidState();
       }
-      await this.loadLegacy();
       return;
     }
     if (!isHeader(header)) {
