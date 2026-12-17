@@ -81,10 +81,10 @@
     "void": "^1.17.0"
   },
   "peerDependencies": {
-    "@nkzw/fate": "^2.0.0",
+    "@nkzw/fate": "workspace:^",
     "@void/react": "^1.17.0",
     "react": "^19.2.0",
-    "react-fate": "^2.0.0",
+    "react-fate": "workspace:^",
     "void": ">=1.17.0"
   },
   "peerDependenciesMeta": {

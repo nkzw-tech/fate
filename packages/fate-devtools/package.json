@@ -41,9 +41,9 @@
     "vite-plus": "catalog:"
   },
   "peerDependencies": {
-    "@nkzw/fate": "^2.0.0",
+    "@nkzw/fate": "workspace:^",
     "react": "^19.2.0",
-    "react-fate": "^2.0.0",
+    "react-fate": "workspace:^",
     "vite": "^6.0.0 || ^7.0.0 || ^8.0.0"
   },
   "peerDependenciesMeta": {
