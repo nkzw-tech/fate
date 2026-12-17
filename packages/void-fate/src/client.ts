@@ -26,13 +26,15 @@ export type ClientSchemaOptions<S extends ClientSchema> = {
 
 export function createVoidFateClient<S extends ClientSchema>(
   factory: typeof createFateClient,
-  options?: VoidClientOptions & ClientSchemaOptions<S>,
+  options?: VoidClientOptions<string> & ClientSchemaOptions<S>,
 ) {
   if (options?.clientMutations && !options.clientSchema) {
     throw new Error('void-fate: clientMutations requires a clientSchema.');
   }
   // oxlint-disable-next-line quality/no-chained-type-assertions -- Vite replaces the uncallable placeholder with the generated client factory.
-  const create = factory as unknown as (options?: VoidClientOptions) => FateClient<any, any>;
+  const create = factory as unknown as (
+    options?: VoidClientOptions<string>,
+  ) => FateClient<any, any>;
   const client = create(options);
   if (options?.clientSchema) {
     client.registerClientSchema(options.clientSchema, options.clientMutations);

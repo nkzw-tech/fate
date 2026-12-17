@@ -28,7 +28,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { FateClient, useFateClient, useRequest } from 'react-fate';
-import { createFateClient } from 'react-fate/client';
+import { type ClientMutations, createFateClient } from 'react-fate/client';
 import { type ClientSchemaOptions, createVoidFateClient } from './client.ts';
 import { registerPageClient, requestsFor } from './page-prefetch.ts';
 import {
@@ -61,12 +61,14 @@ export type VoidFatePersistenceOptions = Omit<
     storage?: PersistenceStorage | undefined;
   }>;
 
+type MutationName = keyof ClientMutations extends never ? string : keyof ClientMutations & string;
+
 export type VoidFateClientProps<S extends ClientSchema = ClientSchema> = ClientSchemaOptions<S> &
-  Omit<VoidClientOptions, 'persistence'> & {
+  Omit<VoidClientOptions<MutationName>, 'persistence'> & {
     children: ReactNode;
     /**
      * Saves loaded data and queued mutations for the signed-in user in the browser.
-     * Requires `userId`, and a server configured with `createVoidMutationIdempotency`.
+     * Requires `userId`. Durable server mutations also require `createVoidMutationIdempotency`.
      * Pass stable values for `clientState`, `filter`, `online` and `storage`: a new object or
      * function on each render creates a new client.
      */
@@ -88,6 +90,7 @@ export function VoidFateClient<const S extends ClientSchema>({
   children,
   clientMutations,
   clientSchema,
+  durableMutations: names,
   eventSource,
   fetch,
   headers,
@@ -124,6 +127,19 @@ export function VoidFateClient<const S extends ClientSchema>({
       ? (key ?? getVoidFatePersistenceKey(userId))
       : undefined;
 
+  // An inline list should not reset the cache and live subscriptions on every render.
+  const [previous, setPrevious] = useState(names);
+  const durableMutations =
+    names &&
+    previous &&
+    names.length === previous.length &&
+    names.every((name, index) => name === previous[index])
+      ? previous
+      : names;
+  if (durableMutations !== previous) {
+    setPrevious(durableMutations);
+  }
+
   const handleFieldError = useStableCallback(onFieldError);
   const handleLiveError = useStableCallback(onLiveError);
   const handleLiveStatus = useStableCallback(onLiveStatus);
@@ -132,6 +148,7 @@ export function VoidFateClient<const S extends ClientSchema>({
       createVoidFateClient(createFateClient, {
         clientMutations,
         clientSchema,
+        durableMutations,
         eventSource,
         fetch,
         headers,
@@ -165,6 +182,7 @@ export function VoidFateClient<const S extends ClientSchema>({
       clientMutations,
       clientSchema,
       clientState,
+      durableMutations,
       eventSource,
       fetch,
       filter,

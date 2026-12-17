@@ -5,6 +5,7 @@ import {
   dataView,
   type HydrationLimits,
 } from '@nkzw/fate';
+import type { VoidClientOptions } from '@nkzw/fate/codegen';
 import type { ClientStatePersistenceOptions } from '@nkzw/fate/persistence';
 // oxlint-disable-next-line workspaces/no-absolute-imports -- Check the declarations that consumers import.
 import {
@@ -17,12 +18,17 @@ import {
 
 // The generated client registers server types, including nested records.
 declare module 'react-fate/client' {
+  interface ClientMutations {
+    saveDraft: true;
+  }
   interface ClientTypes {
     InboxItem: true;
     PrivateMessage: true;
   }
 }
 
+declare const existingOptions: VoidClientOptions;
+export const existing: VoidClientOptions<'saveDraft'> = existingOptions;
 declare const serverFetch: typeof fetch | undefined;
 declare const snapshot: VoidFateSnapshot;
 declare function allUndefined<T>(): Record<keyof T, undefined>;
@@ -53,7 +59,10 @@ export const drafts = (
 export const props: VoidFateClientProps = {
   ...allUndefined<VoidFateClientProps>(),
   children: null,
+  durableMutations: ['saveDraft'],
 };
+// @ts-expect-error Only generated mutation names are allowed.
+export const invalid = <VoidFateClient durableMutations={['saveDrat']}>{null}</VoidFateClient>;
 export const persistence: ReadonlyArray<VoidFatePersistenceOptions> = [
   allUndefined<VoidFatePersistenceOptions>(),
   { filter: (type) => type === 'InboxItem' },

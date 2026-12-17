@@ -10,7 +10,9 @@ export type LiveConnectionStatus =
   | { retryAt: number; state: 'retrying' };
 
 /** Options for the client factory generated for Void. */
-export type VoidClientOptions = {
+export type VoidClientOptions<MutationName extends string = never> = {
+  /** Server mutations eligible for persistence. Omit for all, or pass [] for none. */
+  durableMutations?: ReadonlyArray<MutationName> | undefined;
   eventSource?: EventSourceConstructor | undefined;
   fetch?: typeof fetch | undefined;
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined;

@@ -188,6 +188,20 @@ If the server assigns IDs, wait for the creation result before sending a depende
 
 Inputs and fixed optimistic patches must be serializable. Inline callbacks require `persist: false`. For uploads, save the content first and queue a reference to it, or use `persist: false`.
 
+## Choosing Which Mutations to Save
+
+With native HTTP or Void, pass `durableMutations` to the generated `createFateClient` or to `createHTTPTransport`. By default, all server mutations are queued when persistence is enabled. Use `durableMutations: []` to persist only client state and cached reads, or list the server mutations that can be retried.
+
+```ts
+const client = createFateClient({
+  durableMutations: ['post.like', 'post.unlike'],
+  persistence,
+  url: '/fate',
+});
+```
+
+Other server mutations send immediately, including calls through `actions`. For an individual call, `persist: false` always sends immediately. Requesting `persist: true` for a mutation outside the list fails before sending. Only queued mutations need server deduplication.
+
 ## Server Deduplication
 
 A connection can fail after the server has applied a mutation. Retrying a lost response must not increment a like count twice.

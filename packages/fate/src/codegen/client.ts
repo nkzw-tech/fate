@@ -1059,7 +1059,7 @@ const getDefaultOrigin = () =>
 const toEndpointUrl = (url: string | URL | undefined, path: string, origin: string | URL) =>
   url ?? new URL(path, origin);
 
-const createVoidFetch = (options: VoidClientOptions): typeof fetch => {
+const createVoidFetch = (options: VoidClientOptions<string>): typeof fetch => {
   if (options.fetch) {
     return options.fetch;
   }
@@ -1074,8 +1074,9 @@ const createVoidFetch = (options: VoidClientOptions): typeof fetch => {
 `
     : '';
   const createClientOptions = voidTransport
-    ? `options: VoidClientOptions = {}`
+    ? `options: VoidClientOptions<keyof GeneratedClientMutations> = {}`
     : `options: {
+  durableMutations?: ReadonlyArray<keyof GeneratedClientMutations> | undefined;
   fetch?: typeof fetch;
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
   liveRetryMs?: number;
@@ -1103,6 +1104,7 @@ const createVoidFetch = (options: VoidClientOptions): typeof fetch => {
     persistence: options.persistence,
     roots,
     transport: createHTTPTransport<FateAPI>({
+      durableMutations: options.durableMutations,
 ${mixedLists}      eventSource: options.eventSource,
       fetch: createVoidFetch(options),
       headers: options.headers,
@@ -1128,6 +1130,7 @@ ${mixedLists}      eventSource: options.eventSource,
     persistence: options.persistence,
     roots,
     transport: createHTTPTransport<FateAPI>({
+      durableMutations: options.durableMutations,
 ${mixedLists}      fetch: options.fetch,
       headers: options.headers,
       live: ${String(hasLive)},

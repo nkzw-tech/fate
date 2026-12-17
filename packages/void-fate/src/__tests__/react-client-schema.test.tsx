@@ -175,6 +175,7 @@ test('client drafts survive a session change and stay isolated by user', async (
         <VoidFateClient
           clientMutations={clientMutations}
           clientSchema={schema}
+          durableMutations={[]}
           persistence={{ storage }}
           userId={userId}
         >

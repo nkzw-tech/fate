@@ -256,6 +256,7 @@ test('generates a native HTTP client source', () => {
   });
 
   expect(sourceText).toContain('createHTTPTransport<FateAPI>');
+  expect(sourceText).toContain('durableMutations: options.durableMutations');
   expect(sourceText).toContain("from 'react-fate'");
   expect(sourceText).toContain("declare module 'react-fate/client'");
   expect(sourceText).not.toContain('@nkzw/fate/persistence');
@@ -551,7 +552,7 @@ test.each(['react-fate', 'vue-fate'] as const)(
     expect(sourceText).toContain("import('@nkzw/fate/server')");
     expect(sourceText).toContain("import('/src/fate/server.ts')");
     expect(sourceText).toContain('import.meta.env.SSR');
-    expect(sourceText).toContain('options: VoidClientOptions = {}');
+    expect(sourceText).toContain('options: VoidClientOptions<keyof GeneratedClientMutations> = {}');
     expect(sourceText).toContain("options.userId ? { ...init, credentials: 'include' } : init");
     expect(sourceText).toContain('url: toEndpointUrl(options.url');
     expect(sourceText).toContain('connectLiveStream(new URL(url, globalThis.location?.href)');

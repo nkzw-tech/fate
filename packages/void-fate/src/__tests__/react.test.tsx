@@ -99,6 +99,15 @@ test('accepts a custom key and storage without recreating the client on render',
   expect(clients).toHaveLength(2);
 });
 
+test('changing the durable mutation list replaces the client', () => {
+  const { update } = render({ durableMutations: [] });
+  update({ durableMutations: ['edit'] });
+  expect(clients).toHaveLength(2);
+  expect(clients.at(-1)?.options.durableMutations).toEqual(['edit']);
+  update({});
+  expect(clients).toHaveLength(3);
+});
+
 test('only the committed Strict Mode client stays connected until unmount', () => {
   vi.stubGlobal('indexedDB', {});
   const { root } = render({ persistence: true, userId: 'u1' }, true);

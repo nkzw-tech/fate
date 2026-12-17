@@ -4,19 +4,30 @@
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { type FateClient as FateClientType, view } from '@nkzw/fate';
+import { type FateClient as FateClientType, type MutationDefinition, view } from '@nkzw/fate';
 import { createClientSource, type VoidClientOptions } from '@nkzw/fate/codegen';
 import { createFateServer, createLiveEventBus, dataView, list } from '@nkzw/fate/server';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useFateClient } from 'react-fate';
 import { afterAll, expect, test, vi } from 'vite-plus/test';
+import { memoryStorage } from './memoryStorage.ts';
 
 // @ts-expect-error React test environment.
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 type PostRow = { id: string; title: string };
 type Post = PostRow & { __typename: 'Post' };
+
+type Mutations = Record<'edit' | 'publish', MutationDefinition<Post, { id: string }, Post>>;
+
+// The runtime-generated fixture below normally provides this augmentation.
+declare module 'react-fate/client' {
+  interface ClientMutations {
+    edit: Mutations['edit'];
+    publish: Mutations['publish'];
+  }
+}
 
 const live = vi.hoisted(() => ({ generatedClient: '' }));
 
@@ -27,6 +38,10 @@ const postDataView = dataView<PostRow>('Post')({ id: true, title: true });
 const Root = { posts: list(postDataView) };
 const fateServer = createFateServer({
   live: createLiveEventBus(),
+  mutations: {
+    edit: { resolve: () => ({ id: '1', title: 'Edited' }), type: 'Post' },
+    publish: { resolve: () => ({ id: '1', title: 'Published' }), type: 'Post' },
+  },
   roots: Root,
   sources: { getSource: () => ({ id: 'id', view: postDataView }), registry: new Map() },
 });
@@ -173,3 +188,62 @@ test('VoidFateClient keeps the shared stream when callbacks change or a topic is
     act(() => root.unmount());
   }
 });
+
+test.each([
+  { durableMutations: [] },
+  { durableMutations: ['edit'] },
+  { durableMutations: undefined },
+] as const)(
+  'VoidFateClient selects durable server mutations with $durableMutations',
+  async ({ durableMutations }) => {
+    const storage = memoryStorage();
+    const sent: Array<string> = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      for (const op of JSON.parse(String(init?.body)).operations) {
+        sent.push(op.mutation ? 'durable' : 'immediate');
+      }
+      return fateServer.handleRequest(new Request(input, init));
+    };
+    let client: FateClientType<any, Mutations>;
+    const Capture = () => {
+      client = useFateClient<any>();
+      return null;
+    };
+    const root = createRoot(document.createElement('div'));
+    const render = () =>
+      act(async () =>
+        root.render(
+          <VoidFateClient
+            durableMutations={durableMutations?.slice()}
+            fetch={fetch}
+            persistence={{ storage }}
+            url="http://localhost/fate"
+            userId="user"
+          >
+            <Capture />
+          </VoidFateClient>,
+        ),
+      );
+    try {
+      await render();
+      const initial = client!;
+      await render();
+      expect(client!).toBe(initial);
+      for (const name of ['publish', 'edit'] as const) {
+        const durable = !durableMutations || durableMutations.some((key) => key === name);
+        const call = client!.mutations[name]({ input: { id: '1' }, view: PostView });
+        if (durable) {
+          await call.locallyPersisted;
+          expect((await call).error).toMatchObject({ code: 'BAD_REQUEST' });
+        } else {
+          await expect(call.locallyPersisted).rejects.toThrow(/not persisted/);
+          expect((await call).result?.id).toBe('1');
+        }
+        expect(sent.at(-1)).toBe(durable ? 'durable' : 'immediate');
+      }
+      expect(sent).toHaveLength(2);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  },
+);

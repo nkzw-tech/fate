@@ -266,7 +266,7 @@ Use [`ClientOf` and `ClientRegistration`](/guide/client-state#typed-mutation-hel
 
 ## Persistence
 
-[Persistence](/guide/persistence) keeps loaded data across page reloads and queues mutations while a user is offline. A Void app needs three pieces: the client setting, a table for mutation receipts, and the server's idempotency store.
+[Persistence](/guide/persistence) keeps loaded data across page reloads and queues mutations while a user is offline. Queuing server mutations requires a table for mutation receipts and the server's idempotency store.
 
 ### Client
 
@@ -322,6 +322,8 @@ onUnmounted(() => fate.value.persistence?.dispose());
 :::
 
 The client saves data in IndexedDB for the signed-in user, under the key `void-fate:user:<userId>`. Nothing is saved without a `userId` or during server rendering. When the user changes, the previous session stops delivering mutations. That user's saved data and queued mutations stay on the device for their next sign-in.
+
+To keep drafts and cached reads on disk while sending all server mutations immediately, pass `durableMutations={[]}`. This requires no receipts table. To queue only certain mutations, list their generated names, such as `durableMutations={['post.like']}`. In Vue, set the same option on `createFateClient`. Omitting the list keeps all server mutations eligible for persistence.
 
 To change the defaults, pass options instead of `true`. They are the same as for [`createPersistence`](/guide/persistence#client-setup), plus `name` for the IndexedDB database and an optional `key`:
 

@@ -440,6 +440,7 @@ export function createHTTPTransport<
   API extends FateAPIShape,
   Mutations extends TransportMutations = MutationMapFromAPI<API>,
 >({
+  durableMutations,
   eventSource,
   fetch: fetchImpl = defaultFetch,
   headers,
@@ -450,6 +451,10 @@ export function createHTTPTransport<
   releaseHiddenAfter,
   url,
 }: {
+  /** Server mutations eligible for persistence. Omit for all, or pass [] for none. */
+  durableMutations?:
+    | ReadonlyArray<keyof Mutations extends never ? string : keyof Mutations & string>
+    | undefined;
   eventSource?: EventSourceConstructor | undefined;
   fetch?: FetchLike | undefined;
   headers?: HeadersFactory | undefined;
@@ -560,6 +565,7 @@ export function createHTTPTransport<
   };
 
   const transport: Transport<Mutations> = {
+    durableMutations,
     fetchById(type, ids, select, args, context) {
       return enqueue(
         {
