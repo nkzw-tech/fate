@@ -96,7 +96,7 @@ export async function resolveReferences<Context>(
         source,
         select,
         plan.args,
-        targets.keys(),
+        [...targets.keys()],
         (ids) => executor.byIds!({ ctx, ids, plan }),
         (error, ids) => {
           if (!fieldFailure || error instanceof FateRequestError) {

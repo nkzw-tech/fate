@@ -4,6 +4,7 @@ import type { DataView } from '../dataView.ts';
 import { createResolver, dataView, list, reference, resolver, field, memo } from '../dataView.ts';
 import { createSourceRegistry } from '../executor.ts';
 import { toPrismaSelect } from '../prismaSelect.ts';
+import { readReferences } from '../reference-reads.ts';
 import { createSourcePlan } from '../source.ts';
 
 const user = dataView<{ id: string; name: string }>('User')({ id: true, name: true });
@@ -227,4 +228,23 @@ test('a memo reused across different views is not a circular dependency', () => 
   expect(() =>
     createSourcePlan({ registry: new Map(), select: ['label'], source: { id: 'id', view } }),
   ).not.toThrow();
+});
+
+test('preserves ID order across cached, pending and missing rows', async () => {
+  const scope = { ctx: undefined, registry: new Map() };
+  const fetch = vi.fn(async (ids: Array<string>) =>
+    ids.flatMap((id) => (id === 'missing' ? [] : [{ id }])),
+  );
+  const read = (ids: Array<string>) =>
+    readReferences(scope, users, new Set(['name']), undefined, ids, fetch, (error) => {
+      throw error;
+    });
+  await read(['a', 'c']);
+  expect(await read(['b', 'a', 'missing', 'c', 'b'])).toEqual([
+    { id: 'b' },
+    { id: 'a' },
+    { id: 'c' },
+    { id: 'b' },
+  ]);
+  expect(fetch.mock.calls).toEqual([[['a', 'c']], [['b', 'missing']]]);
 });

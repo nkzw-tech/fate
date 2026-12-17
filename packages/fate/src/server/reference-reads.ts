@@ -58,7 +58,7 @@ export async function readReferences(
   source: SourceDefinition,
   select: Set<string>,
   args: AnyRecord | undefined,
-  ids: Iterable<string>,
+  ids: ReadonlyArray<string>,
   fetch: FetchRows,
   onError: (error: unknown, ids: Array<string>) => void,
 ) {
@@ -73,7 +73,10 @@ export async function readReferences(
     group = { reads: new Map() };
     bySelection.set(key, group);
   }
-  const batches = Map.groupBy(ids, (id) => {
+  // A request can straddle earlier reads and the current batch. Restore the
+  // caller's order even when those reads finish in a different order.
+  const batches = Map.groupBy(ids.keys(), (index) => {
+    const id = ids[index];
     const existing = group.reads.get(id);
     if (existing) {
       return existing;
@@ -84,20 +87,25 @@ export async function readReferences(
     return batch.ready;
   });
   const result: Array<AnyRecord> = [];
+  let count = 0;
   await Promise.all(
     [...batches].map(async ([read, requested]) => {
       try {
         const rows = await read;
-        for (const id of requested) {
-          const row = rows.get(id);
+        for (const index of requested) {
+          const row = rows.get(ids[index]);
           if (row) {
-            result.push(row);
+            result[index] = row;
+            count++;
           }
         }
       } catch (error) {
-        onError(error, requested);
+        onError(
+          error,
+          requested.map((index) => ids[index]),
+        );
       }
     }),
   );
-  return result;
+  return count === ids.length ? result : result.filter(Boolean);
 }
