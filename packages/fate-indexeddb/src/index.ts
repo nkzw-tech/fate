@@ -1,7 +1,7 @@
 import type { PersistenceStorage } from '@nkzw/fate/persistence';
 import { openDB } from 'idb';
 
-export type IndexedDBStorageOptions = Readonly<{ name?: string }>;
+export type IndexedDBStorageOptions = Readonly<{ name?: string | undefined }>;
 
 const localLocks = new Map<string, Promise<unknown>>();
 

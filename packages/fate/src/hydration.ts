@@ -39,7 +39,7 @@ export type HydrateOptions = Readonly<{
    *
    * @defaultValue 'preserve-existing'
    */
-  merge?: 'preserve-existing' | 'replace';
+  merge?: 'preserve-existing' | 'replace' | undefined;
 }>;
 
 /** Resource limits applied while encoding and decoding hydration snapshots. */

@@ -19,10 +19,10 @@ import { referenceScope, type ReferenceScope } from './reference-reads.ts';
 import { resolveReferences } from './references.ts';
 
 /** Forward the read resolver's input to preserve its selection, arguments and field errors. */
-export type SourceInput<Args = Record<string, unknown>> = {
+export type SourceInput<Args = Record<string, unknown> | undefined> = {
   args?: Args;
-  fieldFailure?: FieldFailureHandler;
-  maxPageSize?: number;
+  fieldFailure?: FieldFailureHandler | undefined;
+  maxPageSize?: number | undefined;
   [referenceScope]?: ReferenceScope;
   select: Iterable<string>;
 };

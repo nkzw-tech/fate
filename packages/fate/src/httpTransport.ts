@@ -458,10 +458,10 @@ export function createHTTPTransport<
   eventSource?: EventSourceConstructor | undefined;
   fetch?: FetchLike | undefined;
   headers?: HeadersFactory | undefined;
-  live?: boolean | LiveConnector;
+  live?: boolean | LiveConnector | undefined;
   liveRetryMs?: number | undefined;
   liveUrl?: string | URL | undefined;
-  mixedLists?: ReadonlyArray<string>;
+  mixedLists?: ReadonlyArray<string> | undefined;
   /** Forwarded to a custom live connector that manages hidden tabs. */
   releaseHiddenAfter?: number | false | undefined;
   url: string | URL;

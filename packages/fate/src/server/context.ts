@@ -37,14 +37,14 @@ export function createFateServerTypes<Context>() {
       resolve,
       select,
     }: {
-      authorize?: Authorize<Item>;
+      authorize?: Authorize<Item> | undefined;
       resolve: (
         item: Item,
         deps: MemoDeps<Item, NormalizeMemoSelect<Select>>,
         ctx: Context,
         args?: AnyRecord,
       ) => Result | Promise<Result>;
-      select?: Select;
+      select?: Select | undefined;
     }) {
       return memo<Item, Result, Context, Select>({
         authorize: authorizeWithContext(authorize),
@@ -57,9 +57,12 @@ export function createFateServerTypes<Context>() {
       resolve,
       select,
     }: {
-      authorize?: Authorize<Item>;
+      authorize?: Authorize<Item> | undefined;
       resolve: (item: Item, ctx: Context, args?: AnyRecord) => Result | Promise<Result>;
-      select?: AnyRecord | ((options: { args?: AnyRecord; context: Context }) => AnyRecord | void);
+      select?:
+        | AnyRecord
+        | ((options: { args?: AnyRecord; context: Context }) => AnyRecord | void)
+        | undefined;
     }) {
       return resolver<Item, Result, Context>({
         authorize: authorizeWithContext(authorize),

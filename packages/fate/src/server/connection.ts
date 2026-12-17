@@ -2,6 +2,7 @@ import type { TRPCQueryProcedure } from '@trpc/server';
 import { z } from 'zod';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
+import type { Pagination } from '../types.ts';
 import type { ViewPlanNode } from './dataView.ts';
 
 export type ConnectionInput = z.infer<typeof connectionInput>;
@@ -31,12 +32,7 @@ export type ConnectionItem<TNode> = {
 /**
  * Pagination metadata returned with connection lists.
  */
-export type ConnectionPagination = {
-  hasNext: boolean;
-  hasPrevious: boolean;
-  nextCursor?: ConnectionCursor;
-  previousCursor?: ConnectionCursor;
-};
+export type ConnectionPagination = Pagination;
 
 /**
  * Connection payload that mirrors what the client expects for list fields.

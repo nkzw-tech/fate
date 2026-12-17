@@ -218,13 +218,13 @@ type MutationResolver<Context, Input = unknown, Output = unknown> = (
 
 type QueryDefinition<Context, Args = Record<string, unknown> | undefined, Output = unknown> = {
   resolve: QueryResolver<Context, Args, Output>;
-  type?: string;
+  type?: string | undefined;
 };
 
 type ListDefinition<Context, Args = Record<string, unknown> | undefined, Output = unknown> = {
-  defaultSize?: number;
+  defaultSize?: number | undefined;
   resolve: ListResolver<Context, Args, Output>;
-  type?: string;
+  type?: string | undefined;
 };
 
 type SchemaLike = {
@@ -235,7 +235,7 @@ type SchemaLike = {
 };
 
 type MutationDefinition<Context, Input = unknown, Output = unknown> = {
-  input?: SchemaLike;
+  input?: SchemaLike | undefined;
   resolve: MutationResolver<Context, Input, Output>;
   type: string;
 };
@@ -244,13 +244,13 @@ type LiveConfig<Context> =
   | LiveEventBus
   | {
       /** Accept native clients that send their connection ID in the URL. */
-      allowLegacyConnections?: boolean;
+      allowLegacyConnections?: boolean | undefined;
       /** Decide once for each subscription and resubscription. */
-      authorize?: LiveAuthorization<Context>;
+      authorize?: LiveAuthorization<Context> | undefined;
       bus: LiveEventBus;
       /** Maximum number of simultaneous native streams on this server. */
-      maxConnections?: number;
-      maxQueueSize?: number;
+      maxConnections?: number | undefined;
+      maxQueueSize?: number | undefined;
     };
 
 type ContextOptions<AdapterContext> = {
@@ -345,24 +345,24 @@ type FateServerOptions<
   SourceContext,
 > = {
   /** Optional limits on native request and live subscription batches. */
-  complexity?: ComplexityLimits;
+  complexity?: ComplexityLimits | undefined;
   // The callback supplies ctx. The adapter only constrains what that callback must return.
-  context?: (
-    options: ContextOptions<AdapterContext>,
-  ) => MaybePromise<Context & NoInfer<SourceContext>>;
+  context?:
+    | ((options: ContextOptions<AdapterContext>) => MaybePromise<Context & NoInfer<SourceContext>>)
+    | undefined;
   /** Collect sanitized resolver failures in native reads. Authorization and source failures stay fatal. */
-  fieldErrors?: boolean;
-  idempotency?: MutationIdempotency<Context>;
-  lists?: ContextualDefinitions<Lists, ListDefinition<Context, any, any>>;
-  live?: false | LiveConfig<Context>;
+  fieldErrors?: boolean | undefined;
+  idempotency?: MutationIdempotency<Context> | undefined;
+  lists?: ContextualDefinitions<Lists, ListDefinition<Context, any, any>> | undefined;
+  live?: false | LiveConfig<Context> | undefined;
   /** Maximum bytes per native HTTP or live control POST. Defaults to 1 MiB. */
-  maxBodyBytes?: number;
+  maxBodyBytes?: number | undefined;
   /** Maximum operations per native HTTP or live control POST. Defaults to 250. */
-  maxOperations?: number;
+  maxOperations?: number | undefined;
   /** Limit the number of items on each page, including nested connections. */
-  maxPageSize?: number;
-  mutations?: ContextualDefinitions<Mutations, MutationDefinition<Context, any, any>>;
-  queries?: ContextualDefinitions<Queries, QueryDefinition<Context, any, any>>;
+  maxPageSize?: number | undefined;
+  mutations?: ContextualDefinitions<Mutations, MutationDefinition<Context, any, any>> | undefined;
+  queries?: ContextualDefinitions<Queries, QueryDefinition<Context, any, any>> | undefined;
   roots: Roots;
   sources: SourceResolver<SourceContext>;
 };

@@ -22,7 +22,7 @@ type ResolverAuthorize<Item extends AnyRecord, Context> = Bivariant<
 >;
 
 type MemoFieldOptions = {
-  args?: AnyRecord | ((args: AnyRecord) => AnyRecord);
+  args?: AnyRecord | ((args: AnyRecord) => AnyRecord) | undefined;
 };
 
 export type FieldSelection<Path extends string = string> = MemoFieldOptions & {
@@ -98,10 +98,10 @@ type MemoResolve<
  * Field configuration for selecting and resolving a value on the backend.
  */
 export type ResolverField<Item extends AnyRecord, Result, Context> = {
-  authorize?: ResolverAuthorize<Item, Context>;
+  authorize?: ResolverAuthorize<Item, Context> | undefined;
   kind: 'resolver';
   resolve: ResolverResolve<Item, Result, Context>;
-  select?: ResolverSelect<Context>;
+  select?: ResolverSelect<Context> | undefined;
 };
 
 export type MemoField<
@@ -110,11 +110,11 @@ export type MemoField<
   Context,
   Select extends Record<string, MemoSelection> | undefined = Record<string, MemoSelection>,
 > = {
-  authorize?: ResolverAuthorize<Item, Context>;
+  authorize?: ResolverAuthorize<Item, Context> | undefined;
   /** @hidden */
   kind: 'computed';
   resolve: MemoResolve<Item, Result, Select, Context>;
-  select?: Select;
+  select?: Select | undefined;
 };
 
 export type DataField<Item extends AnyRecord> =
@@ -180,7 +180,7 @@ export type DataViewOrderBy =
   | Array<Record<string, DataViewOrderDirection>>;
 
 export type DataViewListOptions = {
-  orderBy?: DataViewOrderBy;
+  orderBy?: DataViewOrderBy | undefined;
 };
 
 export const isDataView = (value: unknown): value is DataView<AnyRecord> =>
@@ -349,9 +349,9 @@ export function list(
  * selection for any data dependencies.
  */
 export function resolver<Item extends AnyRecord, Result = unknown, Context = unknown>(config: {
-  authorize?: ResolverAuthorize<Item, Context>;
+  authorize?: ResolverAuthorize<Item, Context> | undefined;
   resolve: ResolverResolve<Item, Result, Context>;
-  select?: ResolverSelect<Context>;
+  select?: ResolverSelect<Context> | undefined;
 }): ResolverField<Item, Result, Context> {
   return {
     kind: 'resolver' as const,
@@ -384,9 +384,9 @@ export function memo<
   Context = unknown,
   const Select extends MemoSelectInput | undefined = MemoSelectInput,
 >(config: {
-  authorize?: ResolverAuthorize<Item, Context>;
+  authorize?: ResolverAuthorize<Item, Context> | undefined;
   resolve: MemoResolve<Item, Result, NormalizeMemoSelect<Select>, Context>;
-  select?: Select;
+  select?: Select | undefined;
 }): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>> {
   const { select, ...definition } = config;
   return {

@@ -15,7 +15,7 @@ type ViewEntityWithTypename<V extends View<any, any>> = ViewEntity<V> & {
   __typename: ViewEntityName<V>;
 };
 
-type ViewOptions = Readonly<{ client?: FateClient<any, any> | null }>;
+type ViewOptions = Readonly<{ client?: FateClient<any, any> | null | undefined }>;
 
 /**
  * Resolves a reference against a view and subscribes to updates for that selection.

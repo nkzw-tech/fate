@@ -33,16 +33,18 @@ export type VoidIdempotencyStoreOptions<
    * D1 only: how long a claimed mutation stays reserved, in milliseconds,
    * before a retry may run it again. Defaults to 30 seconds.
    */
-  claimTimeout?: number;
+  claimTimeout?: number | undefined;
   db: VoidFateDatabase;
   /** The share of new mutations that also delete expired receipts. Defaults to 0.01. */
-  pruneProbability?: number;
+  pruneProbability?: number | undefined;
   table: VoidFateReceiptTable;
   /**
    * PostgreSQL and MySQL only: the context passed to the resolver inside the
    * receipt's transaction. Defaults to `{ ...context, db: transaction }`.
    */
-  transactionContext?: (context: Context, transaction: VoidFateDatabase) => TransactionContext;
+  transactionContext?:
+    | ((context: Context, transaction: VoidFateDatabase) => TransactionContext)
+    | undefined;
 }>;
 
 export type VoidMutationIdempotencyOptions<
@@ -50,8 +52,8 @@ export type VoidMutationIdempotencyOptions<
   TransactionContext extends Context = Context,
 > = VoidIdempotencyStoreOptions<Context, TransactionContext> &
   Readonly<{
-    allowLegacyIdentities?: boolean;
-    maxAge?: number;
+    allowLegacyIdentities?: boolean | undefined;
+    maxAge?: number | undefined;
     /**
      * The authenticated persistence scope. Must equal the client's persistence
      * key, for example `getVoidFatePersistenceKey(ctx.user.id)`. Return an empty

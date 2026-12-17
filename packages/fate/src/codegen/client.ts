@@ -352,9 +352,9 @@ export const createClientSource = ({
     trpcFateServer?.manifest.liveConnections === true ||
     Object.keys(trpcFateServer?.manifest.live ?? {}).length > 0;
   const liveOptions = hasLive
-    ? `fetch?: typeof fetch;
-headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
-liveRetryMs?: number;
+    ? `fetch?: typeof fetch | undefined;
+headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined;
+liveRetryMs?: number | undefined;
 liveUrl: string | URL;`
     : '';
   const liveImport = hasLive ? ', createHTTPTransport' : '';
@@ -370,8 +370,12 @@ ${mixedLists}    fetch: options.fetch,
     : '';
   const liveTransportAssignment = hasLive
     ? `
-  transport.subscribeById = liveTransport.subscribeById;
-  transport.subscribeConnection = liveTransport.subscribeConnection;
+  if (liveTransport.subscribeById) {
+    transport.subscribeById = liveTransport.subscribeById;
+  }
+  if (liveTransport.subscribeConnection) {
+    transport.subscribeConnection = liveTransport.subscribeConnection;
+  }
 `
     : '';
 
@@ -405,9 +409,9 @@ export const createFateClient = (options: {
   links: Parameters<typeof createTRPCProxyClient>[0]['links'];
 ${indentBlock(liveOptions.trim(), 2)}
   mutateDurably?: Parameters<typeof createTRPCTransport<AppRouter, typeof trpcMutations>>[0]['mutateDurably'];
-  onFieldError?: (error: import("@nkzw/fate").FieldError) => void;
-  onLiveError?: (error: unknown) => void;
-  persistence?: import("@nkzw/fate").Persistence;
+  onFieldError?: ((error: import("@nkzw/fate").FieldError) => void) | undefined;
+  onLiveError?: ((error: unknown) => void) | undefined;
+  persistence?: import("@nkzw/fate").Persistence | undefined;
 }) => {
   const trpcClient = createTRPCProxyClient<AppRouter>(options);
 ${liveTransportSetup}
@@ -882,17 +886,17 @@ export type GeneratedClientRoots = typeof roots;
 const hydrationScope = ${JSON.stringify(getHydrationScope(moduleName, argumentSchema ? { argumentSchema, roots } : roots, types))} as const;
 
 export const createFateClient = (options: {
-  decodeNodeId?: (type: string, id: string | number) => string | number;
-  encodeNodeId?: (type: string, id: string | number) => string | number;
+  decodeNodeId?: ((type: string, id: string | number) => string | number) | undefined;
+  encodeNodeId?: ((type: string, id: string | number) => string | number) | undefined;
   durableMutations?: Parameters<typeof createGraphQLTransport<GraphQLTransportMutations>>[0]['durableMutations'];
   eventSource?: Parameters<typeof createGraphQLTransport>[0]['eventSource'];
-  fetch?: typeof fetch;
-  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
+  fetch?: typeof fetch | undefined;
+  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined;
   live?: Parameters<typeof createGraphQLTransport>[0]['live'];
   mutateDurably?: Parameters<typeof createGraphQLTransport<GraphQLTransportMutations>>[0]['mutateDurably'];
-  onFieldError?: (error: import("@nkzw/fate").FieldError) => void;
-  onLiveError?: (error: unknown) => void;
-  persistence?: import("@nkzw/fate").Persistence;
+  onFieldError?: ((error: import("@nkzw/fate").FieldError) => void) | undefined;
+  onLiveError?: ((error: unknown) => void) | undefined;
+  persistence?: import("@nkzw/fate").Persistence | undefined;
   streaming?: Parameters<typeof createGraphQLTransport>[0]['streaming'];
   url: string | URL;
 }) =>
@@ -1077,13 +1081,13 @@ const createVoidFetch = (options: VoidClientOptions<string>): typeof fetch => {
     ? `options: VoidClientOptions<keyof GeneratedClientMutations> = {}`
     : `options: {
   durableMutations?: ReadonlyArray<keyof GeneratedClientMutations> | undefined;
-  fetch?: typeof fetch;
-  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
-  liveRetryMs?: number;
-  liveUrl?: string | URL;
-  onFieldError?: (error: import("@nkzw/fate").FieldError) => void;
-  onLiveError?: (error: unknown) => void;
-  persistence?: import("@nkzw/fate").Persistence;
+  fetch?: typeof fetch | undefined;
+  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined;
+  liveRetryMs?: number | undefined;
+  liveUrl?: string | URL | undefined;
+  onFieldError?: ((error: import("@nkzw/fate").FieldError) => void) | undefined;
+  onLiveError?: ((error: unknown) => void) | undefined;
+  persistence?: import("@nkzw/fate").Persistence | undefined;
   url: string | URL;
 }`;
   const voidLive = hasLive

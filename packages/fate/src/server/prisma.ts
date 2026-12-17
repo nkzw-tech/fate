@@ -55,8 +55,8 @@ type PrismaViewsInput<Context> =
   | DataViewModule;
 
 type PrismaSourceAdapterOptions<Context> = {
-  maxPageSize?: number;
-  prisma?: (ctx: Context) => unknown;
+  maxPageSize?: number | undefined;
+  prisma?: ((ctx: Context) => unknown) | undefined;
   views: PrismaViewsInput<Context>;
 };
 
@@ -73,7 +73,7 @@ export type PrismaSourceAdapter<Context> = {
     plan,
   }: {
     ctx: Context;
-    extra?: PrismaQueryExtra;
+    extra?: PrismaQueryExtra | undefined;
     id: string;
     plan: SourcePlan<Item, Context>;
   }) => Promise<Item | null>;
@@ -84,7 +84,7 @@ export type PrismaSourceAdapter<Context> = {
     plan,
   }: {
     ctx: Context;
-    extra?: PrismaQueryExtra;
+    extra?: PrismaQueryExtra | undefined;
     ids: Array<string>;
     plan: SourcePlan<Item, Context>;
   }) => Promise<Array<Item>>;
@@ -98,11 +98,11 @@ export type PrismaSourceAdapter<Context> = {
     take,
   }: {
     ctx: Context;
-    cursor?: string;
+    cursor?: string | undefined;
     direction: 'backward' | 'forward';
-    extra?: PrismaQueryExtra;
+    extra?: PrismaQueryExtra | undefined;
     plan: SourcePlan<Item, Context>;
-    skip?: number;
+    skip?: number | undefined;
     take: number;
   }) => Promise<Array<Item>>;
   getSource: <Item extends AnyRecord = AnyRecord>(
@@ -112,25 +112,25 @@ export type PrismaSourceAdapter<Context> = {
   registry: SourceRegistry<Context>;
   resolveById: <Item extends AnyRecord = AnyRecord>(options: {
     ctx: Context;
-    extra?: PrismaQueryExtra;
+    extra?: PrismaQueryExtra | undefined;
     id: string;
     input: SourceInput;
     view: ViewTarget<Item>;
   }) => Promise<AnyRecord | null>;
   resolveByIds: <Item extends AnyRecord = AnyRecord>(options: {
     ctx: Context;
-    extra?: PrismaQueryExtra;
+    extra?: PrismaQueryExtra | undefined;
     ids: Array<string>;
     input: SourceInput;
     view: ViewTarget<Item>;
   }) => Promise<Array<AnyRecord>>;
   resolveConnection: <Item extends AnyRecord = AnyRecord>(options: {
     ctx: Context;
-    cursor?: string;
+    cursor?: string | undefined;
     direction: 'backward' | 'forward';
-    extra?: PrismaQueryExtra;
+    extra?: PrismaQueryExtra | undefined;
     input: SourceInput;
-    skip?: number;
+    skip?: number | undefined;
     take: number;
     view: ViewTarget<Item>;
   }) => Promise<Array<AnyRecord>>;

@@ -87,8 +87,8 @@ type DrizzleDatabase = {
 type DrizzleDatabaseInput<Context> = DrizzleDatabase | ((ctx: Context) => DrizzleDatabase);
 
 export type DrizzleQueryExtra = {
-  extraFields?: Array<string>;
-  where?: SQLWrapper;
+  extraFields?: Array<string> | undefined;
+  where?: SQLWrapper | undefined;
 };
 
 type DrizzleManyToManyColumns =
@@ -121,11 +121,11 @@ type DrizzleViewsInput = Array<DataView<AnyRecord> | DrizzleViewConfig<AnyRecord
 
 type DrizzleSourceAdapterOptions<Context> = {
   db: DrizzleDatabaseInput<Context>;
-  maxPageSize?: number;
+  maxPageSize?: number | undefined;
   /** Enable grouped pagination on databases that support window functions. */
-  nestedPaginationBatching?: boolean;
-  nestedPaginationConcurrency?: number;
-  schema?: Record<string, unknown>;
+  nestedPaginationBatching?: boolean | undefined;
+  nestedPaginationConcurrency?: number | undefined;
+  schema?: Record<string, unknown> | undefined;
   views: DrizzleViewsInput;
 };
 
@@ -143,7 +143,7 @@ export type DrizzleSourceAdapter<Context> = {
     plan,
   }: {
     ctx?: Context;
-    extra?: DrizzleQueryExtra;
+    extra?: DrizzleQueryExtra | undefined;
     id: string;
     plan: SourcePlan<Item, Context>;
   }) => Promise<Item | null>;
@@ -154,7 +154,7 @@ export type DrizzleSourceAdapter<Context> = {
     plan,
   }: {
     ctx?: Context;
-    extra?: DrizzleQueryExtra;
+    extra?: DrizzleQueryExtra | undefined;
     ids: Array<string>;
     plan: SourcePlan<Item, Context>;
   }) => Promise<Array<Item>>;
@@ -167,9 +167,9 @@ export type DrizzleSourceAdapter<Context> = {
     take,
   }: {
     ctx?: Context;
-    cursor?: string;
+    cursor?: string | undefined;
     direction: 'backward' | 'forward';
-    extra?: DrizzleQueryExtra;
+    extra?: DrizzleQueryExtra | undefined;
     plan: SourcePlan<Item, Context>;
     take: number;
   }) => Promise<Array<Item>>;
@@ -180,25 +180,25 @@ export type DrizzleSourceAdapter<Context> = {
   registry: SourceRegistry<Context>;
   resolveById: <Item extends AnyRecord = AnyRecord>(options: {
     ctx: Context;
-    extra?: DrizzleQueryExtra;
+    extra?: DrizzleQueryExtra | undefined;
     id: string;
     input: SourceInput;
     view: ViewTarget<Item>;
   }) => Promise<AnyRecord | null>;
   resolveByIds: <Item extends AnyRecord = AnyRecord>(options: {
     ctx: Context;
-    extra?: DrizzleQueryExtra;
+    extra?: DrizzleQueryExtra | undefined;
     ids: Array<string>;
     input: SourceInput;
     view: ViewTarget<Item>;
   }) => Promise<Array<AnyRecord>>;
   resolveConnection: <Item extends AnyRecord = AnyRecord>(options: {
     ctx: Context;
-    cursor?: string;
+    cursor?: string | undefined;
     direction: 'backward' | 'forward';
-    extra?: DrizzleQueryExtra;
+    extra?: DrizzleQueryExtra | undefined;
     input: SourceInput;
-    skip?: number;
+    skip?: number | undefined;
     take: number;
     view: ViewTarget<Item>;
   }) => Promise<Array<AnyRecord>>;

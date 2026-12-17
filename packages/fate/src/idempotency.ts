@@ -49,8 +49,8 @@ export function createMutationIdempotency<
   Context,
   TransactionContext extends Context = Context,
 >(options: {
-  allowLegacyIdentities?: boolean;
-  maxAge?: number;
+  allowLegacyIdentities?: boolean | undefined;
+  maxAge?: number | undefined;
   scope(context: Context): string | Promise<string>;
   store: IdempotencyStore<Context, TransactionContext>;
 }): MutationIdempotency<Context> {

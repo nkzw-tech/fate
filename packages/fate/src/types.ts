@@ -150,8 +150,8 @@ export type TypeConfig = {
 export type Pagination = {
   hasNext: boolean;
   hasPrevious: boolean;
-  nextCursor?: string;
-  previousCursor?: string;
+  nextCursor?: string | undefined;
+  previousCursor?: string | undefined;
 };
 
 /** Ref for a connection, including pagination metadata. */

@@ -103,31 +103,31 @@ type GraphQLMutationRuntimeConfig = {
 };
 
 type GraphQLLiveOptions = {
-  connectionField?: string;
-  entityField?: string;
+  connectionField?: string | undefined;
+  entityField?: string | undefined;
   /** Select the optional fieldErrors JSON field on live event types. */
-  fieldErrors?: boolean;
-  url?: string | URL;
-  withCredentials?: boolean;
+  fieldErrors?: boolean | undefined;
+  url?: string | URL | undefined;
+  withCredentials?: boolean | undefined;
 };
 
 export type GraphQLTransportOptions<
   Mutations extends TransportMutations = EmptyTransportMutations,
 > = {
-  byId?: Readonly<Record<string, GraphQLByIdConfig>>;
-  decodeNodeId?: (type: string, id: string | number) => string | number;
-  durableMutations?: ReadonlyArray<Extract<keyof Mutations, string>>;
-  encodeNodeId?: (type: string, id: string | number) => string | number;
-  eventSource?: EventSourceConstructor;
-  fetch?: FetchLike;
-  headers?: HeadersFactory;
-  live?: boolean | GraphQLLiveOptions;
+  byId?: Readonly<Record<string, GraphQLByIdConfig>> | undefined;
+  decodeNodeId?: ((type: string, id: string | number) => string | number) | undefined;
+  durableMutations?: ReadonlyArray<Extract<keyof Mutations, string>> | undefined;
+  encodeNodeId?: ((type: string, id: string | number) => string | number) | undefined;
+  eventSource?: EventSourceConstructor | undefined;
+  fetch?: FetchLike | undefined;
+  headers?: HeadersFactory | undefined;
+  live?: boolean | GraphQLLiveOptions | undefined;
   mutateDurably?: Transport<Mutations>['mutateDurably'];
-  mutations?: Record<Extract<keyof Mutations, string>, GraphQLMutationRuntimeConfig>;
-  nodes?: boolean;
-  roots?: Record<string, GraphQLRootConfig>;
-  schema?: GraphQLArgumentSchema;
-  streaming?: boolean;
+  mutations?: Record<Extract<keyof Mutations, string>, GraphQLMutationRuntimeConfig> | undefined;
+  nodes?: boolean | undefined;
+  roots?: Record<string, GraphQLRootConfig> | undefined;
+  schema?: GraphQLArgumentSchema | undefined;
+  streaming?: boolean | undefined;
   types: ReadonlyArray<Omit<TypeConfig, 'getId'> & Partial<Pick<TypeConfig, 'getId'>>>;
   url: string | URL;
 };

@@ -217,11 +217,11 @@ export function createTRPCTransport<
 }: {
   byId: TRPCByIdResolvers<AppRouter>;
   client: TRPCClient<AppRouter>;
-  lists?: TRPCListResolvers<AppRouter>;
-  mixedLists?: ReadonlyArray<string>;
+  lists?: TRPCListResolvers<AppRouter> | undefined;
+  mixedLists?: ReadonlyArray<string> | undefined;
   mutateDurably?: Transport<MutationMapFromResolvers<Mutations>>['mutateDurably'];
-  mutations?: Mutations;
-  queries?: TRPCQueryResolvers<AppRouter>;
+  mutations?: Mutations | undefined;
+  queries?: TRPCQueryResolvers<AppRouter> | undefined;
 }): Transport<MutationMapFromResolvers<Mutations>> {
   const transport: Transport<MutationMapFromResolvers<Mutations>> = {
     async fetchById(type, ids, select, args, context) {

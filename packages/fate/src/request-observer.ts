@@ -2,7 +2,7 @@ import type { RequestOptions } from './client.ts';
 import { isFieldFailure } from './field-errors.ts';
 
 export type RequestStateOptions = Omit<RequestOptions, 'mode'> & {
-  enabled?: boolean;
+  enabled?: boolean | undefined;
   mode?: RequestOptions['mode'] | 'cache-only';
 };
 

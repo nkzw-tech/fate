@@ -63,7 +63,7 @@ export const getRegisteredOptimisticUpdater = (definition: object) =>
  */
 export function mutation<T extends Entity, I, R>(
   entity: T['__typename'],
-  options?: { optimistic?: OptimisticUpdater<T, I> },
+  options?: { optimistic?: OptimisticUpdater<T, I> | undefined },
 ): MutationDefinitionFor<T, I, R> {
   const definition = Object.freeze({
     entity,
@@ -209,24 +209,26 @@ type MutationBaseOptions<
   S = unknown,
 > = {
   /** Optional arguments to pass to the mutation resolver. */
-  args?: Record<string, unknown>;
+  args?: Record<string, unknown> | undefined;
   /** If true, deletes the record with the ID specified in the input. */
-  delete?: boolean;
-  insert?: MutationInsertion<MutationEntity<Identifier>['__typename']>;
+  delete?: boolean | undefined;
+  insert?: MutationInsertion<MutationEntity<Identifier>['__typename']> | undefined;
   /** Mark these lists or records stale after the server confirms the mutation. */
-  invalidate?: ReadonlyArray<InvalidationTarget>;
+  invalidate?: ReadonlyArray<InvalidationTarget> | undefined;
   /** Supply a patch, compute one on replay, or use the updater registered for this mutation. */
-  optimistic?: OptimisticOptions<Identifier>;
+  optimistic?: OptimisticOptions<Identifier> | undefined;
   /** Skip durable delivery for this call, even when persistence is configured. */
-  persist?: boolean;
+  persist?: boolean | undefined;
   /** Remove nodes from the specified lists as part of the optimistic update. */
-  remove?: MutationRemoval;
+  remove?: MutationRemoval | undefined;
   /** Fields to select from a value mutation result. */
-  select?: S & {
-    [K in keyof NonNullable<MutationResult<Identifier>>]?: true | Record<string, unknown>;
-  };
+  select?:
+    | (S & {
+        [K in keyof NonNullable<MutationResult<Identifier>>]?: true | Record<string, unknown>;
+      })
+    | undefined;
   /** Optional view specifying which fields to select from the server. */
-  view?: V & View<MutationEntity<Identifier>, Selection<MutationEntity<Identifier>>>;
+  view?: (V & View<MutationEntity<Identifier>, Selection<MutationEntity<Identifier>>>) | undefined;
 };
 
 /** Mutation options. Input may be omitted only for mutations with no input fields. */
@@ -236,7 +238,7 @@ export type MutationOptions<
   S = unknown,
 > = MutationBaseOptions<Identifier, V, S> &
   (HasNoMutationInput<MutationInput<Identifier>> extends true
-    ? { input?: Omit<MutationInput<Identifier>, 'select'> }
+    ? { input?: Omit<MutationInput<Identifier>, 'select'> | undefined }
     : { input: Omit<MutationInput<Identifier>, 'select'> });
 
 /**

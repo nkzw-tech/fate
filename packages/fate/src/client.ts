@@ -299,13 +299,13 @@ class RequestHandles<T> extends Map<ModeKey, FateRequestPromise<T, RequestDescri
 export type RequestOptions = Readonly<{
   /** Fetch deferred fields with this request while preserving deferred references. */
   deferred?: 'include' | undefined;
-  mode?: RequestMode;
+  mode?: RequestMode | undefined;
   /** Override disk retention in milliseconds; only used with persistence. */
   persist?: RequestPersistenceOptions | undefined;
   /** Cancel this reader without cancelling other readers of shared work. */
-  signal?: AbortSignal;
+  signal?: AbortSignal | undefined;
   /** Maximum read duration in milliseconds, including persistence initialization. Opt-in. */
-  timeout?: number;
+  timeout?: number | undefined;
 }>;
 
 type RequestSelection = Pick<RequestOptions, 'deferred'>;
@@ -355,7 +355,7 @@ type FateClientOptions<
    *
    * @defaultValue 10
    */
-  gcReleaseBufferSize?: number;
+  gcReleaseBufferSize?: number | undefined;
   /**
    * Bounds hydration snapshot encoding and decoding work.
    */
@@ -364,14 +364,16 @@ type FateClientOptions<
    * Identifies snapshots compatible with this client. Change this value when
    * deploying an incompatible cache schema or separating cache namespaces.
    */
-  hydrationScope?: HydrationScope;
-  mutations?: Mutations;
+  hydrationScope?: HydrationScope | undefined;
+  mutations?: Mutations | undefined;
   onFieldError?: ((error: FieldError) => void) | undefined;
   onLiveError?: ((error: unknown) => void) | undefined;
   persistence?: Persistence | undefined;
-  roots?: Roots;
-  transport?: Transport<MutationMapFromDefinitions<Mutations>>;
-  types?: ReadonlyArray<Omit<TypeConfig, 'getId'> & Partial<{ getId: TypeConfig['getId'] }>>;
+  roots?: Roots | undefined;
+  transport?: Transport<MutationMapFromDefinitions<Mutations>> | undefined;
+  types?:
+    | ReadonlyArray<Omit<TypeConfig, 'getId'> & Partial<{ getId: TypeConfig['getId'] }>>
+    | undefined;
 };
 
 const getId: TypeConfig['getId'] = (record: unknown) => {
