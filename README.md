@@ -681,7 +681,13 @@ Lists with different filters or sorting arguments stay separate. Loading another
 - `network-only`: Always fetches data from the network, bypassing the cache.
 - `cache-only` (React): Observes cached data without fetching or suspending. Returns `undefined` when the selection is missing.
 
-You can pass the request mode as an option to `useRequest`:
+Set `requestMode` on `createClient` or a generated `createFateClient` to choose a default for `fate.request`, `fate.observeRequest` and React and Vue's `useRequest`. The default is `cache-first`. All modes except `cache-only` are available as client defaults.
+
+```ts
+const fate = createFateClient({ requestMode: { staleAfter: 60_000 }, url: '/fate' });
+```
+
+Pass `mode` to override the client default for one request.
 
 ```tsx
 const { posts } = useRequest(
@@ -907,7 +913,7 @@ Use `fate.onOperation` to drive a loading indicator across the client. Register 
 
 ```ts
 let pending = 0;
-const unsubscribe = fate.onOperation(({ kind, name }) => {
+const unsubscribe = fate.onOperation(({ kind, name, select }) => {
   if (++pending === 1) {
     loading.show();
   }
@@ -917,12 +923,12 @@ const unsubscribe = fate.onOperation(({ kind, name }) => {
     if (--pending === 0) {
       loading.hide();
     }
-    metrics.record({ kind, name, duration: performance.now() - start, error });
+    metrics.record({ kind, name, select, duration: performance.now() - start, error });
   };
 });
 ```
 
-The listener runs in a microtask for each call fate makes to the transport. For `byId`, `name` is the entity type. For `query`, `list` and `mutation`, it's the procedure name. Two components sharing a read produce one notification. Two operations in one HTTP batch produce two. A transport that needs separate reads for different aliases produces a notification for each read.
+The listener runs in a microtask for each call fate makes to the transport. For `byId`, `name` is the entity type. For `query`, `list` and `mutation`, it's the procedure name. `select` is a read-only array of field paths sent to the transport for this operation, including the return selection for mutations. It contains no argument values, IDs or mutation inputs. Two components sharing a read produce one notification. Two operations in one HTTP batch produce two. A transport that needs separate reads for different aliases produces a notification for each read.
 
 Cache hits, local mutations and live subscriptions don't trigger the listener. Background refreshes and retries do. A canceled caller only ends shared work when it's the last reader. The callback receives `{}` on success or `{ error }` on failure or cancellation. This reflects the transport outcome, even when an error boundary recovers part of the result.
 
@@ -1821,7 +1827,9 @@ When any type is excluded, fate skips raw entity selections made with `value` an
 
 ### Refreshing Data
 
-Keeping data for three days doesn't mean waiting three days for updates. Request modes still control when to fetch fresh data. For example, to show saved posts immediately and refresh them in the background:
+Use `maxAge` to choose how long to keep saved data. Set `requestMode: { staleAfter: 60_000 }` on the client to show restored data immediately and refresh it on a read once it's at least a minute old. Restoring data preserves its original fetch time.
+
+To refresh saved posts in the background on every mount, override the client default for this request.
 
 ```tsx
 const { posts } = useRequest(
@@ -1916,6 +1924,20 @@ Use client-generated IDs when creating objects that later offline mutations depe
 If the server assigns IDs, wait for the creation result before sending a dependent mutation. fate does not rewrite IDs inside mutation inputs or cancel later mutations when a creation fails.
 
 Inputs and fixed optimistic patches must be serializable. Inline callbacks require `persist: false`. For uploads, save the content first and queue a reference to it, or use `persist: false`.
+
+### Choosing Which Mutations to Save
+
+With native HTTP or Void, pass `durableMutations` to the generated `createFateClient` or to `createHTTPTransport`. By default, all server mutations are queued when persistence is enabled. Use `durableMutations: []` to persist only client state and cached reads, or list the server mutations that can be retried.
+
+```ts
+const client = createFateClient({
+  durableMutations: ['post.like', 'post.unlike'],
+  persistence,
+  url: '/fate',
+});
+```
+
+Other server mutations send immediately, including calls through `actions`. For an individual call, `persist: false` always sends immediately. Requesting `persist: true` for a mutation outside the list fails before sending. Only queued mutations need server deduplication.
 
 ### Server Deduplication
 
@@ -2021,7 +2043,7 @@ For a custom GraphQL adapter that supports only some mutations, pass `durableMut
 
 You can use persistence for cached reads and client state before adding a durable mutation adapter. Server mutations send immediately by default in that setup. Pass `persist: true` when a call must be saved before delivery. It fails before sending if persistence or the adapter is missing.
 
-Mutations that were already queued stay saved and report a delivery error until the adapter is available again.
+Without a durable adapter, queued mutations stay saved until the adapter is available again. Use the same list in every tab sharing a persistence key. If you narrow `durableMutations`, an excluded mutation that was never sent is marked as failed. Its input stays available for inspection or removal, and the queue continues. If delivery was already attempted, the server might have applied the change. Delivery pauses until a client that supports that mutation can recover the result using the original ID.
 
 For GraphQL, return a standard `extensions.code` or numeric `extensions.http.status` for terminal client errors. Unrecognized execution errors remain retryable for saved mutations.
 
@@ -3259,6 +3281,21 @@ fate batches distinct IDs from the visible page at each level. A source that cho
 
 A server `memo` can select a field through a chain of references, such as `field('author.team.name')`. Select a specific field, including `id` if that's all you need. Paths that mix references with embedded relations or lists aren't supported as memo dependencies.
 
+#### Batching reads by ID
+
+When several components read individual records, the native client can send their operations in one HTTP request. Prisma and Drizzle combine matching `byId` operations into one `byIds` lookup per source, selection and set of arguments. Drizzle splits large SQLite lookups to stay within D1’s [parameter limit](https://developers.cloudflare.com/d1/platform/limits/). Each operation receives its rows in the requested order and runs its own field checks. Requests containing a mutation skip this optimization.
+
+Custom sources can opt in when their backend supports bulk lookups.
+
+```ts
+registry.set(users, {
+  batchByIds: true,
+  byIds: ({ ctx, ids, plan }) => ctx.api.visibleUsers(ids, plan.root.selectedFields),
+});
+```
+
+Return rows with an `id` in any order. Omit missing or inaccessible records. Throwing fails every operation sharing the lookup, so leave batching off if errors need to be isolated per operation. Direct calls to `resolveSourceByIds` keep the source's ordering and run independently.
+
 ### Native fate protocol
 
 Create a source adapter for your ORM, pass it to `createFateServer`, and add a route for the HTTP handler:
@@ -4239,7 +4276,7 @@ Use [`ClientOf` and `ClientRegistration`](/docs/guide/client-state.md#typed-muta
 
 ### Persistence
 
-[Persistence](/docs/guide/persistence.md) keeps loaded data across page reloads and queues mutations while a user is offline. A Void app needs three pieces: the client setting, a table for mutation receipts, and the server's idempotency store.
+[Persistence](/docs/guide/persistence.md) keeps loaded data across page reloads and queues mutations while a user is offline. Queuing server mutations requires a table for mutation receipts and the server's idempotency store.
 
 #### Client
 
@@ -4295,6 +4332,8 @@ onUnmounted(() => fate.value.persistence?.dispose());
 :::
 
 The client saves data in IndexedDB for the signed-in user, under the key `void-fate:user:<userId>`. Nothing is saved without a `userId` or during server rendering. When the user changes, the previous session stops delivering mutations. That user's saved data and queued mutations stay on the device for their next sign-in.
+
+To keep drafts and cached reads on disk while sending all server mutations immediately, pass `durableMutations={[]}`. This requires no receipts table. To queue only certain mutations, list their generated names, such as `durableMutations={['post.like']}`. In Vue, set the same option on `createFateClient`. Omitting the list keeps all server mutations eligible for persistence.
 
 To change the defaults, pass options instead of `true`. They are the same as for [`createPersistence`](/docs/guide/persistence.md#client-setup), plus `name` for the IndexedDB database and an optional `key`:
 
@@ -4579,7 +4618,9 @@ export default function PostPage(props: Props) {
 }
 ```
 
-`usePageRequest` inherits the nearest `FatePage` mode and defaults to `cache-first` outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook still shares the visit's revalidation. Plain `useRequest` keeps its own defaults.
+Set `requestMode` on `VoidFateClient` to choose a [default request mode](/docs/guide/requests.md#request-modes), for example by passing `{ staleAfter: 60_000 }`. Equivalent inline values keep the same client. Changing the policy creates a new client.
+
+`usePageRequest` inherits the nearest `FatePage` mode and uses the client default outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook shares the visit's revalidation unless the effective mode is `network-only`. Plain `useRequest` uses the client default unless you pass a mode.
 
 A new prefetch normally makes a network request. To reuse a recent result, pass `{ mode: { staleAfter: 30_000 } }` as the third argument to `context.fate.request`. Each visit checks the age on its first read. If the data needs refreshing, the prefetch waits for the refresh while `usePageRequest` can display cached data.
 
