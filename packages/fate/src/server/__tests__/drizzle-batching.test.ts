@@ -81,17 +81,21 @@ test('nested pagination uses per-parent queries by default', async () => {
   }
 });
 
-test('grouped SQLite pages leave a binding for the rank limit', async () => {
-  const fixture = paginationFixture(100);
-  try {
-    const { queries } = await fixture.run({ batching: true });
-    for (const query of queries) {
-      expect(query.split('?').length - 1).toBeLessThanOrEqual(100);
+test.each([['children.id'], ['filtered'], ['children.tag.id']])(
+  'SQLite reserves bindings for %s queries',
+  async (field) => {
+    const fixture = paginationFixture(100, 0, { uniqueRanks: true });
+    try {
+      const { queries } = await fixture.run({ batching: true, fields: [field] });
+      expect(queries.length).toBeGreaterThan(1);
+      for (const query of queries) {
+        expect(query.split('?').length - 1).toBeLessThanOrEqual(100);
+      }
+    } finally {
+      fixture.close();
     }
-  } finally {
-    fixture.close();
-  }
-});
+  },
+);
 
 test('grouped pagination bounds the rows fetched and chunks large parent sets', async () => {
   const fixture = paginationFixture(260);

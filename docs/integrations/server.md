@@ -250,7 +250,7 @@ A server `memo` can select a field through a chain of references, such as `field
 
 ### Batching reads by ID
 
-When several components read individual records, the native client can send their operations in one HTTP request. Prisma and Drizzle combine matching `byId` operations into one `byIds` lookup per source, selection and set of arguments. Each operation receives its rows in the requested order and runs its own field checks. Requests containing a mutation skip this optimization.
+When several components read individual records, the native client can send their operations in one HTTP request. Prisma and Drizzle combine matching `byId` operations into one `byIds` lookup per source, selection and set of arguments. Drizzle splits large SQLite lookups to stay within D1’s [parameter limit](https://developers.cloudflare.com/d1/platform/limits/). Each operation receives its rows in the requested order and runs its own field checks. Requests containing a mutation skip this optimization.
 
 Custom sources can opt in when their backend supports bulk lookups.
 

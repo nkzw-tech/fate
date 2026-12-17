@@ -1,14 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { drizzle } from 'drizzle-orm/sqlite-proxy';
-import { dataView, list } from '../../dataView.ts';
+import { computed, count as countOf, dataView, list } from '../../dataView.ts';
 import { createDrizzleSourceAdapter } from '../../drizzle.ts';
 import { createSourcePlan } from '../../source.ts';
 
 export function paginationFixture(
   count = 100,
   latency = 0,
-  { dateKeys = false, renameFields = false } = {},
+  { dateKeys = false, renameFields = false, uniqueRanks = false } = {},
 ) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`
@@ -36,7 +36,7 @@ export function paginationFixture(
       insertChild.run(
         parent * 10 + i,
         parent,
-        i < 3 ? null : Math.floor(i / 2),
+        uniqueRanks ? parent * 10 + i : i < 3 ? null : Math.floor(i / 2),
         `user-${i}`,
         `rank-${i}`,
       );
@@ -80,9 +80,18 @@ export function paginationFixture(
   });
   const parent = dataView<{
     children: Array<{ id: number }>;
+    filtered?: number;
     id: number;
     tags: Array<{ id: number }>;
-  }>('Parent')({ children: list(child), id: true, tags: list(tag) });
+  }>('Parent')({
+    children: list(child),
+    filtered: computed({
+      resolve: (_, deps) => deps.matching as number,
+      select: { matching: countOf('children', { where: { rank: 2 } }) },
+    }),
+    id: true,
+    tags: list(tag),
+  });
   const queries: Array<string> = [];
   let active = 0;
   let peak = 0;
