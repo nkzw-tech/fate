@@ -28,7 +28,10 @@ const clock = () => {
   };
 };
 
-const setup = (storage?: ReturnType<typeof memoryStorage>) => {
+const setup = (
+  storage?: ReturnType<typeof memoryStorage>,
+  requestMode?: RequestOptions['mode'],
+) => {
   let title = 'Saved';
   const fetchById = vi.fn(async (_type: string, ids: Array<string | number>) =>
     ids.map((id) => ({ __typename: 'Note', id: String(id), title })),
@@ -38,6 +41,7 @@ const setup = (storage?: ReturnType<typeof memoryStorage>) => {
     persistence: storage
       ? createPersistence({ key: 'freshness', maxAge: 7 * DAY, online: () => false, storage })
       : undefined,
+    requestMode,
     roots,
     transport: { fetchById },
     types: [{ fields: { title: 'scalar' }, type: 'Note' }],
@@ -54,7 +58,7 @@ const setup = (storage?: ReturnType<typeof memoryStorage>) => {
   };
 };
 
-test('staleAfter revalidates data restored from disk that was saved days ago', async () => {
+test.each(['client', 'request'])('%s staleAfter refreshes old disk data', async (source) => {
   const tick = clock();
   const storage = memoryStorage();
   const first = setup(storage);
@@ -65,13 +69,13 @@ test('staleAfter revalidates data restored from disk that was saved days ago', a
   // The user comes back two days later. The saved copy is still within the
   // persistence `maxAge`, so fate restores it instead of discarding it.
   tick(2 * DAY);
-  const next = setup(storage);
+  const next = setup(storage, source === 'client' ? { staleAfter: DAY } : undefined);
   const response = Promise.withResolvers<Array<Note>>();
   next.fetchById.mockImplementationOnce(() => response.promise);
 
   // The restored copy is served immediately, without waiting for the network.
   // If restore were broken, this read would wait on the held response instead.
-  await next.client.request(request, staleAfter(DAY));
+  await next.client.request(request, source === 'request' ? staleAfter(DAY) : undefined);
   expect(next.client.store.read('Note:1')).toMatchObject({ title: 'Saved' });
 
   await vi.waitFor(() => expect(next.fetchById).toHaveBeenCalledOnce());
@@ -174,12 +178,24 @@ test('staleAfter accepts zero and rejects invalid durations', async () => {
   expect(fetchById).toHaveBeenCalledTimes(2);
 });
 
-test('a timed observer reports the background refresh until the network settles', async () => {
-  const { client, fetchById } = setup();
+test('an explicit mode overrides the default, including when observing cached data', async () => {
+  const { client, fetchById } = setup(undefined, 'network-only');
+  await client.request(request);
+  await client.request(request, { mode: 'cache-first' });
+  expect(fetchById).toHaveBeenCalledOnce();
+  expect(client.observeRequest(request).getSnapshot().data).toBeUndefined();
+  expect(client.observeRequest(request, { mode: 'cache-only' }).getSnapshot().data).toBeDefined();
+});
+
+test.each(['client', 'request'])('observers track %s refreshes', async (source) => {
+  const { client, fetchById } = setup(
+    undefined,
+    source === 'client' ? { staleAfter: 0 } : undefined,
+  );
   await client.request(request);
   const response = Promise.withResolvers<Array<Note>>();
   fetchById.mockImplementationOnce(() => response.promise);
-  const observer = client.observeRequest(request, staleAfter(0));
+  const observer = client.observeRequest(request, source === 'request' ? staleAfter(0) : undefined);
   const unsubscribe = observer.subscribe(() => {});
   await vi.waitFor(() => expect(fetchById).toHaveBeenCalledTimes(2));
   expect(observer.getSnapshot()).toMatchObject({ isFetching: true, status: 'ready' });

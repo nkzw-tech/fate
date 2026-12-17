@@ -92,7 +92,9 @@ When any type is excluded, fate skips raw entity selections made with `value` an
 
 ## Refreshing Data
 
-Keeping data for three days doesn't mean waiting three days for updates. Request modes still control when to fetch fresh data. For example, to show saved posts immediately and refresh them in the background:
+Use `maxAge` to choose how long to keep saved data. Set `requestMode: { staleAfter: 60_000 }` on the client to show restored data immediately and refresh it on a read once it's at least a minute old. Restoring data preserves its original fetch time.
+
+To refresh saved posts in the background on every mount, override the client default for this request.
 
 ```tsx
 const { posts } = useRequest(

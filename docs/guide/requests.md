@@ -85,7 +85,13 @@ Lists with different filters or sorting arguments stay separate. Loading another
 - `network-only`: Always fetches data from the network, bypassing the cache.
 - `cache-only` (React): Observes cached data without fetching or suspending. Returns `undefined` when the selection is missing.
 
-You can pass the request mode as an option to `useRequest`:
+Set `requestMode` on `createClient` or a generated `createFateClient` to choose a default for `fate.request`, `fate.observeRequest` and React and Vue's `useRequest`. The default is `cache-first`. All modes except `cache-only` are available as client defaults.
+
+```ts
+const fate = createFateClient({ requestMode: { staleAfter: 60_000 }, url: '/fate' });
+```
+
+Pass `mode` to override the client default for one request.
 
 ```tsx
 const { posts } = useRequest(

@@ -182,7 +182,7 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       });
       // @ts-expect-error Unknown server types are not passed to the filter.
       createPersistence({ filter: (type) => type !== 'Replaay', key: 'test', storage });
-      const client = createFateClient({ fetch: undefined, headers: undefined, onLiveError: undefined, persistence, url: '/graphql' });
+      const client = createFateClient({ fetch: undefined, headers: undefined, onLiveError: undefined, persistence, requestMode: { staleAfter: 1000 }, url: '/graphql' });
       client.request({ prices: { value: { amount: true } } });
       client.mutations.end({ input: {} });
       client.mutations.receipt({ input: {}, select: { code: true } });

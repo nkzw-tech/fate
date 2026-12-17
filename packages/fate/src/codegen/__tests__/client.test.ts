@@ -37,6 +37,7 @@ test('generates value mutations without importing an entity type', () => {
     transport: 'graphql',
   });
 
+  expect(source).toContain('requestMode: options.requestMode');
   expect(source).toContain('valueMutation<');
   expect(source).not.toContain('import type { __value__');
 });
@@ -193,6 +194,9 @@ test('generates the same client source for the Prisma and Drizzle examples', asy
       'createHTTPTransport',
     );
     expect(createClientSource({ moduleExports: prismaModule, moduleName })).toContain(
+      'requestMode: options.requestMode',
+    );
+    expect(createClientSource({ moduleExports: prismaModule, moduleName })).toContain(
       'persistence: options.persistence',
     );
     expect(createClientSource({ moduleExports: prismaModule, moduleName })).toContain(
@@ -256,6 +260,7 @@ test('generates a native HTTP client source', () => {
   });
 
   expect(sourceText).toContain('createHTTPTransport<FateAPI>');
+  expect(sourceText).toContain('requestMode: options.requestMode');
   expect(sourceText).toContain('durableMutations: options.durableMutations');
   expect(sourceText).toContain("from 'react-fate'");
   expect(sourceText).toContain("declare module 'react-fate/client'");

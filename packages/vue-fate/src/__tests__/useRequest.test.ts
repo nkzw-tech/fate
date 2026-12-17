@@ -8,7 +8,7 @@ import { FateClient, useRequest } from '../index.ts';
 type User = { __typename: 'User'; id: string; name: string };
 const UserView = view<User>()({ id: true, name: true });
 const request = { viewer: { view: UserView } };
-const setup = () => {
+const setup = (requestMode?: 'network-only') => {
   const roots = { viewer: clientRoot<User | null, 'User'>('User') };
   const fetchQuery = vi.fn(async (): Promise<User | null> => ({
     __typename: 'User',
@@ -16,6 +16,7 @@ const setup = () => {
     name: 'Ada',
   }));
   const client = createClient({
+    requestMode,
     roots,
     transport: { fetchById: async () => [], fetchQuery },
     types: [{ type: 'User' }],
@@ -100,17 +101,22 @@ test('observes background revalidation of opaque value roots', async () => {
   }
 });
 
-test.each(['network-only', 'stale-while-revalidate'] as const)(
+test.each(['network-only', 'stale-while-revalidate', 'default'] as const)(
   'a new %s reader revalidates after the shared request settles',
   async (mode) => {
-    const { client, fetchQuery, roots } = setup();
+    const { client, fetchQuery, roots } = setup('network-only');
     const first = Promise.withResolvers<User>();
     fetchQuery.mockReturnValueOnce(first.promise);
     const readers = ref(1);
     const resources: Array<ReturnType<typeof useRequest<typeof request, typeof roots>>> = [];
     const Reader = defineComponent({
       setup() {
-        resources.push(useRequest<typeof request, typeof roots>(request, { mode }));
+        resources.push(
+          useRequest<typeof request, typeof roots>(
+            request,
+            mode === 'default' ? undefined : { mode },
+          ),
+        );
         return () => null;
       },
     });
@@ -137,7 +143,7 @@ test.each(['network-only', 'stale-while-revalidate'] as const)(
       await nextTick();
       const result = await resources[2].ready();
       expect(fetchQuery).toHaveBeenCalledTimes(2);
-      if (mode === 'network-only') {
+      if (mode !== 'stale-while-revalidate') {
         expect(result.viewer?.id).toBe('2');
       }
       await vi.waitFor(() => expect(resources[0].data.value?.viewer?.id).toBe('2'));

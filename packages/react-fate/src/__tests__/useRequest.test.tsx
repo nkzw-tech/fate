@@ -79,6 +79,7 @@ const jsonRoundTrip = <T,>(value: T): T => {
 
 test.each([
   { mode: { staleAfter: 0 }, timeout: undefined },
+  { mode: undefined, timeout: undefined },
   { mode: 'network-only', timeout: undefined },
   { mode: 'network-only', timeout: 5000 },
   { mode: 'stale-while-revalidate', timeout: undefined },
@@ -90,6 +91,7 @@ test.each([
     const committed: Array<string> = [];
     const fetchById = vi.fn(async () => [{ __typename: 'Post', content, id: 'post-1' }]);
     const client = createClient({
+      requestMode: options.mode === undefined ? { staleAfter: 0 } : 'cache-first',
       roots: { post: clientRoot('Post') },
       transport: { fetchById },
       types: [{ fields: { content: 'scalar' }, type: 'Post' }],

@@ -608,7 +608,9 @@ export default function PostPage(props: Props) {
 }
 ```
 
-`usePageRequest` inherits the nearest `FatePage` mode and defaults to `cache-first` outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook still shares the visit's revalidation. Plain `useRequest` keeps its own defaults.
+Set `requestMode` on `VoidFateClient` to choose a [default request mode](/guide/requests#request-modes), for example `requestMode={{ staleAfter: 60_000 }}`. Equivalent inline values keep the same client. Changing the policy creates a new client.
+
+`usePageRequest` inherits the nearest `FatePage` mode and uses the client default outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook shares the visit's revalidation unless the effective mode is `network-only`. Plain `useRequest` uses the client default unless you pass a mode.
 
 A new prefetch normally makes a network request. To reuse a recent result, pass `{ mode: { staleAfter: 30_000 } }` as the third argument to `context.fate.request`. Each visit checks the age on its first read. If the data needs refreshing, the prefetch waits for the refresh while `usePageRequest` can display cached data.
 

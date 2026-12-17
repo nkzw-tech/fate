@@ -20,14 +20,16 @@ export type RequestObserver<T> = Readonly<{
 }>;
 
 export const createRequestObserver = <T>({
-  options,
+  enabled,
+  mode,
   read,
   restore,
   retain,
   start,
   subscribe,
 }: {
-  options: RequestStateOptions;
+  enabled: boolean;
+  mode: NonNullable<RequestStateOptions['mode']>;
   /** Returns the same result identity until its request data changes. */
   read: () => T | undefined;
   restore?: () => Promise<void>;
@@ -35,8 +37,7 @@ export const createRequestObserver = <T>({
   start: (refresh: boolean) => Promise<T>;
   subscribe: (listener: () => void) => () => void;
 }): RequestObserver<T> => {
-  const enabled = options.enabled !== false;
-  const cacheOnly = options.mode === 'cache-only';
+  const cacheOnly = mode === 'cache-only';
   const listeners = new Set<() => void>();
   let snapshot: RequestState<T> | undefined;
   let requestError: unknown;
@@ -50,7 +51,7 @@ export const createRequestObserver = <T>({
   const getSnapshot = (): RequestState<T> => {
     let data: T | undefined;
     let error = requestError;
-    if (enabled && (options.mode !== 'network-only' || completed)) {
+    if (enabled && (mode !== 'network-only' || completed)) {
       try {
         data = read();
       } catch (error_) {

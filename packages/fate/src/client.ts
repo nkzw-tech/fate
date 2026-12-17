@@ -369,6 +369,8 @@ type FateClientOptions<
   onFieldError?: ((error: FieldError) => void) | undefined;
   onLiveError?: ((error: unknown) => void) | undefined;
   persistence?: Persistence | undefined;
+  /** Default mode for reads without an explicit mode. Defaults to cache-first. */
+  requestMode?: RequestMode | undefined;
   roots?: Roots | undefined;
   transport?: Transport<MutationMapFromDefinitions<Mutations>> | undefined;
   types?:
@@ -1222,6 +1224,7 @@ export class FateClient<
   private liveConnectionInvalidationToken = 0;
 
   readonly persistence?: PersistenceSession;
+  readonly requestMode: RequestMode;
   readonly actions: MutationActionsFor<Mutations>;
   readonly mutations: MutationFunctionsFor<Mutations>;
   /** @internal */
@@ -1238,6 +1241,7 @@ export class FateClient<
     this.mutations = Object.create(null) as MutationFunctionsFor<Mutations>;
     this.onFieldError = options.onFieldError;
     this.onLiveError = options.onLiveError;
+    this.requestMode = options.requestMode ?? 'cache-first';
     this.operationLifetime = new OperationLifetime(options.gcReleaseBufferSize ?? 10);
     this.hydrationLimits = resolveHydrationLimits(options.hydrationLimits);
     const hydrationScope =
@@ -5392,15 +5396,17 @@ export class FateClient<
     request: R,
     options: RequestStateOptions = {},
   ): RequestObserver<RequestResult<Roots, R>> {
+    const mode = options.mode ?? this.requestMode;
     const descriptor = this.createRequestDescriptor(request, options);
     return createRequestObserver({
-      options,
+      enabled: options.enabled !== false,
+      mode,
       read: () => {
         if (!this.hasRequestData(descriptor)) {
           return undefined;
         }
         const data = this.requestValue(descriptor) as RequestResult<Roots, R>;
-        return options.mode === 'cache-only' ? this.cacheOnlyRequestResult(descriptor, data) : data;
+        return mode === 'cache-only' ? this.cacheOnlyRequestResult(descriptor, data) : data;
       },
       restore: this.persistenceRuntime
         ? async () => {
@@ -5414,15 +5420,15 @@ export class FateClient<
       start: (refresh) => {
         const promise = this.requestWithDescriptor<R>(
           descriptor,
-          refresh || options.mode === 'stale-while-revalidate'
+          refresh || mode === 'stale-while-revalidate'
             ? 'network-only'
-            : options.mode === 'cache-only'
+            : mode === 'cache-only'
               ? 'cache-first'
-              : (options.mode ?? 'cache-first'),
+              : mode,
           { revalidateExisting: true },
           { persist: options.persist, signal: options.signal, timeout: options.timeout },
         );
-        return typeof options.mode === 'object'
+        return typeof mode === 'object'
           ? promise.then(async () => {
               await promise.revalidation;
               return this.requestValue(descriptor) as RequestResult<Roots, R>;
@@ -5526,7 +5532,7 @@ export class FateClient<
     /** @internal Used by page prefetches that must wait for a background read. */
     readonly revalidation?: Promise<void>;
   } {
-    const mode = options?.mode ?? 'cache-first';
+    const mode = options?.mode ?? this.requestMode;
     return this.requestWithDescriptor(
       this.createRequestDescriptor(request, options),
       mode,
@@ -5553,7 +5559,7 @@ export class FateClient<
     const requestKey = this.requestCacheKey(descriptor, options);
     // Keep a suspended reader's original gate until commit. Only a new
     // reader can skip a refresh that the current visit already started.
-    let mode = options?.mode ?? 'cache-first';
+    let mode = options?.mode ?? this.requestMode;
     if (
       revalidated &&
       (mode === 'stale-while-revalidate' || typeof mode === 'object') &&

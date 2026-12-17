@@ -412,6 +412,7 @@ ${indentBlock(liveOptions.trim(), 2)}
   onFieldError?: ((error: import("@nkzw/fate").FieldError) => void) | undefined;
   onLiveError?: ((error: unknown) => void) | undefined;
   persistence?: import("@nkzw/fate").Persistence | undefined;
+  requestMode?: import("@nkzw/fate").RequestMode | undefined;
 }) => {
   const trpcClient = createTRPCProxyClient<AppRouter>(options);
 ${liveTransportSetup}
@@ -432,6 +433,7 @@ ${liveTransportAssignment}
     onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
+    requestMode: options.requestMode,
     roots,
     transport,
     types: ${typesBlock.trimStart()},
@@ -897,6 +899,7 @@ export const createFateClient = (options: {
   onFieldError?: ((error: import("@nkzw/fate").FieldError) => void) | undefined;
   onLiveError?: ((error: unknown) => void) | undefined;
   persistence?: import("@nkzw/fate").Persistence | undefined;
+  requestMode?: import("@nkzw/fate").RequestMode | undefined;
   streaming?: Parameters<typeof createGraphQLTransport>[0]['streaming'];
   url: string | URL;
 }) =>
@@ -906,6 +909,7 @@ export const createFateClient = (options: {
     onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
+    requestMode: options.requestMode,
     roots,
     transport: createGraphQLTransport<GraphQLTransportMutations>({
       ${graphQLConfig.byId ? 'byId: graphQL.byId,' : ''}
@@ -1088,6 +1092,7 @@ const createVoidFetch = (options: VoidClientOptions<string>): typeof fetch => {
   onFieldError?: ((error: import("@nkzw/fate").FieldError) => void) | undefined;
   onLiveError?: ((error: unknown) => void) | undefined;
   persistence?: import("@nkzw/fate").Persistence | undefined;
+  requestMode?: import("@nkzw/fate").RequestMode | undefined;
   url: string | URL;
 }`;
   const voidLive = hasLive
@@ -1106,6 +1111,7 @@ const createVoidFetch = (options: VoidClientOptions<string>): typeof fetch => {
     onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
+    requestMode: options.requestMode,
     roots,
     transport: createHTTPTransport<FateAPI>({
       durableMutations: options.durableMutations,
@@ -1132,6 +1138,7 @@ ${mixedLists}      eventSource: options.eventSource,
     onFieldError: options.onFieldError,
     onLiveError: options.onLiveError,
     persistence: options.persistence,
+    requestMode: options.requestMode,
     roots,
     transport: createHTTPTransport<FateAPI>({
       durableMutations: options.durableMutations,

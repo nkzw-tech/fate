@@ -35,13 +35,14 @@ const live = vi.hoisted(() => ({ generatedClient: '' }));
 vi.mock('react-fate/client', () => import(/* @vite-ignore */ live.generatedClient));
 
 const postDataView = dataView<PostRow>('Post')({ id: true, title: true });
-const Root = { posts: list(postDataView) };
+const Root = { posts: list(postDataView), viewer: postDataView };
 const fateServer = createFateServer({
   live: createLiveEventBus(),
   mutations: {
     edit: { resolve: () => ({ id: '1', title: 'Edited' }), type: 'Post' },
     publish: { resolve: () => ({ id: '1', title: 'Published' }), type: 'Post' },
   },
+  queries: { viewer: { resolve: () => ({ id: '1', title: 'Saved' }) } },
   roots: Root,
   sources: { getSource: () => ({ id: 'id', view: postDataView }), registry: new Map() },
 });
@@ -247,3 +248,39 @@ test.each([
     }
   },
 );
+
+test('VoidFateClient forwards requestMode and preserves the client for equivalent inline modes', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) =>
+    fateServer.handleRequest(new Request(input, init)),
+  );
+  let client: FateClientType<any, any>;
+  const Capture = () => {
+    client = useFateClient();
+    return null;
+  };
+  const root = createRoot(document.createElement('div'));
+  const render = (staleAfter: number) =>
+    act(() => {
+      root.render(
+        <VoidFateClient fetch={fetch} requestMode={{ staleAfter }}>
+          <Capture />
+        </VoidFateClient>,
+      );
+    });
+  try {
+    render(0);
+    const initial = client!;
+    const request = { viewer: { view: PostView } };
+    await initial.request(request);
+    render(0);
+    expect(client!).toBe(initial);
+    const read = initial.request(request);
+    await read;
+    await read.revalidation;
+    expect(fetch).toHaveBeenCalledTimes(2);
+    render(60_000);
+    expect(client!.requestMode).toEqual({ staleAfter: 60_000 });
+  } finally {
+    act(() => root.unmount());
+  }
+});

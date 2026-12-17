@@ -33,9 +33,10 @@ const Summary = view<Post>()({ title: true });
 const request = { post: { id: '1', view: Detail } };
 const post = { body: 'fresh', id: '1', title: 'New' };
 const fetchById = vi.fn(async (): Promise<Array<Partial<Post>>> => [post]);
-const makeClient = (gcReleaseBufferSize?: number) =>
+const makeClient = (gcReleaseBufferSize?: number, requestMode?: FatePageMode) =>
   createClient({
     gcReleaseBufferSize,
+    requestMode,
     roots: { post: clientRoot('Post') },
     transport: { fetchById },
     types: [{ type: 'Post' }],
@@ -88,10 +89,13 @@ test.each([
   ['inherited', true],
   ['explicit', false],
   ['explicit', true],
+  ['client', false],
   ['outside', false],
   ['outside', true],
 ] as const)('reads with the %s page mode (prefetch = %s)', async (mode, prefetch) => {
-  await setup();
+  const requestMode =
+    mode === 'client' || mode === 'explicit' ? 'stale-while-revalidate' : undefined;
+  await setup(makeClient(0, requestMode));
   if (!prefetch) {
     router.prefetchSignal = undefined;
   }
@@ -99,7 +103,7 @@ test.each([
   await act(async () => {
     root.render(
       <VoidFateClient userId="a">
-        {mode === 'outside' ? (
+        {mode === 'outside' || mode === 'client' ? (
           <NestedSection />
         ) : (
           <FatePage
@@ -117,8 +121,9 @@ test.each([
       </VoidFateClient>,
     );
   });
-  expect(fetchById).toHaveBeenCalledTimes(mode === 'inherited' ? 1 : 0);
-  expect(container.textContent).toBe(mode === 'inherited' ? 'fresh' : 'stale');
+  const refresh = mode === 'inherited' || mode === 'client';
+  expect(fetchById).toHaveBeenCalledTimes(refresh ? 1 : 0);
+  expect(container.textContent).toBe(refresh ? 'fresh' : 'stale');
 });
 
 test.each(['prefetch', 'page'])(

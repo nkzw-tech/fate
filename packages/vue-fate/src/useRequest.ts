@@ -47,7 +47,6 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
   const data = shallowRef<RequestResult<O, R> | null>(null);
   const errorState = shallowRef<unknown>(null);
   const pending = shallowRef(false);
-  const mode = options?.mode ?? 'cache-first';
   let disposed = false;
   let disposePreparation: (() => void) | undefined;
   let retainDispose: (() => void) | null = null;
@@ -71,11 +70,12 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     const currentRequest = toValue(request);
     const prepared = refresh
       ? {
+          mode: 'network-only' as const,
           promise: client.request(currentRequest, { ...options, mode: 'network-only' }),
           requestKey: null,
         }
       : client.prepareRequestForRender(currentRequest, options);
-    const { promise, requestKey } = prepared;
+    const { mode, promise, requestKey } = prepared;
     const releasePreparation =
       requestKey !== null && mode !== 'cache-first'
         ? () => {

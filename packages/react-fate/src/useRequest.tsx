@@ -62,8 +62,8 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
 ): RequestResult<O, R> | undefined {
   const client = useFateClient();
   const hydrationReader = useHydrationReader(client);
-  const mode =
-    typeof options?.mode === 'object' ? options.mode.staleAfter : (options?.mode ?? 'cache-first');
+  const requestMode = options?.mode ?? client.requestMode;
+  const mode = typeof requestMode === 'object' ? requestMode.staleAfter : requestMode;
   const cacheOnly = mode === 'cache-only';
   const key = client.getRequestKey(request, options);
   const timeout = options?.timeout;

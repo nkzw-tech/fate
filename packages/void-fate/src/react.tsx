@@ -103,6 +103,7 @@ export function VoidFateClient<const S extends ClientSchema>({
   origin,
   persistence,
   releaseHiddenAfter,
+  requestMode,
   rpcPath,
   url,
   userId,
@@ -140,6 +141,7 @@ export function VoidFateClient<const S extends ClientSchema>({
     setPrevious(durableMutations);
   }
 
+  const mode = typeof requestMode === 'object' ? requestMode.staleAfter : requestMode;
   const handleFieldError = useStableCallback(onFieldError);
   const handleLiveError = useStableCallback(onLiveError);
   const handleLiveStatus = useStableCallback(onLiveStatus);
@@ -174,6 +176,7 @@ export function VoidFateClient<const S extends ClientSchema>({
             })
           : undefined,
         releaseHiddenAfter,
+        requestMode: typeof mode === 'number' ? { staleAfter: mode } : mode,
         rpcPath,
         url,
         userId,
@@ -195,6 +198,7 @@ export function VoidFateClient<const S extends ClientSchema>({
       liveUrl,
       maxAge,
       maxBytes,
+      mode,
       mutationMaxAge,
       name,
       online,
@@ -264,7 +268,7 @@ export function usePageRequest<const R extends Request>(
 ): RequestResult<PageRoots, R> {
   const client = useFateClient();
   const pageMode = useContext(PageMode);
-  const mode = options?.mode ?? pageMode ?? 'cache-first';
+  const mode = options?.mode ?? pageMode;
   const signal = usePageVisit();
   const maxAge = options?.persist?.maxAge;
   const revalidated = useMemo(

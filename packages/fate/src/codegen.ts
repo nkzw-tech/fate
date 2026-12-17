@@ -1,3 +1,4 @@
+import type { RequestMode } from './client.ts';
 import type { FieldError } from './error-boundary.ts';
 import type { EventSourceConstructor } from './httpTransport.ts';
 import type { Persistence } from './persistence-types.ts';
@@ -26,6 +27,7 @@ export type VoidClientOptions<MutationName extends string = never> = {
   persistence?: Persistence | undefined;
   /** Milliseconds before Void releases a hidden tab's stream, or false to keep it open. */
   releaseHiddenAfter?: number | false | undefined;
+  requestMode?: RequestMode | undefined;
   rpcPath?: string | undefined;
   url?: string | URL | undefined;
   userId?: null | string | undefined;
