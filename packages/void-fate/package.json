@@ -70,15 +70,15 @@
     "@electric-sql/pglite": "^0.6.3",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "@void/react": "^1.17.0",
+    "@void/react": "1.17.1",
     "drizzle-orm": "^0.45.4",
     "happy-dom": "^21.0.4",
-    "miniflare": "5.20261208.1",
+    "miniflare": "5.20261210.1",
     "react": "catalog:",
     "react-dom": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
-    "void": "^1.17.0"
+    "void": "1.17.1"
   },
   "peerDependencies": {
     "@nkzw/fate": "workspace:^",

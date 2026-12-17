@@ -24,7 +24,7 @@
     "@nkzw/eslint-plugin": "^3.0.0",
     "@nkzw/oxlint-config": "^4.2.1",
     "@oxc-node/core": "^1.0.4",
-    "@swc/core": "^1.16.30",
+    "@swc/core": "^1.16.31",
     "@types/node": "^26.6.12",
     "dotenv": "^18.0.10",
     "eslint-plugin-perfectionist": "^5.14.0",

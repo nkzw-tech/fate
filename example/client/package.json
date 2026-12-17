@@ -17,25 +17,25 @@
     "prepare:void": "void prepare"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.12",
+    "@hono/node-server": "^2.1.13",
     "@nkzw/core": "^1.3.1",
     "@nkzw/define-env": "^1.1.0",
     "@nkzw/fate-server": "workspace:*",
     "@nkzw/stack": "^2.3.2",
     "@radix-ui/react-slot": "^1.5.3",
     "@trpc/client": "^11.36.15",
-    "@void/react": "^1.17.0",
+    "@void/react": "1.17.1",
     "better-auth": "^1.7.30",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "graphql-sse": "^2.6.4",
-    "lucide-react": "^1.92.0",
+    "lucide-react": "^1.94.0",
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-error-boundary": "^6.1.7",
     "react-fate": "workspace:*",
     "tailwind-merge": "^3.7.3",
-    "void": "^1.17.0"
+    "void": "1.17.1"
   },
   "devDependencies": {
     "@nkzw/fate": "workspace:*",

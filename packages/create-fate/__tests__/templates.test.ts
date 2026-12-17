@@ -160,6 +160,7 @@ describe.concurrent('create-fate templates', () => {
         readFileSync(join(frontend, 'package.json'), 'utf8'),
       );
       expect(scripts['dev:setup']).toContain('prepare:void');
+      expect(dependencies.void).toMatch(/^\d+\.\d+\.\d+$/);
       expect(dependencies.void).toBe(
         JSON.parse(readFileSync(join(packageRoot, '../../example/void/package.json'), 'utf8'))
           .dependencies.void,

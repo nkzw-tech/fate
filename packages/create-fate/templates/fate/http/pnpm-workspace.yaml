@@ -33,7 +33,7 @@ onlyBuiltDependencies:
 overrides:
   better-auth: 1.7.30
   drizzle-orm: 0.45.4
-  kysely: 0.29.9
+  kysely: 0.29.10
   vite: 'catalog:'
   vitest: 'catalog:'
   'vite:peer': '*'
