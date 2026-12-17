@@ -1968,7 +1968,7 @@ Save the receipt's optional `expiresAt` timestamp with its result. We can delete
 
 This is why mutations have a fixed deadline. If we deleted a receipt while its mutation could still be retried, the server would have no way to know that it had already applied the change. Rejecting expired mutations lets us clean up receipts without applying the same mutation again.
 
-Native HTTP delivery uses protocol version 3 for expiring mutations. Older native servers reject these requests before executing them. Custom durable transports must also enforce expiry and preserve the `MUTATION_EXPIRED` error (HTTP 410).
+Native HTTP delivery uses protocol version 4 for all mutations. Older native servers reject these requests before executing them. Custom durable transports must also enforce expiry and preserve the `MUTATION_EXPIRED` error (HTTP 410).
 
 #### Handling Expired Mutations
 
@@ -2855,17 +2855,16 @@ const { posts, viewer } = useRequest({
 });
 ```
 
-Root arguments are sent to the root GraphQL field. Nested relation arguments are scoped by relation name:
+Pass root arguments on the request and field arguments in the view.
 
 ```tsx
+const PostWithCommentsView = view<Post>()({
+  comments: { args: { first: 3 }, items: { node: CommentView } },
+  id: true,
+});
+
 const { posts } = useRequest({
-  posts: {
-    args: {
-      comments: { first: 3 },
-      first: 10,
-    },
-    list: PostWithCommentsView,
-  },
+  posts: { args: { first: 10 }, list: PostWithCommentsView },
 });
 ```
 
@@ -2977,7 +2976,7 @@ With a schema configured, fate checks arguments and sends them as typed GraphQL 
 
 Use valid SDL, including definitions for any custom directives. You can also pass a `GraphQLSchema` object.
 
-Generation also exports `GraphQLInputs`, `GraphQLFieldArguments`, and `GraphQLSelectionArguments` from `.fate/client.generated.ts`. Use these types to check arguments inside reusable views:
+Generation also exports `GraphQLInputs` and `GraphQLFieldArguments` from `.fate/client.generated.ts`. Use these types to check arguments inside reusable views:
 
 ```tsx
 import type { GraphQLFieldArguments } from '../.fate/client.generated.ts';
@@ -3499,7 +3498,7 @@ export const fate = createFateServer({
   mutations: {
     'post.like': {
       input: likeInput,
-      resolve: async ({ ctx, input, select }) => {
+      resolve: async ({ ctx, input, select, selectionArgs }) => {
         await ctx.prisma.post.update({
           data: { likes: { increment: 1 } },
           where: { id: input.id },
@@ -3508,7 +3507,7 @@ export const fate = createFateServer({
         return sources.resolveById({
           ctx,
           id: input.id,
-          input: { select },
+          input: { select, selectionArgs },
           view: postDataView,
         });
       },
@@ -3768,6 +3767,8 @@ export const commentRouter = router({
 For Prisma, pass Prisma query options such as `{ where: { ... } }` in `extra` instead of a Drizzle SQL expression.
 
 ### Data View Resolvers
+
+A resolver, its `authorize` callback, and its dynamic `select` receive only the arguments declared on that field. If the field has no arguments, `args` is `undefined`. The same rule applies to `memo`. Keep root filters on `input.args` and forward the entire `input` to source adapters so they receive `input.selectionArgs` too. See [Upgrading to fate 3.0](/docs/guide/upgrading-to-3.md) for examples.
 
 Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other selected fields. Memos run after resolvers, and independent memos can run together.
 

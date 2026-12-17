@@ -335,17 +335,16 @@ const { posts, viewer } = useRequest({
 });
 ```
 
-Root arguments are sent to the root GraphQL field. Nested relation arguments are scoped by relation name:
+Pass root arguments on the request and field arguments in the view.
 
 ```tsx
+const PostWithCommentsView = view<Post>()({
+  comments: { args: { first: 3 }, items: { node: CommentView } },
+  id: true,
+});
+
 const { posts } = useRequest({
-  posts: {
-    args: {
-      comments: { first: 3 },
-      first: 10,
-    },
-    list: PostWithCommentsView,
-  },
+  posts: { args: { first: 10 }, list: PostWithCommentsView },
 });
 ```
 
@@ -457,7 +456,7 @@ With a schema configured, fate checks arguments and sends them as typed GraphQL 
 
 Use valid SDL, including definitions for any custom directives. You can also pass a `GraphQLSchema` object.
 
-Generation also exports `GraphQLInputs`, `GraphQLFieldArguments`, and `GraphQLSelectionArguments` from `.fate/client.generated.ts`. Use these types to check arguments inside reusable views:
+Generation also exports `GraphQLInputs` and `GraphQLFieldArguments` from `.fate/client.generated.ts`. Use these types to check arguments inside reusable views:
 
 ```tsx
 import type { GraphQLFieldArguments } from '../.fate/client.generated.ts';

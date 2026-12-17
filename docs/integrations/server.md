@@ -500,7 +500,7 @@ export const fate = createFateServer({
   mutations: {
     'post.like': {
       input: likeInput,
-      resolve: async ({ ctx, input, select }) => {
+      resolve: async ({ ctx, input, select, selectionArgs }) => {
         await ctx.prisma.post.update({
           data: { likes: { increment: 1 } },
           where: { id: input.id },
@@ -509,7 +509,7 @@ export const fate = createFateServer({
         return sources.resolveById({
           ctx,
           id: input.id,
-          input: { select },
+          input: { select, selectionArgs },
           view: postDataView,
         });
       },
@@ -769,6 +769,8 @@ export const commentRouter = router({
 For Prisma, pass Prisma query options such as `{ where: { ... } }` in `extra` instead of a Drizzle SQL expression.
 
 ## Data View Resolvers
+
+A resolver, its `authorize` callback, and its dynamic `select` receive only the arguments declared on that field. If the field has no arguments, `args` is `undefined`. The same rule applies to `memo`. Keep root filters on `input.args` and forward the entire `input` to source adapters so they receive `input.selectionArgs` too. See [Upgrading to fate 3.0](/guide/upgrading-to-3) for examples.
 
 Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other selected fields. Memos run after resolvers, and independent memos can run together.
 

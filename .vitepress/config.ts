@@ -35,6 +35,7 @@ const guideSidebar = [
       { link: '/guide/deferred-views', text: 'Deferred Views' },
       { link: '/guide/vue', text: 'Vue' },
       { link: '/guide/devtools', text: 'Devtools' },
+      { link: '/guide/upgrading-to-3', text: 'Upgrading to 3.0' },
     ],
     text: 'Guide',
   },
