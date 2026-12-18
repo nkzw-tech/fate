@@ -4,6 +4,8 @@ import type { AnyRecord } from './types.ts';
 /** Server metadata for the values in one entity snapshot. */
 export type OptimisticSnapshot = Readonly<{
   appliedMutationIds?: ReadonlyArray<string>;
+  /** Revision of the explicit nested list changes in their owner's ordering. */
+  membershipRevision?: number;
   revision: number;
 }>;
 
@@ -19,11 +21,12 @@ export function withOptimisticSnapshot<T extends object>(
   if (!isOptimisticSnapshot(snapshot)) {
     throw new Error('fate: Invalid optimistic snapshot.');
   }
-  const { appliedMutationIds, revision } = snapshot;
+  const { appliedMutationIds, membershipRevision, revision } = snapshot;
   return {
     ...record,
     [optimisticSnapshotKey]: {
       ...(appliedMutationIds && { appliedMutationIds: [...appliedMutationIds] }),
+      ...(membershipRevision !== undefined && { membershipRevision }),
       revision,
     },
   };
@@ -32,6 +35,7 @@ export function withOptimisticSnapshot<T extends object>(
 export const isOptimisticSnapshot = (value: unknown): value is OptimisticSnapshot =>
   isRecord(value) &&
   isSnapshotRevision(value.revision) &&
+  (value.membershipRevision === undefined || isSnapshotRevision(value.membershipRevision)) &&
   (value.appliedMutationIds === undefined ||
     (Array.isArray(value.appliedMutationIds) &&
       value.appliedMutationIds.every((id) => typeof id === 'string' && id.length > 0)));

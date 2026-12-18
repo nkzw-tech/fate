@@ -717,6 +717,8 @@ export function prepareMutation(
             const receipt =
               result && typeof result === 'object' ? (result as AnyRecord) : undefined;
             const snapshot = !deleteRecord || plan ? receipt : undefined;
+            const membership =
+              !local && receipt ? readOptimisticSnapshot(receipt)?.membershipRevision : undefined;
             const receiptRevision =
               deleteRecord && !local && receipt
                 ? readOptimisticSnapshot(receipt)?.revision
@@ -754,7 +756,7 @@ export function prepareMutation(
                 return;
               }
               if (!deleteRecord && typeof insert !== 'string') {
-                client.insertMutationTargets(resultEntityId, insert);
+                client.insertMutationTargets(resultEntityId, insert, membership);
               }
               if (optimisticEntityId) {
                 client.resolveOptimisticEntity(optimisticEntityId, resultEntityId);
@@ -766,7 +768,7 @@ export function prepareMutation(
             if (deleteRecord && id != null && deletionRevision === undefined) {
               client.deleteRecord(entity, id);
             }
-            client.removeMutationTargets(remove, true);
+            client.removeMutationTargets(remove, true, membership);
             client.invalidateMutationTargets(command);
           }),
         );

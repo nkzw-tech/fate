@@ -538,6 +538,29 @@ An acknowledgement applies to the fields carried by the snapshot. Send dependent
 
 For deletes, publish the deletion's revision with `live.delete('Post', id, { revision })`. Custom transports pass it as the second argument to `onDelete`. fate retains the deletion revision for pending mutations, including across offline restart. A recreated record needs a higher revision.
 
+For a mutation that inserts into or removes from a nested list, the list owner can
+have a separate revision. For example, a playlist can change independently of
+a song's title. Return the playlist revision on the complete playlist read and
+on mutations that change its membership.
+
+```ts
+// Read the ordered songs and revision together.
+return withOptimisticSnapshot(playlist, { revision: playlistRevision });
+
+// The mutation uses insert.into or remove.from on that playlist's songs.
+return withOptimisticSnapshot(song, {
+  revision: songRevision,
+  membershipRevision: playlistRevision,
+});
+```
+
+An equal or newer playlist snapshot already covers the membership change.
+A delayed receipt can still update the song itself. A receipt covers one
+change, so other songs' pending edits can finish in either order. Send edits
+to the same membership in order. Use this option for complete nested lists
+whose explicit targets share one ordering. Root lists and unversioned lists
+retain their usual insertion and removal behavior.
+
 ### Live Views
 
 Follow the [Live Views server setup](/guide/live-views#server-setup) to add an event bus. After a mutation changes a post, emit an update:

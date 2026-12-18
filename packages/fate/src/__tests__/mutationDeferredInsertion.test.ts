@@ -1,6 +1,6 @@
 import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
-import { createClient } from '../client.ts';
 import { defer } from '../defer.ts';
+import { createClient, withOptimisticSnapshot } from '../index.ts';
 import { getListEntries } from '../list.ts';
 import { mutation, type InsertionTarget } from '../mutation.ts';
 import { toEntityId } from '../ref.ts';
@@ -254,3 +254,85 @@ test.each([true, false])(
     expect(fetchById).toHaveBeenCalledOnce();
   },
 );
+
+test.each(['insert', 'remove'] as const)(
+  'a newer complete owner snapshot supersedes a delayed %s even when it omits the node',
+  async (action) => {
+    const { client, mutate, parent } = await setup();
+    const plan = getSelectionPlan(Eager({ category: 'draft' }), null);
+    const comment = { content: 'test', id: 'id' };
+    const before = action === 'remove' ? [comment] : [];
+    const publish = (revision: number, comments: typeof before) =>
+      client.write(
+        'Post',
+        withOptimisticSnapshot({ comments, id: 'post' }, { revision }),
+        plan.paths,
+        plan,
+      );
+    publish(1, before);
+    const post = await parent();
+    const response = Promise.withResolvers<Comment>();
+    mutate.mockReturnValueOnce(response.promise);
+    const pending = client.mutations.add({
+      input: { content: 'test' },
+      ...(action === 'insert'
+        ? { insert: { into: post.comments, position: 'before' } }
+        : { remove: { from: post.comments, node: client.ref('Comment', 'id', CommentView) } }),
+      optimistic: comment,
+      view: CommentView,
+    });
+    publish(3, before);
+    response.resolve(
+      withOptimisticSnapshot(
+        { __typename: 'Comment', ...comment },
+        { membershipRevision: 2, revision: 100 },
+      ),
+    );
+    await pending;
+    const actual = await client.readDeferred(post.comments);
+    expect(actual.data?.items.map(({ node }) => node.id)).toEqual(before.map(({ id }) => id));
+  },
+);
+
+test('a complete ordered snapshot retires a confirmed insertion even without an echo', async () => {
+  const { client, mutate, parent } = await setup();
+  const plan = getSelectionPlan(Eager({ category: 'draft' }), null);
+  const publish = (revision: number) =>
+    client.write(
+      'Post',
+      withOptimisticSnapshot({ comments: [], id: 'post' }, { revision }),
+      plan.paths,
+      plan,
+    );
+  publish(1);
+  const post = await parent();
+  mutate.mockResolvedValueOnce(
+    withOptimisticSnapshot(
+      { content: 'test', id: 'second' },
+      { membershipRevision: 3, revision: 1 },
+    ),
+  );
+  await client.mutations.add({
+    input: { content: 'test' },
+    insert: { into: post.comments, position: 'after' },
+    view: CommentView,
+  });
+  mutate.mockResolvedValueOnce(
+    withOptimisticSnapshot(
+      { content: 'test', id: 'first' },
+      { membershipRevision: 2, revision: 1 },
+    ),
+  );
+  await client.mutations.add({
+    input: { content: 'test' },
+    insert: { into: post.comments, position: 'after' },
+    view: CommentView,
+  });
+  const ids = async () =>
+    (await client.readDeferred(post.comments)).data?.items.map(({ node }) => node.id);
+  expect(await ids()).toEqual(['second', 'first']);
+  publish(2);
+  expect(await ids()).toEqual(['second', 'first']);
+  publish(4);
+  expect(await ids()).toEqual([]);
+});

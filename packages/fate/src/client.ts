@@ -2458,14 +2458,47 @@ export class FateClient<
     return targets;
   }
 
+  // A complete snapshot covers every member. A delta covers only one: it
+  // raises the lower bound for reads without fencing off other pending nodes.
+  private acceptMembership(list: ConnectionMetadata, revision?: number) {
+    if (revision === undefined || list.root) {
+      return true;
+    }
+    const path = argumentFieldKey(list.field, list.hash);
+    const previous = readOptimisticField(this.store.read(list.owner), path);
+    if (!previous) {
+      return true;
+    }
+    if (previous.revision >= revision) {
+      return false;
+    }
+    if ((previous.membershipRevision ?? -1) < revision) {
+      this.store.merge(
+        list.owner,
+        {
+          [optimisticFieldKey(path)]: { ...previous, membershipRevision: revision },
+        },
+        [],
+      );
+    }
+    return true;
+  }
+
   /** @internal Apply membership changes in the caller's optimistic transaction. */
-  removeMutationTargets(targets: ReadonlyArray<ResolvedRemoval> | undefined, confirmed = false) {
+  removeMutationTargets(
+    targets: ReadonlyArray<ResolvedRemoval> | undefined,
+    confirmed = false,
+    revision?: number,
+  ) {
     for (const { list, node } of targets ?? []) {
       const owner = list.root ? list.owner : this.resolveEntityId(list.owner);
       const target =
         owner === list.owner
           ? list
           : { ...list, key: getListKey(owner, list.field, list.hash), owner };
+      if (!this.acceptMembership(target, revision)) {
+        continue;
+      }
       const entityId = this.resolveEntityId(node);
       if (confirmed && !this.store.isPreviewing) {
         const generation = this.recordInvalidation(`list:${target.key}`);
@@ -2561,11 +2594,18 @@ export class FateClient<
   }
 
   /** @internal Apply explicit membership changes in the caller's optimistic transaction. */
-  insertMutationTargets(entityId: EntityId, targets: ReadonlyArray<ResolvedInsertion>) {
+  insertMutationTargets(
+    entityId: EntityId,
+    targets: ReadonlyArray<ResolvedInsertion>,
+    revision?: number,
+  ) {
     if (this.store.deletionRevision(entityId) !== undefined) {
       return;
     }
     for (const { list, position } of targets) {
+      if (!this.acceptMembership(list, revision)) {
+        continue;
+      }
       if (
         !list.root &&
         this.store.read(list.owner)?.[argumentFieldKey(list.field, list.hash)] === null
@@ -8198,7 +8238,10 @@ export class FateClient<
         const childPaths = selectionTree.get(key) ?? emptySet;
         const listKey = (field.listKey ??= compileListKey(field.name, fieldArgs?.hash))(entityId);
         const previousList = this.store.getListState(listKey);
+        const membership =
+          snapshot && readOptimisticField(beforeSnapshot, storageKey)?.membershipRevision;
         const acceptList =
+          (membership === undefined || (snapshot && snapshot.revision >= membership)) &&
           acceptField &&
           (this.store.isRecordingOptimistic ||
             ((this.writeVersions.get(`invalidate:list:${listKey}`) ?? 0) <= generation &&
@@ -8373,7 +8416,11 @@ export class FateClient<
                   ...mergeInfo,
                   refreshStale,
                   replace: mergeWindowMetadata ? false : replace,
-                  resetInsertions: Boolean(this.mutationWrite && replace),
+                  resetInsertions: Boolean(
+                    (this.mutationWrite ||
+                      (membership !== undefined && complete && !mergeInfo.hasCursorArg)) &&
+                    replace,
+                  ),
                 });
           if (replace && !mergeInfo.hasCursorArg && !preserveWindow) {
             windows.set(listKey, {
