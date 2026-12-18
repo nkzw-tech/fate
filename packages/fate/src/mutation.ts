@@ -689,6 +689,9 @@ export function prepareMutation(
               position,
             );
           } else {
+            if (id == null) {
+              client.clearOptimisticEntityResolution(optimisticEntityId);
+            }
             client.write(entity, optimisticRecord, paths, plan, position);
           }
           if (!deleteRecord && typeof insert !== 'string') {

@@ -4737,6 +4737,14 @@ export class FateClient<
     this.store.replaceListEntityId(optimisticEntityId, resolvedEntityId);
   }
 
+  /** @internal A new optimistic record reusing an ID must not follow the earlier record's redirect. */
+  clearOptimisticEntityResolution(optimisticEntityId: EntityId) {
+    // Refs held from the earlier record keep their own redirect.
+    if (!this.store.isPreviewing) {
+      this.optimisticEntityResolutions.delete(optimisticEntityId);
+    }
+  }
+
   private entityResolution(id: EntityId): EntityResolution {
     let resolution = this.optimisticEntityResolutions.get(id)?.deref();
     if (!resolution) {
