@@ -325,6 +325,7 @@ export function usePageRequestObserver<const R extends Request>(
     options?.meta,
     options?.onSettled,
     options?.onSubscribe,
+    options?.pollInterval,
     policy,
   ]);
   const read = () => observer.getSnapshot().data;

@@ -12,6 +12,8 @@ export type RequestStateOptions = Omit<RequestOptions, 'mode'> & {
   onSettled?: ((result: { error?: unknown }) => void) | undefined;
   /** Attach a resource while this observer has subscribers. */
   onSubscribe?: (() => void | (() => void)) | undefined;
+  /** Milliseconds between reads. A nonpositive delay disables polling. */
+  pollInterval?: number | (() => number) | undefined;
 };
 
 export type RequestState<T> = Readonly<{

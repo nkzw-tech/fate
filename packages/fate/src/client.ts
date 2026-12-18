@@ -826,6 +826,9 @@ type RequestListenerGroup = {
   dirty: boolean;
   dynamic: boolean;
   listeners: Set<RequestListener>;
+  poll?:
+    | { delay: number; reader: RequestObserver<unknown>; timer: ReturnType<typeof setTimeout> }
+    | undefined;
   trailing?: Promise<void> | undefined;
 };
 
@@ -5453,6 +5456,10 @@ export class FateClient<
       onCancel: () => {
         if (active) {
           active.invalidated = false;
+          const group = this.requestListenerGroups.get(descriptor.key);
+          if (group?.poll) {
+            this.schedulePoll(group, true);
+          }
         }
       },
       read: () => {
@@ -5621,6 +5628,46 @@ export class FateClient<
     await Promise.all(pending);
   }
 
+  private schedulePoll(group: RequestListenerGroup, reset = false) {
+    let delay = Infinity;
+    let reader;
+    for (const { observation } of group.listeners) {
+      const interval = observation?.options.pollInterval;
+      const ms = typeof interval === 'function' ? interval() : interval;
+      if (ms && ms > 0 && ms < delay) {
+        delay = ms;
+        reader = observation?.observer;
+      }
+    }
+    if (!reset && group.poll?.delay === delay && reader) {
+      group.poll.reader = reader;
+      return;
+    }
+    clearTimeout(group.poll?.timer);
+    group.poll = undefined;
+    if (!reader) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      const active = group.poll;
+      group.poll = undefined;
+      if (!active) {
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.schedulePoll(group);
+        return;
+      }
+      const resume = () => {
+        if (!group.poll) {
+          this.schedulePoll(group);
+        }
+      };
+      void active.reader.getSnapshot().refetch().then(resume, resume);
+    }, delay);
+    group.poll = { delay, reader, timer };
+  }
+
   private subscribeRequestDescriptor(
     descriptor: RequestDescriptor,
     callback: () => void,
@@ -5650,12 +5697,18 @@ export class FateClient<
     group.listeners.add(listener);
     this.requestListeners.set(listener, group);
     this.updateRequestListenerDependencies(group);
+    if (observation?.options.pollInterval) {
+      this.schedulePoll(group);
+    }
     return () => {
       if (!this.requestListeners.delete(listener)) {
         return;
       }
       this.pendingRequestListeners.delete(listener);
       group.listeners.delete(listener);
+      if (observation?.options.pollInterval) {
+        this.schedulePoll(group);
+      }
       if (group.listeners.size) {
         return;
       }
@@ -6988,9 +7041,10 @@ export class FateClient<
     for (const { observation } of group.listeners) {
       if (observation?.options.onSettled && !observation.options.signal?.aborted) {
         observation.options.onSettled(outcome);
-        return;
+        break;
       }
     }
+    this.schedulePoll(group, true);
   }
 
   private executeRequest(

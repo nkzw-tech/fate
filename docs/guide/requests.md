@@ -399,3 +399,7 @@ GraphQL can request these variants in one operation. Other transports may make s
 An in-memory client type can follow the lifetime of another record with the same ID. For example, set `retainWith: ['Page']` on a local `PageStatus` type alongside its `defaults` and `view`. A retained page request keeps that status even during a failed by-ID read. The status can be collected when the page leaves the release buffer. Explicit roots, saved records and other references still keep it alive. Omit the option to keep the usual client query lifetime.
 
 Set `gcOnUnlink: true` in `createClient` to schedule collection when a record write drops an outgoing reference. This handles long-lived windows that replace rows without unmounting. Additions and changes to order alone do not schedule collection. Collection applies to the entire cache, so retain data that must outlive its last reference. The default is off.
+
+### Shared polling
+
+Pass `pollInterval: 30_000` to `observeRequest` or `usePageRequestObserver` to poll every 30 seconds. A function such as `pollInterval: () => retryDelay()` can supply a changing interval. A nonpositive value disables polling. The shortest active interval wins. Readers sharing a selection share a deadline, which resets on read completion or explicit cancellation. Hidden documents skip ticks. Releasing the last polling reader stops the timer, even if a cache-only reader remains.
