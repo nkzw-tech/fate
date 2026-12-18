@@ -813,3 +813,79 @@ test('GC does not cache a sweep interrupted by silent hydration from a subscribe
   expect(client.store.read('User:orphan')).toBeUndefined();
   stop();
 });
+
+const rowView = view<{ __typename: 'Row'; id: string; title: string }>()({ title: true });
+const row = (id: string) => ({ row: { id, view: rowView } });
+const setupRows = (gcReleaseBufferSize = 1) => {
+  const client = createClient({
+    gcReleaseBufferSize,
+    roots: { row: clientRoot('Row') },
+    types: [{ type: 'Row' }],
+  });
+  const write = (id: string) => client.write('Row', { id, title: id }, new Set(['title']));
+  const mount = (id: string) =>
+    client
+      .observeRequest(row(id), { mode: 'cache-only', retention: 'mounted' })
+      .subscribe(() => {});
+  return { client, mount, write };
+};
+
+test('mounted observers pin data until the last reader leaves without displacing a buffered request', async () => {
+  const { client, mount, write } = setupRows();
+  write('a');
+  client.retain(row('a')).dispose();
+  const first = mount('b');
+  const second = mount('b');
+  write('b');
+  first();
+  client.gc();
+  expect(client.store.read('Row:b')).toBeDefined();
+  second();
+  await flushGarbageCollection();
+  expect(client.store.read('Row:a')).toBeDefined();
+  expect(client.store.read('Row:b')).toBeUndefined();
+});
+
+test.each([true, false])('a shared ordinary retainer wins (mounted first: %s)', (first) => {
+  const { client, mount, write } = setupRows();
+  write('a');
+  const stop = first ? mount('a') : undefined;
+  const hold = client.retain(row('a'));
+  const leave = stop ?? mount('a');
+  if (first) {
+    hold.dispose();
+    leave();
+  } else {
+    leave();
+    hold.dispose();
+  }
+  client.gc();
+  expect(client.store.read('Row:a')).toBeDefined();
+});
+
+test('a mounted reader cannot promote an older buffered request over a newer release', () => {
+  const { client, mount, write } = setupRows();
+  write('a');
+  client.retain(row('a')).dispose();
+  const stop = mount('a');
+  write('b');
+  client.retain(row('b')).dispose();
+  client.gc();
+  expect(client.store.read('Row:a')).toBeDefined();
+  stop();
+  client.gc();
+  expect(client.store.read('Row:a')).toBeUndefined();
+  expect(client.store.read('Row:b')).toBeDefined();
+});
+
+test('mounted releases batch automatic collection without waiting for a buffered eviction', async () => {
+  const { client, mount, write } = setupRows(3);
+  const gc = vi.spyOn(client, 'gc');
+  for (const id of ['1', '2', '3', '4', '5', '6']) {
+    write(id);
+    mount(id)();
+    await flushGarbageCollection();
+  }
+  expect(gc).toHaveBeenCalledTimes(2);
+  expect([...client.store.recordIds()]).toEqual([]);
+});

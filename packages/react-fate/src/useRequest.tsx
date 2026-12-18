@@ -1,4 +1,4 @@
-import type { ClientDefinitionOf, RegisteredClient } from '@nkzw/fate';
+import type { ClientDefinitionOf, RegisteredClient, RequestStateOptions } from '@nkzw/fate';
 import {
   type CheckedRequest,
   FateRoots,
@@ -20,6 +20,7 @@ export type Roots = [GeneratedFateClient] extends [never]
     : FateRoots;
 
 type RenderOptions = RequestOptions & {
+  retention?: RequestStateOptions['retention'];
   /** @internal Requests already revalidated by this navigation, scoped to a client and persistence policy. */
   revalidated?:
     | (Pick<ReadonlyMap<string, Promise<unknown> | undefined>, 'get' | 'has'> & {
@@ -65,6 +66,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
   const requestMode = options?.mode ?? client.requestMode;
   const mode = typeof requestMode === 'object' ? requestMode.staleAfter : requestMode;
   const cacheOnly = mode === 'cache-only';
+  const cacheRetention = cacheOnly ? options?.retention : undefined;
   const key = client.getRequestKey(request, options);
   const timeout = options?.timeout;
   const signal = options?.signal;
@@ -74,7 +76,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     () => client.observeRequestForRender(request, hydrationReader, cacheOnly, options),
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cacheOnly, client, hydrationReader, key, mode],
+    [cacheOnly, cacheRetention, client, hydrationReader, key, mode],
   );
   const preparation = useMemo(() => {
     const prepare = () => {
@@ -203,7 +205,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     },
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [client, preparedMode, observer, promise, requestKey],
+    [client, preparedMode, observer, promise, requestKey, options?.retention],
   );
   const deferred = useDeferredValue(observed);
   const active = cacheOnly ? observed : deferred;

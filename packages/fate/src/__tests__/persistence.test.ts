@@ -2020,3 +2020,33 @@ test('expired mutations survive reload as inspectable failures without getting a
   await again.session.discard(saved.id);
   expect(again.session.getSnapshot().mutations).toEqual([]);
 });
+
+test('saving a mounted request preserves its disk copy without buffering it in memory', async () => {
+  const { client, session, storage } = setup();
+  const request = { note: { id: '1', view: NoteView } };
+  const observer = client.observeRequest(request, { retention: 'mounted' });
+  const stop = observer.subscribe(() => {});
+  await observer.getSnapshot().refetch();
+  await session.flush();
+  stop();
+  client.gc();
+  expect(client.store.read(noteId)).toBeUndefined();
+
+  const next = setup({ storage });
+  await next.client.request(request);
+  expect(next.fetchById).not.toHaveBeenCalled();
+  expect(next.client.store.read(noteId)?.title).toBe('Server');
+});
+
+test('a read finishing after its mounted observer leaves skips the buffer', async () => {
+  const { client, session } = setup();
+  const request = { note: { id: '1', view: NoteView } };
+  const observer = client.observeRequest(request, { retention: 'mounted' });
+  const stop = observer.subscribe(() => {});
+  const pending = observer.getSnapshot().refetch();
+  stop();
+  await pending;
+  await session.flush();
+  client.gc();
+  expect(client.store.read(noteId)).toBeUndefined();
+});

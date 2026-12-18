@@ -4,6 +4,8 @@ import { isFieldFailure } from './field-errors.ts';
 export type RequestStateOptions = Omit<RequestOptions, 'mode'> & {
   enabled?: boolean | undefined;
   mode?: RequestOptions['mode'] | 'cache-only';
+  /** Keep data while subscribed and skip the release buffer after unsubscribe. */
+  retention?: 'mounted' | undefined;
 };
 
 export type RequestState<T> = Readonly<{

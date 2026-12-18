@@ -196,6 +196,16 @@ const fate = createClient({
 
 Set `gcReleaseBufferSize` to `0` to release data as soon as a screen unmounts. If data has been collected, the next request fetches it again.
 
+For short-lived results such as search suggestions, use `retention: 'mounted'` to keep them out of the release buffer.
+
+```tsx
+const suggestions = useRequest(searchRequest(query), { retention: 'mounted' });
+```
+
+This works with any request mode, including `cache-only`. When the component unmounts or switches requests, the old data becomes eligible for the next garbage collection. fate batches collection across releases. Another reader can still keep the same data alive, and a request with default retention still gets its usual buffer slot. Retention does not change fetching or disk persistence.
+
+You can use this option with `useRequest` in React and Vue, `usePageRequest` in Void, and `client.observeRequest`. An observer releases its hold when the last subscriber leaves.
+
 Outside a component, use `retain` when you need to keep a request's data in memory:
 
 ```tsx
@@ -209,6 +219,8 @@ try {
   retained.dispose();
 }
 ```
+
+Use `fate.retain(request, { retention: 'mounted' })` to skip the release buffer when you call `dispose()`.
 
 ## SSR and Hydration
 

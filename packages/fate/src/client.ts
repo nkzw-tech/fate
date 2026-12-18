@@ -304,6 +304,13 @@ export type RequestOptions = Readonly<{
 }>;
 
 type RequestSelection = Pick<RequestOptions, 'deferred'>;
+type RetainOptions = Pick<RequestStateOptions, 'deferred' | 'retention'>;
+type ReadExecutionOptions = {
+  fetchAll: boolean;
+  persist?: RequestPersistenceOptions;
+  retention?: RetainOptions['retention'];
+  signal?: AbortSignal;
+};
 
 export type DeferredSnapshot<T> = Readonly<{
   coverage: ReadonlyArray<readonly [id: EntityId, paths: ReadonlySet<string>]>;
@@ -1077,10 +1084,7 @@ export class FateClient<
     }
   });
   private readonly requests = new Map<string, RequestHandles<RequestResult<Roots, Request>>>();
-  private readonly requestExecutionOptions = new WeakMap<
-    RequestDescriptor,
-    { fetchAll: boolean; persist?: { maxAge: number } }
-  >();
+  private readonly requestExecutionOptions = new WeakMap<RequestDescriptor, ReadExecutionOptions>();
   private readonly rootRequests = new Map<string, EntityId | null>();
   private readonly rootValues = new Map<string, unknown>();
   private readonly clientQueryResults = new WeakMap<
@@ -1237,7 +1241,9 @@ export class FateClient<
     this.onFieldError = options.onFieldError;
     this.onLiveError = options.onLiveError;
     this.requestMode = options.requestMode ?? 'cache-first';
-    this.operationLifetime = new OperationLifetime(options.gcReleaseBufferSize ?? 10);
+    this.operationLifetime = new OperationLifetime(options.gcReleaseBufferSize ?? 10, () =>
+      this.scheduleGarbageCollection(),
+    );
     this.hydrationLimits = resolveHydrationLimits(options.hydrationLimits);
     const hydrationScope =
       options.hydrationScope ?? getDefaultHydrationScope(options.roots, options.types ?? []);
@@ -1742,7 +1748,10 @@ export class FateClient<
 
   /** @internal */
   retainPersistenceRequest(request: RequestDescriptor) {
-    return this.operationLifetime.retain(request, () => this.scheduleGarbageCollection());
+    return this.operationLifetime.retain(
+      request,
+      this.requestExecutionOptions.get(request)?.retention,
+    );
   }
 
   /** @internal */
@@ -5374,7 +5383,7 @@ export class FateClient<
             });
           }
         : undefined,
-      retain: () => this.retain(request, options),
+      retain: () => this.operationLifetime.retain(descriptor, options.retention),
       start: (refresh) => {
         const promise = this.requestWithDescriptor<R>(
           descriptor,
@@ -5384,7 +5393,7 @@ export class FateClient<
               ? 'cache-first'
               : mode,
           { revalidateExisting: true },
-          { persist: options.persist, signal: options.signal, timeout: options.timeout },
+          options,
         );
         return typeof mode === 'object'
           ? promise.then(async () => {
@@ -5444,7 +5453,7 @@ export class FateClient<
     request: R,
     reader: FateClient<Roots, Mutations> | null,
     cacheOnly: boolean,
-    options?: RequestSelection,
+    options?: RetainOptions,
   ) {
     const descriptor = this.createRequestDescriptor(request, options);
     const read = (source: FateClient<Roots, Mutations>) => {
@@ -5463,8 +5472,11 @@ export class FateClient<
       getSnapshot,
       isComplete: (mode?: CoverageMode) => this.hasRequestData(descriptor, mode),
       subscribe: cacheOnly
-        ? this.observeRequest(request, { deferred: options?.deferred, mode: 'cache-only' })
-            .subscribe
+        ? this.observeRequest(request, {
+            deferred: options?.deferred,
+            mode: 'cache-only',
+            retention: options?.retention,
+          }).subscribe
         : (listener: () => void) => this.subscribeRequestDescriptor(descriptor, listener),
     };
   }
@@ -5510,7 +5522,7 @@ export class FateClient<
 
   prepareRequestForRender<R extends Request>(
     request: R,
-    options: RequestOptions | undefined,
+    options: (RequestOptions & Pick<RequestStateOptions, 'retention'>) | undefined,
     revalidated = false,
   ) {
     const descriptor = this.createRequestDescriptor(request, options);
@@ -5694,7 +5706,7 @@ export class FateClient<
     descriptor: RequestDescriptor,
     mode: RequestMode,
     { revalidateExisting }: { revalidateExisting: boolean },
-    options?: RequestOptions,
+    options?: Omit<RequestStateOptions, 'mode' | 'enabled'>,
   ): Promise<RequestResult<Roots, R>> & { readonly revalidation?: Promise<void> } {
     this.assertPersistenceActive();
     const persistence = this.persistenceRuntime;
@@ -5839,14 +5851,18 @@ export class FateClient<
     }
   }
 
-  retainRequestKey(requestKey: string, mode?: RequestMode): RetainHandle {
+  retainRequestKey(
+    requestKey: string,
+    mode?: RequestMode,
+    retention?: RetainOptions['retention'],
+  ): RetainHandle {
     const requests = this.requests.get(requestKey);
     const descriptor =
       (mode ? requests?.get(modeKey(mode))?.descriptor : undefined) ??
       requests?.values().next().value?.descriptor;
 
     return descriptor
-      ? this.operationLifetime.retain(descriptor, () => this.scheduleGarbageCollection())
+      ? this.operationLifetime.retain(descriptor, retention)
       : { dispose: emptyDispose };
   }
 
@@ -5858,9 +5874,10 @@ export class FateClient<
    * Use it directly for non-React request lifetimes, tests, or preloaded data
    * that must survive manual garbage collection.
    */
-  retain(request: Request, options?: RequestSelection): RetainHandle {
-    return this.operationLifetime.retain(this.createRequestDescriptor(request, options), () =>
-      this.scheduleGarbageCollection(),
+  retain(request: Request, options?: RetainOptions): RetainHandle {
+    return this.operationLifetime.retain(
+      this.createRequestDescriptor(request, options),
+      options?.retention,
     );
   }
 
@@ -6332,7 +6349,7 @@ export class FateClient<
   private executeRequestHandle(
     handle: FateRequestPromise<RequestResult<Roots, Request>, RequestDescriptor>,
     mode: RequestMode,
-    options?: RequestOptions,
+    options?: Omit<RequestStateOptions, 'mode' | 'enabled'>,
   ) {
     handle.generation = this.writeGeneration;
     const persistence = this.persistenceRuntime;
@@ -6340,12 +6357,13 @@ export class FateClient<
     if (handle.revalidation) {
       handle.revalidation = undefined;
     }
-    const executionOptions = {
+    const executionOptions: ReadExecutionOptions = {
       fetchAll: mode !== 'cache-first',
       persist: options?.persist ? { ...options.persist } : undefined,
       signal: control?.signal,
     };
     if (persistence) {
+      executionOptions.retention = options?.retention;
       this.requestExecutionOptions.set(handle.descriptor, executionOptions);
     }
     // A complete selection can render immediately. Only the refresh waits
@@ -6745,10 +6763,7 @@ export class FateClient<
     return `${this.requestInvalidation(request)}:${maxAge ?? ''}:${getReadKey(request)}`;
   }
 
-  private executeRequest(
-    request: RequestDescriptor,
-    options: { fetchAll?: boolean; persist?: { maxAge: number }; signal?: AbortSignal } = {},
-  ) {
+  private executeRequest(request: RequestDescriptor, options: ReadExecutionOptions) {
     const key = this.readRequestKey(request, options.persist?.maxAge);
     const fullKey = key + ':full';
     const run = (readKey: string) => {
@@ -6800,12 +6815,12 @@ export class FateClient<
 
   private async executeRequestWork(
     request: RequestDescriptor,
-    options: { fetchAll?: boolean; persist?: { maxAge: number } } = {},
+    options: ReadExecutionOptions,
     signal?: AbortSignal,
     sources?: Map<string, SelectionPlan>,
   ) {
     const generation = this.writeGeneration;
-    const fetchAll = options.fetchAll ?? false;
+    const { fetchAll } = options;
     type GroupKey = string;
     const groups = new Map<
       GroupKey,
@@ -6932,18 +6947,19 @@ export class FateClient<
     if (persistence) {
       if (fetchedItems.length) {
         // Only a successful fetch can renew the data it actually requested.
-        persistence.fetched(
-          fetchedAll
-            ? request
-            : {
-                items: fetchedItems,
-                key: `partial:${JSON.stringify([
-                  request.key,
-                  fetchedItems.map((item) => [item.name, 'ids' in item ? item.ids : null]),
-                ])}`,
-              },
-          options.persist,
-        );
+        const fetched = fetchedAll
+          ? request
+          : {
+              items: fetchedItems,
+              key: `partial:${JSON.stringify([
+                request.key,
+                fetchedItems.map((item) => [item.name, 'ids' in item ? item.ids : null]),
+              ])}`,
+            };
+        if (!fetchedAll && options.retention) {
+          this.requestExecutionOptions.set(fetched, options);
+        }
+        persistence.fetched(fetched, options.persist);
       }
       if (!fetchedItems.length || !fetchedAll) {
         persistence.used(request, options.persist);

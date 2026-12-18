@@ -1100,3 +1100,44 @@ test('a cache-first request mounted during an in-flight network-only request of 
     await act(async () => root.unmount());
   }
 });
+
+test.each([
+  ['cache-only', false],
+  ['cache-only', true],
+  ['network-only', false],
+  ['network-only', true],
+] as const)('mounted retention for %s readers (switch to default: %s)', async (mode, change) => {
+  const fetchById = vi.fn().mockResolvedValue([{ content: 'Apple', id: '1' }]);
+  const client = createClient({
+    roots: { post: clientRoot('Post') },
+    transport: { fetchById },
+    types: [{ type: 'Post' }],
+  });
+  const request = { post: { id: '1', view: view<Post>()({ content: true }) } };
+  client.write('Post', { content: 'Apple', id: '1' }, new Set(['content']));
+  function Row({ buffered }: { buffered: boolean }) {
+    const data = useRequest(request, { mode, retention: buffered ? undefined : 'mounted' });
+    return data?.post.id;
+  }
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const render = (buffered: boolean) =>
+    act(async () =>
+      root.render(
+        <FateClient client={client}>
+          <Row buffered={buffered} />
+        </FateClient>,
+      ),
+    );
+  await render(false);
+  if (change) {
+    await render(true);
+  }
+  client.gc();
+  expect(container.textContent).toBe('1');
+  expect(client.store.read('Post:1')).toBeDefined();
+  await act(async () => root.unmount());
+  client.gc();
+  expect(client.store.read('Post:1') !== undefined).toBe(change);
+  expect(fetchById).toHaveBeenCalledTimes(mode === 'cache-only' ? 0 : 1);
+});

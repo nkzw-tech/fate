@@ -62,7 +62,7 @@ const slowStorage = () => {
   };
 };
 
-const setup = (persistence: 'none' | 'ready' | 'restoring') => {
+const setup = (persistence: 'none' | 'ready' | 'restoring', retention?: 'mounted') => {
   const disk = slowStorage();
   if (persistence === 'restoring') {
     disk.hold();
@@ -98,6 +98,7 @@ const setup = (persistence: 'none' | 'ready' | 'restoring') => {
   function Home() {
     const { post } = useRequest<typeof request, typeof roots>(request, {
       mode: 'stale-while-revalidate',
+      retention,
     });
     return <span>{useView(PostView, post).content}</span>;
   }
@@ -279,4 +280,15 @@ test('cancelling a warm revalidation before transport dispatch skips the fetch',
   await expect(promise.revalidation).rejects.toMatchObject({ name: 'AbortError' });
   await flushAsync();
   expect(fetchById).not.toHaveBeenCalled();
+});
+
+test('a disk write before the first commit does not buffer a mounted read', async () => {
+  const { client, container, render, respond } = setup('ready', 'mounted');
+  await render('home');
+  await respond('Apple');
+  expect(container.textContent).toBe('Apple');
+  await client.persistence!.flush();
+  await render('other');
+  client.gc();
+  expect(client.store.read('Post:post-1')).toBeUndefined();
 });

@@ -1,4 +1,4 @@
-import type { ClientDefinitionOf, RegisteredClient } from '@nkzw/fate';
+import type { ClientDefinitionOf, RegisteredClient, RequestStateOptions } from '@nkzw/fate';
 import type { CheckedRequest, FateRoots, Request, RequestOptions, RequestResult } from '@nkzw/fate';
 import {
   markRaw,
@@ -41,7 +41,7 @@ const releaseDisposable = (dispose: (() => void) | null) => {
  */
 export function useRequest<const R extends Request, O extends FateRoots = Roots>(
   request: MaybeRefOrGetter<CheckedRequest<O, R>>,
-  options?: RequestOptions,
+  options?: RequestOptions & Pick<RequestStateOptions, 'retention'>,
 ): RequestResource<RequestResult<O, R>> {
   const clientSource = getFateClientSource(useFateClient());
   const data = shallowRef<RequestResult<O, R> | null>(null);
@@ -89,7 +89,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     retainDispose = (
       requestKey === null
         ? client.retain(currentRequest, options)
-        : client.retainRequestKey(requestKey, mode)
+        : client.retainRequestKey(requestKey, mode, options?.retention)
     ).dispose;
     pending.value = true;
     errorState.value = null;

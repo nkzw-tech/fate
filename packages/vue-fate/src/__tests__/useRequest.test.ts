@@ -185,3 +185,23 @@ test('switches observers with the provider and ignores late results from the pre
     app.unmount();
   }
 });
+
+test('mounted retention survives refresh and releases the selection on scope disposal', async () => {
+  const { client, roots } = setup();
+  let resource!: ReturnType<typeof useRequest<typeof request, typeof roots>>;
+  const Reader = defineComponent({
+    setup() {
+      resource = useRequest<typeof request, typeof roots>(request, { retention: 'mounted' });
+      return () => null;
+    },
+  });
+  const app = createApp(() => h(FateClient, { client }, { default: () => h(Reader) }));
+  app.mount(document.createElement('div'));
+  await resource.ready();
+  await resource.refresh();
+  client.gc();
+  expect(client.store.read('User:1')).toBeDefined();
+  app.unmount();
+  client.gc();
+  expect(client.store.read('User:1')).toBeUndefined();
+});

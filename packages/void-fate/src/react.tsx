@@ -3,6 +3,7 @@ import type {
   ClientSchema,
   Request,
   RequestOptions,
+  RequestStateOptions,
   RequestResult,
   FateDehydratedState,
 } from '@nkzw/fate';
@@ -280,6 +281,7 @@ export function usePageRequest<const R extends Request>(
     deferred?: RequestOptions['deferred'];
     mode?: FatePageMode | Extract<RequestOptions['mode'], object> | undefined;
     persist?: RequestOptions['persist'];
+    retention?: RequestStateOptions['retention'];
   },
 ): RequestResult<PageRoots, R> {
   const client = useFateClient();
@@ -300,6 +302,7 @@ export function usePageRequest<const R extends Request>(
         ? 'stale-while-revalidate'
         : mode,
     persist: options?.persist,
+    retention: options?.retention,
     revalidated,
   });
 }
