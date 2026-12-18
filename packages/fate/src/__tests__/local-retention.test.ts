@@ -119,3 +119,24 @@ test('bounds collection during rolling window updates and sweeps the final detac
     vi.useRealTimers();
   }
 });
+
+test('collection follows normalized edges without traversing retained scalar payloads', () => {
+  const client = setup();
+  const held = client.retain(request('a'));
+  const read = vi.fn(() => 'content');
+  const payload = {
+    get text() {
+      return read();
+    },
+  };
+  client.write(
+    'Page',
+    { id: 'a', items: [{ id: 'x', payload }] },
+    new Set(['id', 'items.id', 'items.payload']),
+  );
+  read.mockClear();
+  client.gc();
+  expect(client.store.read(toEntityId('Item', 'x'))?.payload).toBe(payload);
+  expect(read).not.toHaveBeenCalled();
+  held.dispose();
+});
