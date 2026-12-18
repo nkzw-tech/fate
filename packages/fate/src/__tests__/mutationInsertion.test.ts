@@ -195,31 +195,49 @@ test('reusing an optimistic ID shows the new record while earlier refs stay reso
   expect((await client.readView(PostView, previous)).data.title).toBe('First');
 });
 
-test('a pending record keeps its own data when an earlier record with the same optimistic ID commits', async () => {
-  const { client, first, mutate } = setup();
-  const posts = (await client.request(first)).posts;
-  const responses = [
-    Promise.withResolvers<{ id: string; title: string }>(),
-    Promise.withResolvers<{ id: string; title: string }>(),
-  ];
-  const [firstSubmission, secondSubmission] = ['First', 'Second'].map((title, index) => {
-    mutate.mockReturnValueOnce(responses[index].promise);
-    return client.mutations.create({
-      input: { title },
-      insert: { into: posts, position: 'after' },
-      optimistic: { id: 'temporary', title },
-      view: PostView,
+test.each([false, true])(
+  'a pending record keeps its own data when another record with the same optimistic ID commits (out of order: %s)',
+  async (outOfOrder) => {
+    const { client, first, mutate } = setup();
+    const posts = (await client.request(first)).posts;
+    const titles = ['First', 'Second'];
+    const responses = titles.map(() => Promise.withResolvers<{ id: string; title: string }>());
+    const submissions = titles.map((title, index) => {
+      mutate.mockReturnValueOnce(responses[index].promise);
+      return client.mutations.create({
+        input: { title },
+        insert: { into: posts, position: 'after' },
+        optimistic: { id: 'temporary', title },
+        view: PostView,
+      });
     });
-  });
-  responses[0].resolve({ id: 'new', title: 'First' });
-  await firstSubmission;
-  const rows = await Promise.all(
-    client.getRequestResult(first).posts.items.map(({ node }) => client.readView(PostView, node)),
-  );
-  expect(rows.map(({ data }) => data.title)).toEqual(['Old', 'First', 'Second']);
-  responses[1].resolve({ id: 'newer', title: 'Second' });
-  await secondSubmission;
-});
+    const rows = async () =>
+      (
+        await Promise.all(
+          client
+            .getRequestResult(first)
+            .posts.items.map(({ node }) => client.readView(PostView, node)),
+        )
+      ).map(({ data }) => `${data.id}:${data.title}`);
+    const order = outOfOrder ? [1, 0] : [0, 1];
+
+    responses[order[0]].resolve({ id: `new-${order[0]}`, title: titles[order[0]] });
+    await submissions[order[0]];
+    expect(await rows()).toEqual([
+      'first:Old',
+      `new-${order[0]}:${titles[order[0]]}`,
+      `temporary:${titles[order[1]]}`,
+    ]);
+
+    responses[order[1]].resolve({ id: `new-${order[1]}`, title: titles[order[1]] });
+    await submissions[order[1]];
+    expect(await rows()).toEqual([
+      'first:Old',
+      `new-${order[0]}:${titles[order[0]]}`,
+      `new-${order[1]}:${titles[order[1]]}`,
+    ]);
+  },
+);
 
 test('scoped targets must be normalized lists belonging to the same client', async () => {
   const { client, first, mutate } = setup();

@@ -489,6 +489,7 @@ export class Store {
   private readonly optimisticLayers = new Set<OptimisticLayer>();
   private readonly optimisticBase: Snapshots = { lists: new Map(), records: new Map() };
   private recordingLayer: OptimisticLayer | undefined;
+  private settlingOverlays: Map<EntityId, OptimisticWrite> | undefined;
   private rebase: Snapshots | undefined;
   private optimisticSavepoint: OptimisticSavepoint | undefined;
 
@@ -857,7 +858,14 @@ export class Store {
           }
           this.optimisticLayers.delete(pending);
         }
-        commit?.();
+        // Records deleted by the commit, such as resolved temporary records, are not overlaid.
+        const settlingOverlays = this.settlingOverlays;
+        this.settlingOverlays = overlays;
+        try {
+          commit?.();
+        } finally {
+          this.settlingOverlays = settlingOverlays;
+        }
       });
     };
     this.optimisticLayers.add(layer);
@@ -1671,6 +1679,7 @@ export class Store {
 
   deleteRecord(id: EntityId, revision?: number) {
     return this.update(() => {
+      this.settlingOverlays?.delete(id);
       this.captureRecord(id);
       const record = this.records.get(id);
       if (record) {
