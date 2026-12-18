@@ -23,6 +23,8 @@ test('incoming relationships follow late arrival, removal, replacement and evict
     ],
   });
   const user = client.ref('User', 'x', view<User>()({ id: true }));
+  // @ts-expect-error A page owns posts through items, not users.
+  client.owners(user, pages);
   const host = document.createElement('div');
   const root = createRoot(host);
   let renders = 0;
@@ -52,6 +54,13 @@ test('incoming relationships follow late arrival, removal, replacement and evict
   await act(async () => {
     show('a');
   });
+  expect(host.textContent).toBe('a-post');
+  let rollback!: () => void;
+  await act(async () => {
+    rollback = client.store.optimisticUpdate(() => show('a', false));
+  });
+  expect(host.textContent).toBe('');
+  await act(async () => rollback());
   expect(host.textContent).toBe('a-post');
   const before = renders;
   await act(async () => {

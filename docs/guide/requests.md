@@ -283,6 +283,26 @@ Keep the same snapshot on the provider for the lifetime of the hydrated tree. Th
 
 The snapshot applies to the React request and view hooks. If you pass an explicit client to a view hook, an enclosing provider for that client supplies its snapshot. Direct reads from the client or its store still read the live cache.
 
+## Incoming relationships
+
+Use `client.owners` for a snapshot of the cached records that reference a target. In React, `useOwners` follows the same relationships as records arrive, change or leave the cache. For example, find the loaded pages that contain posts by a user.
+
+```tsx
+const authored = { type: 'Post', field: 'author', view: PostView } as const;
+const pages = { type: 'Page', field: 'items', view: PageView } as const;
+
+function PagesByAuthor({ user }: { user: ViewRef<'User'> }) {
+  const posts = useOwners(user, authored);
+  const memberships = useOwners(
+    posts.map(({ owner }) => owner),
+    pages,
+  );
+  return <>{memberships.map(({ owner }) => owner.id).join(', ')}</>;
+}
+```
+
+The result contains one `{ owner, target }` pair per incoming record field and target. Pass a ref, an array of refs or `null`. A ref can be missing from the cache. Neither operation loads or retains either endpoint. Select the fields you display with `useView`. Use `client.observeOwners` for a subscription outside React.
+
 ## Observing Request State
 
 Outside React or Vue components, `fate.observeRequest(request, options)` provides request state through `getSnapshot()` and `subscribe(listener)`:
