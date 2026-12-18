@@ -21,6 +21,7 @@ const roots = {
 };
 const mutations = {
   create: mutation<Post, { title: string }, Post>('Post'),
+  duplicate: mutation<Post, { id: string }, Post>('Post'),
   save: mutation<Post, { id: string; title: string }, Post>('Post'),
 };
 const setup = () => {
@@ -168,6 +169,38 @@ test('scoped optimistic IDs reconcile with the server ID once in every target', 
   await submission;
   expect(ids(first)).toEqual(['server', 'first']);
   expect(ids(second)).toEqual(['second', 'server']);
+  expect(client.store.read(toEntityId('Post', 'temporary'))).toBeUndefined();
+});
+
+test('a mutation returning a different ID than its input inserts the result without replacing the input record', async () => {
+  const { client, first, ids, mutate, second } = setup();
+  await client.request(first);
+  await client.request(second);
+  const ref = client.ref<Post>('Post', 'first', PostView);
+  mutate.mockResolvedValueOnce({ id: 'copy', title: 'Old (copy)' });
+  await client.mutations.duplicate({ input: { id: 'first' }, insert: 'before', view: PostView });
+  expect(ids(first)).toEqual(['copy', 'first']);
+  expect(ids(second)).toEqual(['copy', 'second']);
+  expect((await client.readView(PostView, ref)).data).toMatchObject({ id: 'first', title: 'Old' });
+});
+
+test('optimistic copies insert the temporary record instead of the input record', async () => {
+  const { client, first, ids, mutate } = setup();
+  const posts = (await client.request(first)).posts;
+  const ref = client.ref<Post>('Post', 'first', PostView);
+  const response = Promise.withResolvers<{ id: string; title: string }>();
+  mutate.mockReturnValueOnce(response.promise);
+  const submission = client.mutations.duplicate({
+    input: { id: 'first' },
+    insert: { into: posts, position: 'before' },
+    optimistic: { id: 'temporary', title: 'Old (copy)' },
+    view: PostView,
+  });
+  expect(ids(first)).toEqual(['temporary', 'first']);
+  response.resolve({ id: 'copy', title: 'Old (copy)' });
+  await submission;
+  expect(ids(first)).toEqual(['copy', 'first']);
+  expect((await client.readView(PostView, ref)).data).toMatchObject({ id: 'first', title: 'Old' });
   expect(client.store.read(toEntityId('Post', 'temporary'))).toBeUndefined();
 });
 

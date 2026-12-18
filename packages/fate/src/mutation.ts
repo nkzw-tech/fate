@@ -603,20 +603,19 @@ export function prepareMutation(
   const optimisticId = optimisticWithId ? maybeGetId(config.getId, optimisticWithId) : null;
   const optimisticRecord = optimisticId == null ? optimistic : optimisticWithId;
   const optimisticRecordId = optimisticRecord ? (optimisticId ?? id) : null;
+  const inputEntityId = id != null ? toEntityId(entity, id) : null;
+  // The optimistic record's ID is provisional and is replaced by the result's ID. Without an
+  // optimistic record, the input ID names an existing record that a different result must not replace.
   const optimisticEntityId =
-    id != null
-      ? toEntityId(entity, id)
-      : optimisticRecordId != null
-        ? toEntityId(entity, optimisticRecordId)
-        : null;
+    optimisticRecordId != null ? toEntityId(entity, optimisticRecordId) : inputEntityId;
   const optimisticSelection = optimisticRecord
     ? collectImplicitSelectedPaths(optimisticRecord)
     : undefined;
   const calculatePatch = () => {
-    if (!updater || !optimisticEntityId || id == null) {
+    if (!updater || !inputEntityId) {
       return;
     }
-    const current = cachedOptimisticRecord(client, optimisticEntityId);
+    const current = cachedOptimisticRecord(client, inputEntityId);
     if (!current) {
       return;
     }
@@ -727,7 +726,7 @@ export function prepareMutation(
                 : null;
             const resultEntityId = resultId != null ? toEntityId(entity, resultId) : undefined;
             const deletionRevision =
-              resultEntityId === undefined || resultEntityId === optimisticEntityId
+              resultEntityId === undefined || resultEntityId === inputEntityId
                 ? receiptRevision
                 : undefined;
             if (snapshot && !local) {
@@ -756,7 +755,7 @@ export function prepareMutation(
               if (!deleteRecord && typeof insert !== 'string') {
                 client.insertMutationTargets(resultEntityId, insert);
               }
-              if (optimisticEntityId) {
+              if (optimisticEntityId && optimisticRecordId != null) {
                 client.resolveOptimisticEntity(optimisticEntityId, resultEntityId);
               }
               if (optimisticRecordId != null && optimisticRecordId !== resultId) {
