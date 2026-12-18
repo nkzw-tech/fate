@@ -411,3 +411,25 @@ test.each([false, true])(
     expect(client.store.read('Post:1')?.title).toBe('Current');
   },
 );
+
+test('a superseded first check cannot expose stale data to a network-only observer', async () => {
+  const { client, fetchQuery } = setup();
+  const request = { post: { view: Title } };
+  const { post: ref } = await client.request(request);
+  client.invalidate([ref!]);
+  const older = Promise.withResolvers<Partial<Post>>();
+  fetchQuery.mockReturnValueOnce(older.promise);
+  const observer = client.observeRequest(request, { mode: 'network-only' });
+  const release = observer.subscribe(() => {});
+  const pending = observer.getSnapshot().refetch();
+  await vi.waitFor(() => expect(fetchQuery).toHaveBeenCalledTimes(2));
+  client.invalidate([ref!]);
+  older.resolve({ id: '1', title: 'Superseded' });
+  await pending;
+  expect(observer.getSnapshot().data).toBeUndefined();
+  await observer.getSnapshot().refetch();
+  expect(observer.getSnapshot().data?.post?.id).toBe('1');
+  client.invalidate([ref!]);
+  expect(observer.getSnapshot().data?.post?.id).toBe('1');
+  release();
+});

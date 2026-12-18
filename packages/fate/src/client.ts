@@ -5357,8 +5357,8 @@ export class FateClient<
     return createRequestObserver({
       enabled: options.enabled !== false,
       mode,
-      read: () => {
-        if (!this.hasRequestData(descriptor)) {
+      read: (requireFresh) => {
+        if (!this.hasRequestData(descriptor, requireFresh ? 'refresh' : 'read')) {
           return undefined;
         }
         const data = this.requestValue(descriptor) as RequestResult<Roots, R>;

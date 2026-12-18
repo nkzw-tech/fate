@@ -31,7 +31,7 @@ export const createRequestObserver = <T>({
   enabled: boolean;
   mode: NonNullable<RequestStateOptions['mode']>;
   /** Returns the same result identity until its request data changes. */
-  read: () => T | undefined;
+  read: (requireFresh: boolean) => T | undefined;
   restore?: () => Promise<void>;
   retain: () => { dispose: () => void };
   start: (refresh: boolean) => Promise<T>;
@@ -53,7 +53,8 @@ export const createRequestObserver = <T>({
     let error = requestError;
     if (enabled && (mode !== 'network-only' || completed)) {
       try {
-        data = read();
+        // A superseded first read may have settled without refreshing the cached fields.
+        data = read(mode === 'network-only' && snapshot?.data === undefined);
       } catch (error_) {
         if (!isFieldFailure(error_)) {
           throw error_;
