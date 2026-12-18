@@ -792,6 +792,16 @@ const fate = createClient({
 
 Set `gcReleaseBufferSize` to `0` to release data as soon as a screen unmounts. If data has been collected, the next request fetches it again.
 
+For short-lived results such as search suggestions, use `retention: 'mounted'` to keep them out of the release buffer.
+
+```tsx
+const suggestions = useRequest(searchRequest(query), { retention: 'mounted' });
+```
+
+This works with any request mode, including `cache-only`. When the component unmounts or switches requests, the old data becomes eligible for the next garbage collection. fate batches collection across releases. Another reader can still keep the same data alive, and a request with default retention still gets its usual buffer slot. Retention does not change fetching or disk persistence.
+
+You can use this option with `useRequest` in React and Vue, `usePageRequest` in Void, and `client.observeRequest`. An observer releases its hold when the last subscriber leaves.
+
 Outside a component, use `retain` when you need to keep a request's data in memory:
 
 ```tsx
@@ -805,6 +815,8 @@ try {
   retained.dispose();
 }
 ```
+
+Use `fate.retain(request, { retention: 'mounted' })` to skip the release buffer when you call `dispose()`.
 
 ### SSR and Hydration
 
@@ -1671,6 +1683,28 @@ await fate.mutations.comment.add({
 Only the named lists receive the new comment. Filters and sorting are still your app's choice: use `before` or `after` to match how each list is ordered. An object already in a list is updated without being duplicated or moved.
 
 Insertions work with pagination, optimistic updates, and [offline mutations](/docs/guide/persistence.md). Appended comments stay after later pages as they load; prepended comments stay before earlier pages.
+
+#### Ordering changes to a list
+
+If several people can edit a small list, return the record that owns the list from the mutation. For example, a playlist determines which songs it contains and in what order. Select the ordered song IDs and [version the playlist on the server](/docs/integrations/server.md#versioning-a-list).
+
+```ts
+const PlaylistMembership = view<Playlist>()({ id: true, songs: { id: true } });
+
+await fate.mutations.playlist.setSongs({
+  input: { id: playlist.id, songIds },
+  optimistic: { songs: songIds.map((id) => ({ id })) },
+  view: PlaylistMembership,
+});
+```
+
+Use the same view when reading the playlist. If a newer playlist arrives while the mutation is pending, fate keeps the newer membership when the older response arrives. Selecting just IDs preserves cached song details.
+
+Omit `insert` and `remove` for this relationship. Those options apply a separate edit when the mutation succeeds. A song's revision cannot tell fate whether a playlist already includes that edit.
+
+When you use `insert`, fate keeps the inserted item until the server includes it in the list. Once that happens, a newer complete, versioned array can remove it by omitting it.
+
+For large, filtered or paginated lists, [invalidate the list](#invalidating-lists) and let the server return the current page. Use [`useRefetch`](/docs/guide/requests.md#refreshing-requests) if the change needs to appear immediately.
 
 #### Migrating from automatic insertion
 
@@ -3579,6 +3613,19 @@ An acknowledgement applies to the fields carried by the snapshot. Send dependent
 
 For deletes, publish the deletion's revision with `live.delete('Post', id, { revision })`. Custom transports pass it as the second argument to `onDelete`. fate retains the deletion revision for pending mutations, including across offline restart. A recreated record needs a higher revision.
 
+##### Versioning a list
+
+For a [playlist membership mutation](/docs/guide/actions.md#ordering-changes-to-a-list), return a `Playlist` from both the read and the mutation. Read the playlist revision and the complete, ordered song IDs together.
+
+```ts
+return withOptimisticSnapshot(
+  { id: playlist.id, songs: songIds.map((id) => ({ id })) },
+  { revision: playlist.revision },
+);
+```
+
+Advance the playlist revision whenever membership or order changes. Two responses at the same revision must agree on the visible list. If visibility can change independently, invalidate and refresh the affected list when permissions change.
+
 #### Live Views
 
 Follow the [Live Views server setup](/docs/guide/live-views.md#server-setup) to add an event bus. After a mutation changes a post, emit an update:
@@ -4629,6 +4676,10 @@ export default function PostPage(props: Props) {
 Set `requestMode` on `VoidFateClient` to choose a [default request mode](/docs/guide/requests.md#request-modes), for example by passing `{ staleAfter: 60_000 }`. Equivalent inline values keep the same client. Changing the policy creates a new client.
 
 `usePageRequest` inherits the nearest `FatePage` mode and uses the client default outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook shares the visit's revalidation unless the effective mode is `network-only`. Plain `useRequest` uses the client default unless you pass a mode.
+
+If your app already owns a fate client, pass it to `<VoidFateClient client={client}>`. This registers that same instance with the router. Your app remains responsible for connecting persistence and closing live subscriptions. Change the provider’s React `key` when the account changes so private local state stays with its owner. Without the react-fate Vite plugin, set `prefetch.context` to `'void-fate/prefetch-context'` in the Void React plugin.
+
+When Void releases a prefetch, fate cancels pending requests that the page did not use. A request shared with a page keeps running.
 
 A new prefetch normally makes a network request. To reuse a recent result, pass `{ mode: { staleAfter: 30_000 } }` as the third argument to `context.fate.request`. Each visit checks the age on its first read. If the data needs refreshing, the prefetch waits for the refresh while `usePageRequest` can display cached data.
 
