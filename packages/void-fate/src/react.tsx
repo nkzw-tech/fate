@@ -3,6 +3,8 @@ import type {
   ClientSchema,
   Request,
   RequestOptions,
+  RequestObserver,
+  RequestStateOptions,
   RequestResult,
   FateDehydratedState,
 } from '@nkzw/fate';
@@ -17,6 +19,7 @@ import { useRouter } from '@void/react';
 import {
   Component,
   createContext,
+  type ComponentProps,
   type ReactNode,
   Suspense,
   useCallback,
@@ -86,7 +89,28 @@ function useStableCallback<T>(callback?: (value: T) => void) {
   return useCallback((value: T) => latest.current?.(value), []);
 }
 
-export function VoidFateClient<const S extends ClientSchema>({
+type SuppliedClient = Pick<ComponentProps<typeof FateClient>, 'children' | 'client'>;
+
+function PageClient({ children, client: fate }: SuppliedClient) {
+  const { prefetchScope } = useRouter();
+  useLayoutEffect(
+    () => prefetchScope && registerPageClient({ prefetchScope }, fate),
+    [fate, prefetchScope],
+  );
+
+  return <FateClient client={fate}>{children}</FateClient>;
+}
+
+/** With an existing client, the caller owns persistence and live subscription teardown. */
+export function VoidFateClient<const S extends ClientSchema>(
+  props:
+    | (VoidFateClientProps<S> & { client?: never })
+    | (SuppliedClient & { [K in Exclude<keyof VoidFateClientProps<S>, 'children'>]?: never }),
+) {
+  return props.client ? <PageClient {...props} /> : <ManagedClient<S> {...props} />;
+}
+
+function ManagedClient<const S extends ClientSchema>({
   children,
   clientMutations,
   clientSchema,
@@ -213,12 +237,6 @@ export function VoidFateClient<const S extends ClientSchema>({
     ],
   );
 
-  const { prefetchScope } = useRouter();
-  useLayoutEffect(
-    () => prefetchScope && registerPageClient({ prefetchScope }, fate),
-    [fate, prefetchScope],
-  );
-
   useLayoutEffect(() => {
     fate.persistence?.setConnected?.(true);
     return () => {
@@ -228,9 +246,9 @@ export function VoidFateClient<const S extends ClientSchema>({
   }, [fate]);
 
   return (
-    <FateClient client={fate} key={sessionKeyPart(userId) + sessionKeyPart(persistenceKey)}>
+    <PageClient client={fate} key={sessionKeyPart(userId) + sessionKeyPart(persistenceKey)}>
       {children}
-    </FateClient>
+    </PageClient>
   );
 }
 
@@ -256,6 +274,53 @@ function usePageVisit() {
 }
 
 const PageMode = createContext<FatePageMode | undefined>(undefined);
+
+export type PageRequestObserver<R extends Request> = Readonly<{
+  cancel: () => void;
+  data: RequestResult<PageRoots, R> | undefined;
+  observer: RequestObserver<RequestResult<PageRoots, R>>;
+}>;
+
+/**
+ * Read a page without suspending its editor. Only data changes render the component.
+ * The native observer exposes errors, background progress and explicit refreshes.
+ */
+export function usePageRequestObserver<const R extends Request>(
+  request: CheckedRequest<PageRoots, R>,
+  options?: Omit<RequestStateOptions, 'signal'>,
+): PageRequestObserver<R> {
+  const client = useFateClient<[PageRoots, any]>();
+  const pageMode = useContext(PageMode);
+  const signal = usePageVisit();
+  const key = client.getRequestKey(request, options);
+  const mode = options?.mode ?? pageMode;
+  const policy = typeof mode === 'object' ? mode.staleAfter : mode;
+  const maxAge = options?.persist?.maxAge;
+  const { cancel, observer } = useMemo(() => {
+    const visit = signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined;
+    // A pending request still needs a reader of its own if the link expires.
+    const shared = visit?.has(key) && !visit.get(key);
+    let reader = new AbortController();
+    const observer = client.observeRequest<R>(request, {
+      ...options,
+      mode: shared && mode !== 'network-only' && mode !== 'cache-only' ? 'cache-first' : mode,
+      get signal() {
+        return reader.signal;
+      },
+    });
+    const cancel = () => {
+      reader.abort();
+      reader = new AbortController();
+    };
+    return { cancel, observer };
+    // A layout that keeps this request across child navigations keeps its observer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, key, maxAge, options?.enabled, options?.timeout, policy]);
+  useLayoutEffect(() => cancel, [cancel]);
+  const read = () => observer.getSnapshot().data;
+  const data = useSyncExternalStore(observer.subscribe, read, read);
+  return { cancel, data, observer };
+}
 
 /** Share Void's prefetch and inherit the closest FatePage's mode by default. */
 export function usePageRequest<const R extends Request>(

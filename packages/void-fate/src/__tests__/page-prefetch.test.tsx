@@ -14,6 +14,7 @@ import {
   VoidFateClient,
   type VoidFateSnapshot,
   usePageRequest,
+  usePageRequestObserver,
 } from '../react.tsx';
 
 // @ts-expect-error React test environment.
@@ -594,4 +595,59 @@ test('timed prefetch waits for the refresh and lets a failed visit retry', async
   await expect(pending).rejects.toThrow('offline');
   await prefetch();
   expect(fetchById).toHaveBeenCalledTimes(3);
+});
+
+test('prefetch and render share the supplied client until it changes', async () => {
+  client = makeClient();
+  root = createRoot(container);
+  const controller = new AbortController();
+  router.prefetchSignal = controller.signal;
+  const first = makeClient();
+  const second = makeClient();
+  const close = vi.spyOn(first, 'closeLiveSubscriptions');
+  const show = (current: typeof client, visible: boolean) =>
+    act(async () => {
+      root.render(<VoidFateClient client={current}>{visible && page()}</VoidFateClient>);
+    });
+  await show(first, false);
+  await context.fate.request(controller.signal, request);
+  expect(first.store.read('Post:1')).toBeDefined();
+  await show(first, true);
+  expect(container.textContent).toBe('fresh');
+  expect(fetchById).toHaveBeenCalledOnce();
+
+  await show(second, false);
+  expect(close).not.toHaveBeenCalled();
+  await context.fate.request(controller.signal, request);
+  expect(second.store.read('Post:1')).toBeDefined();
+  expect(fetchById).toHaveBeenCalledTimes(2);
+  expect(client.store.read('Post:1')).toBeUndefined();
+});
+
+test('an abandoned prefetch releases the transport before it completes', async () => {
+  const controller = await setup();
+  const run = vi.spyOn(client, 'request');
+  const pending = context.fate.request(controller.signal, request);
+  const signal = run.mock.calls[0]?.[1]?.signal;
+  controller.abort();
+  await pending.catch(() => {});
+  expect(signal?.aborted).toBe(true);
+});
+
+test('a non-suspending page can show its editor immediately and share link intent', async () => {
+  const controller = await setup();
+  await context.fate.request(controller.signal, request);
+  function Editor() {
+    const { data } = usePageRequestObserver(request);
+    return <textarea defaultValue={data?.post.id} />;
+  }
+  await act(async () => {
+    root.render(
+      <VoidFateClient userId="a">
+        <Editor />
+      </VoidFateClient>,
+    );
+  });
+  expect(container.querySelector('textarea')?.value).toBe('1');
+  expect(fetchById).toHaveBeenCalledOnce();
 });

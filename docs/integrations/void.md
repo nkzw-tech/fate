@@ -612,6 +612,10 @@ Set `requestMode` on `VoidFateClient` to choose a [default request mode](/guide/
 
 `usePageRequest` inherits the nearest `FatePage` mode and uses the client default outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook shares the visit's revalidation unless the effective mode is `network-only`. Plain `useRequest` uses the client default unless you pass a mode.
 
+If your app already owns a Fate client, pass it to `<VoidFateClient client={client}>`. This registers that same instance with the router. Your app still owns connecting persistence and closing live subscriptions when the user changes. Without the React Fate Vite plugin, set `prefetch.context` to `'void-fate/prefetch-context'` in the Void React plugin.
+
+For an editor that must stay mounted during a cold load, use `const { data, observer, cancel } = usePageRequestObserver(postRequest(id))`. The hook shares completed link reads and returns `undefined` for `data` until the record is available. Only data changes rerender the component. Use `observer.subscribe` and `observer.getSnapshot()` to track failures or refreshes, and call `observer.getSnapshot().refetch()` for a manual refresh. Changing the request or unmounting cancels this reader. Calling `cancel()` also releases a pending read when a newer live result arrives.
+
 A new prefetch normally makes a network request. To reuse a recent result, pass `{ mode: { staleAfter: 30_000 } }` as the third argument to `context.fate.request`. Each visit checks the age on its first read. If the data needs refreshing, the prefetch waits for the refresh while `usePageRequest` can display cached data.
 
 The optional `clientProps` export lets Void skip the page loader on a visit. Omit it when you need a server redirect, permissions check or other loader data. Always enforce permissions in the fate server.
