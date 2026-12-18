@@ -2000,6 +2000,22 @@ export class Store {
     }
   }
 
+  /** @internal Return only field variants subject to collection, including omitted covered fields. */
+  argumentFields(id: EntityId, record: AnyRecord) {
+    let fields: Array<string> | undefined;
+    for (const field in record) {
+      if (field.includes('(') && Object.hasOwn(record, field)) {
+        (fields ??= []).push(field);
+      }
+    }
+    for (const field of this.coverage.get(id)?.children.keys() ?? []) {
+      if (field.includes('(') && !Object.hasOwn(record, field)) {
+        (fields ??= []).push(field);
+      }
+    }
+    return fields;
+  }
+
   /** @internal Compare normalized inputs once as a hydrated view goes live. */
   matchesViewInputs(other: Store, id: EntityId, paths: ReadonlySet<string>) {
     const record = this.read(id);
@@ -2292,6 +2308,17 @@ export class Store {
     return this.removeReferencesToMany(new Set([targetId]), viewDataCache);
   }
 
+  /** @internal Walk normalized relationships without inspecting opaque scalar values. */
+  visitRecordReferences(id: EntityId, visit: (target: EntityId) => void) {
+    this.recordReferenceFields.get(id)?.forEach((targets) => {
+      if (typeof targets === 'string') {
+        visit(targets);
+      } else {
+        targets.forEach(visit);
+      }
+    });
+  }
+
   /** Drop references restored from disk to entities already known to be deleted. */
   removeRestoredReferencesToDeletions(
     state: Pick<StoreHydrationState, 'lists' | 'records'>,
@@ -2307,11 +2334,7 @@ export class Store {
       }
     };
     for (const [id] of state.records) {
-      for (const ids of this.recordReferenceFields.get(id)?.values() ?? []) {
-        for (const target of indexValues(ids)) {
-          mark(target);
-        }
-      }
+      this.visitRecordReferences(id, mark);
     }
     for (const [key] of state.lists) {
       const list = this.lists.get(key);

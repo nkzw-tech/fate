@@ -6535,6 +6535,16 @@ export class FateClient<
       }
     }
 
+    const listsByType = new Map<string, Array<string>>();
+    for (const [type, config] of this.types) {
+      for (const [field, descriptor] of Object.entries(config.fields ?? {})) {
+        if (descriptor && descriptor !== 'scalar' && 'listOf' in descriptor) {
+          const fields = listsByType.get(type) ?? [];
+          fields.push(field);
+          listsByType.set(type, fields);
+        }
+      }
+    }
     for (let queueIndex = 0; queueIndex < queue.length; queueIndex += 1) {
       const entityId = queue[queueIndex];
       if (!entityId) {
@@ -6550,7 +6560,12 @@ export class FateClient<
         continue;
       }
 
-      const config = this.types.get(type);
+      const fields = listsByType.get(type);
+      const variants = this.store.argumentFields(entityId, record);
+      if (!fields && !variants) {
+        this.store.visitRecordReferences(entityId, markRecord);
+        continue;
+      }
       const selected = selectedFields.get(entityId);
       const keepField = (field: string) =>
         pinnedRecords.has(entityId) ||
@@ -6559,11 +6574,7 @@ export class FateClient<
         this.store.hasFieldSubscribers(entityId, field);
       const listFields = new Set<string>();
 
-      for (const [field, descriptor] of Object.entries(config?.fields ?? {})) {
-        if (!descriptor || descriptor === 'scalar' || !('listOf' in descriptor)) {
-          continue;
-        }
-
+      for (const field of fields ?? []) {
         for (const [listKey] of this.store.getListsForField(entityId, field)) {
           const hash = parseListKey(listKey)?.hash;
           const storageKey = argumentFieldKey(field, hash);
@@ -6579,8 +6590,8 @@ export class FateClient<
         }
       }
       const released = new Set<string>();
-      for (const field of this.store.recordFields(entityId, record)) {
-        if (field.includes('(') && !listFields.has(field) && !keepField(field)) {
+      for (const field of variants ?? []) {
+        if (!listFields.has(field) && !keepField(field)) {
           released.add(field);
         }
       }
@@ -6590,7 +6601,7 @@ export class FateClient<
         this.viewDataCache.collectFields(entityId, released);
         this.clearStalledRequestsForEntity(entityId);
       }
-      this.markRecordReferences(this.store.read(entityId)!, markRecord);
+      this.store.visitRecordReferences(entityId, markRecord);
     }
 
     const swept = this.store.collectGarbage(markedRecords, markedLists, {
