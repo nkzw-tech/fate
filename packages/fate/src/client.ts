@@ -6598,7 +6598,8 @@ export class FateClient<
       this.clientState.definitions.size ? this.clientState.expand(type, paths, false, plan) : paths,
     );
     dependencies?.add(`entity:${entityId}`);
-    if (!this.store.read(entityId)) {
+    const root = this.store.read(entityId);
+    if (!root) {
       const missing = new Set(
         plan.hasTypeBranches
           ? [...selection].filter((path) => fieldAppliesTo(path.split('.')[0], type))
@@ -6613,6 +6614,10 @@ export class FateClient<
     const missing = new Set<string>();
     // The same selected path is checked for every row of a relationship.
     const storageKeys = new Map<string, string>();
+    // Reuse the last related record across sibling fields without retaining a whole list.
+    let childId: EntityId | undefined;
+    let child: AnyRecord | undefined;
+    let childType = rootType;
     const covered = (
       id: EntityId,
       parts: ReadonlyArray<string>,
@@ -6620,13 +6625,18 @@ export class FateClient<
       prefix: string,
     ): boolean => {
       dependencies?.add(`entity:${id}`);
-      const record = this.store.read(id);
+      if (id !== entityId && id !== childId) {
+        childId = id;
+        child = this.store.read(id);
+        childType = parseEntityId(id).type;
+      }
+      const record = id === entityId ? root : child;
       if (!record) {
         return false;
       }
       const field = parts[index];
       const last = index === parts.length - 1;
-      const type = id === entityId ? rootType : parseEntityId(id).type;
+      const type = id === entityId ? rootType : childType;
       if (plan.hasTypeBranches && !fieldAppliesTo(field, type)) {
         return true;
       }
