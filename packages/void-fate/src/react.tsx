@@ -310,8 +310,7 @@ export function usePageRequestObserver<const R extends Request>(
     });
     let connected = false;
     let interrupted = false;
-    const cancel = () => {
-      interrupted = false;
+    const abort = () => {
       const stopped = reader;
       stopped.abort();
       // The observer starts an execution in a microtask, even for an immediate refetch.
@@ -320,6 +319,10 @@ export function usePageRequestObserver<const R extends Request>(
           reader = new AbortController();
         }
       });
+    };
+    const cancel = () => {
+      interrupted = false;
+      abort();
     };
     const attach = () => {
       connected = true;
@@ -331,14 +334,20 @@ export function usePageRequestObserver<const R extends Request>(
           if (
             connected &&
             (state.status === 'missing' ||
-              (interrupted && state.error instanceof Error && state.error.name === 'AbortError'))
+              ((interrupted || state.data === undefined) &&
+                state.error instanceof Error &&
+                state.error.name === 'AbortError'))
           ) {
             void state.refetch().catch(() => {});
           }
         };
         const state = observer.getSnapshot();
-        if (interrupted && state.isFetching) {
-          void state.refetch().catch(resume);
+        if (state.isFetching) {
+          void state.refetch().catch(() => {
+            if (interrupted) {
+              resume();
+            }
+          });
         } else {
           resume();
         }
@@ -348,9 +357,8 @@ export function usePageRequestObserver<const R extends Request>(
         // StrictMode reconnects synchronously.
         queueMicrotask(() => {
           if (!connected) {
-            const pending = observer.getSnapshot().isFetching;
-            cancel();
-            interrupted = pending;
+            interrupted = !reader.signal.aborted && observer.getSnapshot().isFetching;
+            abort();
           }
         });
       };

@@ -831,28 +831,39 @@ test('a cancelled hidden read does not prevent a later cold open', async () => {
   expect(container.textContent).toBe('fresh');
 });
 
-test('a live update replaces a hidden editor refresh without another read', async () => {
-  await setup(makeClient(8));
-  let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
-  function Editor() {
-    page = usePageRequestObserver(request);
-    return <p>{useView(Detail, page.data?.post)?.body}</p>;
-  }
-  await act(async () => renderEditor('visible', <Editor />));
-  fetchById.mockImplementationOnce(() => new Promise(() => {}));
-  await act(async () => {
-    void page.observer
-      .getSnapshot()
-      .refetch()
-      .catch(() => {});
-  });
-  await act(async () => renderEditor('hidden', <Editor />));
-  client.write('Post', { ...post, body: 'live' }, new Set(['title', 'body']));
-  page.cancel();
-  await act(async () => renderEditor('visible', <Editor />));
-  expect(container.textContent).toBe('live');
-  expect(fetchById).toHaveBeenCalledTimes(2);
-});
+test.each(['cancel', 'evict', 'synchronous'])(
+  'a live update supersedes hidden editor refresh (%s)',
+  async (action) => {
+    await setup(makeClient(action === 'evict' ? 0 : 8));
+    let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
+    function Editor() {
+      page = usePageRequestObserver(request);
+      return <p>{useView(Detail, page.data?.post)?.body}</p>;
+    }
+    await act(async () => renderEditor('visible', <Editor />));
+    fetchById.mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => {
+      void page.observer
+        .getSnapshot()
+        .refetch()
+        .catch(() => {});
+    });
+    await act(async () => {
+      flushSync(() => renderEditor('hidden', <Editor />));
+      if (action !== 'synchronous') {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      client.write('Post', { ...post, body: 'live' }, new Set(['title', 'body']));
+      page.cancel();
+    });
+    if (action === 'evict') {
+      client.gc();
+    }
+    await act(async () => renderEditor('visible', <Editor />));
+    expect(container.textContent).toBe(action === 'evict' ? 'fresh' : 'live');
+    expect(fetchById).toHaveBeenCalledTimes(action === 'evict' ? 3 : 2);
+  },
+);
 
 test('a hidden editor resumes an interrupted revalidation when it still has stale data', async () => {
   await setup(makeClient(8, 'stale-while-revalidate'));
