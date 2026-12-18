@@ -322,13 +322,23 @@ export function usePageRequestObserver<const R extends Request>(
     // A layout that keeps this request across child navigations keeps its observer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, key, maxAge, options?.enabled, options?.timeout, policy]);
+  const mounted = useRef<typeof observer | null>(null);
   useLayoutEffect(() => {
+    mounted.current = observer;
     // Activity can reconnect a still mounted editor after its read was aborted.
     const state = observer.getSnapshot();
     if (state.error instanceof Error && state.error.name === 'AbortError') {
       void state.refetch().catch(() => {});
     }
-    return cancel;
+    return () => {
+      mounted.current = null;
+      // StrictMode reconnects the same effect synchronously.
+      queueMicrotask(() => {
+        if (mounted.current !== observer) {
+          cancel();
+        }
+      });
+    };
   }, [cancel, observer]);
   const read = () => observer.getSnapshot().data;
   const data = useSyncExternalStore(observer.subscribe, read, () => undefined);

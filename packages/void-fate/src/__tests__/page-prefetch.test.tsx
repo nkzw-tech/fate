@@ -2,7 +2,7 @@
  * @vitest-environment happy-dom
  */
 import { clientRoot, createClient, defer, toEntityId, view } from '@nkzw/fate';
-import { Activity, act } from 'react';
+import { Activity, act, StrictMode } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { useView } from 'react-fate';
@@ -733,4 +733,19 @@ test('an expiring link does not cancel the mounted page refresh', async () => {
     await prefetch;
   });
   expect(container.textContent).toBe('refreshed');
+});
+
+test('StrictMode does not interrupt the first visible observer', async () => {
+  await setup();
+  await act(async () => {
+    root.render(
+      <StrictMode>
+        <VoidFateClient userId="a">
+          <ObservedPost />
+        </VoidFateClient>
+      </StrictMode>,
+    );
+  });
+  expect(container.textContent).toBe('fresh');
+  expect(fetchById).toHaveBeenCalledOnce();
 });
