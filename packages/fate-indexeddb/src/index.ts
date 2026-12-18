@@ -18,6 +18,9 @@ const prefixEnd = (prefix: string) => {
 export function createIndexedDBStorage({
   name = 'fate',
 }: IndexedDBStorageOptions = {}): PersistenceStorage {
+  // After navigation, globalThis can point at the next document. A late write
+  // must not leave that document holding a lock for a suspended callback.
+  const locks = globalThis.navigator?.locks;
   let connectionLeases = 0;
   let connection: ReturnType<typeof openDB> | undefined;
   const releaseDatabase = () => {
@@ -87,7 +90,6 @@ export function createIndexedDBStorage({
           releaseDatabase();
         }
       };
-      const locks = globalThis.navigator?.locks;
       if (!locks?.request) {
         const previous = localLocks.get(lockName) ?? Promise.resolve();
         const next = previous.then(withConnection, withConnection);
