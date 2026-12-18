@@ -357,6 +357,8 @@ type FateClientOptions<
   Mutations extends FateMutations,
   HydrationScope extends string,
 > = {
+  /** Include cache-only observers in the release buffer. Defaults to true. */
+  gcBufferCacheOnly?: boolean | undefined;
   /** Schedule collection when a record write detaches references. Defaults to false. */
   gcOnUnlink?: boolean | undefined;
   /**
@@ -1202,6 +1204,7 @@ export class FateClient<
     },
   );
   private readonly operationLifetime: OperationLifetime;
+  private readonly gcBufferCacheOnly: boolean;
   private readonly hydrationLimits: HydrationLimits;
   private hydrationScope: HydrationScope;
   // Readers and the live store start with the same immutable records, lists
@@ -1265,6 +1268,7 @@ export class FateClient<
     this.onFieldError = options.onFieldError;
     this.onLiveError = options.onLiveError;
     this.requestMode = options.requestMode ?? 'cache-first';
+    this.gcBufferCacheOnly = options.gcBufferCacheOnly ?? true;
     this.operationLifetime = new OperationLifetime(options.gcReleaseBufferSize ?? 10);
     if (options.gcOnUnlink) {
       this.store.onUnlink = () => this.scheduleGarbageCollection();
@@ -5477,7 +5481,12 @@ export class FateClient<
             });
           }
         : undefined,
-      retain: () => this.retain(request, options),
+      retain: () =>
+        this.operationLifetime.retain(
+          descriptor,
+          () => this.scheduleGarbageCollection(),
+          mode !== 'cache-only' || this.gcBufferCacheOnly,
+        ),
       start: (refresh, signal) => {
         const promise = this.requestWithDescriptor<R>(
           descriptor,

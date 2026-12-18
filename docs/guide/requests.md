@@ -196,6 +196,8 @@ const fate = createClient({
 
 Set `gcReleaseBufferSize` to `0` to release data as soon as a screen unmounts. If data has been collected, the next request fetches it again.
 
+Set `gcBufferCacheOnly: false` to reserve release buffer slots for network selections and explicit retainers. Cache-only projections still retain data while mounted. When a projection shares the exact selection of a network reader, the shared entry stays eligible for buffering. The default is `true`.
+
 Outside a component, use `retain` when you need to keep a request's data in memory:
 
 ```tsx

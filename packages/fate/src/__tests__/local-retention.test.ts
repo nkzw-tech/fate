@@ -15,6 +15,7 @@ const detail = view<Page>()({ id: true, items: { items: { node: { id: true } } }
 const request = (id: string) => ({ page: { id, view: detail } });
 const setup = (gcOnUnlink = true) =>
   createClient({
+    gcBufferCacheOnly: false,
     gcOnUnlink,
     gcReleaseBufferSize: 1,
     roots: { page: clientRoot<Page, 'Page'>('Page') },
@@ -77,3 +78,18 @@ test.each([true, false])(
     b.dispose();
   },
 );
+
+test('cache-only projections stay alive while mounted without evicting a recently opened page', async () => {
+  const client = setup();
+  client.write('Page', { id: 'a', items: [] }, new Set(['id', 'items.id']));
+  client.retain(request('a')).dispose();
+  client.write('Page', { id: 'b', items: [] }, new Set(['id', 'items.id']));
+  const stop = client.observeRequest(request('b'), { mode: 'cache-only' }).subscribe(() => {});
+  client.gc();
+  expect(client.store.read(toEntityId('Page', 'b'))).toBeDefined();
+  stop();
+  await Promise.resolve();
+  client.gc();
+  expect(client.store.read(toEntityId('Page', 'a'))).toBeDefined();
+  expect(client.store.read(toEntityId('Page', 'b'))).toBeUndefined();
+});

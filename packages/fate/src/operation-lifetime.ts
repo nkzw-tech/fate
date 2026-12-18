@@ -1,6 +1,7 @@
 import type { RequestDescriptor } from './request-descriptor.ts';
 
 type RetainedOperation = {
+  buffered: boolean;
   descriptor: RequestDescriptor;
   refCount: number;
 };
@@ -18,14 +19,15 @@ export default class OperationLifetime {
 
   constructor(private readonly releaseBufferSize: number) {}
 
-  retain(descriptor: RequestDescriptor, onDispose?: () => void): RetainHandle {
+  retain(descriptor: RequestDescriptor, onDispose?: () => void, buffered = true): RetainHandle {
     let operation = this.operations.get(descriptor.key);
     if (!operation) {
-      operation = { descriptor, refCount: 0 };
+      operation = { buffered, descriptor, refCount: 0 };
       this.operations.set(descriptor.key, operation);
       this.revision++;
     }
 
+    operation.buffered ||= buffered;
     operation.refCount += 1;
     this.removeFromReleaseBuffer(descriptor.key);
 
@@ -51,7 +53,7 @@ export default class OperationLifetime {
   restore(descriptors: ReadonlyArray<RequestDescriptor>) {
     for (const descriptor of descriptors.slice(-Math.max(1, this.releaseBufferSize))) {
       if (!this.operations.has(descriptor.key)) {
-        this.operations.set(descriptor.key, { descriptor, refCount: 0 });
+        this.operations.set(descriptor.key, { buffered: true, descriptor, refCount: 0 });
         this.revision++;
         this.releaseBuffer.push(descriptor.key);
       }
@@ -69,7 +71,7 @@ export default class OperationLifetime {
       return false;
     }
 
-    if (this.releaseBufferSize <= 0) {
+    if (!operation.buffered || this.releaseBufferSize <= 0) {
       this.operations.delete(key);
       this.revision++;
       return true;
