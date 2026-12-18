@@ -59,6 +59,17 @@ test('uses a database-scoped Web Lock when available', async () => {
   expect(request.mock.calls[0][0]).toBe('fate:["test-db","account:write"]');
 });
 
+test('a late write after navigation cannot borrow the new document’s Web Locks', async () => {
+  const previous = vi.fn(async (_key: string, run: () => Promise<unknown>) => run());
+  const current = vi.fn();
+  vi.stubGlobal('navigator', { locks: { request: previous } });
+  const storage = createIndexedDBStorage();
+  vi.stubGlobal('navigator', { locks: { request: current } });
+  await storage.exclusive('write', async () => {});
+  expect(current).not.toHaveBeenCalled();
+  expect(previous).toHaveBeenCalledOnce();
+});
+
 test('without Web Locks, adapters queue updates to the same key even after a failure', async () => {
   vi.stubGlobal('navigator', {});
   const name = crypto.randomUUID();
