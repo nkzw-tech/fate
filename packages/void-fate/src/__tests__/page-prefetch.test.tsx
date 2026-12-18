@@ -853,3 +853,15 @@ test('a live update replaces a hidden editor refresh without another read', asyn
   expect(container.textContent).toBe('live');
   expect(fetchById).toHaveBeenCalledTimes(2);
 });
+
+test('a hidden editor resumes an interrupted revalidation when it still has stale data', async () => {
+  await setup(makeClient(8, 'stale-while-revalidate'));
+  client.write('Post', { ...post, body: 'stale' }, new Set(['title', 'body']));
+  fetchById.mockImplementationOnce(() => new Promise(() => {}));
+  await showEditor('visible');
+  expect(container.textContent).toBe('stale');
+  await showEditor('hidden');
+  await showEditor('visible');
+  expect(container.textContent).toBe('fresh');
+  expect(fetchById).toHaveBeenCalledTimes(2);
+});

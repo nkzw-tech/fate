@@ -309,11 +309,9 @@ export function usePageRequestObserver<const R extends Request>(
       },
     });
     let connected = false;
-    let resumeOnShow = false;
+    let interrupted = false;
     const cancel = () => {
-      // A visible cancellation supersedes recovery. A hidden reader still
-      // needs to check for evicted data the next time its editor opens.
-      resumeOnShow = !connected;
+      interrupted = false;
       const stopped = reader;
       stopped.abort();
       // The observer starts an execution in a microtask, even for an immediate refetch.
@@ -325,23 +323,21 @@ export function usePageRequestObserver<const R extends Request>(
     };
     const attach = () => {
       connected = true;
-      if (resumeOnShow && policy !== 'cache-only') {
+      if (policy !== 'cache-only') {
         // Activity keeps the observer across hides. On a rapid reveal, join
         // the cancelled execution before deciding whether to restart it.
         const resume = () => {
           const state = observer.getSnapshot();
           if (
             connected &&
-            resumeOnShow &&
-            state.data === undefined &&
             (state.status === 'missing' ||
-              (state.error instanceof Error && state.error.name === 'AbortError'))
+              (interrupted && state.error instanceof Error && state.error.name === 'AbortError'))
           ) {
             void state.refetch().catch(() => {});
           }
         };
         const state = observer.getSnapshot();
-        if (state.isFetching) {
+        if (interrupted && state.isFetching) {
           void state.refetch().catch(resume);
         } else {
           resume();
@@ -352,7 +348,9 @@ export function usePageRequestObserver<const R extends Request>(
         // StrictMode reconnects synchronously.
         queueMicrotask(() => {
           if (!connected) {
+            const pending = observer.getSnapshot().isFetching;
             cancel();
+            interrupted = pending;
           }
         });
       };
