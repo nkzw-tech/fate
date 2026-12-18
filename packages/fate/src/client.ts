@@ -796,12 +796,19 @@ const createNormalizationContext = (optimisticMutationId?: string): Normalizatio
 type CoverageMode = 'read' | 'cache-first' | 'refresh';
 type MissingSelection = (id: EntityId, fields: ReadonlySet<string>) => void;
 
+type RequestListener = (() => void) & {
+  observation?: {
+    observer: RequestObserver<unknown>;
+    options: RequestStateOptions;
+    request: Request;
+  };
+};
 type RequestListenerGroup = {
   dependencies: Set<string>;
   descriptor: RequestDescriptor;
   dirty: boolean;
   dynamic: boolean;
-  listeners: Set<() => void>;
+  listeners: Set<RequestListener>;
 };
 
 /**
@@ -5346,10 +5353,11 @@ export class FateClient<
   ): RequestObserver<RequestResult<Roots, R>> {
     const mode = options.mode ?? this.requestMode;
     const descriptor = this.createRequestDescriptor(request, options);
-    return createRequestObserver({
+    const observer: RequestObserver<RequestResult<Roots, R>> = createRequestObserver({
       cancelOnUnsubscribe: options.cancelOnUnsubscribe === true,
       enabled: options.enabled !== false,
       getSignal: () => options.signal,
+      meta: options.meta,
       mode,
       read: () => {
         if (!this.hasRequestData(descriptor)) {
@@ -5385,14 +5393,89 @@ export class FateClient<
             })
           : promise;
       },
-      subscribe: (listener) => this.subscribeRequestDescriptor(descriptor, listener),
+      subscribe: (listener) => {
+        const remove = this.subscribeRequestDescriptor(
+          descriptor,
+          listener,
+          mode === 'cache-only' ? undefined : { observer, options, request },
+        );
+        let release;
+        try {
+          release = options.onSubscribe?.();
+        } catch (error) {
+          remove();
+          throw error;
+        }
+        if (!release) {
+          return remove;
+        }
+        return () => {
+          remove();
+          release();
+        };
+      },
     });
+    return observer;
   }
 
-  private subscribeRequestDescriptor(descriptor: RequestDescriptor, callback: () => void) {
+  /** Active network observers, grouped by selection. Released and cache-only readers never participate. */
+  *observedRequests(request?: Request, options?: RequestSelection) {
+    const groups = request
+      ? [this.requestListenerGroups.get(this.getRequestKey(request, options))]
+      : this.requestListenerGroups.values();
+    for (const group of groups) {
+      if (!group) {
+        continue;
+      }
+      let active: { observers: Array<RequestObserver<unknown>>; request: Request } | undefined;
+      for (const { observation } of group.listeners) {
+        if (observation) {
+          active ??= { observers: [], request: observation.request };
+          active.observers.push(observation.observer);
+        }
+      }
+      if (active) {
+        yield active;
+      }
+    }
+  }
+
+  /** Refresh only currently subscribed network selections. */
+  async refetchObserved({
+    filter,
+    policy = 'join',
+    request,
+  }: {
+    filter?: (observer: RequestObserver<unknown>) => boolean;
+    policy?: 'join' | 'invalidate' | 'replace';
+    request?: Request | undefined;
+  } = {}) {
+    const pending: Array<Promise<unknown>> = [];
+    for (const { observers } of this.observedRequests(request)) {
+      for (const observer of observers) {
+        if (filter && !filter(observer)) {
+          continue;
+        }
+        if (policy === 'replace') {
+          observer.cancel();
+        }
+        pending.push(policy === 'join' ? observer.getSnapshot().refetch() : observer.invalidate());
+      }
+    }
+    await Promise.all(pending);
+  }
+
+  private subscribeRequestDescriptor(
+    descriptor: RequestDescriptor,
+    callback: () => void,
+    observation?: RequestListener['observation'],
+  ) {
     // Only the dependency graph is shared. Each reader keeps its own snapshot,
     // request options and lifetime, including repeated subscriptions of one callback.
-    const listener = () => callback();
+    const listener: RequestListener = () => callback();
+    if (observation) {
+      listener.observation = observation;
+    }
     let group = this.requestListenerGroups.get(descriptor.key);
     if (!group) {
       group = {
@@ -6725,6 +6808,23 @@ export class FateClient<
     return `${this.requestInvalidation(request)}:${maxAge ?? ''}:${getReadKey(request)}`;
   }
 
+  private settleObserved(
+    request: RequestDescriptor,
+    signal: AbortSignal | undefined,
+    outcome: { error?: unknown },
+  ) {
+    const group = this.requestListenerGroups.get(request.key);
+    if (!group || signal?.aborted) {
+      return;
+    }
+    for (const { observation } of group.listeners) {
+      if (observation?.options.onSettled && !observation.options.signal?.aborted) {
+        observation.options.onSettled(outcome);
+        return;
+      }
+    }
+  }
+
   private executeRequest(
     request: RequestDescriptor,
     options: { fetchAll?: boolean; persist?: { maxAge: number }; signal?: AbortSignal } = {},
@@ -6738,8 +6838,26 @@ export class FateClient<
         (request.items.length === 1 ? request.items[0].plan : new Map<string, SelectionPlan>());
       let pending = this.readRequests.run(
         readKey,
-        (signal) =>
-          this.executeRequestWork(request, options, signal, 'get' in sources ? sources : undefined),
+        (signal) => {
+          const work = this.executeRequestWork(
+            request,
+            options,
+            signal,
+            'get' in sources ? sources : undefined,
+          );
+          return work.then(
+            (key) => {
+              if (key !== undefined) {
+                this.settleObserved(request, signal, {});
+              }
+              return key;
+            },
+            (error) => {
+              this.settleObserved(request, signal, { error });
+              throw error;
+            },
+          );
+        },
         options.signal,
         sources,
       );

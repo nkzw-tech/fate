@@ -5,7 +5,13 @@ export type RequestStateOptions = Omit<RequestOptions, 'mode'> & {
   /** Cancel pending work when the last subscriber leaves. Defaults to false. */
   cancelOnUnsubscribe?: boolean | undefined;
   enabled?: boolean | undefined;
+  /** Local observer metadata. Never sent over the wire or used for request identity. */
+  meta?: unknown;
   mode?: RequestOptions['mode'] | 'cache-only';
+  /** One subscribed owner per shared read, after normalization. Cache hits and cancellations do not notify. */
+  onSettled?: ((result: { error?: unknown }) => void) | undefined;
+  /** Attach a resource while this observer has subscribers. */
+  onSubscribe?: (() => void | (() => void)) | undefined;
 };
 
 export type RequestState<T> = Readonly<{
@@ -17,7 +23,11 @@ export type RequestState<T> = Readonly<{
 }>;
 
 export type RequestObserver<T> = Readonly<{
+  cancel: () => void;
   getSnapshot: () => RequestState<T>;
+  /** Refresh an observed selection once after any pending read. */
+  invalidate: () => Promise<void>;
+  meta?: unknown;
   subscribe: (listener: () => void) => () => void;
 }>;
 
@@ -25,6 +35,7 @@ export const createRequestObserver = <T>({
   cancelOnUnsubscribe,
   enabled,
   getSignal,
+  meta,
   mode,
   read,
   restore,
@@ -35,6 +46,7 @@ export const createRequestObserver = <T>({
   cancelOnUnsubscribe: boolean;
   enabled: boolean;
   getSignal: () => AbortSignal | undefined;
+  meta?: unknown;
   mode: NonNullable<RequestStateOptions['mode']>;
   /** Returns the same result identity until its request data changes. */
   read: () => T | undefined;
@@ -53,6 +65,7 @@ export const createRequestObserver = <T>({
   let release: AbortController | undefined;
   let releasedWithData = false;
   let inFlight: Promise<T> | undefined;
+  let trailing: Promise<void> | undefined;
   let completed = false;
   let unsubscribe: (() => void) | undefined;
   let retained: { dispose: () => void } | undefined;
@@ -115,9 +128,8 @@ export const createRequestObserver = <T>({
     // A queued refetch belongs to the reader who requested it, even if the
     // observer gets a new signal before the transport starts.
     reader = getSignal();
-    release = cancelOnUnsubscribe ? new AbortController() : undefined;
-    const signal =
-      release && reader ? AbortSignal.any([reader, release.signal]) : (reader ?? release?.signal);
+    release = new AbortController();
+    const signal = reader ? AbortSignal.any([reader, release.signal]) : release.signal;
     started = true;
     fetching = true;
     requestError = undefined;
@@ -143,7 +155,35 @@ export const createRequestObserver = <T>({
   };
   const refetch = () => execute(true);
   return {
+    cancel() {
+      trailing = undefined;
+      if (inFlight) {
+        release?.abort();
+      }
+    },
     getSnapshot,
+    invalidate() {
+      if (!listeners.size || !enabled || cacheOnly) {
+        return Promise.resolve();
+      }
+      if (trailing) {
+        return trailing;
+      }
+      if (!inFlight) {
+        return refetch().then(() => {});
+      }
+      const refresh = async () => {
+        if (trailing !== next) {
+          return;
+        }
+        trailing = undefined;
+        await refetch();
+      };
+      const next = inFlight.then(refresh, refresh);
+      trailing = next;
+      return next;
+    },
+    meta,
     subscribe(listener) {
       const subscription = { listener };
       listeners.add(subscription);
@@ -199,7 +239,7 @@ export const createRequestObserver = <T>({
       return () => {
         if (listeners.delete(subscription) && !listeners.size) {
           // A synchronous reconnect (including React StrictMode) keeps the same execution.
-          if (release && inFlight) {
+          if (cancelOnUnsubscribe && release && inFlight) {
             const current = release;
             queueMicrotask(() => {
               if (!listeners.size && inFlight && release === current) {
@@ -207,6 +247,7 @@ export const createRequestObserver = <T>({
               }
             });
           }
+          trailing = undefined;
           releasedWithData = snapshot?.data !== undefined;
           unsubscribe?.();
           unsubscribe = undefined;

@@ -612,3 +612,133 @@ test.each([false, true])(
     release();
   },
 );
+
+test.each([true, false])(
+  'coalesces invalidations during a read while subscribed: %s',
+  async (keep) => {
+    const first = Promise.withResolvers<number>();
+    const fetchQuery = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(2);
+    const client = createClient({
+      roots: { value: clientValueRoot<number>() },
+      transport: { fetchById: vi.fn(), fetchQuery },
+      types: [],
+    });
+    const observer = client.observeRequest({ value: { value: true } });
+    const stop = observer.subscribe(() => {});
+    await vi.waitFor(() => expect(fetchQuery).toHaveBeenCalledTimes(1));
+    const pending = observer.getSnapshot().refetch();
+    const wakes = [observer.invalidate(), observer.invalidate()];
+    expect(fetchQuery).toHaveBeenCalledTimes(1);
+    if (!keep) {
+      stop();
+    }
+    first.resolve(1);
+    await Promise.all([pending, ...wakes]);
+    expect(fetchQuery).toHaveBeenCalledTimes(keep ? 2 : 1);
+    expect(observer.getSnapshot().data?.value).toBe(keep ? 2 : 1);
+    stop();
+    await observer.invalidate();
+    expect(fetchQuery).toHaveBeenCalledTimes(keep ? 2 : 1);
+  },
+);
+
+test('observed requests exclude disabled, cache-only and released readers and group identical selections', async () => {
+  const { client, fetchQuery } = setup();
+  const a = client.observeRequest(request);
+  const b = client.observeRequest({ ...request });
+  const off = [
+    client.observeRequest(request, { mode: 'cache-only' }).subscribe(() => {}),
+    client.observeRequest(request, { enabled: false }).subscribe(() => {}),
+  ];
+  const first = a.subscribe(() => {});
+  const second = b.subscribe(() => {});
+  await Promise.all([a.getSnapshot().refetch(), b.getSnapshot().refetch()]);
+  expect(fetchQuery).toHaveBeenCalledTimes(1);
+  expect([...client.observedRequests()]).toHaveLength(1);
+  expect([...client.observedRequests(request)][0]?.observers).toEqual([a, b]);
+  first();
+  expect([...client.observedRequests(request)][0]?.observers).toEqual([b]);
+  second();
+  expect([...client.observedRequests()]).toEqual([]);
+  for (const stop of off) {
+    stop();
+  }
+});
+
+test.each([false, true])(
+  'one active observer receives the shared read outcome after normalization, including failure: %s',
+  async (failed) => {
+    const { client, fetchQuery } = setup();
+    const pending = Promise.withResolvers<{ id: string; name: string }>();
+    fetchQuery.mockReturnValueOnce(pending.promise);
+    const first = vi.fn();
+    const next = vi.fn(
+      () => client.peekView(UserView, client.ref('User', '1', UserView))?.data.name,
+    );
+    const a = client.observeRequest(request, { cancelOnUnsubscribe: true, onSettled: first });
+    const b = client.observeRequest(request, { onSettled: next });
+    const c = client.observeRequest(request, { onSettled: next });
+    const release = a.subscribe(() => {});
+    const second = b.subscribe(() => {});
+    const third = c.subscribe(() => {});
+    const result = Promise.allSettled([a, b, c].map((o) => o.getSnapshot().refetch()));
+    await vi.waitFor(() => expect(fetchQuery).toHaveBeenCalledOnce());
+    release();
+    if (failed) {
+      pending.reject(new Error('no'));
+    } else {
+      pending.resolve({ id: '1', name: 'Ada' });
+    }
+    await result;
+    expect(first).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.results[0].value).toBe(failed ? undefined : 'Ada');
+    expect(next).toHaveBeenCalledWith(failed ? { error: expect.any(Error) } : {});
+    second();
+    third();
+  },
+);
+
+test('resources see the subscribed group once and release after removal', async () => {
+  const { client } = setup();
+  const counts: Array<number> = [];
+  const check = () => {
+    counts.push([...client.observedRequests(request)].length);
+  };
+  const observer = client.observeRequest(request, {
+    onSubscribe() {
+      check();
+      return check;
+    },
+  });
+  const a = observer.subscribe(() => {});
+  const b = observer.subscribe(() => {});
+  a();
+  await observer.getSnapshot().refetch();
+  b();
+  b();
+  expect(counts).toEqual([1, 0]);
+});
+
+test('replace only observed readers, rejoin when a pane leaves and skip released selections', async () => {
+  const { client, fetchQuery } = setup();
+  const active = Promise.withResolvers<{ id: string; name: string }>();
+  fetchQuery.mockReturnValueOnce(active.promise);
+  const a = client.observeRequest(request, { cancelOnUnsubscribe: true, meta: 'visible' });
+  const b = client.observeRequest(request, { cancelOnUnsubscribe: true, meta: 'visible' });
+  const release = a.subscribe(() => {});
+  const second = b.subscribe(() => {});
+  await vi.waitFor(() => expect(fetchQuery).toHaveBeenCalledOnce());
+  const refresh = client.refetchObserved({
+    filter: (o) => o.meta === 'visible',
+    policy: 'replace',
+    request,
+  });
+  release();
+  await refresh;
+  expect(fetchQuery).toHaveBeenCalledTimes(2);
+  second();
+  await client.refetchObserved({ request });
+  active.resolve({ id: '1', name: 'late' });
+  expect(fetchQuery).toHaveBeenCalledTimes(2);
+});

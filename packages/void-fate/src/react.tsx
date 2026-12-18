@@ -316,7 +316,17 @@ export function usePageRequestObserver<const R extends Request>(
     return { cancel, observer };
     // A layout that keeps this request across child navigations keeps its observer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, key, maxAge, options?.enabled, options?.timeout, policy]);
+  }, [
+    client,
+    key,
+    maxAge,
+    options?.enabled,
+    options?.timeout,
+    options?.meta,
+    options?.onSettled,
+    options?.onSubscribe,
+    policy,
+  ]);
   const read = () => observer.getSnapshot().data;
   const data = useSyncExternalStore(observer.subscribe, read, () => undefined);
   return { cancel, data, observer };
