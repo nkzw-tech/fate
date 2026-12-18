@@ -230,6 +230,28 @@ Only the named lists receive the new comment. Filters and sorting are still your
 
 Insertions work with pagination, optimistic updates, and [offline mutations](/guide/persistence). Appended comments stay after later pages as they load; prepended comments stay before earlier pages.
 
+### Ordering changes to a list
+
+If several people can edit a small list, return the record that owns the list from the mutation. For example, a playlist determines which songs it contains and in what order. Select the ordered song IDs and [version the playlist on the server](/integrations/server#versioning-a-list).
+
+```ts
+const PlaylistMembership = view<Playlist>()({ id: true, songs: { id: true } });
+
+await fate.mutations.playlist.setSongs({
+  input: { id: playlist.id, songIds },
+  optimistic: { songs: songIds.map((id) => ({ id })) },
+  view: PlaylistMembership,
+});
+```
+
+Use the same view when reading the playlist. If a newer playlist arrives while the mutation is pending, fate keeps the newer membership when the older response arrives. Selecting just IDs preserves cached song details.
+
+Omit `insert` and `remove` for this relationship. Those options apply a separate edit when the mutation succeeds. A song's revision cannot tell fate whether a playlist already includes that edit.
+
+When you use `insert`, fate keeps the inserted item until the server includes it in the list. Once that happens, a newer complete, versioned array can remove it by omitting it.
+
+For large, filtered or paginated lists, [invalidate the list](#invalidating-lists) and let the server return the current page. Use [`useRefetch`](/guide/requests#refreshing-requests) if the change needs to appear immediately.
+
 ### Migrating from automatic insertion
 
 Earlier versions appended mutation results automatically. Add an `insert` option to calls that relied on that behavior. The strings `'before'` and `'after'` still enable automatic list matching, but prefer an explicit target. `'none'` is now the default.

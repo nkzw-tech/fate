@@ -4420,6 +4420,7 @@ export class FateClient<
     options: {
       after?: string;
       before?: string;
+      completeSnapshot?: boolean;
       direction: 'forward' | 'backward';
       hasCursorArg: boolean;
       pageLimit?: number | null;
@@ -4539,7 +4540,8 @@ export class FateClient<
       const boundary = isBackward ? incomingIds[0] : incomingIds.at(-1);
       const boundaryIndex = boundary === undefined ? -1 : (previous?.ids.indexOf(boundary) ?? -1);
       const complete =
-        incomingPagination?.hasNext === false && incomingPagination.hasPrevious === false;
+        options.completeSnapshot ||
+        (incomingPagination?.hasNext === false && incomingPagination.hasPrevious === false);
       const retainInsertion = (id: EntityId) => {
         if (incomingSet.has(id)) {
           acknowledged.add(id);
@@ -8392,6 +8394,8 @@ export class FateClient<
               ? previousList
               : this.mergeListState(previousList, ids, cursors, pagination, {
                   ...mergeInfo,
+                  // A versioned owner can supply the whole array without pagination flags.
+                  completeSnapshot: snapshot !== undefined && array && mergeInfo.pageLimit == null,
                   refreshStale,
                   replace: mergeWindowMetadata ? false : replace,
                   resetInsertions: Boolean(this.mutationWrite && replace),

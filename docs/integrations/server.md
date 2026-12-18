@@ -538,6 +538,19 @@ An acknowledgement applies to the fields carried by the snapshot. Send dependent
 
 For deletes, publish the deletion's revision with `live.delete('Post', id, { revision })`. Custom transports pass it as the second argument to `onDelete`. fate retains the deletion revision for pending mutations, including across offline restart. A recreated record needs a higher revision.
 
+#### Versioning a list
+
+For a [playlist membership mutation](/guide/actions#ordering-changes-to-a-list), return a `Playlist` from both the read and the mutation. Read the playlist revision and the complete, ordered song IDs together.
+
+```ts
+return withOptimisticSnapshot(
+  { id: playlist.id, songs: songIds.map((id) => ({ id })) },
+  { revision: playlist.revision },
+);
+```
+
+Advance the playlist revision whenever membership or order changes. Two responses at the same revision must agree on the visible list. If visibility can change independently, invalidate and refresh the affected list when permissions change.
+
 ### Live Views
 
 Follow the [Live Views server setup](/guide/live-views#server-setup) to add an event bus. After a mutation changes a post, emit an update:

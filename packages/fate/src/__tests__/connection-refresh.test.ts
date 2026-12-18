@@ -3,6 +3,7 @@ import { alias } from '../alias.ts';
 import { createClient } from '../client.ts';
 import { mutation } from '../mutation.ts';
 import { createNodeRef } from '../node-ref.ts';
+import { withOptimisticSnapshot } from '../optimistic-snapshot.ts';
 import { clientRoot } from '../root.ts';
 import type { Transport } from '../transport.ts';
 import { ConnectionTag, type ConnectionMetadata, type SelectionOf } from '../types.ts';
@@ -39,7 +40,10 @@ const setup = (inline = false) => {
   };
   const GroupView = view<Group>()({ id: true, users: Selection });
   const roots = { group: clientRoot<Group, 'Group'>('Group') };
-  const mutations = { update: mutation<Group, { id: string }, Group>('Group') };
+  const mutations = {
+    invite: mutation<User, { id: string }, User>('User'),
+    update: mutation<Group, { id: string }, Group>('Group'),
+  };
   const fetchQuery = vi.fn<NonNullable<Transport['fetchQuery']>>();
   const mutate = vi.fn();
   const fetchById = vi.fn<Transport['fetchById']>(async () => []);
@@ -124,6 +128,76 @@ test.each([false, true])(
     expect(client.store.read('User:1')).toMatchObject({ id: '1', name: '1' });
   },
 );
+
+const GroupMembers = view<Group>()({ id: true, users: { id: true } });
+const groupSnapshot = (revision: number, ids: ReadonlyArray<string>) =>
+  withOptimisticSnapshot({ id: 'g', users: ids.map((id) => ({ id })) }, { revision });
+
+async function setupMembership(initial: ReadonlyArray<string>) {
+  const { client, fetchQuery, mutate } = setup();
+  const request = { group: { view: GroupMembers } };
+  fetchQuery.mockResolvedValueOnce(groupSnapshot(1, initial));
+  const { group } = await client.request(request);
+  const users = () => client.peekView(GroupMembers, group!)!.data.users;
+  const ids = () => users().map(({ id }) => id);
+  const refresh = async (revision: number, members: Array<string>) => {
+    fetchQuery.mockResolvedValueOnce(groupSnapshot(revision, members));
+    await client.request(request, { mode: 'network-only' });
+  };
+  return { client, ids, mutate, refresh, users };
+}
+
+test.each([
+  ['insert', [], ['1']],
+  ['remove', ['1'], []],
+] as const)(
+  'a delayed %s cannot undo a newer membership read when the mutation returns the owner',
+  async (_, before, after) => {
+    const { client, ids, mutate, refresh } = await setupMembership(before);
+    const response = Promise.withResolvers<unknown>();
+    mutate.mockReturnValueOnce(response.promise);
+    const change = groupSnapshot(2, after);
+    const pending = client.mutations.update({
+      input: { id: 'g' },
+      optimistic: { users: change.users },
+      view: GroupMembers,
+    });
+    expect(ids()).toEqual(after);
+
+    await refresh(3, ['2']);
+    response.resolve(change);
+    await pending;
+    expect(ids()).toEqual(['2']);
+  },
+);
+
+test('a newer owner read can remove a member added by an ID-only mutation result', async () => {
+  const { client, ids, mutate, refresh } = await setupMembership([]);
+  mutate.mockResolvedValueOnce(groupSnapshot(2, ['1']));
+  await client.mutations.update({ input: { id: 'g' }, view: GroupMembers });
+  expect(ids()).toEqual(['1']);
+  await refresh(3, []);
+  expect(ids()).toEqual([]);
+});
+
+test('a versioned array refresh retires only insertions the owner already acknowledged', async () => {
+  const { client, ids, mutate, refresh, users } = await setupMembership([]);
+  for (const id of ['1', '2']) {
+    mutate.mockResolvedValueOnce({ id, name: id });
+    await client.mutations.invite({
+      input: { id },
+      insert: { into: users(), position: 'after' },
+      view: UserView,
+    });
+  }
+  await refresh(2, ['1']);
+  expect(ids()).toEqual(['1', '2']);
+  await refresh(1, []);
+  expect(ids()).toEqual(['1', '2']);
+  await refresh(3, []);
+  expect(ids()).toEqual(['2']);
+  expect(client.store.read('User:1')?.name).toBe('1');
+});
 
 test('ordinary nested array responses also replace their previous membership', async () => {
   const { client, fetchQuery } = setup();
