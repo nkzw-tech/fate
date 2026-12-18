@@ -35,8 +35,10 @@ export const createRequestObserver = <T>({
   cancelOnUnsubscribe,
   enabled,
   getSignal,
+  invalidate,
   meta,
   mode,
+  onCancel,
   read,
   restore,
   retain,
@@ -46,8 +48,10 @@ export const createRequestObserver = <T>({
   cancelOnUnsubscribe: boolean;
   enabled: boolean;
   getSignal: () => AbortSignal | undefined;
+  invalidate: () => Promise<void>;
   meta?: unknown;
   mode: NonNullable<RequestStateOptions['mode']>;
+  onCancel: () => void;
   /** Returns the same result identity until its request data changes. */
   read: () => T | undefined;
   restore?: () => Promise<void>;
@@ -65,7 +69,6 @@ export const createRequestObserver = <T>({
   let release: AbortController | undefined;
   let releasedWithData = false;
   let inFlight: Promise<T> | undefined;
-  let trailing: Promise<void> | undefined;
   let completed = false;
   let unsubscribe: (() => void) | undefined;
   let retained: { dispose: () => void } | undefined;
@@ -156,33 +159,13 @@ export const createRequestObserver = <T>({
   const refetch = () => execute(true);
   return {
     cancel() {
-      trailing = undefined;
+      onCancel();
       if (inFlight) {
         release?.abort();
       }
     },
     getSnapshot,
-    invalidate() {
-      if (!listeners.size || !enabled || cacheOnly) {
-        return Promise.resolve();
-      }
-      if (trailing) {
-        return trailing;
-      }
-      if (!inFlight) {
-        return refetch().then(() => {});
-      }
-      const refresh = async () => {
-        if (trailing !== next) {
-          return;
-        }
-        trailing = undefined;
-        await refetch();
-      };
-      const next = inFlight.then(refresh, refresh);
-      trailing = next;
-      return next;
-    },
+    invalidate: () => (listeners.size && enabled && !cacheOnly ? invalidate() : Promise.resolve()),
     meta,
     subscribe(listener) {
       const subscription = { listener };
@@ -247,7 +230,6 @@ export const createRequestObserver = <T>({
               }
             });
           }
-          trailing = undefined;
           releasedWithData = snapshot?.data !== undefined;
           unsubscribe?.();
           unsubscribe = undefined;

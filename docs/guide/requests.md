@@ -315,7 +315,7 @@ Use `enabled: false` to disable fetching, or `mode: 'cache-only'` to observe cac
 
 `observer.getSnapshot().refetch()` returns a promise and requires an enabled request that isn't cache-only. Handle its rejected promise in the calling code.
 
-Use `observer.invalidate()` when a notification can describe a change made after a pending read started. Notifications during that read share one trailing refresh. Releasing the final listener or calling `observer.cancel()` drops queued work. Cancellation releases only this observer's interest.
+Use `observer.invalidate()` when a notification can describe a change made after a pending read started. Notifications during that read share one trailing refresh. The wake belongs to the selection. Releasing or cancelling a reader drops only its own interest in the queued refresh. If another matching subscriber remains, it receives the update. Cancellation releases only this observer's interest.
 
 `client.observedRequests(request)` groups subscribed network observers by selection. Omit the request to inspect all active groups. An observer's optional `meta` is local to the reader. Use `client.refetchObserved({ request, policy: 'invalidate' })` to refresh active readers, `'join'` (the default) to reuse pending work, or `'replace'` to cancel matching readers before refreshing. The optional `filter` receives each observer. Disabled, released and cache-only readers never participate.
 

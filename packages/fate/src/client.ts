@@ -798,6 +798,7 @@ type MissingSelection = (id: EntityId, fields: ReadonlySet<string>) => void;
 
 type RequestListener = (() => void) & {
   observation?: {
+    invalidated?: boolean;
     observer: RequestObserver<unknown>;
     options: RequestStateOptions;
     request: Request;
@@ -809,6 +810,7 @@ type RequestListenerGroup = {
   dirty: boolean;
   dynamic: boolean;
   listeners: Set<RequestListener>;
+  trailing?: Promise<void> | undefined;
 };
 
 /**
@@ -5353,12 +5355,20 @@ export class FateClient<
   ): RequestObserver<RequestResult<Roots, R>> {
     const mode = options.mode ?? this.requestMode;
     const descriptor = this.createRequestDescriptor(request, options);
+    let active: RequestListener['observation'];
     const observer: RequestObserver<RequestResult<Roots, R>> = createRequestObserver({
       cancelOnUnsubscribe: options.cancelOnUnsubscribe === true,
       enabled: options.enabled !== false,
       getSignal: () => options.signal,
+      invalidate: () =>
+        this.refetchObserved({ deferred: options.deferred, policy: 'invalidate', request }),
       meta: options.meta,
       mode,
+      onCancel: () => {
+        if (active) {
+          active.invalidated = false;
+        }
+      },
       read: () => {
         if (!this.hasRequestData(descriptor)) {
           return undefined;
@@ -5397,7 +5407,7 @@ export class FateClient<
         const remove = this.subscribeRequestDescriptor(
           descriptor,
           listener,
-          mode === 'cache-only' ? undefined : { observer, options, request },
+          mode === 'cache-only' ? undefined : (active = { observer, options, request }),
         );
         let release;
         try {
@@ -5442,25 +5452,70 @@ export class FateClient<
 
   /** Refresh only currently subscribed network selections. */
   async refetchObserved({
+    deferred,
     filter,
     policy = 'join',
     request,
-  }: {
+  }: RequestSelection & {
     filter?: (observer: RequestObserver<unknown>) => boolean;
     policy?: 'join' | 'invalidate' | 'replace';
     request?: Request | undefined;
   } = {}) {
     const pending: Array<Promise<unknown>> = [];
-    for (const { observers } of this.observedRequests(request)) {
-      for (const observer of observers) {
-        if (filter && !filter(observer)) {
+    const groups = request
+      ? [this.requestListenerGroups.get(this.getRequestKey(request, { deferred }))]
+      : this.requestListenerGroups.values();
+    for (const group of groups) {
+      if (!group) {
+        continue;
+      }
+      const selected = [];
+      const readers = [];
+      for (const { observation } of group.listeners) {
+        if (!observation) {
           continue;
         }
-        if (policy === 'replace') {
+        const { observer } = observation;
+        if (!filter || filter(observer)) {
+          selected.push(observation);
+        }
+        readers.push(observer);
+      }
+      if (!selected.length) {
+        continue;
+      }
+      const fetching =
+        policy === 'join' ? [] : readers.filter((observer) => observer.getSnapshot().isFetching);
+      if (policy === 'replace') {
+        for (const { observer } of selected) {
           observer.cancel();
         }
-        pending.push(policy === 'join' ? observer.getSnapshot().refetch() : observer.invalidate());
       }
+      if (policy === 'join' || (!fetching.length && !group.trailing)) {
+        for (const { observer } of selected) {
+          pending.push(observer.getSnapshot().refetch());
+        }
+        continue;
+      }
+      // A wake belongs to the selection, even when only one reader was polling.
+      // Mark the matching subscriptions. Release drops the mark with that listener.
+      for (const observation of selected) {
+        observation.invalidated = true;
+      }
+      group.trailing ??= Promise.allSettled(fetching.map((o) => o.getSnapshot().refetch())).then(
+        async () => {
+          group.trailing = undefined;
+          const reads = [];
+          for (const { observation } of group.listeners) {
+            if (observation?.invalidated) {
+              observation.invalidated = false;
+              reads.push(observation.observer.getSnapshot().refetch());
+            }
+          }
+          await Promise.all(reads);
+        },
+      );
+      pending.push(group.trailing);
     }
     await Promise.all(pending);
   }
