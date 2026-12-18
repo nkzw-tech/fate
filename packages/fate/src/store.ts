@@ -477,6 +477,8 @@ export class Store {
   private listKeysByOwnerField: ReferenceIndex = new Map();
   private listKeysByReferencedEntity: ReferenceIndex = new Map();
   private lists = new Map<string, List>();
+  /** @internal Called only for writes that drop an outgoing reference. */
+  onUnlink?: () => void;
   private recordReferenceFields = new Map<EntityId, ReferenceIndex>();
   private recordReferencesByTarget = new Map<EntityId, ReferenceIndex>();
   private readonly ownerSubscriptions = new Map<EntityId, Set<() => void>>();
@@ -1691,7 +1693,12 @@ export class Store {
       }
 
       const nextRecord = { ...previous, ...partial };
-      const referencesChanged = this.recordReferencesChanged(previous, nextRecord, changedPaths);
+      const referencesChanged = this.recordReferencesChanged(
+        previous,
+        nextRecord,
+        changedPaths,
+        this.onUnlink,
+      );
       this.records.set(id, nextRecord);
       this.updateRecordReferenceIndexes(id, previous, nextRecord, changedPaths);
       return { patchPaths, paths: changedPaths, referencesChanged };
@@ -1711,6 +1718,9 @@ export class Store {
       this.captureRecord(id);
       const record = this.records.get(id);
       if (record) {
+        if (this.onUnlink && this.recordReferenceFields.has(id)) {
+          this.onUnlink();
+        }
         this.removeRecordReferenceIndexes(id, record);
       }
       if (revision === undefined) {
@@ -2489,7 +2499,9 @@ export class Store {
       ...Object.keys(previous ?? {}),
       ...Object.keys(next ?? {}),
     ]),
+    onUnlink?: () => void,
   ) {
+    let changed = false;
     for (const field of fields) {
       if (previous?.[field] === next?.[field]) {
         continue;
@@ -2503,17 +2515,21 @@ export class Store {
         (typeof before === 'string' ? 1 : before?.size) !==
         (typeof after === 'string' ? 1 : after?.size)
       ) {
-        return true;
+        if (!onUnlink) {
+          return true;
+        }
+        changed = true;
       }
       if (before !== undefined) {
         for (const id of indexValues(before)) {
           if (typeof after === 'string' ? id !== after : !after?.has(id)) {
+            onUnlink?.();
             return true;
           }
         }
       }
     }
-    return false;
+    return changed;
   }
 
   private addRecordFieldReferenceIndex(id: EntityId, field: string, value: unknown) {

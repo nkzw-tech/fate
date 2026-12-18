@@ -357,6 +357,8 @@ type FateClientOptions<
   Mutations extends FateMutations,
   HydrationScope extends string,
 > = {
+  /** Schedule collection when a record write detaches references. Defaults to false. */
+  gcOnUnlink?: boolean | undefined;
   /**
    * Number of recently released requests to keep retained before their records
    * and lists are eligible for garbage collection.
@@ -1261,6 +1263,9 @@ export class FateClient<
     this.onLiveError = options.onLiveError;
     this.requestMode = options.requestMode ?? 'cache-first';
     this.operationLifetime = new OperationLifetime(options.gcReleaseBufferSize ?? 10);
+    if (options.gcOnUnlink) {
+      this.store.onUnlink = () => this.scheduleGarbageCollection();
+    }
     this.hydrationLimits = resolveHydrationLimits(options.hydrationLimits);
     const hydrationScope =
       options.hydrationScope ?? getDefaultHydrationScope(options.roots, options.types ?? []);
@@ -6327,6 +6332,14 @@ export class FateClient<
       }
     };
 
+    const dependents = new Map<string, Array<string>>();
+    for (const type of this.clientState.localTypes) {
+      for (const owner of this.clientState.definitions.get(type)?.retainWith ?? []) {
+        const types = dependents.get(owner) ?? [];
+        types.push(type);
+        dependents.set(owner, types);
+      }
+    }
     let hasClientQueries = false;
     for (const [name, root] of this.clientState.roots) {
       if ('id' in root) {
@@ -6338,7 +6351,8 @@ export class FateClient<
     }
     if (hasClientQueries) {
       for (const id of this.store.recordIds()) {
-        if (this.isClientOwnedType(parseEntityId(id).type)) {
+        const { type } = parseEntityId(id);
+        if (this.isClientOwnedType(type) && !this.clientState.definitions.get(type)?.retainWith) {
           markRecord(id);
         }
       }
@@ -6409,12 +6423,15 @@ export class FateClient<
         continue;
       }
 
+      const { id, type } = parseEntityId(entityId);
+      for (const dependent of dependents.get(type) ?? []) {
+        markRecord(toEntityId(dependent, id));
+      }
       const record = this.store.read(entityId);
       if (!record) {
         continue;
       }
 
-      const { type } = parseEntityId(entityId);
       const config = this.types.get(type);
       const selected = selectedFields.get(entityId);
       const keepField = (field: string) =>

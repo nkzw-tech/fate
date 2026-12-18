@@ -1,0 +1,79 @@
+import { expect, test, vi } from 'vite-plus/test';
+import {
+  clientQuery,
+  clientRoot,
+  clientSchema,
+  createClient,
+  dataView,
+  toEntityId,
+  view,
+} from '../index.ts';
+
+type Item = { __typename: 'Item'; id: string };
+type Page = { __typename: 'Page'; id: string; items: Array<Item> };
+const detail = view<Page>()({ id: true, items: { items: { node: { id: true } } } });
+const request = (id: string) => ({ page: { id, view: detail } });
+const setup = (gcOnUnlink = true) =>
+  createClient({
+    gcOnUnlink,
+    gcReleaseBufferSize: 1,
+    roots: { page: clientRoot<Page, 'Page'>('Page') },
+    types: [{ fields: { items: { listOf: 'Item' } }, type: 'Page' }, { type: 'Item' }],
+  }).registerClientSchema(
+    clientSchema({
+      roots: { draft: clientQuery.byId('Draft'), state: clientQuery.byId('State') },
+      types: {
+        Draft: {
+          defaults: (id) => ({ id }),
+          view: dataView<{ id: string }>('Draft')({ id: true }),
+        },
+        State: {
+          defaults: (id) => ({ id }),
+          retainWith: ['Page'],
+          view: dataView<{ id: string }>('State')({ id: true }),
+        },
+      },
+    }),
+  );
+
+test('a local record follows its same-ID owner through failed reads and the release buffer', async () => {
+  const client = setup();
+  const active = client.retain(request('a'));
+  client.write('State', { id: 'a' }, new Set(['id']));
+  client.write('Draft', { id: 'a' }, new Set(['id']));
+  client.gc();
+  const state = () => client.store.read(toEntityId('State', 'a'));
+  expect(state()).toBeDefined();
+  active.dispose();
+  client.gc();
+  expect(state()).toBeDefined();
+  client.retain(request('b')).dispose();
+  await Promise.resolve();
+  expect(state()).toBeUndefined();
+  expect(client.store.read(toEntityId('Draft', 'a'))).toBeDefined();
+});
+
+test.each([true, false])(
+  'collects detached children only on opt-in (%s) and ignores additions and reordering',
+  async (enabled) => {
+    const client = setup(enabled);
+    const write = (id: string, ...ids: Array<string>) =>
+      client.write('Page', { id, items: ids.map((id) => ({ id })) }, new Set(['id', 'items.id']));
+    const gc = vi.spyOn(client, 'gc');
+    const a = client.retain(request('a'));
+    const b = client.retain(request('b'));
+    write('a', 'x', 'y');
+    write('b', 'y');
+    write('a', 'x', 'y', 'z');
+    write('a', 'z', 'x', 'y');
+    await Promise.resolve();
+    expect(gc).not.toHaveBeenCalled();
+    write('a', 'z');
+    await Promise.resolve();
+    expect(gc).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(!!client.store.read(toEntityId('Item', 'x'))).toBe(!enabled);
+    expect(client.store.read(toEntityId('Item', 'y'))).toBeDefined();
+    a.dispose();
+    b.dispose();
+  },
+);

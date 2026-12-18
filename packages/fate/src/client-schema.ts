@@ -31,6 +31,8 @@ export type ClientDefinitionShape = {
 /** A stored client type or fields added to an existing server type. */
 export type ClientTypeDefinition = {
   defaults: (id: string | number) => AnyRecord;
+  /** Let this in-memory local record follow a reachable record with the same ID. */
+  retainWith?: ReadonlyArray<string>;
   view: DataView<any>;
 };
 
@@ -78,7 +80,7 @@ export type ClientRoot = { id: string | number; type: string } | ClientQuery<str
 
 export type ClientSchema = {
   roots?: Record<string, ClientRoot>;
-  typeExtensions?: Record<string, ClientTypeDefinition & { maxAge?: never }>;
+  typeExtensions?: Record<string, ClientTypeDefinition & { maxAge?: never; retainWith?: never }>;
   types?: Record<
     string,
     ClientTypeDefinition & {
