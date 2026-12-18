@@ -948,3 +948,24 @@ test('explicit cancellation in a reveal layout effect suppresses an interrupted 
   });
   expect(container.textContent).toBe('fresh');
 });
+
+test.each(['invalidate', 'replace'] as const)(
+  '%s follows a pending page prefetch with one new read',
+  async (policy) => {
+    const { signal } = await setup();
+    const pane = client.observeRequest(request);
+    const stop = pane.subscribe(() => {});
+    await pane.getSnapshot().refetch();
+    const slow = Promise.withResolvers<Array<typeof post>>();
+    fetchById.mockReturnValueOnce(slow.promise);
+    const pending = context.fate.request(signal, request, { mode: { staleAfter: 0 } });
+    await vi.waitFor(() => expect(fetchById).toHaveBeenCalledTimes(2));
+    const wake = client.refetchObserved({ policy, request });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    slow.resolve([{ ...post, body: 'old' }]);
+    await Promise.all([pending, wake]);
+    expect(fetchById).toHaveBeenCalledTimes(3);
+    expect(client.peekView(Detail, client.ref('Post', '1', Detail))?.data.body).toBe('fresh');
+    stop();
+  },
+);

@@ -801,6 +801,7 @@ type RequestListener = (() => void) & {
     invalidated?: boolean;
     observer: RequestObserver<unknown>;
     options: RequestStateOptions;
+    pending: () => Promise<unknown> | undefined;
     request: Request;
   };
 };
@@ -5403,11 +5404,11 @@ export class FateClient<
             })
           : promise;
       },
-      subscribe: (listener) => {
+      subscribe: (listener, pending) => {
         const remove = this.subscribeRequestDescriptor(
           descriptor,
           listener,
-          mode === 'cache-only' ? undefined : (active = { observer, options, request }),
+          mode === 'cache-only' ? undefined : (active = { observer, options, pending, request }),
         );
         let release;
         try {
@@ -5470,7 +5471,8 @@ export class FateClient<
         continue;
       }
       const selected = [];
-      const readers = [];
+      const reads = new Set<Promise<unknown>>();
+      const ages = new Set<number | undefined>();
       for (const { observation } of group.listeners) {
         if (!observation) {
           continue;
@@ -5478,20 +5480,36 @@ export class FateClient<
         const { observer } = observation;
         if (!filter || filter(observer)) {
           selected.push(observation);
+          ages.add(observation.options.persist?.maxAge);
         }
-        readers.push(observer);
+        // An observer also owns its queued start and final snapshot update.
+        const read = observation.pending();
+        if (read) {
+          reads.add(read);
+        }
       }
       if (!selected.length) {
         continue;
       }
-      const fetching =
-        policy === 'join' ? [] : readers.filter((observer) => observer.getSnapshot().isFetching);
+      // Imperative reads and page prefetches can own either execution even
+      // when all observers are idle. Don't retain them by joining as a reader.
+      if (policy !== 'join' && !group.trailing) {
+        for (const age of ages) {
+          const key = this.readRequestKey(group.descriptor, age);
+          for (const id of [key, key + ':full']) {
+            const work = this.readRequests.pendingWork(id);
+            if (work) {
+              reads.add(work);
+            }
+          }
+        }
+      }
       if (policy === 'replace') {
         for (const { observer } of selected) {
           observer.cancel();
         }
       }
-      if (policy === 'join' || (!fetching.length && !group.trailing)) {
+      if (policy === 'join' || (!reads.size && !group.trailing)) {
         for (const { observer } of selected) {
           pending.push(observer.getSnapshot().refetch());
         }
@@ -5502,19 +5520,17 @@ export class FateClient<
       for (const observation of selected) {
         observation.invalidated = true;
       }
-      group.trailing ??= Promise.allSettled(fetching.map((o) => o.getSnapshot().refetch())).then(
-        async () => {
-          group.trailing = undefined;
-          const reads = [];
-          for (const { observation } of group.listeners) {
-            if (observation?.invalidated) {
-              observation.invalidated = false;
-              reads.push(observation.observer.getSnapshot().refetch());
-            }
+      group.trailing ??= Promise.allSettled(reads).then(async () => {
+        group.trailing = undefined;
+        const reads = [];
+        for (const { observation } of group.listeners) {
+          if (observation?.invalidated) {
+            observation.invalidated = false;
+            reads.push(observation.observer.getSnapshot().refetch());
           }
-          await Promise.all(reads);
-        },
-      );
+        }
+        await Promise.all(reads);
+      });
       pending.push(group.trailing);
     }
     await Promise.all(pending);

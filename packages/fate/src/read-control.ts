@@ -130,6 +130,12 @@ export class SharedReads<T, Key = string, Metadata = never> {
     return this.wait(key, entry, signal);
   }
 
+  /** Observe the current execution without keeping its transport alive. */
+  pendingWork(key: Key) {
+    const entry = this.pending.get(key);
+    return entry && abortable(entry.promise, entry.controller?.signal);
+  }
+
   metadata(key: Key) {
     return this.pending.get(key)?.metadata;
   }

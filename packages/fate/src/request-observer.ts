@@ -57,7 +57,7 @@ export const createRequestObserver = <T>({
   restore?: () => Promise<void>;
   retain: () => { dispose: () => void };
   start: (refresh: boolean, signal: AbortSignal | undefined) => Promise<T>;
-  subscribe: (listener: () => void) => () => void;
+  subscribe: (listener: () => void, pending: () => Promise<T> | undefined) => () => void;
 }): RequestObserver<T> => {
   const cacheOnly = mode === 'cache-only';
   const listeners = new Set<{ listener: () => void }>();
@@ -172,7 +172,7 @@ export const createRequestObserver = <T>({
       listeners.add(subscription);
       if (listeners.size === 1 && enabled) {
         retained = retain();
-        unsubscribe = subscribe(notify);
+        unsubscribe = subscribe(notify, () => inFlight);
         if (!started && cacheOnly && restore) {
           started = true;
           fetching = true;
