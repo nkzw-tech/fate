@@ -433,3 +433,75 @@ test('a superseded first check cannot expose stale data to a network-only observ
   expect(observer.getSnapshot().data?.post?.id).toBe('1');
   release();
 });
+
+test.each(['cold', 'changed', 'previously null', 'unrelated'] as const)(
+  'readers joining a pending %s query only refresh an invalidated result once',
+  async (kind) => {
+    const { client, fetchQuery } = setup();
+    const request = { post: { view: Title } };
+    if (kind === 'changed' || kind === 'previously null') {
+      fetchQuery.mockResolvedValueOnce(kind === 'changed' ? { id: '2', title: 'Other' } : null);
+      await client.request(request);
+      fetchQuery.mockClear();
+    }
+    const older = Promise.withResolvers<Partial<Post>>();
+    fetchQuery.mockReturnValueOnce(older.promise);
+    const mode = 'network-only';
+    const first = client.request(request, { mode });
+    const affected = kind !== 'unrelated';
+    client.invalidate([client.ref('Post', affected ? '1' : '2', Title)]);
+    const second = client.request(request, { mode });
+    const third = client.request(request, { mode, signal: new AbortController().signal });
+
+    expect(fetchQuery).toHaveBeenCalledOnce();
+    older.resolve({ id: '1', title: 'Original' });
+    const [, joined, controlled] = await Promise.all([first, second, third]);
+    expect(fetchQuery).toHaveBeenCalledTimes(affected ? 2 : 1);
+    expect(joined.post?.id).toBe('1');
+    expect(controlled.post?.id).toBe('1');
+    expect(client.store.read('Post:1')?.title).toBe(affected ? 'Title' : 'Original');
+  },
+);
+
+test.each(['network-only', { staleAfter: 10_000 }] as const)(
+  'a %j reader cannot reuse an invalidated cold query',
+  async (mode) => {
+    const { client, fetchQuery } = setup();
+    const request = { post: { view: Title } };
+    const older = Promise.withResolvers<Partial<Post>>();
+    fetchQuery.mockReturnValueOnce(older.promise);
+    const hover = client.request(request, { mode, signal: new AbortController().signal });
+    await vi.waitFor(() => expect(fetchQuery).toHaveBeenCalledOnce());
+    await client.mutations.addComment({
+      input: { postId: '1' },
+      invalidate: [client.ref('Post', '1', Title)],
+    });
+    const observer = client.observeRequest(request, { mode });
+    const release = observer.subscribe(() => {});
+    await Promise.resolve();
+    older.resolve({ id: '1', title: 'Before' });
+    await hover;
+    await vi.waitFor(() => expect(observer.getSnapshot().isFetching).toBe(false));
+    expect(fetchQuery).toHaveBeenCalledTimes(2);
+    expect(client.store.read('Post:1')?.title).toBe('Title');
+    expect(observer.getSnapshot().data?.post?.id).toBe('1');
+    release();
+  },
+);
+
+test('abandoning a late reader leaves the original query alone', async () => {
+  const { client, fetchQuery } = setup();
+  const request = { post: { view: Title } };
+  const older = Promise.withResolvers<Partial<Post>>();
+  fetchQuery.mockReturnValueOnce(older.promise);
+  const first = client.request(request, { mode: 'network-only' });
+  client.invalidate([client.ref('Post', '1', Title)]);
+  const reader = new AbortController();
+  const second = client.request(request, { mode: 'network-only', signal: reader.signal });
+  reader.abort();
+  await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+  older.resolve({ id: '1', title: 'Original' });
+  await first;
+  expect(fetchQuery).toHaveBeenCalledOnce();
+  expect(client.store.read('Post:1')?.title).toBeUndefined();
+});

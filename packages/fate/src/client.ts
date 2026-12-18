@@ -5537,7 +5537,7 @@ export class FateClient<
   }
 
   private readonly readRequests = new SharedReads<
-    string | undefined,
+    string | { invalidatedAt: number } | undefined,
     string,
     SelectionPlan | Map<string, SelectionPlan>
   >();
@@ -5720,9 +5720,10 @@ export class FateClient<
     const existingRequest = cacheHandle
       ? this.requests.get(requestKey)?.get(modeKey(mode))
       : undefined;
+    // The response may reveal different dependencies. Later readers need their
+    // own completion check, but can still share the pending transport.
     const superseded =
-      existingRequest?.status === 'pending' &&
-      this.requestInvalidation(descriptor, existingRequest.generation) > existingRequest.generation;
+      existingRequest?.status === 'pending' && this.lastInvalidation > existingRequest.generation;
     if (
       existingRequest &&
       !superseded &&
@@ -6352,7 +6353,18 @@ export class FateClient<
     const read = () => {
       this.assertPersistenceActive();
       throwIfAborted(control?.signal);
-      return this.executeRequest(handle.descriptor, executionOptions);
+      const joinedAt = this.lastInvalidation;
+      const work = this.executeRequest(handle.descriptor, executionOptions);
+      if (!joinedAt) {
+        return work;
+      }
+      // Retry only if the shared response revealed a dependency that was
+      // already invalidated when this reader joined.
+      return work.then((result) =>
+        typeof result === 'object' && result.invalidatedAt <= joinedAt
+          ? this.executeRequest(handle.descriptor, executionOptions)
+          : result,
+      );
     };
     const { descriptor } = handle;
     this.pendingReads.set(descriptor, (this.pendingReads.get(descriptor) ?? 0) + 1);
@@ -6763,7 +6775,7 @@ export class FateClient<
       // separate result keys. Only a complete fetch renews either selection.
       if (owner) {
         return pending.then((fetchedKey) => {
-          if (fetchedKey !== undefined && fetchedKey !== request.key) {
+          if (typeof fetchedKey === 'string' && fetchedKey !== request.key) {
             this.requestHandles(request.key).fetchedAt = this.requests.get(fetchedKey)?.fetchedAt;
             this.persistenceRuntime?.fetched(request, options.persist);
           }
@@ -6906,8 +6918,9 @@ export class FateClient<
           : Promise.resolve(),
       ),
     ]);
-    if (this.requestInvalidation(request, generation) > generation) {
-      return;
+    const invalidatedAt = this.requestInvalidation(request, generation);
+    if (invalidatedAt > generation) {
+      return { invalidatedAt };
     }
     const complete = fetchedAll && fetchedItems.length > 0;
     if (complete) {
