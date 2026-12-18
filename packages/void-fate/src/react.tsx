@@ -296,7 +296,7 @@ export function usePageRequestObserver<const R extends Request>(
   const mode = options?.mode ?? pageMode ?? client.requestMode;
   const policy = typeof mode === 'object' ? mode.staleAfter : mode;
   const maxAge = options?.persist?.maxAge;
-  const { cancel, observer } = useMemo(() => {
+  const { attach, cancel, observer } = useMemo(() => {
     const visit = signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined;
     // A pending request still needs a reader of its own if the link expires.
     const shared = visit?.has(key) && !visit.pending(key);
@@ -318,32 +318,46 @@ export function usePageRequestObserver<const R extends Request>(
         }
       });
     };
-    return { cancel, observer };
+    let connected = false;
+    let released = false;
+    const attach = () => {
+      connected = true;
+      if (released && policy !== 'cache-only') {
+        // Activity keeps the observer across hides. On a rapid reveal, join
+        // the cancelled execution before deciding whether to restart it.
+        const resume = () => {
+          const state = observer.getSnapshot();
+          if (
+            connected &&
+            (state.status === 'missing' ||
+              (state.error instanceof Error && state.error.name === 'AbortError'))
+          ) {
+            void state.refetch().catch(() => {});
+          }
+        };
+        const state = observer.getSnapshot();
+        if (state.isFetching) {
+          void state.refetch().catch(resume);
+        } else {
+          resume();
+        }
+      }
+      return () => {
+        connected = false;
+        // StrictMode reconnects synchronously.
+        queueMicrotask(() => {
+          if (!connected) {
+            released = true;
+            cancel();
+          }
+        });
+      };
+    };
+    return { attach, cancel, observer };
     // A layout that keeps this request across child navigations keeps its observer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, key, maxAge, options?.enabled, options?.timeout, policy]);
-  const mounted = useRef<typeof observer | null>(null);
-  useLayoutEffect(() => {
-    mounted.current = observer;
-    // Activity can reconnect a still mounted editor after its read was aborted.
-    const state = observer.getSnapshot();
-    if (
-      policy !== 'cache-only' &&
-      (state.status === 'missing' ||
-        (state.error instanceof Error && state.error.name === 'AbortError'))
-    ) {
-      void state.refetch().catch(() => {});
-    }
-    return () => {
-      mounted.current = null;
-      // StrictMode reconnects the same effect synchronously.
-      queueMicrotask(() => {
-        if (mounted.current !== observer) {
-          cancel();
-        }
-      });
-    };
-  }, [cancel, observer, policy]);
+  useLayoutEffect(attach, [attach]);
   const read = () => observer.getSnapshot().data;
   const data = useSyncExternalStore(observer.subscribe, read, () => undefined);
   return { cancel, data, observer };

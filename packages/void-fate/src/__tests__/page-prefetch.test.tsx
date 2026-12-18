@@ -3,6 +3,7 @@
  */
 import { clientRoot, createClient, defer, toEntityId, view } from '@nkzw/fate';
 import { Activity, act, StrictMode } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { useView } from 'react-fate';
@@ -672,16 +673,15 @@ test('a network-only client checks access even after a completed prefetch', asyn
   expect(fetchById).toHaveBeenCalledTimes(2);
 });
 
-const showEditor = (mode: 'hidden' | 'visible') =>
-  act(async () =>
-    root.render(
-      <VoidFateClient userId="a">
-        <Activity mode={mode}>
-          <ObservedPost />
-        </Activity>
-      </VoidFateClient>,
-    ),
+const renderEditor = (mode: 'hidden' | 'visible') =>
+  root.render(
+    <VoidFateClient userId="a">
+      <Activity mode={mode}>
+        <ObservedPost />
+      </Activity>
+    </VoidFateClient>,
   );
+const showEditor = (mode: 'hidden' | 'visible') => act(async () => renderEditor(mode));
 
 test('a pending editor becomes visible again after Activity hides it', async () => {
   await setup();
@@ -781,4 +781,17 @@ test('rendering one request leaves a different pending hover cancellable', async
   finish();
   await pending;
   expect(run.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+});
+
+test('Activity can reopen while its first request is still aborting', async () => {
+  await setup();
+  fetchById.mockImplementationOnce(() => new Promise(() => {}));
+  await showEditor('visible');
+  await act(async () => {
+    flushSync(() => renderEditor('hidden'));
+    await Promise.resolve();
+    flushSync(() => renderEditor('visible'));
+  });
+  expect(container.textContent).toBe('fresh');
+  expect(fetchById).toHaveBeenCalledTimes(2);
 });
