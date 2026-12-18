@@ -2322,3 +2322,20 @@ test('query observers follow scalar-dependent result IDs when sharing dependenci
   stopFirst();
   stopSecond();
 });
+
+test('a cold memo selection reads its owner once per pass across sibling fields', async () => {
+  const client = makeClient();
+  await client.mutations.todo.add({ input: { id: 'a', title: 'Apple' } });
+  const Overview = view<UI>()({ count: true, summary: true, titles: true });
+  const ref = client.ref<UI>('UI', 'main', Overview);
+  const read = vi.spyOn(client.store, 'read');
+  try {
+    const { data } = await client.readView(Overview, ref);
+    expect(data.titles).toBe('Apple');
+    expect(
+      read.mock.calls.filter(([id]) => id === toEntityId('UI', 'main')).length,
+    ).toBeLessThanOrEqual(2);
+  } finally {
+    read.mockRestore();
+  }
+});

@@ -526,6 +526,7 @@ export default class ClientState {
     plan: SelectionPlan,
     path: string,
     coverage: ViewCoverageBuilder,
+    record: AnyRecord | undefined,
     stack = new Set<string>(),
   ): unknown {
     const { type } = parseEntityId(id);
@@ -533,7 +534,7 @@ export default class ClientState {
     addViewCoverage(coverage, id, key);
     const definition = this.definitions.get(type)?.view.fields[field];
     if (!isComputed(definition)) {
-      return this.client.store.read(id)?.[key];
+      return record?.[key];
     }
     const cacheKey = `${id}:${key}`;
     if (stack.has(cacheKey)) {
@@ -554,7 +555,13 @@ export default class ClientState {
     const values: Array<unknown> = [];
     const args = plan.args.get(path)?.value;
     let dependencies: SelectionPlan;
+    let childId: EntityId | undefined;
+    let child: AnyRecord | undefined;
     const read = (owner: EntityId, segments: Array<string>, index = 0): unknown => {
+      if (owner !== id && owner !== childId) {
+        childId = owner;
+        child = this.client.store.read(owner);
+      }
       const name = segments[index];
       const value = this.readField(
         owner,
@@ -562,6 +569,7 @@ export default class ClientState {
         dependencies,
         segments.slice(0, index + 1).join('.'),
         computedCoverage,
+        owner === id ? record : child,
         stack,
       );
       return readValue(value, segments, index + 1);
