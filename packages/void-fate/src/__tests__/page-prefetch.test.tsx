@@ -1,9 +1,8 @@
 /**
  * @vitest-environment happy-dom
  */
-import { clientRoot, createClient, defer, toEntityId, view } from '@nkzw/fate';
-import { Activity, act, StrictMode, useLayoutEffect } from 'react';
-import { flushSync } from 'react-dom';
+import { clientRoot, createClient, defer, toEntityId, type Transport, view } from '@nkzw/fate';
+import { act } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { useView } from 'react-fate';
@@ -15,7 +14,6 @@ import {
   VoidFateClient,
   type VoidFateSnapshot,
   usePageRequest,
-  usePageRequestObserver,
 } from '../react.tsx';
 
 // @ts-expect-error React test environment.
@@ -34,8 +32,8 @@ const Detail = view<Post>()({ body: true, title: true });
 const Summary = view<Post>()({ title: true });
 const request = { post: { id: '1', view: Detail } };
 const post = { body: 'fresh', id: '1', title: 'New' };
-const fetchById = vi.fn(async (): Promise<Array<Partial<Post>>> => [post]);
-const makeClient = (gcReleaseBufferSize?: number, requestMode?: FatePageMode | 'network-only') =>
+const fetchById = vi.fn<Transport['fetchById']>(async () => [post]);
+const makeClient = (gcReleaseBufferSize?: number, requestMode?: FatePageMode) =>
   createClient({
     gcReleaseBufferSize,
     requestMode,
@@ -625,326 +623,43 @@ test('prefetch and render share the supplied client until it changes', async () 
   expect(client.store.read('Post:1')).toBeUndefined();
 });
 
-test('an abandoned prefetch releases the transport before it completes', async () => {
+test('an expiring link cancels only the requests the page did not use', async () => {
   const controller = await setup();
-  const run = vi.spyOn(client, 'request');
-  const pending = context.fate.request(controller.signal, request);
-  const signal = run.mock.calls[0]?.[1]?.signal;
-  controller.abort();
-  await pending.catch(() => {});
-  expect(signal?.aborted).toBe(true);
-});
-
-test('a non-suspending page can show its editor immediately and share link intent', async () => {
-  const controller = await setup();
-  await context.fate.request(controller.signal, request);
-  function Editor() {
-    const { data } = usePageRequestObserver(request);
-    return <textarea defaultValue={data?.post.id} />;
-  }
+  const response = Promise.withResolvers<Array<typeof post>>();
+  fetchById.mockReturnValueOnce(response.promise).mockReturnValueOnce(response.promise);
+  const visible = context.fate.request(controller.signal, request);
+  const abandoned = context.fate.request(controller.signal, { post: { id: '2', view: Detail } });
   await act(async () => {
     root.render(
       <VoidFateClient userId="a">
-        <Editor />
+        <PostBody mode="cache-first" />
       </VoidFateClient>,
     );
   });
-  expect(container.querySelector('textarea')?.value).toBe('1');
-  expect(fetchById).toHaveBeenCalledOnce();
-});
-
-function ObservedPost() {
-  const { data } = usePageRequestObserver(request);
-  return <p>{useView(Detail, data?.post)?.body}</p>;
-}
-
-test('a network-only client checks access even after a completed prefetch', async () => {
-  const controller = await setup(makeClient(0, 'network-only'));
-  await context.fate.request(controller.signal, request);
-  fetchById.mockResolvedValueOnce([{ ...post, body: 'checked' }]);
-  await act(async () =>
-    root.render(
-      <VoidFateClient userId="a">
-        <ObservedPost />
-      </VoidFateClient>,
-    ),
-  );
-  expect(container.textContent).toBe('checked');
+  const [first, second] = fetchById.mock.calls;
+  controller.abort();
+  await expect(abandoned).rejects.toMatchObject({ name: 'AbortError' });
+  expect(second[4]?.signal?.aborted).toBe(true);
+  expect(first[4]?.signal?.aborted).toBe(false);
+  await act(async () => {
+    response.resolve([post]);
+    await visible;
+  });
+  expect(container.textContent).toBe('fresh');
   expect(fetchById).toHaveBeenCalledTimes(2);
 });
 
-const renderEditor = (mode: 'hidden' | 'visible', editor = <ObservedPost />) =>
-  root.render(
-    <VoidFateClient userId="a">
-      <Activity mode={mode}>{editor}</Activity>
-    </VoidFateClient>,
-  );
-const showEditor = (mode: 'hidden' | 'visible') => act(async () => renderEditor(mode));
-
-test('a pending editor becomes visible again after Activity hides it', async () => {
-  await setup();
-  fetchById.mockImplementationOnce(() => new Promise(() => {}));
-  await showEditor('visible');
-  await showEditor('hidden');
-  await showEditor('visible');
-  expect(container.textContent).toBe('fresh');
-});
-
-test('cancelling a queued refresh does not start a second fetch', async () => {
-  await setup();
-  let refresh!: () => Promise<void>;
-  function Editor() {
-    const { cancel, observer } = usePageRequestObserver(request);
-    refresh = () => {
-      const pending = observer.getSnapshot().refetch();
-      cancel();
-      return pending.then(() => {});
-    };
-    return null;
-  }
-  await act(async () =>
-    root.render(
-      <VoidFateClient userId="a">
-        <Editor />
-      </VoidFateClient>,
-    ),
-  );
-  await expect(refresh()).rejects.toMatchObject({ name: 'AbortError' });
-  expect(fetchById).toHaveBeenCalledOnce();
-});
-
-test('an expiring link does not cancel the mounted page refresh', async () => {
+test('an expiring link does not cancel a mounted page refresh', async () => {
   const controller = await setup();
   await client.request(request);
-  let finish!: () => void;
-  fetchById.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = () => resolve([{ ...post, body: 'refreshed' }]);
-      }),
-  );
-  const prefetch = context.fate.request(controller.signal, request).catch(() => {});
+  const response = Promise.withResolvers<Array<typeof post>>();
+  fetchById.mockReturnValueOnce(response.promise);
+  const prefetch = context.fate.request(controller.signal, request);
   await render();
   await act(async () => {
     controller.abort();
-    finish();
+    response.resolve([{ ...post, body: 'refreshed' }]);
     await prefetch;
   });
   expect(container.textContent).toBe('refreshed');
-});
-
-test('StrictMode does not interrupt the first visible observer', async () => {
-  await setup();
-  await act(async () => {
-    root.render(
-      <StrictMode>
-        <VoidFateClient userId="a">
-          <ObservedPost />
-        </VoidFateClient>
-      </StrictMode>,
-    );
-  });
-  expect(container.textContent).toBe('fresh');
-  expect(fetchById).toHaveBeenCalledOnce();
-});
-
-test('showing an Activity restores a released editor after garbage collection', async () => {
-  await setup(makeClient(0));
-  await showEditor('visible');
-  expect(container.textContent).toBe('fresh');
-  await showEditor('hidden');
-  client.gc();
-  expect(client.store.read('Post:1')).toBeUndefined();
-  await showEditor('visible');
-  expect(container.textContent).toBe('fresh');
-});
-
-test('rendering one request leaves a different pending hover cancellable', async () => {
-  const controller = await setup();
-  await context.fate.request(controller.signal, request);
-  const run = vi.spyOn(client, 'request');
-  let finish!: () => void;
-  fetchById.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = () => resolve([{ ...post, id: '2' }]);
-      }),
-  );
-  const pending = context.fate
-    .request(controller.signal, { post: { id: '2', view: Detail } })
-    .catch(() => {});
-  await render();
-  expect(container.textContent).toBe('fresh');
-  controller.abort();
-  finish();
-  await pending;
-  expect(run.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-});
-
-test('Activity can reopen while its first request is still aborting', async () => {
-  await setup();
-  fetchById.mockImplementationOnce(() => new Promise(() => {}));
-  await showEditor('visible');
-  await act(async () => {
-    flushSync(() => renderEditor('hidden'));
-    await Promise.resolve();
-    flushSync(() => renderEditor('visible'));
-  });
-  expect(container.textContent).toBe('fresh');
-  expect(fetchById).toHaveBeenCalledTimes(2);
-});
-
-test('explicit cancellation supersedes an Activity restart', async () => {
-  await setup();
-  fetchById.mockImplementationOnce(() => new Promise(() => {}));
-  let stop!: () => void;
-  function Editor() {
-    stop = usePageRequestObserver(request).cancel;
-    return null;
-  }
-  await act(async () => renderEditor('visible', <Editor />));
-  await act(async () => {
-    flushSync(() => renderEditor('hidden', <Editor />));
-    await Promise.resolve();
-    flushSync(() => renderEditor('visible', <Editor />));
-    stop();
-  });
-  expect(fetchById).toHaveBeenCalledOnce();
-});
-
-test('a cancelled hidden read does not prevent a later cold open', async () => {
-  await setup(makeClient(0));
-  let cancel!: () => void;
-  function Editor() {
-    const page = usePageRequestObserver(request);
-    cancel = page.cancel;
-    return <p>{useView(Detail, page.data?.post)?.body}</p>;
-  }
-  await act(async () => renderEditor('visible', <Editor />));
-  expect(container.textContent).toBe('fresh');
-  await act(async () => renderEditor('hidden', <Editor />));
-  client.write('Post', { ...post, body: 'live' }, new Set(['title', 'body']));
-  cancel();
-  client.gc();
-  expect(client.store.read('Post:1')).toBeUndefined();
-  await act(async () => renderEditor('visible', <Editor />));
-  expect(container.textContent).toBe('fresh');
-});
-
-test.each(['cancel', 'evict', 'synchronous', 'before hide'])(
-  'a live update supersedes hidden editor refresh (%s)',
-  async (action) => {
-    await setup(makeClient(action === 'evict' ? 0 : 8));
-    let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
-    function Editor() {
-      page = usePageRequestObserver(request);
-      return <p>{useView(Detail, page.data?.post)?.body}</p>;
-    }
-    await act(async () => renderEditor('visible', <Editor />));
-    fetchById.mockImplementationOnce(() => new Promise(() => {}));
-    await act(async () => {
-      void page.observer
-        .getSnapshot()
-        .refetch()
-        .catch(() => {});
-    });
-    await act(async () => {
-      if (action === 'before hide') {
-        client.write('Post', { ...post, body: 'live' }, new Set(['title', 'body']));
-        page.cancel();
-        flushSync(() => renderEditor('hidden', <Editor />));
-        return;
-      }
-      flushSync(() => renderEditor('hidden', <Editor />));
-      if (action !== 'synchronous') {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-      client.write('Post', { ...post, body: 'live' }, new Set(['title', 'body']));
-      page.cancel();
-    });
-    if (action === 'evict') {
-      client.gc();
-    }
-    await act(async () => renderEditor('visible', <Editor />));
-    expect(container.textContent).toBe(action === 'evict' ? 'fresh' : 'live');
-    expect(fetchById).toHaveBeenCalledTimes(action === 'evict' ? 3 : 2);
-  },
-);
-
-test('a rapid reveal restores an evicted editor while its cancelled refresh settles', async () => {
-  await setup(makeClient(0));
-  let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
-  function Editor() {
-    page = usePageRequestObserver(request);
-    return <p>{useView(Detail, page.data?.post)?.body}</p>;
-  }
-  await act(async () => renderEditor('visible', <Editor />));
-  expect(container.textContent).toBe('fresh');
-  fetchById.mockResolvedValueOnce([{ ...post, body: 'restored' }]);
-  await act(async () => {
-    const pending = page.observer.getSnapshot().refetch();
-    flushSync(() => renderEditor('hidden', <Editor />));
-    page.cancel();
-    client.gc();
-    expect(client.store.read('Post:1')).toBeUndefined();
-    flushSync(() => renderEditor('visible', <Editor />));
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-  });
-  expect(container.textContent).toBe('restored');
-  expect(fetchById).toHaveBeenCalledTimes(2);
-});
-
-test('a hidden editor resumes an interrupted revalidation when it still has stale data', async () => {
-  await setup(makeClient(8, 'stale-while-revalidate'));
-  client.write('Post', { ...post, body: 'stale' }, new Set(['title', 'body']));
-  fetchById.mockImplementationOnce(() => new Promise(() => {}));
-  await showEditor('visible');
-  expect(container.textContent).toBe('stale');
-  await showEditor('hidden');
-  await showEditor('visible');
-  expect(container.textContent).toBe('fresh');
-  expect(fetchById).toHaveBeenCalledTimes(2);
-});
-
-test('a second subscriber keeps a cold editor request alive while hidden', async () => {
-  await setup();
-  const pending = Promise.withResolvers<Array<Partial<Post>>>();
-  fetchById.mockReturnValueOnce(pending.promise);
-  let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
-  function Editor() {
-    page = usePageRequestObserver(request);
-    return <p>{useView(Detail, page.data?.post)?.body}</p>;
-  }
-  await act(async () => renderEditor('visible', <Editor />));
-  const unsubscribe = page.observer.subscribe(() => {});
-  onTestFinished(unsubscribe);
-  await act(async () => renderEditor('hidden', <Editor />));
-  await act(async () => pending.resolve([post]));
-  await act(async () => renderEditor('visible', <Editor />));
-  expect(container.textContent).toBe('fresh');
-  expect(fetchById).toHaveBeenCalledOnce();
-});
-
-test('explicit cancellation in a reveal layout effect suppresses an interrupted cold read', async () => {
-  await setup();
-  fetchById.mockImplementationOnce(() => new Promise(() => {}));
-  let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
-  function Editor({ stop }: { stop?: boolean }) {
-    page = usePageRequestObserver(request);
-    const { cancel } = page;
-    useLayoutEffect(() => {
-      if (stop) {
-        cancel();
-      }
-    }, [cancel, stop]);
-    return <p>{useView(Detail, page.data?.post)?.body}</p>;
-  }
-  await act(async () => renderEditor('visible', <Editor />));
-  await act(async () => renderEditor('hidden', <Editor />));
-  await act(async () => renderEditor('visible', <Editor stop />));
-  expect(fetchById).toHaveBeenCalledOnce();
-  await act(async () => {
-    await page.observer.getSnapshot().refetch();
-  });
-  expect(container.textContent).toBe('fresh');
 });

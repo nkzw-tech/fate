@@ -299,11 +299,7 @@ unsubscribe();
 
 The snapshot contains `data`, `error`, `isFetching`, `status`, and `refetch`. Data contains the same refs as `useRequest`. During a refresh, cached data stays available and `isFetching` is true. A failed refresh sets `error` and keeps the previous data.
 
-Reading a snapshot does not start a request. The first subscription starts an enabled request and retains its data. The last unsubscribe releases that data. If garbage collection removes it, the next subscription loads it again.
-
-By default, pending requests can finish after the last subscriber leaves and warm the cache. Set `cancelOnUnsubscribe: true` to cancel that observer's pending read instead. A synchronous resubscription keeps the read alive. A later subscriber restarts an interrupted read, including a refresh of cached data. Other readers sharing the same network request continue independently.
-
-Use `enabled: false` to disable fetching, or `mode: 'cache-only'` to observe cached data without fetching missing fields. The possible statuses are:
+Reading a snapshot does not start a request. The first subscription starts an enabled request and retains its data; the last unsubscribe releases it. Use `enabled: false` to disable fetching, or `mode: 'cache-only'` to observe cached data without fetching missing fields. The possible statuses are:
 
 | Status     | Meaning                                                          |
 | ---------- | ---------------------------------------------------------------- |

@@ -3,8 +3,6 @@ import type {
   ClientSchema,
   Request,
   RequestOptions,
-  RequestObserver,
-  RequestStateOptions,
   RequestResult,
   FateDehydratedState,
 } from '@nkzw/fate';
@@ -274,53 +272,6 @@ function usePageVisit() {
 }
 
 const PageMode = createContext<FatePageMode | undefined>(undefined);
-
-export type PageRequestObserver<R extends Request> = Readonly<{
-  cancel: () => void;
-  data: RequestResult<PageRoots, R> | undefined;
-  observer: RequestObserver<RequestResult<PageRoots, R>>;
-}>;
-
-/**
- * Read a page without suspending its editor. Only data changes render the component.
- * The native observer exposes errors, background progress and explicit refreshes.
- */
-export function usePageRequestObserver<const R extends Request>(
-  request: CheckedRequest<PageRoots, R>,
-  options?: Omit<RequestStateOptions, 'cancelOnUnsubscribe' | 'signal'>,
-): PageRequestObserver<R> {
-  const client = useFateClient<[PageRoots, any]>();
-  const pageMode = useContext(PageMode);
-  const signal = usePageVisit();
-  const key = client.getRequestKey(request, options);
-  const mode = options?.mode ?? pageMode ?? client.requestMode;
-  const policy = typeof mode === 'object' ? mode.staleAfter : mode;
-  const maxAge = options?.persist?.maxAge;
-  const { cancel, observer } = useMemo(() => {
-    const visit = signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined;
-    // A pending request still needs a reader of its own if the link expires.
-    const shared = visit?.has(key) && !visit.pending(key);
-    let reader: AbortController | undefined;
-    const observer = client.observeRequest<R>(request, {
-      ...options,
-      cancelOnUnsubscribe: true,
-      mode: shared && mode !== 'network-only' && mode !== 'cache-only' ? 'cache-first' : mode,
-      get signal() {
-        return (reader ??= new AbortController()).signal;
-      },
-    });
-    const cancel = () => {
-      reader?.abort();
-      reader = undefined;
-    };
-    return { cancel, observer };
-    // A layout that keeps this request across child navigations keeps its observer.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, key, maxAge, options?.enabled, options?.timeout, policy]);
-  const read = () => observer.getSnapshot().data;
-  const data = useSyncExternalStore(observer.subscribe, read, () => undefined);
-  return { cancel, data, observer };
-}
 
 /** Share Void's prefetch and inherit the closest FatePage's mode by default. */
 export function usePageRequest<const R extends Request>(

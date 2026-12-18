@@ -37,12 +37,25 @@ export function getPageClient({ prefetchScope }: PrefetchContextOptions) {
 // The page and the context can arrive in either order. Retain only successful
 // reads. Releasing a failed read could GC stale data before React commits.
 class PageRequests {
-  private entries = new Map<string, { adopt: () => void; promise: Promise<unknown> } | undefined>();
+  private readonly entries = new Map<
+    string,
+    { promise: Promise<unknown>; reader: AbortController | undefined } | undefined
+  >();
 
   constructor(
     private client: Client,
     readonly signal: AbortSignal,
-  ) {}
+  ) {
+    signal.addEventListener(
+      'abort',
+      () => {
+        for (const entry of this.entries.values()) {
+          entry?.reader?.abort();
+        }
+      },
+      { once: true },
+    );
+  }
 
   has(key: string) {
     return this.entries.has(key);
@@ -56,8 +69,10 @@ class PageRequests {
   // the link. Other prefetches for the same visit remain cancellable.
   get(key: string) {
     const entry = this.entries.get(key);
-    entry?.adopt();
-    return entry?.promise;
+    if (entry) {
+      entry.reader = undefined;
+      return entry.promise;
+    }
   }
 
   track(
@@ -67,12 +82,7 @@ class PageRequests {
     options?: Pick<RequestOptions, 'deferred'>,
     reader?: AbortController,
   ) {
-    const abandon = () => reader?.abort();
-    const adopt = () => this.signal.removeEventListener('abort', abandon);
-    if (reader) {
-      this.signal.addEventListener('abort', abandon, { once: true });
-    }
-    const entry = { adopt, promise: pending };
+    const entry = { promise: pending, reader };
     this.entries.set(key, entry);
     // An eager request also covers the ordinary selection. Never replace
     // an earlier read that already has readers waiting for it.
@@ -83,7 +93,6 @@ class PageRequests {
     }
     void pending.then(
       () => {
-        adopt();
         this.entries.set(key, undefined);
         if (share) {
           this.entries.set(ordinary, undefined);
@@ -95,7 +104,6 @@ class PageRequests {
         }
       },
       () => {
-        adopt();
         this.entries.delete(key);
         if (share) {
           this.entries.delete(ordinary);
