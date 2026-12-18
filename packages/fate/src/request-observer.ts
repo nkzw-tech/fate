@@ -21,6 +21,7 @@ export type RequestObserver<T> = Readonly<{
 
 export const createRequestObserver = <T>({
   enabled,
+  getSignal,
   mode,
   read,
   restore,
@@ -29,12 +30,13 @@ export const createRequestObserver = <T>({
   subscribe,
 }: {
   enabled: boolean;
+  getSignal: () => AbortSignal | undefined;
   mode: NonNullable<RequestStateOptions['mode']>;
   /** Returns the same result identity until its request data changes. */
   read: () => T | undefined;
   restore?: () => Promise<void>;
   retain: () => { dispose: () => void };
-  start: (refresh: boolean) => Promise<T>;
+  start: (refresh: boolean, signal: AbortSignal | undefined) => Promise<T>;
   subscribe: (listener: () => void) => () => void;
 }): RequestObserver<T> => {
   const cacheOnly = mode === 'cache-only';
@@ -43,6 +45,8 @@ export const createRequestObserver = <T>({
   let requestError: unknown;
   let fetching = false;
   let started = false;
+  let executionSignal: AbortSignal | undefined;
+  let releasedWithData = false;
   let inFlight: Promise<T> | undefined;
   let completed = false;
   let unsubscribe: (() => void) | undefined;
@@ -103,11 +107,15 @@ export const createRequestObserver = <T>({
     if (inFlight) {
       return inFlight;
     }
+    // A queued refetch belongs to the reader who requested it, even if the
+    // observer gets a new signal before the transport starts.
+    const signal = getSignal();
+    executionSignal = signal;
     started = true;
     fetching = true;
     requestError = undefined;
     inFlight = Promise.resolve()
-      .then(() => start(refresh))
+      .then(() => start(refresh, signal))
       .then(
         (data) => {
           completed = true;
@@ -153,11 +161,37 @@ export const createRequestObserver = <T>({
         if (!started && !cacheOnly) {
           // Automatic work reports failures through the snapshot; explicit refetches reject.
           void execute(false).catch(() => {});
+        } else if (
+          !cacheOnly &&
+          (releasedWithData || executionSignal?.aborted) &&
+          getSnapshot().data === undefined
+        ) {
+          // A released result can be collected. A replacement reader can
+          // also arrive before the previous reader's cancellation settles.
+          const signal = getSignal();
+          const restoreMissing = () => {
+            if (!listeners.size || signal?.aborted || inFlight) {
+              return;
+            }
+            const { error, status } = getSnapshot();
+            if (
+              (releasedWithData && status === 'missing') ||
+              (status === 'error' && executionSignal?.aborted && error === executionSignal.reason)
+            ) {
+              void execute(false).catch(() => {});
+            }
+          };
+          if (inFlight) {
+            void inFlight.catch(restoreMissing);
+          } else {
+            restoreMissing();
+          }
         }
       }
       return () => {
         listeners.delete(listener);
         if (!listeners.size) {
+          releasedWithData = snapshot?.data !== undefined;
           unsubscribe?.();
           unsubscribe = undefined;
           retained?.dispose();

@@ -5348,6 +5348,7 @@ export class FateClient<
     const descriptor = this.createRequestDescriptor(request, options);
     return createRequestObserver({
       enabled: options.enabled !== false,
+      getSignal: () => options.signal,
       mode,
       read: () => {
         if (!this.hasRequestData(descriptor)) {
@@ -5365,7 +5366,7 @@ export class FateClient<
           }
         : undefined,
       retain: () => this.retain(request, options),
-      start: (refresh) => {
+      start: (refresh, signal) => {
         const promise = this.requestWithDescriptor<R>(
           descriptor,
           refresh || mode === 'stale-while-revalidate'
@@ -5374,7 +5375,7 @@ export class FateClient<
               ? 'cache-first'
               : mode,
           { revalidateExisting: true },
-          { persist: options.persist, signal: options.signal, timeout: options.timeout },
+          { persist: options.persist, signal, timeout: options.timeout },
         );
         return typeof mode === 'object'
           ? promise.then(async () => {

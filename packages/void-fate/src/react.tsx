@@ -300,54 +300,36 @@ export function usePageRequestObserver<const R extends Request>(
     const visit = signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined;
     // A pending request still needs a reader of its own if the link expires.
     const shared = visit?.has(key) && !visit.pending(key);
-    let reader = new AbortController();
+    let reader: AbortController | undefined;
     const observer = client.observeRequest<R>(request, {
       ...options,
       mode: shared && mode !== 'network-only' && mode !== 'cache-only' ? 'cache-first' : mode,
       get signal() {
-        return reader.signal;
+        return (reader ??= new AbortController()).signal;
       },
     });
     let connected = false;
-    let interrupted = false;
-    const abort = () => {
-      const stopped = reader;
-      stopped.abort();
-      // The observer starts an execution in a microtask, even for an immediate refetch.
-      queueMicrotask(() => {
-        if (reader === stopped) {
-          reader = new AbortController();
-        }
-      });
-    };
+    let interrupted: AbortSignal | undefined;
     const cancel = () => {
-      interrupted = false;
-      abort();
+      interrupted = undefined;
+      reader?.abort();
+      reader = undefined;
     };
     const attach = () => {
       connected = true;
-      if (policy !== 'cache-only') {
-        // Activity keeps the observer across hides. On a rapid reveal, join
-        // the cancelled execution before deciding whether to restart it.
+      // The observer restores a missing result. Only Activity can tell a
+      // paused refresh of visible data from an explicit cancellation.
+      const state = observer.getSnapshot();
+      if (interrupted && state.data !== undefined) {
         const resume = () => {
-          const state = observer.getSnapshot();
-          if (
-            connected &&
-            (state.status === 'missing' ||
-              ((interrupted || state.data === undefined) &&
-                state.error instanceof Error &&
-                state.error.name === 'AbortError'))
-          ) {
-            void state.refetch().catch(() => {});
+          const current = observer.getSnapshot();
+          if (connected && interrupted && current.error === interrupted.reason) {
+            interrupted = undefined;
+            void current.refetch().catch(() => {});
           }
         };
-        const state = observer.getSnapshot();
         if (state.isFetching) {
-          void state.refetch().catch(() => {
-            if (interrupted) {
-              resume();
-            }
-          });
+          void state.refetch().catch(resume);
         } else {
           resume();
         }
@@ -356,9 +338,10 @@ export function usePageRequestObserver<const R extends Request>(
         connected = false;
         // StrictMode reconnects synchronously.
         queueMicrotask(() => {
-          if (!connected) {
-            interrupted = !reader.signal.aborted && observer.getSnapshot().isFetching;
-            abort();
+          if (!connected && reader && observer.getSnapshot().isFetching) {
+            interrupted = reader.signal;
+            reader.abort();
+            reader = undefined;
           }
         });
       };

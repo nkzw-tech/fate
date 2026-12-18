@@ -538,3 +538,47 @@ test('deduplicates concurrent explicit refreshes and refuses network work for di
   }
   expect(fetchQuery).toHaveBeenCalledTimes(count + 1);
 });
+
+test('a released observer reacquires collected data when its first reader returns', async () => {
+  const fetchById = vi.fn(async () => [{ id: '1', name: 'Ada' }]);
+  const client = createClient({
+    gcReleaseBufferSize: 0,
+    roots: { viewer: clientRoot('User') },
+    transport: { fetchById },
+    types: [{ type: 'User' }],
+  });
+  const observer = client.observeRequest({ viewer: { id: '1', view: UserView } });
+  const first = observer.subscribe(() => {});
+  await observer.getSnapshot().refetch();
+  const second = observer.subscribe(() => {});
+  first();
+  client.gc();
+  expect(observer.getSnapshot().status).toBe('ready');
+  second();
+  client.gc();
+  expect(observer.getSnapshot().status).toBe('missing');
+  const release = observer.subscribe(() => {});
+  await vi.waitFor(() => expect(observer.getSnapshot().status).toBe('ready'));
+  expect(fetchById).toHaveBeenCalledTimes(2);
+  release();
+});
+
+test('a queued observer read keeps its signal when the next reader arrives before settlement', async () => {
+  const { client, fetchQuery } = setup();
+  let reader = new AbortController();
+  const observer = client.observeRequest(request, {
+    get signal() {
+      return reader.signal;
+    },
+  });
+  const first = observer.subscribe(() => {});
+  const pending = observer.getSnapshot().refetch();
+  first();
+  reader.abort();
+  reader = new AbortController();
+  const release = observer.subscribe(() => {});
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  await vi.waitFor(() => expect(observer.getSnapshot().status).toBe('ready'));
+  expect(fetchQuery).toHaveBeenCalledOnce();
+  release();
+});
