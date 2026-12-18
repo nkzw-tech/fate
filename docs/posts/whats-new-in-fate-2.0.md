@@ -1,3 +1,7 @@
+<script setup lang="ts">
+import PostByline from '../../.vitepress/theme/PostByline.vue';
+</script>
+
 <h1 style="font-weight: 500; color: var(--vp-post-headline);">
   What's new in <picture class="fate-logo">
     <source media="(prefers-color-scheme: dark)" srcset="/fate-logo-dark.svg">
@@ -10,6 +14,8 @@
 
   </div>
 </h1>
+
+<PostByline>November 11<sup>th</sup> 2026</PostByline>
 
 A year ago I set out to build _fate_, a modern data client for Async React. Since shipping 1.0 earlier this year, I realized fate's potential was bigger than its initial idea. Today I'm releasing _fate_ 2.0 with all of these features that were added since 1.0:
 

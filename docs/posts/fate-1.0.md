@@ -1,3 +1,7 @@
+<script setup lang="ts">
+import PostByline from '../../.vitepress/theme/PostByline.vue';
+</script>
+
 <h1 style="font-weight: 500; color: var(--vp-post-headline);">
   <picture class="fate-logo">
     <source media="(prefers-color-scheme: dark)" srcset="/fate-logo-dark.svg">
@@ -12,11 +16,7 @@
   </div>
 </h1>
 
-<span style="color: var(--vp-c-text-2);">
-
-_May 14<sup>th</sup> 2026 by [<img src="https://gravatar.com/avatar/77a332a7da779ef594cb6db9970c7b2f?s=128" style="border-radius: 32px; corner-shape: squircle; width: 20px; height: 20px; display: inline; vertical-align: text-bottom;" /> Christoph Nakazawa](https://x.com/cnakazawa)_
-
-</span>
+<PostByline>May 14<sup>th</sup> 2026</PostByline>
 
 **_fate_** 1.0 is now ready for production use. _fate_ combines view composition, normalized caching, data masking, and Async React features. The 1.0 release includes live views through Server-Sent Events (SSE), Drizzle support, garbage collection, and more.
 
