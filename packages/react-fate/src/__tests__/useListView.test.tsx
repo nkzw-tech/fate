@@ -682,6 +682,122 @@ test('root list optimistic pending edges roll back after failed mutations', asyn
   expect(renders.at(-1)).toEqual(['project-1']);
 });
 
+test('root list optimistic pending edges roll back after loading the next page', async () => {
+  type Project = { __typename: 'Project'; id: string; name: string };
+
+  const roots = {
+    projects: clientRoot('Project'),
+  };
+  const mutations = {
+    createProject: mutation<Project, { name: string }, Project>('Project'),
+  };
+  const fetchList = vi
+    .fn()
+    .mockResolvedValueOnce({
+      items: [
+        { cursor: 'cursor-1', node: { __typename: 'Project', id: 'project-1', name: 'Alpha' } },
+        { cursor: 'cursor-2', node: { __typename: 'Project', id: 'project-2', name: 'Beta' } },
+      ],
+      pagination: { hasNext: true, nextCursor: 'cursor-2' },
+    })
+    .mockResolvedValueOnce({
+      items: [
+        { cursor: 'cursor-3', node: { __typename: 'Project', id: 'project-3', name: 'Gamma' } },
+      ],
+      pagination: { hasNext: false },
+    });
+  const response = Promise.withResolvers<Project>();
+  const client = createClient<[typeof roots, typeof mutations]>({
+    mutations,
+    roots,
+    transport: {
+      async fetchById() {
+        return [];
+      },
+      fetchList,
+      mutate: vi.fn().mockReturnValue(response.promise),
+    },
+    types: [{ fields: { name: 'scalar' }, type: 'Project' }],
+  });
+
+  const ProjectView = view<Project>()({ id: true, name: true });
+  const ProjectConnectionView = {
+    args: { first: 2 },
+    items: {
+      cursor: true,
+      node: ProjectView,
+    },
+    pagination: { hasNext: true, nextCursor: true },
+  } as const;
+
+  const request = {
+    projects: {
+      list: ProjectConnectionView,
+    },
+  };
+
+  const renders: Array<Array<string | null>> = [];
+  let loadNextRef: (() => Promise<void>) | null = null;
+
+  const Component = () => {
+    const { projects } = useRequest<typeof request, typeof roots>(request);
+    const [projectList, loadNext] = useListView(ProjectConnectionView, projects);
+
+    renders.push(projectList.map(({ node }) => (node ? String(node.id) : null)));
+
+    useEffect(() => {
+      loadNextRef = loadNext;
+    }, [loadNext]);
+
+    return null;
+  };
+
+  const container = document.createElement('div');
+  const reactRoot = createRoot(container);
+
+  await act(async () => {
+    reactRoot.render(
+      <FateClient client={client}>
+        <Suspense fallback={null}>
+          <Component />
+        </Suspense>
+      </FateClient>,
+    );
+
+    await flushAsync();
+  });
+
+  let mutationPromise: ReturnType<(typeof client.mutations)['createProject']> | undefined;
+
+  await act(async () => {
+    mutationPromise = client.mutations.createProject({
+      input: { name: 'Draft' },
+      insert: { into: client.getRequestResult(request).projects, position: 'before' },
+      optimistic: {
+        id: 'optimistic:project-4',
+        name: 'Draft',
+      },
+      view: ProjectView,
+    });
+
+    await flushAsync();
+  });
+
+  await act(async () => {
+    await loadNextRef?.();
+  });
+
+  expect(renders.at(-1)).toEqual(['optimistic:project-4', 'project-1', 'project-2', 'project-3']);
+
+  await act(async () => {
+    response.reject(new Error('Not signed in.'));
+    await expect(mutationPromise).rejects.toThrow('Not signed in.');
+    await flushAsync();
+  });
+
+  expect(renders.at(-1)).toEqual(['project-1', 'project-2', 'project-3']);
+});
+
 test('nested list optimistic pending edges roll back after failed mutations', async () => {
   type CommentWithPost = Comment & { post?: { id: string } | null };
   type PostWithComments = {

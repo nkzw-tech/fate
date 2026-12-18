@@ -4774,17 +4774,18 @@ export class FateClient<
     options: { direction?: 'forward' | 'backward' } = {},
   ) {
     const key = connection.windowKey ?? getListWindowKey(connection.args);
-    const initial = this.store.getListState(connection.key);
+    // Extend the confirmed list so pending optimistic changes can still be rolled back.
+    const initial = this.store.readConfirmedList(connection.key);
     const previous = getListWindow(initial, connection.args, key);
     const initialWindow = initial?.windows?.[key];
     const response = await this.loadConnectionPage(view, connection, args, options);
-    const current = this.store.getListState(connection.key);
+    const current = this.store.readConfirmedList(connection.key);
     if (
       !current ||
       !response.page ||
       (connection.args?.first === undefined && connection.args?.last === undefined)
     ) {
-      return current;
+      return this.store.getListState(connection.key);
     }
     const window = extendListWindow(
       initial?.stale && !current.stale
