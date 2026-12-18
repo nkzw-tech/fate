@@ -66,6 +66,40 @@ const createCommentConnectionItems = (count: number) =>
     node: { __typename: 'Comment', id: `comment-${index + 1}` },
   }));
 
+test('a coverage check reuses the root and related record across sibling fields', () => {
+  const client = createClient({
+    roots: { comment: clientRoot('Comment') },
+    types: [{ fields: { author: { type: 'User' } }, type: 'Comment' }, { type: 'User' }],
+  });
+  const CommentView = view<Comment>()({
+    author: { id: true, name: true },
+    content: true,
+    id: true,
+  });
+  client.write(
+    'Comment',
+    { author: { id: 'a', name: 'Ada' }, content: 'Hello', id: '1' },
+    new Set(['id', 'content', 'author.id', 'author.name']),
+  );
+  const observer = client.observeRequestForRender(
+    { comment: { id: '1', view: CommentView } },
+    null,
+    false,
+  );
+  const read = vi.spyOn(client.store, 'read');
+  try {
+    expect(observer.isComplete()).toBe(true);
+    expect(read.mock.calls).toEqual([['Comment:1'], ['User:a']]);
+  } finally {
+    read.mockRestore();
+  }
+
+  client.write('Comment', { author: { id: 'b' }, id: '1' }, new Set(['author.id']));
+  expect(observer.isComplete()).toBe(false);
+  client.write('User', { id: 'b', name: 'Bea' }, new Set(['id', 'name']));
+  expect(observer.isComplete()).toBe(true);
+});
+
 test('clears previously cached selected fields omitted by a refresh', async () => {
   type Profile = { __typename: 'Profile'; bio: string; id: string; name?: string };
   const FullProfile = view<Profile>()({ bio: true, id: true, name: true });

@@ -6614,8 +6614,7 @@ export class FateClient<
     const missing = new Set<string>();
     // The same selected path is checked for every row of a relationship.
     const storageKeys = new Map<string, string>();
-    // Adjacent selections often walk the same to-one edge. Reuse its
-    // decoded owner without holding on to the rows of an entire list.
+    // Reuse the last related record across sibling fields without retaining a whole list.
     let childId: EntityId | undefined;
     let child: AnyRecord | undefined;
     let childType = rootType;
@@ -9042,7 +9041,7 @@ export class FateClient<
           continue;
         }
         const value = computed
-          ? this.clientState.readField(parentId, field, plan, fieldPath, coverageById, record)
+          ? this.clientState.readField(parentId, field, plan, fieldPath, coverageById)
           : Object.hasOwn(record, storageKey)
             ? record[storageKey]
             : undefined;
