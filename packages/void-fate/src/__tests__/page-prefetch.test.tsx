@@ -1,7 +1,7 @@
 /**
  * @vitest-environment happy-dom
  */
-import { clientRoot, createClient, defer, toEntityId, view } from '@nkzw/fate';
+import { clientRoot, createClient, defer, toEntityId, type Transport, view } from '@nkzw/fate';
 import { act } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
@@ -32,7 +32,7 @@ const Detail = view<Post>()({ body: true, title: true });
 const Summary = view<Post>()({ title: true });
 const request = { post: { id: '1', view: Detail } };
 const post = { body: 'fresh', id: '1', title: 'New' };
-const fetchById = vi.fn(async (): Promise<Array<Partial<Post>>> => [post]);
+const fetchById = vi.fn<Transport['fetchById']>(async () => [post]);
 const makeClient = (gcReleaseBufferSize?: number, requestMode?: FatePageMode) =>
   createClient({
     gcReleaseBufferSize,
@@ -594,4 +594,72 @@ test('timed prefetch waits for the refresh and lets a failed visit retry', async
   await expect(pending).rejects.toThrow('offline');
   await prefetch();
   expect(fetchById).toHaveBeenCalledTimes(3);
+});
+
+test('prefetch and render share the supplied client until it changes', async () => {
+  client = makeClient();
+  root = createRoot(container);
+  const controller = new AbortController();
+  router.prefetchSignal = controller.signal;
+  const first = makeClient();
+  const second = makeClient();
+  const close = vi.spyOn(first, 'closeLiveSubscriptions');
+  const show = (current: typeof client, visible: boolean) =>
+    act(async () => {
+      root.render(<VoidFateClient client={current}>{visible && page()}</VoidFateClient>);
+    });
+  await show(first, false);
+  await context.fate.request(controller.signal, request);
+  expect(first.store.read('Post:1')).toBeDefined();
+  await show(first, true);
+  expect(container.textContent).toBe('fresh');
+  expect(fetchById).toHaveBeenCalledOnce();
+
+  await show(second, false);
+  expect(close).not.toHaveBeenCalled();
+  await context.fate.request(controller.signal, request);
+  expect(second.store.read('Post:1')).toBeDefined();
+  expect(fetchById).toHaveBeenCalledTimes(2);
+  expect(client.store.read('Post:1')).toBeUndefined();
+});
+
+test('an expiring link cancels only the requests the page did not use', async () => {
+  const controller = await setup();
+  const response = Promise.withResolvers<Array<typeof post>>();
+  fetchById.mockReturnValueOnce(response.promise).mockReturnValueOnce(response.promise);
+  const visible = context.fate.request(controller.signal, request);
+  const abandoned = context.fate.request(controller.signal, { post: { id: '2', view: Detail } });
+  await act(async () => {
+    root.render(
+      <VoidFateClient userId="a">
+        <PostBody mode="cache-first" />
+      </VoidFateClient>,
+    );
+  });
+  const [first, second] = fetchById.mock.calls;
+  controller.abort();
+  await expect(abandoned).rejects.toMatchObject({ name: 'AbortError' });
+  expect(second[4]?.signal?.aborted).toBe(true);
+  expect(first[4]?.signal?.aborted).toBe(false);
+  await act(async () => {
+    response.resolve([post]);
+    await visible;
+  });
+  expect(container.textContent).toBe('fresh');
+  expect(fetchById).toHaveBeenCalledTimes(2);
+});
+
+test('an expiring link does not cancel a mounted page refresh', async () => {
+  const controller = await setup();
+  await client.request(request);
+  const response = Promise.withResolvers<Array<typeof post>>();
+  fetchById.mockReturnValueOnce(response.promise);
+  const prefetch = context.fate.request(controller.signal, request);
+  await render();
+  await act(async () => {
+    controller.abort();
+    response.resolve([{ ...post, body: 'refreshed' }]);
+    await prefetch;
+  });
+  expect(container.textContent).toBe('refreshed');
 });

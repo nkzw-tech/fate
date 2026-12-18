@@ -17,6 +17,7 @@ import { useRouter } from '@void/react';
 import {
   Component,
   createContext,
+  type ComponentProps,
   type ReactNode,
   Suspense,
   useCallback,
@@ -86,7 +87,28 @@ function useStableCallback<T>(callback?: (value: T) => void) {
   return useCallback((value: T) => latest.current?.(value), []);
 }
 
-export function VoidFateClient<const S extends ClientSchema>({
+type SuppliedClient = Pick<ComponentProps<typeof FateClient>, 'children' | 'client'>;
+
+function PageClient({ children, client: fate }: SuppliedClient) {
+  const { prefetchScope } = useRouter();
+  useLayoutEffect(
+    () => prefetchScope && registerPageClient({ prefetchScope }, fate),
+    [fate, prefetchScope],
+  );
+
+  return <FateClient client={fate}>{children}</FateClient>;
+}
+
+/** With an existing client, the caller owns persistence and live subscription teardown. */
+export function VoidFateClient<const S extends ClientSchema>(
+  props:
+    | (VoidFateClientProps<S> & { client?: never })
+    | (SuppliedClient & { [K in Exclude<keyof VoidFateClientProps<S>, 'children'>]?: never }),
+) {
+  return props.client ? <PageClient {...props} /> : <ManagedClient<S> {...props} />;
+}
+
+function ManagedClient<const S extends ClientSchema>({
   children,
   clientMutations,
   clientSchema,
@@ -213,12 +235,6 @@ export function VoidFateClient<const S extends ClientSchema>({
     ],
   );
 
-  const { prefetchScope } = useRouter();
-  useLayoutEffect(
-    () => prefetchScope && registerPageClient({ prefetchScope }, fate),
-    [fate, prefetchScope],
-  );
-
   useLayoutEffect(() => {
     fate.persistence?.setConnected?.(true);
     return () => {
@@ -228,9 +244,9 @@ export function VoidFateClient<const S extends ClientSchema>({
   }, [fate]);
 
   return (
-    <FateClient client={fate} key={sessionKeyPart(userId) + sessionKeyPart(persistenceKey)}>
+    <PageClient client={fate} key={sessionKeyPart(userId) + sessionKeyPart(persistenceKey)}>
       {children}
-    </FateClient>
+    </PageClient>
   );
 }
 

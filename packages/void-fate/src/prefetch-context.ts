@@ -29,18 +29,21 @@ export default function prefetchContext(context: PrefetchContextOptions) {
         const reads = requestsFor(client, signal, options?.persist?.maxAge);
         const key = client.getRequestKey(request, options);
         if (!reads.has(key)) {
+          const reader = new AbortController();
           const pending = client.request(request, {
             ...options,
             mode: options?.mode ?? 'network-only',
+            signal: reader.signal,
           });
           reads.track(
             key,
             request,
             options?.mode ? pending.then(() => pending.revalidation) : pending,
             options,
+            reader,
           );
         }
-        await reads.get(key);
+        await reads.pending(key);
       },
     },
   };
