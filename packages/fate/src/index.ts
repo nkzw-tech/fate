@@ -53,7 +53,7 @@ export type {
   ViewTag,
   ValueItem,
 } from './types.ts';
-export type { DeferredSnapshot, RequestMode, RequestOptions } from './client.ts';
+export type { OwnerRelation, DeferredSnapshot, RequestMode, RequestOptions } from './client.ts';
 export type { FateDehydratedState, HydrationLimits, HydrateOptions } from './hydration.ts';
 export type {
   FateMutations,

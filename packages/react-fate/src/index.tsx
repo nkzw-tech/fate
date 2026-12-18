@@ -66,6 +66,7 @@ export { FateClient, useFateClient } from './context.tsx';
 export { useLiveView } from './useLiveView.tsx';
 export { useLiveListView } from './useLiveListView.tsx';
 export { useView } from './useView.tsx';
+export { useOwners } from './useOwners.ts';
 export { useViews } from './useViews.tsx';
 export { useRequest, type UseRequestOptions } from './useRequest.tsx';
 export { useRefetch } from './useRefetch.tsx';

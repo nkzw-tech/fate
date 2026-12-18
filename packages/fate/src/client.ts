@@ -270,6 +270,19 @@ const getNestedSelection = (selection: AnyRecord): NestedSelection => {
   return nested;
 };
 
+type RelationshipName<T> =
+  NonNullable<T> extends ReadonlyArray<infer Item>
+    ? RelationshipName<Item>
+    : NonNullable<T> extends Entity
+      ? NonNullable<T>['__typename']
+      : never;
+
+export type OwnerRelation<T extends Entity, Name extends string> = Readonly<{
+  field: { [K in keyof T]-?: Name extends RelationshipName<T[K]> ? K : never }[keyof T] & string;
+  type: T['__typename'];
+  view: View<T, any>;
+}>;
+
 export type RequestMode =
   /** (default) Use cached data if present, otherwise fetch. */
   | 'cache-first'
@@ -3065,6 +3078,73 @@ export class FateClient<
     this.collectionRootRevision++;
     this.collectedRefs.register(ref, { entityId, key, reference });
     return ref;
+  }
+
+  /** Return incoming record edges without fetching or retaining either endpoint. */
+  owners<T extends Entity, Name extends string>(
+    targets: ViewRef<Name> | ReadonlyArray<ViewRef<Name>> | null,
+    relation: OwnerRelation<T, NoInfer<Name>>,
+  ) {
+    const edges: Array<{ owner: ViewRef<T['__typename']>; target: ViewRef<Name> }> = [];
+    const refs: ReadonlyArray<ViewRef<Name>> =
+      targets === null ? [] : 'id' in targets ? [targets] : targets;
+    for (const target of refs) {
+      const key = toEntityId(target.__typename, target.id);
+      for (const id of this.store.owners(key, relation.field)) {
+        const owner = parseEntityId(id);
+        if (owner.type === relation.type) {
+          edges.push({ owner: this.ref<T>(relation.type, owner.id, relation.view), target });
+        }
+      }
+    }
+    return edges;
+  }
+
+  /** Subscribe to incoming edges, including the first owner of a missing record. */
+  observeOwners<T extends Entity, Name extends string>(
+    targets: ViewRef<Name> | ReadonlyArray<ViewRef<Name>> | null,
+    relation: OwnerRelation<T, NoInfer<Name>>,
+  ) {
+    let snapshot = this.owners<T, Name>(targets, relation);
+    const getSnapshot = () => {
+      const next = this.owners<T, Name>(targets, relation);
+      if (
+        next.length !== snapshot.length ||
+        next.some(
+          ({ owner, target }, i) => owner !== snapshot[i].owner || target !== snapshot[i].target,
+        )
+      ) {
+        snapshot = next;
+      }
+      return snapshot;
+    };
+    const subscribe = (listener: () => void) => {
+      const refs: ReadonlyArray<ViewRef<Name>> =
+        targets === null ? [] : 'id' in targets ? [targets] : targets;
+      let pending = false;
+      let active = true;
+      const changed = () => {
+        if (!pending) {
+          pending = true;
+          queueMicrotask(() => {
+            pending = false;
+            if (active) {
+              listener();
+            }
+          });
+        }
+      };
+      const stops = refs.map((ref) =>
+        this.store.subscribeOwners(toEntityId(ref.__typename, ref.id), changed),
+      );
+      return () => {
+        active = false;
+        for (const stop of stops) {
+          stop();
+        }
+      };
+    };
+    return { getSnapshot, subscribe };
   }
 
   ref<T extends Entity>(

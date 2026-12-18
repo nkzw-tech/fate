@@ -479,6 +479,7 @@ export class Store {
   private lists = new Map<string, List>();
   private recordReferenceFields = new Map<EntityId, ReferenceIndex>();
   private recordReferencesByTarget = new Map<EntityId, ReferenceIndex>();
+  private readonly ownerSubscriptions = new Map<EntityId, Set<() => void>>();
   private records = new Map<EntityId, AnyRecord>();
   private hasVersionedDeletions = false;
   private subscriptions: Subscriptions = new Map();
@@ -1029,6 +1030,39 @@ export class Store {
     };
   }
 
+  /** @internal Incoming relationships in the visible normalized graph. */
+  *owners(target: EntityId, field: string) {
+    for (const [owner, fields] of this.recordReferencesByTarget.get(target) ?? []) {
+      if (typeof fields === 'string' ? fields === field : fields.has(field)) {
+        yield owner;
+      }
+    }
+  }
+
+  /** @internal Incoming edges have their own lifetime and do not retain the target. */
+  subscribeOwners(target: EntityId, listener: () => void) {
+    let listeners = this.ownerSubscriptions.get(target);
+    if (!listeners) {
+      listeners = new Set();
+      this.ownerSubscriptions.set(target, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      if (listeners.delete(listener) && !listeners.size) {
+        this.ownerSubscriptions.delete(target);
+      }
+    };
+  }
+
+  private ownersChanged(target: EntityId) {
+    const listeners = this.ownerSubscriptions.get(target);
+    if (listeners) {
+      for (const listener of listeners) {
+        listener();
+      }
+    }
+  }
+
   /** @internal Indexed owners needed for mutation rollback. */
   getPersistenceOwners(id: EntityId) {
     return {
@@ -1450,6 +1484,9 @@ export class Store {
     this.listKeysByOwnerField.clear();
     this.listKeysByReferencedEntity.clear();
     this.recordReferenceFields.clear();
+    for (const target of this.ownerSubscriptions.keys()) {
+      this.ownersChanged(target);
+    }
     this.recordReferencesByTarget.clear();
 
     for (const [id, record] of this.records) {
@@ -2497,6 +2534,7 @@ export class Store {
         this.recordReferencesByTarget.set(targetId, records);
       }
       addIndexValue(records, id, field);
+      this.ownersChanged(targetId);
     }
   }
 
@@ -2510,6 +2548,7 @@ export class Store {
       const records = this.recordReferencesByTarget.get(targetId);
       if (records) {
         removeIndexValue(records, id, field);
+        this.ownersChanged(targetId);
         if (records.size === 0) {
           this.recordReferencesByTarget.delete(targetId);
         }
