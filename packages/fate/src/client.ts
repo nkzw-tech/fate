@@ -815,13 +815,14 @@ type MissingSelection = (id: EntityId, fields: ReadonlySet<string>) => void;
 
 type RequestListener = (() => void) & {
   observation?: {
-    invalidated?: boolean;
     observer: RequestObserver<unknown>;
     options: RequestStateOptions;
     pending: () => Promise<unknown> | undefined;
     request: Request;
   };
 };
+type Observation = NonNullable<RequestListener['observation']>;
+type RequestFilter = (observer: RequestObserver<unknown>) => boolean;
 type RequestListenerGroup = {
   dependencies: Set<string>;
   descriptor: RequestDescriptor;
@@ -831,7 +832,9 @@ type RequestListenerGroup = {
   poll?:
     | { delay: number; reader: RequestObserver<unknown>; timer: ReturnType<typeof setTimeout> }
     | undefined;
-  trailing?: Promise<void> | undefined;
+  trailing?:
+    | { done: Promise<void>; matches: Map<RequestFilter | undefined, Set<Observation>> }
+    | undefined;
 };
 
 /**
@@ -5461,8 +5464,10 @@ export class FateClient<
       mode,
       onCancel: () => {
         if (active) {
-          active.invalidated = false;
           const group = this.requestListenerGroups.get(descriptor.key);
+          if (group) {
+            this.releaseWake(group, active);
+          }
           if (group?.poll) {
             this.schedulePoll(group, true);
           }
@@ -5561,7 +5566,7 @@ export class FateClient<
     policy = 'join',
     request,
   }: RequestSelection & {
-    filter?: (observer: RequestObserver<unknown>) => boolean;
+    filter?: RequestFilter;
     policy?: 'join' | 'invalidate' | 'replace';
     request?: Request | undefined;
   } = {}) {
@@ -5596,7 +5601,7 @@ export class FateClient<
       }
       // Imperative reads and page prefetches can own either execution even
       // when all observers are idle. Don't retain them by joining as a reader.
-      if (policy !== 'join' && !group.trailing) {
+      if (policy !== 'join' && (!group.trailing || policy === 'replace')) {
         for (const age of ages) {
           const key = this.readRequestKey(group.descriptor, age);
           for (const id of [key, key + ':full']) {
@@ -5618,25 +5623,42 @@ export class FateClient<
         }
         continue;
       }
-      // A wake belongs to the selection, even when only one reader was polling.
-      // Mark the matching subscriptions. Release drops the mark with that listener.
-      for (const observation of selected) {
-        observation.invalidated = true;
-      }
-      group.trailing ??= Promise.allSettled(reads).then(async () => {
-        group.trailing = undefined;
-        const reads = [];
-        for (const { observation } of group.listeners) {
-          if (observation?.invalidated) {
-            observation.invalidated = false;
-            reads.push(observation.observer.getSnapshot().refetch());
+      if (!group.trailing) {
+        const matches = new Map<RequestFilter | undefined, Set<Observation>>();
+        const eligible = () => new Set([...matches.values()].flatMap((set) => [...set]));
+        const done = Promise.allSettled(reads).then(async () => {
+          // An incoming reader may have joined the old execution during handoff.
+          await Promise.allSettled([...eligible()].map((reader) => reader.pending()));
+          if (group.trailing?.matches !== matches) {
+            return;
           }
-        }
-        await Promise.all(reads);
-      });
-      pending.push(group.trailing);
+          group.trailing = undefined;
+          await Promise.all(
+            [...eligible()].map((reader) => reader.observer.getSnapshot().refetch()),
+          );
+        });
+        group.trailing = { done, matches };
+      }
+      group.trailing.matches.set(filter, new Set(selected));
+      pending.push(group.trailing.done);
     }
     await Promise.all(pending);
+  }
+
+  // A predicate remains live only across continuous, matching subscriptions.
+  private releaseWake(group: RequestListenerGroup, reader: Observation) {
+    const wake = group.trailing;
+    if (!wake) {
+      return;
+    }
+    for (const [filter, matches] of wake.matches) {
+      if (matches.delete(reader) && !matches.size) {
+        wake.matches.delete(filter);
+      }
+    }
+    if (!wake.matches.size) {
+      group.trailing = undefined;
+    }
   }
 
   private schedulePoll(group: RequestListenerGroup, reset = false) {
@@ -5705,6 +5727,13 @@ export class FateClient<
       };
       this.requestListenerGroups.set(descriptor.key, group);
     }
+    if (observation && group.trailing) {
+      for (const [filter, matches] of group.trailing.matches) {
+        if (!filter || filter(observation.observer)) {
+          matches.add(observation);
+        }
+      }
+    }
     group.listeners.add(listener);
     this.requestListeners.set(listener, group);
     this.updateRequestListenerDependencies(group);
@@ -5717,6 +5746,9 @@ export class FateClient<
       }
       this.pendingRequestListeners.delete(listener);
       group.listeners.delete(listener);
+      if (observation) {
+        this.releaseWake(group, observation);
+      }
       if (observation?.options.pollInterval) {
         this.schedulePoll(group);
       }
