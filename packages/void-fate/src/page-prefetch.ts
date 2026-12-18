@@ -36,23 +36,28 @@ export function getPageClient({ prefetchScope }: PrefetchContextOptions) {
 
 // The page and the context can arrive in either order. Retain only successful
 // reads. Releasing a failed read could GC stale data before React commits.
-class PageRequests extends Map<string, Promise<unknown> | undefined> {
-  readonly prefetch = new AbortController();
-  private abandon = () => this.prefetch.abort();
+class PageRequests {
+  private entries = new Map<string, { adopt: () => void; promise: Promise<unknown> } | undefined>();
 
   constructor(
     private client: Client,
     readonly signal: AbortSignal,
-  ) {
-    super();
-    signal.addEventListener('abort', this.abandon, { once: true });
+  ) {}
+
+  has(key: string) {
+    return this.entries.has(key);
   }
 
-  // Suspense can adopt the pending promises directly, including deferred fields.
-  // Expiring the link still releases its retention, but must not abort the render.
-  forRender() {
-    this.signal.removeEventListener('abort', this.abandon);
-    return this;
+  pending(key: string) {
+    return this.entries.get(key)?.promise;
+  }
+
+  // Suspense adopts this pending promise directly. Only this read outlives
+  // the link. Other prefetches for the same visit remain cancellable.
+  get(key: string) {
+    const entry = this.entries.get(key);
+    entry?.adopt();
+    return entry?.promise;
   }
 
   track(
@@ -60,20 +65,28 @@ class PageRequests extends Map<string, Promise<unknown> | undefined> {
     request: Request,
     pending: Promise<unknown>,
     options?: Pick<RequestOptions, 'deferred'>,
+    reader?: AbortController,
   ) {
-    this.set(key, pending);
+    const abandon = () => reader?.abort();
+    const adopt = () => this.signal.removeEventListener('abort', abandon);
+    if (reader) {
+      this.signal.addEventListener('abort', abandon, { once: true });
+    }
+    const entry = { adopt, promise: pending };
+    this.entries.set(key, entry);
     // An eager request also covers the ordinary selection. Never replace
     // an earlier read that already has readers waiting for it.
     const ordinary = options?.deferred === 'include' ? this.client.getRequestKey(request) : key;
     const share = !this.has(ordinary);
     if (share) {
-      this.set(ordinary, pending);
+      this.entries.set(ordinary, entry);
     }
     void pending.then(
       () => {
-        this.set(key, undefined);
+        adopt();
+        this.entries.set(key, undefined);
         if (share) {
-          this.set(ordinary, undefined);
+          this.entries.set(ordinary, undefined);
         }
         if (!this.signal.aborted) {
           this.signal.addEventListener('abort', this.client.retain(request, options).dispose, {
@@ -82,9 +95,10 @@ class PageRequests extends Map<string, Promise<unknown> | undefined> {
         }
       },
       () => {
-        this.delete(key);
+        adopt();
+        this.entries.delete(key);
         if (share) {
-          this.delete(ordinary);
+          this.entries.delete(ordinary);
         }
       },
     );

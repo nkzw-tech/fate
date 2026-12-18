@@ -749,3 +749,36 @@ test('StrictMode does not interrupt the first visible observer', async () => {
   expect(container.textContent).toBe('fresh');
   expect(fetchById).toHaveBeenCalledOnce();
 });
+
+test('showing an Activity restores a released editor after garbage collection', async () => {
+  await setup(makeClient(0));
+  await showEditor('visible');
+  expect(container.textContent).toBe('fresh');
+  await showEditor('hidden');
+  client.gc();
+  expect(client.store.read('Post:1')).toBeUndefined();
+  await showEditor('visible');
+  expect(container.textContent).toBe('fresh');
+});
+
+test('rendering one request leaves a different pending hover cancellable', async () => {
+  const controller = await setup();
+  await context.fate.request(controller.signal, request);
+  const run = vi.spyOn(client, 'request');
+  let finish!: () => void;
+  fetchById.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve([{ ...post, id: '2' }]);
+      }),
+  );
+  const pending = context.fate
+    .request(controller.signal, { post: { id: '2', view: Detail } })
+    .catch(() => {});
+  await render();
+  expect(container.textContent).toBe('fresh');
+  controller.abort();
+  finish();
+  await pending;
+  expect(run.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+});

@@ -299,7 +299,7 @@ export function usePageRequestObserver<const R extends Request>(
   const { cancel, observer } = useMemo(() => {
     const visit = signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined;
     // A pending request still needs a reader of its own if the link expires.
-    const shared = visit?.has(key) && !visit.get(key);
+    const shared = visit?.has(key) && !visit.pending(key);
     let reader = new AbortController();
     const observer = client.observeRequest<R>(request, {
       ...options,
@@ -327,7 +327,11 @@ export function usePageRequestObserver<const R extends Request>(
     mounted.current = observer;
     // Activity can reconnect a still mounted editor after its read was aborted.
     const state = observer.getSnapshot();
-    if (state.error instanceof Error && state.error.name === 'AbortError') {
+    if (
+      policy !== 'cache-only' &&
+      (state.status === 'missing' ||
+        (state.error instanceof Error && state.error.name === 'AbortError'))
+    ) {
       void state.refetch().catch(() => {});
     }
     return () => {
@@ -339,7 +343,7 @@ export function usePageRequestObserver<const R extends Request>(
         }
       });
     };
-  }, [cancel, observer]);
+  }, [cancel, observer, policy]);
   const read = () => observer.getSnapshot().data;
   const data = useSyncExternalStore(observer.subscribe, read, () => undefined);
   return { cancel, data, observer };
@@ -360,7 +364,7 @@ export function usePageRequest<const R extends Request>(
   const signal = usePageVisit();
   const maxAge = options?.persist?.maxAge;
   const revalidated = useMemo(
-    () => (signal && !signal.aborted ? requestsFor(client, signal, maxAge).forRender() : undefined),
+    () => (signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined),
     [client, signal, maxAge],
   );
   return useRequest<R, PageRoots>(request, {
