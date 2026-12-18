@@ -308,7 +308,9 @@ export function usePageRequestObserver<const R extends Request>(
         return reader.signal;
       },
     });
+    let released = false;
     const cancel = () => {
+      released = false;
       const stopped = reader;
       stopped.abort();
       // The observer starts an execution in a microtask, even for an immediate refetch.
@@ -319,7 +321,6 @@ export function usePageRequestObserver<const R extends Request>(
       });
     };
     let connected = false;
-    let released = false;
     const attach = () => {
       connected = true;
       if (released && policy !== 'cache-only') {
@@ -329,6 +330,7 @@ export function usePageRequestObserver<const R extends Request>(
           const state = observer.getSnapshot();
           if (
             connected &&
+            released &&
             (state.status === 'missing' ||
               (state.error instanceof Error && state.error.name === 'AbortError'))
           ) {
@@ -347,8 +349,8 @@ export function usePageRequestObserver<const R extends Request>(
         // StrictMode reconnects synchronously.
         queueMicrotask(() => {
           if (!connected) {
-            released = true;
             cancel();
+            released = true;
           }
         });
       };

@@ -673,12 +673,10 @@ test('a network-only client checks access even after a completed prefetch', asyn
   expect(fetchById).toHaveBeenCalledTimes(2);
 });
 
-const renderEditor = (mode: 'hidden' | 'visible') =>
+const renderEditor = (mode: 'hidden' | 'visible', editor = <ObservedPost />) =>
   root.render(
     <VoidFateClient userId="a">
-      <Activity mode={mode}>
-        <ObservedPost />
-      </Activity>
+      <Activity mode={mode}>{editor}</Activity>
     </VoidFateClient>,
   );
 const showEditor = (mode: 'hidden' | 'visible') => act(async () => renderEditor(mode));
@@ -794,4 +792,22 @@ test('Activity can reopen while its first request is still aborting', async () =
   });
   expect(container.textContent).toBe('fresh');
   expect(fetchById).toHaveBeenCalledTimes(2);
+});
+
+test('explicit cancellation supersedes an Activity restart', async () => {
+  await setup();
+  fetchById.mockImplementationOnce(() => new Promise(() => {}));
+  let stop!: () => void;
+  function Editor() {
+    stop = usePageRequestObserver(request).cancel;
+    return null;
+  }
+  await act(async () => renderEditor('visible', <Editor />));
+  await act(async () => {
+    flushSync(() => renderEditor('hidden', <Editor />));
+    await Promise.resolve();
+    flushSync(() => renderEditor('visible', <Editor />));
+    stop();
+  });
+  expect(fetchById).toHaveBeenCalledOnce();
 });
