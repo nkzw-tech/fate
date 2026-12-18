@@ -6,7 +6,7 @@ import {
   type Request,
   type RequestOptions,
 } from '@nkzw/fate';
-import { use, useDeferredValue, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { use, useDeferredValue, useEffect, useMemo, useReducer, useSyncExternalStore } from 'react';
 import { useFateClient, useHydrationReader } from './context.tsx';
 import { fulfilledThenable, isFulfilledThenable } from './thenable.ts';
 
@@ -44,6 +44,13 @@ const getClientRender = () => false;
 // Committed readers whose retain was disconnected, for example by a hidden
 // <Activity>, mapped to the read that restores data collected in the meantime.
 const released = new WeakMap<object, PromiseLike<unknown> | null>();
+// Readers whose retain effect is currently connected.
+const connected = new WeakSet<object>();
+// Restarts that left the request complete. GC may collect their data again
+// while the reader stays disconnected.
+const restored = new WeakSet<PromiseLike<unknown>>();
+const isPending = (thenable: PromiseLike<unknown>) =>
+  (thenable as { status?: unknown }).status === 'pending';
 
 /**
  * Declares the data a screen needs and kicks off fetching, suspending while the
@@ -217,6 +224,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     active.getSnapshot,
     active.getServerSnapshot,
   );
+  const [, restartRead] = useReducer((count: number) => count + 1, 0);
 
   useEffect(() => {
     if (active.mode === 'cache-only') {
@@ -229,45 +237,55 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     if (active.requestPromise !== readyGate && active.mode !== 'cache-first') {
       active.client.releaseRequestKey(active.requestKey, active.mode, active.requestPromise);
     }
-    if (released.has(active) && active.isComplete('cache-first')) {
-      released.delete(active);
+    connected.add(active);
+    if (released.has(active)) {
+      const restart = released.get(active);
+      if (active.isComplete('cache-first')) {
+        released.delete(active);
+      } else if (!restart || !isPending(restart)) {
+        // GC collected the data while effects were disconnected, possibly
+        // after a hidden render restored it. Render a fresh read.
+        released.set(active, null);
+        restartRead();
+      }
     }
     return () => {
+      connected.delete(active);
       released.set(active, null);
       retained.dispose();
     };
   }, [active]);
 
   // GC can collect a released reader's data after its gate opened. Suspend on
-  // a new read instead of rendering an incomplete result.
+  // a new read instead of rendering an incomplete result. A restart stays the
+  // gate so retries reuse it, unless its data was collected again before the
+  // reader reconnected.
+  let restart = released.get(active);
   if (
     released.has(active) &&
+    (!restart || (restored.has(restart) && !connected.has(active))) &&
     active === observed &&
     active.mode !== 'cache-only' &&
     !hydrating &&
     !observer.isComplete('cache-first')
   ) {
-    let restart = released.get(active);
-    if (!restart) {
-      const prepared = client.prepareRequestForRender(request, options as RequestOptions);
-      const { promise } = prepared;
-      restart = promise;
-      released.set(active, promise);
-      promise.then(
-        () => {
-          if (released.get(active) === promise) {
-            released.delete(active);
-          }
-          if (prepared.mode !== 'cache-first') {
-            client.releaseRequestKey(prepared.requestKey, prepared.mode, promise);
-          }
-        },
-        () => {},
-      );
-    }
-    use(restart);
+    const prepared = client.prepareRequestForRender(request, options as RequestOptions);
+    const { promise } = prepared;
+    restart = promise;
+    released.set(active, promise);
+    promise.then(
+      () => {
+        if (observer.isComplete('cache-first')) {
+          restored.add(promise);
+        }
+        if (prepared.mode !== 'cache-first') {
+          client.releaseRequestKey(prepared.requestKey, prepared.mode, promise);
+        }
+      },
+      () => {},
+    );
   }
 
-  use(active.promise);
+  use(restart ?? active.promise);
   return result as RequestResult<O, R> | undefined;
 }

@@ -11,7 +11,16 @@ import {
   type Deferred,
   type ViewRef,
 } from '@nkzw/fate';
-import { act, Activity, StrictMode, Suspense, use, useLayoutEffect, useState } from 'react';
+import {
+  act,
+  Activity,
+  type ReactNode,
+  StrictMode,
+  Suspense,
+  use,
+  useLayoutEffect,
+  useState,
+} from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { FateClient } from '../context.tsx';
@@ -361,70 +370,129 @@ test.each(['network-only', 'stale-while-revalidate'] as const)(
   },
 );
 
+const setupActivityFeed = (mode?: 'cache-first' | 'network-only' | 'stale-while-revalidate') => {
+  const fetchList = vi.fn(async () => ({
+    items: [{ cursor: 'c1', node: { __typename: 'Post', content: 'Apple', id: '1' } }],
+    pagination: { hasNext: false, hasPrevious: false },
+  }));
+  const fetchQuery = vi.fn(async () => ({ __typename: 'User', id: 'me', name: 'Ada' }));
+  const client = createClient({
+    gcReleaseBufferSize: 0,
+    roots: { posts: clientRoot('Post'), viewer: clientRoot('User') },
+    transport: { fetchById: vi.fn(), fetchList, fetchQuery },
+    types: [{ type: 'Post' }, { type: 'User' }],
+  });
+  const PostView = view<Post>()({ content: true, id: true });
+  const UserView = view<User>()({ id: true, name: true });
+  const renders: Array<string> = [];
+  const Row = ({ post }: { post: ViewRef<'Post'> }) => useView(PostView, post).content;
+  const Feed = () => {
+    const { posts, viewer } = useRequest(
+      { posts: { list: PostView }, viewer: { view: UserView } },
+      { mode },
+    );
+    const user = useView(UserView, viewer);
+    renders.push(`${user ? user.name : 'No viewer'}:${posts.length}`);
+    return (
+      <>
+        {user ? user.name : 'No viewer'}:
+        {posts.map((post) => (
+          <Row key={post.id} post={post} />
+        ))}
+      </>
+    );
+  };
+  return { client, Feed, fetchList, fetchQuery, renders };
+};
+
 test.each(['cache-first', 'network-only', 'stale-while-revalidate'] as const)(
   'refetches %s data collected while hidden by <Activity> when revealed',
   async (mode) => {
-    const fetchList = vi.fn(async () => ({
-      items: [{ cursor: 'c1', node: { __typename: 'Post', content: 'Apple', id: '1' } }],
-      pagination: { hasNext: false, hasPrevious: false },
-    }));
-    const fetchQuery = vi.fn(async () => ({ __typename: 'User', id: 'me', name: 'Ada' }));
-    const client = createClient({
-      gcReleaseBufferSize: 0,
-      roots: { posts: clientRoot('Post'), viewer: clientRoot('User') },
-      transport: { fetchById: vi.fn(), fetchList, fetchQuery },
-      types: [{ type: 'Post' }, { type: 'User' }],
-    });
-    const PostView = view<Post>()({ content: true, id: true });
-    const UserView = view<User>()({ id: true, name: true });
-    const Row = ({ post }: { post: ViewRef<'Post'> }) => useView(PostView, post).content;
-    const Feed = () => {
-      const { posts, viewer } = useRequest(
-        { posts: { list: PostView }, viewer: { view: UserView } },
-        { mode },
-      );
-      const user = useView(UserView, viewer);
-      return (
-        <>
-          {user ? user.name : 'No viewer'}:
-          {posts.map((post) => (
-            <Row key={post.id} post={post} />
-          ))}
-        </>
-      );
+    const { client, Feed, fetchList, fetchQuery, renders } = setupActivityFeed(mode);
+    let setVisible!: (visible: boolean) => void;
+    const Tab = ({ children }: { children: ReactNode }) => {
+      const [visible, setState] = useState(true);
+      setVisible = setState;
+      return <Activity mode={visible ? 'visible' : 'hidden'}>{children}</Activity>;
     };
     const container = document.createElement('div');
     const root = createRoot(container);
-    const render = (visibility: 'hidden' | 'visible') =>
-      act(async () => {
+
+    try {
+      await act(async () => {
         root.render(
           <FateClient client={client}>
             <Suspense fallback="Loading">
-              <Activity mode={visibility}>
+              <Tab>
                 <Feed />
-              </Activity>
+              </Tab>
             </Suspense>
           </FateClient>,
         );
         await flushAsync();
       });
-
-    try {
-      await render('visible');
       expect(container.textContent).toBe('Ada:Apple');
 
-      await render('hidden');
+      await act(async () => {
+        setVisible(false);
+        await flushAsync();
+      });
       expect(client.store.read(toEntityId('Post', '1'))).toBeUndefined();
+      expect(fetchList).toHaveBeenCalledTimes(1);
 
-      await render('visible');
+      await act(async () => {
+        setVisible(true);
+        await flushAsync();
+      });
       expect(container.textContent).toBe('Ada:Apple');
       expect(fetchList).toHaveBeenCalledTimes(2);
       expect(fetchQuery).toHaveBeenCalledTimes(2);
+      expect(renders).not.toContain('No viewer:0');
     } finally {
       await act(async () => root.unmount());
     }
   },
 );
+
+test('refetches data restored by a hidden render and collected again before reveal', async () => {
+  const { client, Feed, fetchList, fetchQuery, renders } = setupActivityFeed();
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const render = (visibility: 'hidden' | 'visible') =>
+    act(async () => {
+      root.render(
+        <FateClient client={client}>
+          <Suspense fallback="Loading">
+            <Activity mode={visibility}>
+              <Feed />
+            </Activity>
+          </Suspense>
+        </FateClient>,
+      );
+      await flushAsync();
+    });
+
+  try {
+    await render('visible');
+    await render('hidden');
+    expect(client.store.read(toEntityId('Post', '1'))).toBeUndefined();
+    expect(fetchList).toHaveBeenCalledTimes(1);
+
+    // A hidden render pre-renders the screen like any other Suspense read.
+    await render('hidden');
+    expect(fetchList).toHaveBeenCalledTimes(2);
+    client.gc();
+    expect(client.store.read(toEntityId('Post', '1'))).toBeUndefined();
+
+    await render('visible');
+    expect(container.textContent).toBe('Ada:Apple');
+    expect(fetchList).toHaveBeenCalledTimes(3);
+    expect(fetchQuery).toHaveBeenCalledTimes(3);
+    expect(renders).not.toContain('No viewer:0');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 test('supports requesting a single node through `byId` calls', async () => {
   const fetchById = vi.fn().mockResolvedValue([
