@@ -137,7 +137,9 @@ export const createRequestObserver = <T>({
       if (listeners.size === 1 && enabled) {
         retained = retain();
         unsubscribe = subscribe(notify);
-        if (!started && cacheOnly && restore) {
+        // The last release may have allowed GC to collect a completed read.
+        const needsRead = !started || (!fetching && getSnapshot().status === 'missing');
+        if (needsRead && cacheOnly && restore) {
           started = true;
           fetching = true;
           const restoreCache = async () => {
@@ -153,7 +155,7 @@ export const createRequestObserver = <T>({
           void restoreCache();
           notify();
         }
-        if (!started && !cacheOnly) {
+        if (needsRead && !cacheOnly) {
           // Automatic work reports failures through the snapshot; explicit refetches reject.
           void execute(false).catch(() => {});
         }

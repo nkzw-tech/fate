@@ -370,6 +370,29 @@ const setup = () => {
   return { client, fetchQuery };
 };
 
+test.each(['cache-first', 'network-only'] as const)(
+  'a %s observer resubscribing after GC fetches only the missing data',
+  async (mode) => {
+    const { client, fetchQuery } = setup();
+    const observer = client.observeRequest(request, { mode, retention: 'mounted' });
+    const stop = observer.subscribe(() => {});
+    await observer.getSnapshot().refetch();
+    stop();
+    const reconnect = observer.subscribe(() => {});
+    expect(observer.getSnapshot().isFetching).toBe(false);
+    expect(fetchQuery).toHaveBeenCalledOnce();
+    reconnect();
+
+    client.gc();
+    expect(observer.getSnapshot().status).toBe('missing');
+    const release = observer.subscribe(() => {});
+    expect(observer.getSnapshot().isFetching).toBe(true);
+    await vi.waitFor(() => expect(observer.getSnapshot().status).toBe('ready'));
+    expect(fetchQuery).toHaveBeenCalledTimes(2);
+    release();
+  },
+);
+
 test('does not expose an incomplete cache selection or fetch missing view fields', async () => {
   const { client } = setup();
   client.write('User', { id: '1' }, new Set(['id']));

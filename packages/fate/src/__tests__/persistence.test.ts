@@ -1883,11 +1883,20 @@ test('cache-only observers restore saved requests without fetching on a miss', a
   await original.session.flush();
   original.session.dispose();
   const restored = setup({ storage: original.storage });
-  const observer = restored.client.observeRequest(request, { mode: 'cache-only' });
+  const observer = restored.client.observeRequest(request, {
+    mode: 'cache-only',
+    retention: 'mounted',
+  });
   const unsubscribe = observer.subscribe(() => {});
   await waitFor(() => expect(observer.getSnapshot().data?.note.id).toBe('1'));
-  expect(restored.fetchById).not.toHaveBeenCalled();
   unsubscribe();
+  restored.client.gc();
+  expect(observer.getSnapshot().status).toBe('missing');
+  const release = observer.subscribe(() => {});
+  expect(observer.getSnapshot().isFetching).toBe(true);
+  await waitFor(() => expect(observer.getSnapshot().data?.note.id).toBe('1'));
+  expect(restored.fetchById).not.toHaveBeenCalled();
+  release();
   const empty = setup();
   const missing = empty.client.observeRequest(request, { mode: 'cache-only' });
   const stop = missing.subscribe(() => {});
