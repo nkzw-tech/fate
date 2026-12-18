@@ -290,3 +290,11 @@ await fate.mutations.comment.add({
 ```
 
 When the mutation succeeds, fate marks the post's cached fields stale. A `cache-first` request refreshes the fields it selects. If it selects only the title, the comment count stays stale until a request selects it. You can pass both view refs and lists to `invalidate` in the same call.
+
+If a change arrives from another client, pass the same targets directly to `fate.invalidate`. For example, a notification may name a post that a link is still prefetching.
+
+```tsx
+fate.invalidate([fate.ref('Post', postId, PostView)]);
+```
+
+This marks the record stale even when only one view is named. A response that started before the notification cannot restore its old fields, even on a first load. Invalidation keeps cached values readable and starts no request. Use your normal refresh policy for visible data. Hide stale content explicitly when the viewer must check access again.

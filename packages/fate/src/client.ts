@@ -2307,6 +2307,11 @@ export class FateClient<
     } satisfies ConnectionMetadata;
   }
 
+  /** Mark changed records and lists stale without starting a request. */
+  invalidate(targets: ReadonlyArray<InvalidationTarget>) {
+    this.invalidateMutationTargets(this.resolveMutationInvalidation(targets));
+  }
+
   /** @internal Resolve invalidation targets before starting the mutation. */
   resolveMutationInvalidation(targets: ReadonlyArray<InvalidationTarget>) {
     const lists = new Set<string>();
@@ -2336,7 +2341,10 @@ export class FateClient<
   }
 
   /** @internal Mark confirmed data stale without evicting its snapshot. */
-  invalidateMutationTargets({ invalidate, invalidateRecords }: MutationCommand) {
+  invalidateMutationTargets({
+    invalidate,
+    invalidateRecords,
+  }: Pick<MutationCommand, 'invalidate' | 'invalidateRecords'>) {
     if (!this.store.isPreviewing && (invalidate || invalidateRecords)) {
       this.store.update(() => {
         for (const key of invalidate ?? []) {
@@ -5349,8 +5357,8 @@ export class FateClient<
     return createRequestObserver({
       enabled: options.enabled !== false,
       mode,
-      read: () => {
-        if (!this.hasRequestData(descriptor)) {
+      read: (requireFresh) => {
+        if (!this.hasRequestData(descriptor, requireFresh ? 'refresh' : 'read')) {
           return undefined;
         }
         const data = this.requestValue(descriptor) as RequestResult<Roots, R>;
