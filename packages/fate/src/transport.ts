@@ -53,6 +53,8 @@ type LiveConnectionEvent =
       edge: { cursor?: string; node: unknown };
       fieldErrors?: ReadonlyArray<FieldError>;
       nodeType: string;
+      /** Selected paths present on the node. Defaults to the whole selection. */
+      select?: ReadonlyArray<string>;
       targetCursor?: string;
       type:
         | 'appendEdge'

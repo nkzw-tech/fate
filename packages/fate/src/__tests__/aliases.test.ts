@@ -369,6 +369,91 @@ test('lowers native live selection paths and projects updates back onto their al
   expect(unsubscribe).toHaveBeenCalledTimes(1);
 });
 
+test('keeps every alias when each live alias group receives a full update', async () => {
+  const Names = view<User>()({
+    english: alias('name', { args: { locale: 'en' } }),
+    japanese: alias('name', { args: { locale: 'ja' } }),
+  });
+  const subscribeById = vi.fn<NonNullable<Transport['subscribeById']>>(() => vi.fn());
+  const client = createClient({
+    roots: {},
+    transport: { fetchById: vi.fn(), subscribeById },
+    types: [{ type: 'User' }],
+  });
+  const plan = getSelectionPlan(Names, null);
+  client.write(
+    'User',
+    { 'english:name': 'Ada', id: '1', 'japanese:name': 'エイダ' },
+    plan.paths,
+    plan,
+  );
+  const ref = client.ref('User', '1', Names);
+  const dispose = client.subscribeLiveView(Names, client.liveViewRef(Names, ref)!);
+  expect(subscribeById).toHaveBeenCalledTimes(2);
+
+  const [english, japanese] = subscribeById.mock.calls.map(([, , , , handlers]) => handlers);
+  english!.onData({ id: '1', name: 'Ada Lovelace' });
+  japanese!.onData({ id: '1', name: 'エイダ・ラブレス' });
+  expect((await client.readView(Names, ref)).data).toMatchObject({
+    english: 'Ada Lovelace',
+    japanese: 'エイダ・ラブレス',
+  });
+
+  english!.onData({ id: '1', name: 'Ada' });
+  expect((await client.readView(Names, ref)).data).toMatchObject({
+    english: 'Ada',
+    japanese: 'エイダ・ラブレス',
+  });
+  dispose();
+});
+
+test('keeps every alias when each live alias group appends the same list node', async () => {
+  const Names = view<User>()({
+    english: alias('name', { args: { locale: 'en' } }),
+    id: true,
+    japanese: alias('name', { args: { locale: 'ja' } }),
+  });
+  const subscribeConnection = vi.fn<NonNullable<Transport['subscribeConnection']>>(() => vi.fn());
+  const client = createClient({
+    roots: {},
+    transport: { fetchById: vi.fn(), subscribeConnection },
+    types: [{ type: 'User' }],
+  });
+  client.store.setList('users', {
+    cursors: [],
+    ids: [],
+    pagination: { hasNext: false, hasPrevious: false },
+  });
+  const dispose = client.subscribeLiveListView(Names, {
+    field: 'users',
+    key: 'users',
+    owner: 'users',
+    procedure: 'users',
+    root: true,
+    type: 'User',
+  });
+  expect(subscribeConnection).toHaveBeenCalledTimes(2);
+
+  const [english, japanese] = subscribeConnection.mock.calls.map(
+    ([, , , , , handlers]) => handlers,
+  );
+  for (const [handlers, name] of [
+    [english, 'Ada'],
+    [japanese, 'エイダ'],
+  ] as const) {
+    handlers!.onEvent({
+      edge: { cursor: '1', node: { id: '1', name } },
+      nodeType: 'User',
+      type: 'appendEdge',
+    });
+  }
+  expect((await client.readView(Names, client.ref('User', '1', Names))).data).toMatchObject({
+    english: 'Ada',
+    japanese: 'エイダ',
+  });
+  dispose();
+});
+
 test('retains scalar result types with aliased arguments and rejects nested alias typos', () => {
   const Scalar = view<User>()({ title: alias('name', { args: { locale: 'en' } }) });
   expectTypeOf<ViewData<User, SelectionOf<typeof Scalar>>['title']>().toEqualTypeOf<string>();

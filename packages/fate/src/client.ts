@@ -4010,8 +4010,10 @@ export class FateClient<
                 return;
               }
             }
+            // Alias groups deliver nodes with only their own fields.
+            const select = 'edge' in event && event.select ? new Set(event.select) : plan.paths;
             for (const { connection, view } of getTargets()) {
-              this.applyLiveConnectionEvent(view, connection, plan, event);
+              this.applyLiveConnectionEvent(view, connection, plan, event, select);
             }
           },
           onRecover: async (signal) => {
@@ -4041,6 +4043,7 @@ export class FateClient<
     connection: ConnectionMetadata,
     plan: SelectionPlan,
     event: FateLiveConnectionEvent,
+    select: ReadonlySet<string>,
   ) {
     return this.store.update(() => {
       if (event.type === 'invalidate') {
@@ -4070,7 +4073,7 @@ export class FateClient<
       }
 
       const entityId = this.withResponseWrite('live', () =>
-        this.write(nodeType, nodeRecord, plan.paths, plan, 'none'),
+        this.write(nodeType, nodeRecord, select, plan, 'none'),
       );
       if (!this.canReferenceEntity(entityId, nodeRecord)) {
         return;

@@ -79,6 +79,12 @@ const groupsFor = (
 const project = (value: unknown, tree: SelectionTree): unknown =>
   projectChildren(value, tree, project, schemaField);
 
+const originalPaths = (group: Group, paths: Iterable<string>) =>
+  [...paths].flatMap((path) => {
+    const original = group.sources.get(path);
+    return original ? [original] : [];
+  });
+
 function scopedContext(context: ReadContext, selectionArgs?: SelectionArgs) {
   return selectionArgs === context.selectionArgs ? context : { ...context, selectionArgs };
 }
@@ -373,10 +379,8 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
               onData: (record, selected, errors) =>
                 handlers.onData(
                   project(record, group.tree),
-                  selected?.flatMap((path) => {
-                    const original = group.sources.get(path);
-                    return original ? [original] : [];
-                  }),
+                  // A full update only carries this group's fields.
+                  originalPaths(group, selected ?? group.paths),
                   ...(errors ? [projectErrors(errors, group)] : []),
                 ),
             }),
@@ -415,6 +419,7 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
                             fieldErrors: projectErrors(event.fieldErrors, group),
                           }),
                           edge: { ...event.edge, node: project(event.edge.node, group.tree) },
+                          select: originalPaths(group, group.paths),
                         }
                       : event,
                   ),

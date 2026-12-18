@@ -1121,6 +1121,7 @@ test('multiplexes live GraphQL subscriptions over one SSE client', async () => {
       node: { __typename: 'Post', id: 'p2', title: 'Second' },
     },
     nodeType: 'Post',
+    select: ['id', 'title', 'author.label:name'],
     targetCursor: undefined,
     type: 'appendEdge',
   });
