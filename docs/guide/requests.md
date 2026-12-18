@@ -400,7 +400,7 @@ GraphQL can request these variants in one operation. Other transports may make s
 
 An in-memory client type can follow the lifetime of another record with the same ID. For example, set `retainWith: ['Page']` on a local `PageStatus` type alongside its `defaults` and `view`. A retained page request keeps that status even during a failed by-ID read. The status can be collected when the page leaves the release buffer. Explicit roots, saved records and other references still keep it alive. Omit the option to keep the usual client query lifetime.
 
-Set `gcOnUnlink: true` in `createClient` to schedule collection when a record write drops an outgoing reference. This handles long-lived windows that replace rows without unmounting. Additions and changes to order alone do not schedule collection. Collection applies to the entire cache, so retain data that must outlive its last reference. The default is off.
+Set `gcOnUnlink: true` in `createClient` to schedule collection when a record write drops an outgoing reference. This handles long-lived windows that replace rows without unmounting. Additions and changes to order alone do not schedule collection. The first removal schedules a microtask. Further removals share one trailing collection per second. Explicit collection and release-buffer eviction still run independently and satisfy any pending sweep. Collection applies to the entire cache, so retain data that must outlive its last reference. The default is off.
 
 ### Shared polling
 

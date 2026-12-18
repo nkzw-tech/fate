@@ -1124,6 +1124,8 @@ export class FateClient<
   private lastCollection?: { requests: number; retained: number; roots: number; store: number };
   private gcPending = false;
   private gcScheduled = false;
+  private nextUnlinkSweep = 0;
+  private unlinkTimer?: ReturnType<typeof setTimeout> | undefined;
   private pendingNetworkRequests = 0;
   // A request stays live through both the render gate and any background read.
   private readonly pendingReads = new Map<RequestDescriptor, number>();
@@ -1271,7 +1273,7 @@ export class FateClient<
     this.gcBufferCacheOnly = options.gcBufferCacheOnly ?? true;
     this.operationLifetime = new OperationLifetime(options.gcReleaseBufferSize ?? 10);
     if (options.gcOnUnlink) {
-      this.store.onUnlink = () => this.scheduleGarbageCollection();
+      this.store.onUnlink = () => this.scheduleUnlinkSweep();
     }
     this.hydrationLimits = resolveHydrationLimits(options.hydrationLimits);
     const hydrationScope =
@@ -6156,6 +6158,24 @@ export class FateClient<
     );
   }
 
+  // A sliding window can detach a record on every frame. Collect the first
+  // removal promptly and coalesce further removals into one trailing sweep.
+  private scheduleUnlinkSweep() {
+    if (this.gcScheduled || this.unlinkTimer !== undefined) {
+      return;
+    }
+    const now = performance.now();
+    if (now >= this.nextUnlinkSweep) {
+      this.nextUnlinkSweep = now + 1000;
+      this.scheduleGarbageCollection();
+    } else {
+      this.unlinkTimer = setTimeout(() => {
+        this.nextUnlinkSweep = performance.now() + 1000;
+        this.gc();
+      }, this.nextUnlinkSweep - now);
+    }
+  }
+
   private scheduleGarbageCollection() {
     if (this.gcScheduled) {
       return;
@@ -6177,6 +6197,10 @@ export class FateClient<
    * memory-management flows.
    */
   gc(): void {
+    if (this.unlinkTimer !== undefined) {
+      clearTimeout(this.unlinkTimer);
+      this.unlinkTimer = undefined;
+    }
     if (
       this.persistence
         ? this.store.hasTransientOptimisticUpdates

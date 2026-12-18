@@ -95,3 +95,27 @@ test('cache-only projections stay alive while mounted without evicting a recentl
   expect(client.store.read(toEntityId('Page', 'a'))).toBeDefined();
   expect(client.store.read(toEntityId('Page', 'b'))).toBeUndefined();
 });
+
+test('bounds collection during rolling window updates and sweeps the final detached child', async () => {
+  vi.useFakeTimers();
+  try {
+    const client = setup();
+    const held = client.retain(request('a'));
+    const write = (id: string) =>
+      client.write('Page', { id: 'a', items: [{ id }] }, new Set(['id', 'items.id']));
+    write('0');
+    const gc = vi.spyOn(client, 'gc');
+    for (let i = 1; i <= 30; i++) {
+      write(String(i));
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(gc).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(gc).toHaveBeenCalledTimes(2);
+    expect(client.store.read(toEntityId('Item', '29'))).toBeUndefined();
+    expect(client.store.read(toEntityId('Item', '30'))).toBeDefined();
+    held.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
