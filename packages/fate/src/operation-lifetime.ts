@@ -74,7 +74,9 @@ export default class OperationLifetime {
     if (!operation.buffered || this.releaseBufferSize <= 0) {
       this.operations.delete(key);
       this.revision++;
-      return true;
+      // A projection dropping its pin did not evict a buffered request.
+      // Collect it on the next sweep instead of sweeping on every row unmount.
+      return this.releaseBufferSize <= 0;
     }
 
     this.releaseBuffer.push(key);

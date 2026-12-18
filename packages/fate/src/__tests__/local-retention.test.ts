@@ -87,8 +87,10 @@ test('cache-only projections stay alive while mounted without evicting a recentl
   const stop = client.observeRequest(request('b'), { mode: 'cache-only' }).subscribe(() => {});
   client.gc();
   expect(client.store.read(toEntityId('Page', 'b'))).toBeDefined();
+  const gc = vi.spyOn(client, 'gc');
   stop();
   await Promise.resolve();
+  expect(gc).not.toHaveBeenCalled();
   client.gc();
   expect(client.store.read(toEntityId('Page', 'a'))).toBeDefined();
   expect(client.store.read(toEntityId('Page', 'b'))).toBeUndefined();
