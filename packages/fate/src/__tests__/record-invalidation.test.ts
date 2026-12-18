@@ -388,3 +388,26 @@ test('a superseded background response cannot renew the age of newer data', asyn
     time.mockRestore();
   }
 });
+
+test.each([false, true])(
+  'an external invalidation fences an older prefetch (cached: %s)',
+  async (cached) => {
+    const { client, fetchQuery } = setup();
+    const request = { post: { view: Title } };
+    if (cached) {
+      await client.request(request);
+    }
+    const older = Promise.withResolvers<Partial<Post>>();
+    fetchQuery.mockReturnValueOnce(older.promise);
+    const pending = client.request(request, { mode: 'network-only' });
+    await vi.waitFor(() => expect(fetchQuery).toHaveBeenCalledTimes(cached ? 2 : 1));
+    client.invalidate([client.ref('Post', '1', Title)]);
+    older.resolve({ id: '1', title: 'Superseded' });
+    await pending;
+    expect(client.store.read('Post:1')?.title).toBe(cached ? 'Title' : undefined);
+    expect(fetchQuery).toHaveBeenCalledTimes(cached ? 2 : 1);
+    fetchQuery.mockResolvedValueOnce({ id: '1', title: 'Current' });
+    await client.request(request);
+    expect(client.store.read('Post:1')?.title).toBe('Current');
+  },
+);
