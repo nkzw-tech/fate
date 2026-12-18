@@ -255,9 +255,14 @@ test.each([true, false])(
   },
 );
 
-test.each(['insert', 'remove'] as const)(
-  'a newer complete owner snapshot supersedes a delayed %s even when it omits the node',
-  async (action) => {
+test.each([
+  ['insert', 2],
+  ['insert', 3],
+  ['remove', 2],
+  ['remove', 3],
+] as const)(
+  'a delayed %s at revision 2 respects complete membership at revision %i',
+  async (action, revision) => {
     const { client, mutate, parent } = await setup();
     const plan = getSelectionPlan(Eager({ category: 'draft' }), null);
     const comment = { content: 'test', id: 'id' };
@@ -281,58 +286,59 @@ test.each(['insert', 'remove'] as const)(
       optimistic: comment,
       view: CommentView,
     });
-    publish(3, before);
+    // The complete authorized result can omit a node before cleanup advances the clock.
+    publish(revision, before);
     response.resolve(
       withOptimisticSnapshot(
-        { __typename: 'Comment', ...comment },
+        { __typename: 'Comment', ...comment, content: 'saved' },
         { membershipRevision: 2, revision: 100 },
       ),
     );
     await pending;
     const actual = await client.readDeferred(post.comments);
     expect(actual.data?.items.map(({ node }) => node.id)).toEqual(before.map(({ id }) => id));
+    expect(client.store.read('Comment:id')?.content).toBe('saved');
   },
 );
 
-test('a complete ordered snapshot retires a confirmed insertion even without an echo', async () => {
-  const { client, mutate, parent } = await setup();
-  const plan = getSelectionPlan(Eager({ category: 'draft' }), null);
-  const publish = (revision: number) =>
-    client.write(
-      'Post',
-      withOptimisticSnapshot({ comments: [], id: 'post' }, { revision }),
-      plan.paths,
-      plan,
-    );
-  publish(1);
-  const post = await parent();
-  mutate.mockResolvedValueOnce(
-    withOptimisticSnapshot(
-      { content: 'test', id: 'second' },
-      { membershipRevision: 3, revision: 1 },
-    ),
-  );
-  await client.mutations.add({
-    input: { content: 'test' },
-    insert: { into: post.comments, position: 'after' },
-    view: CommentView,
-  });
-  mutate.mockResolvedValueOnce(
-    withOptimisticSnapshot(
-      { content: 'test', id: 'first' },
-      { membershipRevision: 2, revision: 1 },
-    ),
-  );
-  await client.mutations.add({
-    input: { content: 'test' },
-    insert: { into: post.comments, position: 'after' },
-    view: CommentView,
-  });
-  const ids = async () =>
-    (await client.readDeferred(post.comments)).data?.items.map(({ node }) => node.id);
-  expect(await ids()).toEqual(['second', 'first']);
-  publish(2);
-  expect(await ids()).toEqual(['second', 'first']);
-  publish(4);
-  expect(await ids()).toEqual([]);
-});
+test.each([3, 4])(
+  'a complete snapshot at revision %i retires unacknowledged inserts without an echo',
+  async (revision) => {
+    const { client, mutate, parent } = await setup();
+    const plan = getSelectionPlan(Eager({ category: 'draft' }), null);
+    const publish = (version: number, comments: Array<{ content: string; id: string }> = []) =>
+      client.write(
+        'Post',
+        withOptimisticSnapshot({ comments, id: 'post' }, { revision: version }),
+        plan.paths,
+        plan,
+      );
+    publish(1);
+    const post = await parent();
+    for (const [id, membershipRevision] of [
+      ['second', 3],
+      ['first', 2],
+      ['third', 3],
+    ] as const) {
+      mutate.mockResolvedValueOnce(
+        withOptimisticSnapshot({ content: 'test', id }, { membershipRevision, revision: 1 }),
+      );
+      await client.mutations.add({
+        input: { content: 'test' },
+        insert: { into: post.comments, position: 'after' },
+        view: CommentView,
+      });
+    }
+    const ids = async () =>
+      (await client.readDeferred(post.comments)).data?.items.map(({ node }) => node.id);
+    // Two deltas can share a revision. Neither describes the other node.
+    expect(await ids()).toEqual(['second', 'first', 'third']);
+    publish(2);
+    expect(await ids()).toEqual(['second', 'first', 'third']);
+    publish(revision);
+    expect(await ids()).toEqual([]);
+    // Access can return before another membership write.
+    publish(revision, [{ content: 'visible again', id: 'second' }]);
+    expect(await ids()).toEqual(['second']);
+  },
+);

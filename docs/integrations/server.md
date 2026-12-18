@@ -555,8 +555,9 @@ return withOptimisticSnapshot(song, {
 ```
 
 An equal or newer playlist snapshot already covers the membership change.
-A delayed receipt can still update the song itself. A receipt covers one
-change, so other songs' pending edits can finish in either order. Send edits
+For example, a viewer can lose access to a song before the playlist revision
+advances. A delayed receipt can still update the song itself. Changes to
+different songs can share a revision and finish in either order. Send edits
 to the same membership in order. Use this option for complete nested lists
 whose explicit targets share one ordering. Root lists and unversioned lists
 retain their usual insertion and removal behavior.
