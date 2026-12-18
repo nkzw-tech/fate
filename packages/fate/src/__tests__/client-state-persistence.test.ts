@@ -665,7 +665,7 @@ test.each(relationshipModes)(
       );
       await first.mutations.choose();
       if (mode === 'new-filter') {
-        expect(JSON.stringify(await storage.scan(''))).toContain('ada');
+        expect(JSON.stringify(await storage.scan(''))).toContain('"ada"');
         const next = make(true);
         try {
           await next.persistence!.ready;
@@ -678,7 +678,7 @@ test.each(relationshipModes)(
         }
       }
       if (mode === 'filtered' || mode === 'new-filter' || mode === 'no-cache-budget') {
-        expect(JSON.stringify(await storage.scan(''))).not.toContain('ada');
+        expect(JSON.stringify(await storage.scan(''))).not.toContain('"ada"');
         return;
       }
       await first.persistence!.clearCache();

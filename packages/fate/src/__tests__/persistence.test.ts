@@ -28,7 +28,9 @@ const setup = (
   options: {
     durable?: boolean;
     durableMutations?: ReadonlyArray<'edit' | 'save'>;
+    extraTypes?: ReadonlyArray<string>;
     filter?: (type: string) => boolean;
+    hydrationScope?: string;
     key?: string;
     maxBytes?: number;
     mutate?: (
@@ -51,6 +53,7 @@ const setup = (
   const mutations = { edit, save: edit };
   const roots = { note: clientRoot('Note') };
   const client = createClient<[typeof roots, typeof mutations]>({
+    hydrationScope: options.hydrationScope,
     mutations,
     persistence: createPersistence({
       filter: options.filter,
@@ -69,7 +72,10 @@ const setup = (
       mutateDurably: options.durable === false ? undefined : mutate,
       supportsAliases: options.supportsAliases,
     },
-    types: [{ fields: { title: 'scalar' }, type: 'Note' }],
+    types: [
+      { fields: { title: 'scalar' }, type: 'Note' },
+      ...(options.extraTypes ?? []).map((type) => ({ type })),
+    ],
   });
   sessions.push(client.persistence!);
   return { client, fetchById, mutate, session: client.persistence!, storage };
@@ -646,6 +652,113 @@ test('multiple clients share one delivery lock and both observe confirmation', a
   await queued(second.session, 0);
   expect(first.client.store.read(noteId)?.title).toBe('B');
   expect(second.client.store.read(noteId)?.title).toBe('B');
+});
+
+const queueEdit = ({ client }: ReturnType<typeof setup>, id: string) => {
+  const edit = client.mutations.edit({ input: { id, title: id } });
+  void edit.catch(() => {});
+  return edit.locallyPersisted;
+};
+
+test.each([
+  ['adding', ['Message'], ['Message', 'Preview']],
+  ['removing', ['Message', 'Preview'], ['Message']],
+  ['renaming', ['Message'], ['Preview']],
+] as const)(
+  '%s an excluded type preserves reads and durable writes across tabs',
+  async (_, before, after) => {
+    const storage = memoryStorage();
+    const open = (extraTypes: ReadonlyArray<string>) =>
+      setup({ extraTypes, filter: (type) => type === 'Note', hydrationScope: 'v1', storage });
+    const first = open(before);
+    const request = { note: { id: '1', view: NoteView } };
+    await first.client.request(request);
+    await first.session.flush();
+    await queueEdit(first, 'before');
+
+    const next = open(after);
+    await next.session.ready;
+    await queueEdit(first, 'older tab');
+    await queueEdit(next, 'newer tab');
+    await next.client.request(request, { mode: 'cache-first' });
+    expect(next.fetchById).not.toHaveBeenCalled();
+    expect(next.client.store.read(noteId)?.title).toBe('Server');
+    first.session.dispose();
+    next.session.dispose();
+
+    const reopened = open(after);
+    await reopened.session.ready;
+    expect(reopened.session.getSnapshot().mutations.map(({ input }) => input)).toEqual(
+      ['before', 'older tab', 'newer tab'].map((id) => ({ id, title: id })),
+    );
+  },
+);
+
+test.each(['base scope', 'first exclusion'] as const)(
+  'changing the %s still blocks stale durable writes with the same included types',
+  async (change) => {
+    const options = {
+      filter: (type: string) => type === 'Note',
+      hydrationScope: 'v1',
+      storage: memoryStorage(),
+    };
+    const first = setup({ ...options, extraTypes: change === 'base scope' ? ['Message'] : [] });
+    await first.session.ready;
+    const next = setup({
+      ...options,
+      extraTypes: ['Message'],
+      hydrationScope: change === 'base scope' ? 'v2' : 'v1',
+    });
+    await next.session.ready;
+    await expect(queueEdit(first, 'stale')).rejects.toThrow('configuration changed in another tab');
+  },
+);
+
+test('legacy excluded names cannot match included names and the reset preserves drafts and edits', async () => {
+  const storage = memoryStorage();
+  const open = (include: string) => {
+    const tab = setup({
+      extraTypes: ['Memo'],
+      filter: (type) => type === include,
+      hydrationScope: 'v1',
+      storage,
+    });
+    const client = tab.client.registerClientSchema(
+      clientSchema({
+        roots: { draft: { id: 'main', type: 'Draft' } },
+        types: {
+          Draft: {
+            defaults: (id) => ({ id, title: '' }),
+            view: dataView<{ id: string; title: string }>('Draft')({ id: true, title: true }),
+          },
+        },
+      }),
+      ({ mutation }) => ({
+        saveDraft: mutation('Draft', {
+          resolve: ({ store }) => store.update('Draft', 'main', { title: 'Local' }),
+        }),
+      }),
+    );
+    return { ...tab, client };
+  };
+  const first = open('Note');
+  await first.client.request({ note: { id: '1', view: NoteView } });
+  await first.client.mutations.saveDraft();
+  await queueEdit(first, 'queued');
+  await first.session.flush();
+  first.session.dispose();
+
+  // 3.1 stored the excluded type names in the second tuple slot.
+  const prefix = `${JSON.stringify(['account:1', 'cache-v2'])}:`;
+  expect(JSON.stringify(await storage.scan(prefix))).toContain('Server');
+  const key = prefix + 'scope';
+  const scope = (await storage.read(key)) as { bytes: number };
+  await storage.writeBatch([[key, { ...scope, value: ['3:v1', '4:Memo'] }]]);
+  const next = open('Memo');
+  await next.session.ready;
+  expect(JSON.stringify(await storage.scan(prefix))).not.toContain('Server');
+  expect(next.client.store.read('Draft:main')?.title).toBe('Local');
+  expect(next.session.getSnapshot().mutations[0].input).toEqual({ id: 'queued', title: 'queued' });
 });
 
 test('a new filter drops old rollback data and preserves the queued edit', async () => {

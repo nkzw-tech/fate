@@ -30,6 +30,7 @@ afterEach(() => {
 });
 
 const roots = { person: clientRoot('Person'), secret: clientRoot('Secret') };
+const onlyPerson = (type: string) => type === 'Person';
 const mutations = {
   rename: mutation<Person, { id: string; name: string; ssn: string }, Person>('Person'),
 };
@@ -146,7 +147,7 @@ test('an excluded record returned by a mutation is not saved', async () => {
 
 test('an allowed parent is saved but reading an excluded child after reload is a miss', async () => {
   const storage = memoryStorage();
-  const filter = vi.fn((type: string) => type === 'Person');
+  const filter = vi.fn(onlyPerson);
   const first = setup(filter, storage);
   const request = { person: { id: 'p1', view: LinkedView } };
   await first.client.request(request);
@@ -162,15 +163,42 @@ test('an allowed parent is saved but reading an excluded child after reload is a
   expect(next.fetchById).toHaveBeenCalledOnce();
 });
 
-test.each([undefined, 1])(
-  'changing the filter removes old data and prevents stale writes (budget %s)',
-  async (maxBytes) => {
+test('rewriting a mixed request skips removed memory-only types', async () => {
+  const storage = memoryStorage();
+  const first = setup(onlyPerson, storage);
+  await first.client.request({
+    person: { id: 'p1', view: NameView },
+    secret: { id: 's1', view: SecretView },
+  });
+  expect(await first.saved()).toContain(NAME);
+
+  const next = createClient({
+    hydrationScope: first.client.dehydrate().scope,
+    persistence: createPersistence({ filter: onlyPerson, key: 'filter', storage }),
+    roots: { person: clientRoot('Person') },
+    types: [{ type: 'Person' }, { type: 'Preview' }],
+  });
+  sessions.push(next.persistence!);
+  await next.request({ person: { id: 'p1', view: NameView } }, { mode: 'cache-first' });
+  expect(next.store.read('Person:p1')?.name).toBe(NAME);
+  next.deleteRecord('Person', 'p1');
+  await next.persistence!.flush();
+  expect(await first.saved()).not.toContain(NAME);
+});
+
+test.each([
+  [undefined, undefined],
+  [undefined, 1],
+  [(type: string) => type === 'Secret', undefined],
+] as const)(
+  'changing the filter removes old data and prevents stale writes (filter %s, budget %s)',
+  async (filter, maxBytes) => {
     const storage = memoryStorage();
-    const old = setup(undefined, storage);
+    const old = setup(filter, storage);
     const request = { secret: { id: 's1', view: SecretView } };
     await old.client.request(request);
     expect(await old.saved()).toContain(SECRET);
-    const next = setup((type) => type !== 'Secret', storage, maxBytes);
+    const next = setup(filter ? () => false : (type) => type !== 'Secret', storage, maxBytes);
     await next.client.persistence!.ready;
     expect(await next.saved()).not.toContain(SECRET);
     await old.client.persistence!.clearCache();

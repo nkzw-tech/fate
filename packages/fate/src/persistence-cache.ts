@@ -487,7 +487,7 @@ export class PersistenceCache {
   }
 
   private readonly prefix: string;
-  private readonly scope: string | readonly [string, string];
+  private readonly scope: string | readonly [string, 'include', string];
   private readonly scopeBytes: number;
   readonly canStoreScope: boolean;
   readonly excluded?: ReadonlySet<string>;
@@ -537,14 +537,20 @@ export class PersistenceCache {
     // Earlier caches may contain fields resolved with root or sibling arguments.
     this.scope = '3:' + client.getPersistenceScope();
     if (filter) {
-      // Codegen registers these same names in ClientTypes.
-      const excluded = [...client.getPersistenceTypes()].filter(
-        (type) => !filter(type as ServerTypeName),
-      );
-      if (excluded.length) {
-        this.excluded = new Set(excluded);
-        // A policy change invalidates the read cache, independently of queued mutations.
-        this.scope = [this.scope, keyParts(excluded.sort())];
+      const included: Array<string> = [];
+      const excluded = new Set<string>();
+      for (const type of client.getPersistenceTypes().keys()) {
+        // Codegen registers these same names in ClientTypes.
+        if (filter(type as ServerTypeName)) {
+          included.push(type);
+        } else {
+          excluded.add(type);
+        }
+      }
+      if (excluded.size) {
+        this.excluded = excluded;
+        // Keep memory-only types out of the scope and distinguish legacy exclusion lists.
+        this.scope = [this.scope, 'include', keyParts(included.sort())];
       }
     }
     this.prefix = `${JSON.stringify([key, 'cache-v2'])}:`;
@@ -1187,13 +1193,16 @@ export class PersistenceCache {
         queue.push({ id, paths, plan, prefix });
       }
     };
+    // Saved requests and child IDs can still name memory-only types from another tab.
+    const types = this.client.getPersistenceTypes();
     for (const item of request.items) {
       // A raw entity value can include unnormalized children of any type.
       if (
         this.excluded &&
         (item.kind === 'value'
           ? item.type !== '__value__'
-          : this.excluded.has(item.type) && !this.client.getTypeConfig(item.type).possibleTypes)
+          : !types.has(item.type) ||
+            (this.excluded.has(item.type) && !types.get(item.type)?.possibleTypes))
       ) {
         filtered = true;
         continue;
@@ -1241,13 +1250,14 @@ export class PersistenceCache {
     for (let index = 0; index < queue.length; index++) {
       const { id, plan, prefix } = queue[index];
       const { type } = parseEntityId(id);
-      if (this.excluded?.has(type)) {
+      const config = this.excluded ? types.get(type) : this.client.getTypeConfig(type);
+      if (!config || this.excluded?.has(type)) {
         // Excluded children prevent restoration but have no claims to renew.
         filtered = true;
         continue;
       }
       const local = this.client.isClientOwnedType(type);
-      const locator = getRefetchFields(this.client.getTypeConfig(type).refetch);
+      const locator = getRefetchFields(config.refetch);
       const selected = locator.size
         ? [...new Set([...queue[index].paths, ...locator])]
         : queue[index].paths;

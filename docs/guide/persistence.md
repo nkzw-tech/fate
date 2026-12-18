@@ -84,7 +84,9 @@ fate calls the filter once per registered server type when creating the client. 
 
 An inbox item can still save a reference to a private message by ID. After a reload, a view that needs the message fetches it again. Saving stops at an excluded record. Embedded fields follow their parent. [Client state](/guide/client-state) relationships keep only the ID for excluded types, or for all server types when `maxBytes` cannot fit the cache metadata. If refetching needs another field, load the record through its root query first.
 
-Keep the filter consistent across tabs sharing a persistence key. Changing the set of excluded types clears the saved read cache and preserves client state and queued edits. Reload older tabs before saving more changes.
+Tabs sharing a persistence key can keep using the same filtered cache when you add, remove or rename memory-only types, as long as the included types and `hydrationScope` stay the same. Default and generated scopes can change when the schema changes.
+
+Changing which types you save, starting to exclude types or removing the last exclusion resets the read cache. Upgrading a filtered cache from 3.1.0 or earlier also resets it once. Saved client state and compatible queued edits survive the reset. Reload older tabs before saving more changes.
 
 The filter applies to normalized server records. Request arguments, IDs, cursors, value roots and data copied into client state can still be stored. Durable mutations save their inputs and optimistic patches. Use [`persist: false`](#skipping-persistence) for a mutation whose input must stay in memory.
 

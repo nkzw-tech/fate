@@ -1755,8 +1755,8 @@ export class FateClient<
   }
 
   /** @internal */
-  getPersistenceTypes() {
-    return this.types.keys();
+  getPersistenceTypes(): ReadonlyMap<string, TypeConfig> {
+    return this.types;
   }
 
   /** @internal */
