@@ -333,6 +333,7 @@ export function usePageRequestObserver<const R extends Request>(
           if (
             connected &&
             resumeOnShow &&
+            state.data === undefined &&
             (state.status === 'missing' ||
               (state.error instanceof Error && state.error.name === 'AbortError'))
           ) {

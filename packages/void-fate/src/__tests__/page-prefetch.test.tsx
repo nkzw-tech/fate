@@ -830,3 +830,26 @@ test('a cancelled hidden read does not prevent a later cold open', async () => {
   await act(async () => renderEditor('visible', <Editor />));
   expect(container.textContent).toBe('fresh');
 });
+
+test('a live update replaces a hidden editor refresh without another read', async () => {
+  await setup(makeClient(8));
+  let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
+  function Editor() {
+    page = usePageRequestObserver(request);
+    return <p>{useView(Detail, page.data?.post)?.body}</p>;
+  }
+  await act(async () => renderEditor('visible', <Editor />));
+  fetchById.mockImplementationOnce(() => new Promise(() => {}));
+  await act(async () => {
+    void page.observer
+      .getSnapshot()
+      .refetch()
+      .catch(() => {});
+  });
+  await act(async () => renderEditor('hidden', <Editor />));
+  client.write('Post', { ...post, body: 'live' }, new Set(['title', 'body']));
+  page.cancel();
+  await act(async () => renderEditor('visible', <Editor />));
+  expect(container.textContent).toBe('live');
+  expect(fetchById).toHaveBeenCalledTimes(2);
+});
