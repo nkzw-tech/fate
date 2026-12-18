@@ -2,6 +2,8 @@ import type { RequestOptions } from './client.ts';
 import { isFieldFailure } from './field-errors.ts';
 
 export type RequestStateOptions = Omit<RequestOptions, 'mode'> & {
+  /** Cancel pending work when the last subscriber leaves. Defaults to false. */
+  cancelOnUnsubscribe?: boolean | undefined;
   enabled?: boolean | undefined;
   mode?: RequestOptions['mode'] | 'cache-only';
 };
@@ -20,6 +22,7 @@ export type RequestObserver<T> = Readonly<{
 }>;
 
 export const createRequestObserver = <T>({
+  cancelOnUnsubscribe,
   enabled,
   getSignal,
   mode,
@@ -29,6 +32,7 @@ export const createRequestObserver = <T>({
   start,
   subscribe,
 }: {
+  cancelOnUnsubscribe: boolean;
   enabled: boolean;
   getSignal: () => AbortSignal | undefined;
   mode: NonNullable<RequestStateOptions['mode']>;
@@ -40,12 +44,13 @@ export const createRequestObserver = <T>({
   subscribe: (listener: () => void) => () => void;
 }): RequestObserver<T> => {
   const cacheOnly = mode === 'cache-only';
-  const listeners = new Set<() => void>();
+  const listeners = new Set<{ listener: () => void }>();
   let snapshot: RequestState<T> | undefined;
   let requestError: unknown;
   let fetching = false;
   let started = false;
-  let executionSignal: AbortSignal | undefined;
+  let reader: AbortSignal | undefined;
+  let release: AbortController | undefined;
   let releasedWithData = false;
   let inFlight: Promise<T> | undefined;
   let completed = false;
@@ -95,7 +100,7 @@ export const createRequestObserver = <T>({
   const notify = () => {
     const previous = snapshot;
     if (getSnapshot() !== previous) {
-      for (const listener of listeners) {
+      for (const { listener } of listeners) {
         listener();
       }
     }
@@ -109,8 +114,10 @@ export const createRequestObserver = <T>({
     }
     // A queued refetch belongs to the reader who requested it, even if the
     // observer gets a new signal before the transport starts.
-    const signal = getSignal();
-    executionSignal = signal;
+    reader = getSignal();
+    release = cancelOnUnsubscribe ? new AbortController() : undefined;
+    const signal =
+      release && reader ? AbortSignal.any([reader, release.signal]) : (reader ?? release?.signal);
     started = true;
     fetching = true;
     requestError = undefined;
@@ -138,7 +145,8 @@ export const createRequestObserver = <T>({
   return {
     getSnapshot,
     subscribe(listener) {
-      listeners.add(listener);
+      const subscription = { listener };
+      listeners.add(subscription);
       if (listeners.size === 1 && enabled) {
         retained = retain();
         unsubscribe = subscribe(notify);
@@ -161,36 +169,44 @@ export const createRequestObserver = <T>({
         if (!started && !cacheOnly) {
           // Automatic work reports failures through the snapshot; explicit refetches reject.
           void execute(false).catch(() => {});
-        } else if (
-          !cacheOnly &&
-          (releasedWithData || executionSignal?.aborted) &&
-          getSnapshot().data === undefined
-        ) {
-          // A released result can be collected. A replacement reader can
-          // also arrive before the previous reader's cancellation settles.
+        } else if (!cacheOnly && (releasedWithData || reader?.aborted || release?.signal.aborted)) {
+          // A replacement reader may arrive while cancellation is settling.
           const signal = getSignal();
-          const restoreMissing = () => {
+          const resume = () => {
             if (!listeners.size || signal?.aborted || inFlight) {
               return;
             }
-            const { error, status } = getSnapshot();
-            if (
-              (releasedWithData && status === 'missing') ||
-              (status === 'error' && executionSignal?.aborted && error === executionSignal.reason)
+            const { data, error, status } = getSnapshot();
+            const interrupted = release?.signal.aborted && error === release.signal.reason;
+            const cancelled = reader?.aborted && error === reader.reason;
+            if (interrupted && !reader?.aborted) {
+              void execute(data !== undefined).catch(() => {});
+            } else if (
+              data === undefined &&
+              ((releasedWithData && (status === 'missing' || interrupted || cancelled)) ||
+                (!cancelOnUnsubscribe && cancelled))
             ) {
               void execute(false).catch(() => {});
             }
           };
           if (inFlight) {
-            void inFlight.catch(restoreMissing);
+            void inFlight.catch(resume);
           } else {
-            restoreMissing();
+            resume();
           }
         }
       }
       return () => {
-        listeners.delete(listener);
-        if (!listeners.size) {
+        if (listeners.delete(subscription) && !listeners.size) {
+          // A synchronous reconnect (including React StrictMode) keeps the same execution.
+          if (release && inFlight) {
+            const current = release;
+            queueMicrotask(() => {
+              if (!listeners.size && inFlight && release === current) {
+                current.abort();
+              }
+            });
+          }
           releasedWithData = snapshot?.data !== undefined;
           unsubscribe?.();
           unsubscribe = undefined;

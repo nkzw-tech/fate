@@ -582,3 +582,33 @@ test('a queued observer read keeps its signal when the next reader arrives befor
   expect(fetchQuery).toHaveBeenCalledOnce();
   release();
 });
+
+test.each([false, true])(
+  'final observer unsubscribe respects cancelOnUnsubscribe: %s',
+  async (cancelOnUnsubscribe) => {
+    const { client, fetchQuery } = setup();
+    const result = Promise.withResolvers<{ id: string; name: string }>();
+    fetchQuery.mockReturnValueOnce(result.promise);
+    const observer = client.observeRequest(request, { cancelOnUnsubscribe });
+    const listener = vi.fn();
+    const first = observer.subscribe(listener);
+    const second = observer.subscribe(listener);
+    const pending = observer.getSnapshot().refetch();
+    await vi.waitFor(() => expect(fetchQuery).toHaveBeenCalledOnce());
+    first();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(observer.getSnapshot().isFetching).toBe(true);
+    second();
+    await Promise.resolve();
+    result.resolve({ id: '1', name: 'Ada' });
+    if (cancelOnUnsubscribe) {
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    } else {
+      await pending;
+    }
+    const release = observer.subscribe(() => {});
+    await vi.waitFor(() => expect(observer.getSnapshot().status).toBe('ready'));
+    expect(fetchQuery).toHaveBeenCalledTimes(cancelOnUnsubscribe ? 2 : 1);
+    release();
+  },
+);

@@ -287,7 +287,7 @@ export type PageRequestObserver<R extends Request> = Readonly<{
  */
 export function usePageRequestObserver<const R extends Request>(
   request: CheckedRequest<PageRoots, R>,
-  options?: Omit<RequestStateOptions, 'signal'>,
+  options?: Omit<RequestStateOptions, 'cancelOnUnsubscribe' | 'signal'>,
 ): PageRequestObserver<R> {
   const client = useFateClient<[PageRoots, any]>();
   const pageMode = useContext(PageMode);
@@ -296,61 +296,27 @@ export function usePageRequestObserver<const R extends Request>(
   const mode = options?.mode ?? pageMode ?? client.requestMode;
   const policy = typeof mode === 'object' ? mode.staleAfter : mode;
   const maxAge = options?.persist?.maxAge;
-  const { attach, cancel, observer } = useMemo(() => {
+  const { cancel, observer } = useMemo(() => {
     const visit = signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined;
     // A pending request still needs a reader of its own if the link expires.
     const shared = visit?.has(key) && !visit.pending(key);
     let reader: AbortController | undefined;
     const observer = client.observeRequest<R>(request, {
       ...options,
+      cancelOnUnsubscribe: true,
       mode: shared && mode !== 'network-only' && mode !== 'cache-only' ? 'cache-first' : mode,
       get signal() {
         return (reader ??= new AbortController()).signal;
       },
     });
-    let connected = false;
-    let interrupted: AbortSignal | undefined;
     const cancel = () => {
-      interrupted = undefined;
       reader?.abort();
       reader = undefined;
     };
-    const attach = () => {
-      connected = true;
-      // The observer restores a missing result. Only Activity can tell a
-      // paused refresh of visible data from an explicit cancellation.
-      const state = observer.getSnapshot();
-      if (interrupted && state.data !== undefined) {
-        const resume = () => {
-          const current = observer.getSnapshot();
-          if (connected && interrupted && current.error === interrupted.reason) {
-            interrupted = undefined;
-            void current.refetch().catch(() => {});
-          }
-        };
-        if (state.isFetching) {
-          void state.refetch().catch(resume);
-        } else {
-          resume();
-        }
-      }
-      return () => {
-        connected = false;
-        // StrictMode reconnects synchronously.
-        queueMicrotask(() => {
-          if (!connected && reader && observer.getSnapshot().isFetching) {
-            interrupted = reader.signal;
-            reader.abort();
-            reader = undefined;
-          }
-        });
-      };
-    };
-    return { attach, cancel, observer };
+    return { cancel, observer };
     // A layout that keeps this request across child navigations keeps its observer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, key, maxAge, options?.enabled, options?.timeout, policy]);
-  useLayoutEffect(attach, [attach]);
   const read = () => observer.getSnapshot().data;
   const data = useSyncExternalStore(observer.subscribe, read, () => undefined);
   return { cancel, data, observer };

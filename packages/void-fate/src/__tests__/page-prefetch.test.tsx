@@ -2,7 +2,7 @@
  * @vitest-environment happy-dom
  */
 import { clientRoot, createClient, defer, toEntityId, view } from '@nkzw/fate';
-import { Activity, act, StrictMode } from 'react';
+import { Activity, act, StrictMode, useLayoutEffect } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
@@ -904,4 +904,47 @@ test('a hidden editor resumes an interrupted revalidation when it still has stal
   await showEditor('visible');
   expect(container.textContent).toBe('fresh');
   expect(fetchById).toHaveBeenCalledTimes(2);
+});
+
+test('a second subscriber keeps a cold editor request alive while hidden', async () => {
+  await setup();
+  const pending = Promise.withResolvers<Array<Partial<Post>>>();
+  fetchById.mockReturnValueOnce(pending.promise);
+  let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
+  function Editor() {
+    page = usePageRequestObserver(request);
+    return <p>{useView(Detail, page.data?.post)?.body}</p>;
+  }
+  await act(async () => renderEditor('visible', <Editor />));
+  const unsubscribe = page.observer.subscribe(() => {});
+  onTestFinished(unsubscribe);
+  await act(async () => renderEditor('hidden', <Editor />));
+  await act(async () => pending.resolve([post]));
+  await act(async () => renderEditor('visible', <Editor />));
+  expect(container.textContent).toBe('fresh');
+  expect(fetchById).toHaveBeenCalledOnce();
+});
+
+test('explicit cancellation in a reveal layout effect suppresses an interrupted cold read', async () => {
+  await setup();
+  fetchById.mockImplementationOnce(() => new Promise(() => {}));
+  let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
+  function Editor({ stop }: { stop?: boolean }) {
+    page = usePageRequestObserver(request);
+    const { cancel } = page;
+    useLayoutEffect(() => {
+      if (stop) {
+        cancel();
+      }
+    }, [cancel, stop]);
+    return <p>{useView(Detail, page.data?.post)?.body}</p>;
+  }
+  await act(async () => renderEditor('visible', <Editor />));
+  await act(async () => renderEditor('hidden', <Editor />));
+  await act(async () => renderEditor('visible', <Editor stop />));
+  expect(fetchById).toHaveBeenCalledOnce();
+  await act(async () => {
+    await page.observer.getSnapshot().refetch();
+  });
+  expect(container.textContent).toBe('fresh');
 });

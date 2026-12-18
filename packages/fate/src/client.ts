@@ -5347,6 +5347,7 @@ export class FateClient<
     const mode = options.mode ?? this.requestMode;
     const descriptor = this.createRequestDescriptor(request, options);
     return createRequestObserver({
+      cancelOnUnsubscribe: options.cancelOnUnsubscribe === true,
       enabled: options.enabled !== false,
       getSignal: () => options.signal,
       mode,
