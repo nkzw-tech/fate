@@ -24,7 +24,7 @@
   "dependencies": {
     "@nkzw/fate": "latest",
     "@void/react": "1.18.0",
-    "fbtee": "^6.0.2",
+    "fbtee": "^7.0.0",
     "graphql-sse": "^2.6.4",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
@@ -35,9 +35,9 @@
   },
   "devDependencies": {
     "@nkzw/eslint-plugin": "^3.0.0",
-    "@nkzw/fbtee-compiler": "^6.0.2",
+    "@nkzw/fbtee-compiler": "^7.0.0",
     "@nkzw/oxlint-config": "^4.2.1",
-    "@nkzw/vite-plugin-fbtee": "^6.0.2",
+    "@nkzw/vite-plugin-fbtee": "^7.0.0",
     "@oxc-node/core": "^1.0.4",
     "@swc/core": "^1.16.31",
     "@tailwindcss/vite": "^4.3.5",

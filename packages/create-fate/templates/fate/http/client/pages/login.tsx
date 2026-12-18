@@ -83,7 +83,7 @@ export default function LoginPage() {
           <Card className="w-84">
             <p>
               <fbt desc="Login details">
-                Try one of the
+                Try one of the{' '}
                 <Stack
                   alignCenter
                   as="a"
@@ -93,8 +93,7 @@ export default function LoginPage() {
                   rel="noreferrer"
                   target="_blank"
                 >
-                  Example Accounts
-                  <ExternalLinkIcon className="h-4 w-4" />
+                  Example Accounts <ExternalLinkIcon className="h-4 w-4" />
                 </Stack>{' '}
                 in the seed data.
               </fbt>
