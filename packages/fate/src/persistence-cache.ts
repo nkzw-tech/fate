@@ -704,15 +704,17 @@ export class PersistenceCache {
       }
       const key = recordKey(id);
       const saved = previousRecords.get(id);
+      const memory = this.client.readRemotePersistenceRecord(id);
+      const disk = memory || saved ? undefined : await this.node(key);
       const before = saved
         ? {
             paths: [...(previousCoverage.get(id) ?? [])],
             record: saved,
             stale: previousStale.get(id),
           }
-        : undefined;
-      const memory = this.client.readRemotePersistenceRecord(id);
-      const disk = memory || before ? undefined : await this.node(key);
+        : disk
+          ? (this.decodeCacheValue(disk.value) as RecordValue)
+          : undefined;
       const recovery = this.recoveryUpdates.get(key);
       const changed = this.pendingNodes.values.has(key);
       const update = changed
@@ -724,6 +726,10 @@ export class PersistenceCache {
           })
         : recovery;
       const incoming = update?.value as RecordValue | undefined;
+      // An empty invalidation patch has no record to checkpoint on its own.
+      if (!before && !memory && incoming?.invalidate && !incoming.paths.length) {
+        continue;
+      }
       const value = update
         ? incoming &&
           (before
@@ -733,9 +739,7 @@ export class PersistenceCache {
                 update.fields ? new Set(update.fields) : undefined,
               )
             : incoming)
-        : (before ??
-          memory ??
-          (disk ? (this.decodeCacheValue(disk.value) as RecordValue) : undefined));
+        : (before ?? memory);
       if (value) {
         records.push([id, value.record]);
         coverage.push([id, value.paths]);
@@ -851,7 +855,9 @@ export class PersistenceCache {
       ) {
         return false;
       }
+      const id = change.kind === 'record' ? recordKey(change.key) : listKey(change.key);
       let selected: Set<string> | undefined;
+      let value: RecordValue | List | undefined;
       if (change.kind === 'record') {
         if (change.invalidated) {
           selected = new Set();
@@ -859,31 +865,40 @@ export class PersistenceCache {
           const fields = new Set(change.patchPaths ?? change.paths);
           selected = fields.size ? fields : undefined;
         }
-        const id = recordKey(change.key);
-        const previous = this.pendingNodes.recordFields.get(id);
+        const previousFields = this.pendingNodes.recordFields.get(id);
         this.pendingNodes.recordFields.set(
           id,
-          selected && (!this.pendingNodes.recordFields.has(id) || previous)
-            ? new Set([...(previous ?? []), ...selected])
+          selected && (!this.pendingNodes.recordFields.has(id) || previousFields)
+            ? new Set([...(previousFields ?? []), ...selected])
             : undefined,
         );
         if (change.referencesChanged) {
           this.pendingNodes.referenceChanges.add(id);
         }
-      }
-      const id = change.kind === 'record' ? recordKey(change.key) : listKey(change.key);
-      const record =
-        change.kind === 'record' ? this.client.readRemotePersistenceRecord(change.key) : undefined;
-      const value =
-        change.kind === 'record'
-          ? record &&
-            (change.invalidated ||
-              (this.pendingNodes.values.get(id) as RecordValue | undefined)?.invalidate)
-            ? { ...record, invalidate: true }
-            : record
-          : this.client.store.readConfirmedList(change.key);
-      if (change.kind === 'list' && !this.pendingNodes.values.has(id)) {
-        this.pendingNodes.listBases.set(id, change.previousList);
+        const previous = this.pendingNodes.values.get(id) as RecordValue | undefined;
+        const record = this.client.readRemotePersistenceRecord(change.key);
+        if (change.invalidated && !record) {
+          // An empty patch invalidates disk coverage. Preserve pending edits and deletions.
+          if (previous) {
+            value = {
+              ...previous,
+              invalidate: true,
+              stale: expandStalePaths(previous.record, previous.paths),
+            };
+          } else if (!this.pendingNodes.values.has(id)) {
+            value = { invalidate: true, paths: [], record: {} };
+          }
+        } else {
+          value =
+            record && (change.invalidated || previous?.invalidate)
+              ? { ...record, invalidate: true }
+              : record;
+        }
+      } else {
+        value = this.client.store.readConfirmedList(change.key);
+        if (!this.pendingNodes.values.has(id)) {
+          this.pendingNodes.listBases.set(id, change.previousList);
+        }
       }
       this.pendingNodes.values.set(id, value);
       if (this.capturing) {
@@ -1385,8 +1400,13 @@ export class PersistenceCache {
             const value = node.value as RecordValue;
             (state.store.records as Array<unknown>).push([id, value.record]);
             (state.store.coverage as Array<unknown>).push([id, value.paths]);
-            if (value.stale) {
-              (state.store.stale as Array<unknown>).push([id, value.stale]);
+            // A notification can arrive while this read holds the storage lock.
+            const pending = this.pendingNodes.values.get(key) as RecordValue | undefined;
+            const stale = pending?.invalidate
+              ? expandStalePaths(value.record, value.paths)
+              : value.stale;
+            if (stale) {
+              (state.store.stale as Array<unknown>).push([id, stale]);
             }
           } else if (key.startsWith('l:')) {
             (state.store.lists as Array<unknown>).push([id, node.value]);

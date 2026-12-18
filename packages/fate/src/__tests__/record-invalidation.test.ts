@@ -505,3 +505,59 @@ test('abandoning a late reader leaves the original query alone', async () => {
   expect(fetchQuery).toHaveBeenCalledOnce();
   expect(client.store.read('Post:1')?.title).toBeUndefined();
 });
+
+test.each(['before restore', 'during restore', 'before reload', 'after GC'])(
+  'external invalidation reaches a disk-only record %s',
+  async (when) => {
+    const storage = memoryStorage();
+    const create = () => setup(createPersistence({ key: 'external', storage }));
+    const first = create();
+    await first.client.request(post);
+    await first.client.persistence!.flush();
+    first.client.persistence!.dispose();
+
+    let current = create();
+    try {
+      await current.client.persistence!.ready;
+      const invalidate = () => current.client.invalidate([current.client.ref('Post', '1', Title)]);
+      if (when === 'after GC') {
+        current.client.write('Post', { id: '1', title: 'Pending edit' }, new Set(['title']));
+        current.client.gc();
+        expect(current.client.store.read('Post:1')).toBeUndefined();
+      }
+      if (when === 'during restore') {
+        const read = storage.read;
+        storage.read = async (key) => {
+          const value = await read(key);
+          if (key.endsWith('node:r:Post:1')) {
+            storage.read = read;
+            invalidate();
+          }
+          return value;
+        };
+      } else {
+        invalidate();
+      }
+      if (when === 'before reload') {
+        await current.client.persistence!.flush();
+        current.client.persistence!.dispose();
+        current = create();
+      }
+
+      current.fetchById.mockImplementationOnce(async () => {
+        expect(current.client.store.read('Post:1')?.title).toBe(
+          when === 'after GC' ? 'Pending edit' : 'Title',
+        );
+        return [{ id: '1', title: 'Latest' }];
+      });
+      await current.client.request(title);
+      expect(current.client.store.read('Post:1')?.title).toBe('Latest');
+      await current.client.request(title);
+      expect(current.fetchById).toHaveBeenCalledOnce();
+      await current.client.request(content);
+      expect(current.fetchById).toHaveBeenCalledTimes(2);
+    } finally {
+      current.client.persistence!.dispose();
+    }
+  },
+);

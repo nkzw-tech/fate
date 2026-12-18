@@ -1703,8 +1703,9 @@ export class Store {
     const paths = includePath ? covered?.filter(includePath) : covered;
     if (paths?.length) {
       this.stalePaths.set(id, paths);
-      this.publishChange({ invalidated: true, key: id, kind: 'record', referencesChanged: false });
     }
+    // Persistence can have coverage even when the record isn't in memory.
+    this.publishChange({ invalidated: true, key: id, kind: 'record', referencesChanged: false });
   }
 
   /** @internal Only restore staleness for fields supplied by the incoming cache. */
