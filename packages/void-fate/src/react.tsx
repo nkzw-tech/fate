@@ -255,8 +255,7 @@ const destination = ({ pathname, search }: URL) => pathname + search;
 
 // Actions clear Void's prefetch. Keep the existing reader on the same page
 // until another visit supplies a new signal or the destination changes.
-function usePageVisit() {
-  const router = useRouter();
+function usePageVisit(router: ReturnType<typeof useRouter>) {
   const { prefetchSignal } = router;
   const [visit, setVisit] = useState(
     () => prefetchSignal && { signal: prefetchSignal, url: destination(router.url) },
@@ -287,11 +286,16 @@ export function usePageRequest<const R extends Request>(
   const client = useFateClient();
   const pageMode = useContext(PageMode);
   const mode = options?.mode ?? pageMode;
-  const signal = usePageVisit();
+  const router = useRouter();
+  const { prefetchScope } = router;
+  const signal = usePageVisit(router);
   const maxAge = options?.persist?.maxAge;
   const revalidated = useMemo(
-    () => (signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined),
-    [client, signal, maxAge],
+    () =>
+      prefetchScope && signal && !signal.aborted
+        ? requestsFor({ prefetchScope }, client, signal, maxAge)
+        : undefined,
+    [prefetchScope, client, signal, maxAge],
   );
   return useRequest<R, PageRoots>(request, {
     deferred: options?.deferred,

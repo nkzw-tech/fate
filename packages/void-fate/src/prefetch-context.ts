@@ -26,7 +26,7 @@ export default function prefetchContext(context: PrefetchContextOptions) {
       ): Promise<void> {
         signal.throwIfAborted();
         const client = getPageClient(context);
-        const reads = requestsFor(client, signal, options?.persist?.maxAge);
+        const reads = requestsFor(context, client, signal, options?.persist?.maxAge);
         const key = client.getRequestKey(request, options);
         if (!reads.has(key)) {
           const reader = new AbortController();

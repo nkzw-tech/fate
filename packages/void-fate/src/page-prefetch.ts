@@ -7,7 +7,8 @@ type Session = {
   visits: WeakMap<AbortSignal, Map<number | undefined, PageRequests>>;
 };
 
-const sessions = new WeakMap<Client, Session>();
+// A supplied client can serve more than one router at the same time.
+const sessions = new WeakMap<object, WeakMap<Client, Session>>();
 const providers = new WeakMap<object, Set<Client>>();
 
 export function registerPageClient({ prefetchScope }: PrefetchContextOptions, client: Client) {
@@ -19,8 +20,10 @@ export function registerPageClient({ prefetchScope }: PrefetchContextOptions, cl
   clients.add(client);
   return () => {
     clients.delete(client);
-    sessions.get(client)?.lifetime.abort();
-    sessions.delete(client);
+    const scoped = sessions.get(prefetchScope);
+    const session = scoped?.get(client);
+    scoped?.delete(client);
+    session?.lifetime.abort();
   };
 }
 
@@ -113,11 +116,21 @@ class PageRequests {
   }
 }
 
-export function requestsFor(client: Client, signal: AbortSignal, maxAge?: number) {
-  let session = sessions.get(client);
+export function requestsFor(
+  { prefetchScope }: PrefetchContextOptions,
+  client: Client,
+  signal: AbortSignal,
+  maxAge?: number,
+) {
+  let scoped = sessions.get(prefetchScope);
+  if (!scoped) {
+    scoped = new WeakMap();
+    sessions.set(prefetchScope, scoped);
+  }
+  let session = scoped.get(client);
   if (!session) {
     session = { lifetime: new AbortController(), visits: new WeakMap() };
-    sessions.set(client, session);
+    scoped.set(client, session);
   }
   let policies = session.visits.get(signal);
   if (!policies) {

@@ -663,3 +663,35 @@ test('an expiring link does not cancel a mounted page refresh', async () => {
   });
   expect(container.textContent).toBe('refreshed');
 });
+
+test('unmounting one router only cancels its own prefetches on a shared client', async () => {
+  const shared = makeClient();
+  root = createRoot(container);
+  const other = createRoot(document.createElement('div'));
+  const first = { prefetchScope: {} };
+  const second = router.prefetchScope;
+  const mount = (target: typeof root) =>
+    act(async () => target.render(<VoidFateClient client={shared}>{null}</VoidFateClient>));
+  try {
+    router.prefetchScope = first.prefetchScope;
+    await mount(other);
+  } finally {
+    router.prefetchScope = second;
+  }
+  await mount(root);
+
+  const response = Promise.withResolvers<Array<typeof post>>();
+  fetchById.mockReturnValueOnce(response.promise).mockReturnValueOnce(response.promise);
+  const abandoned = prefetchContext(first).fate.request(new AbortController().signal, {
+    post: { id: '2', view: Detail },
+  });
+  const active = context.fate.request(new AbortController().signal, request);
+  const results = Promise.allSettled([abandoned, active]);
+  await act(async () => other.unmount());
+  response.resolve([post]);
+  expect(await results).toMatchObject([
+    { reason: { name: 'AbortError' }, status: 'rejected' },
+    { status: 'fulfilled' },
+  ]);
+  expect(shared.store.read('Post:1')?.body).toBe('fresh');
+});
