@@ -11,7 +11,7 @@ import {
   type Deferred,
   type ViewRef,
 } from '@nkzw/fate';
-import { act, StrictMode, Suspense, use, useLayoutEffect, useState } from 'react';
+import { act, Activity, StrictMode, Suspense, use, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { FateClient } from '../context.tsx';
@@ -358,6 +358,71 @@ test.each(['network-only', 'stale-while-revalidate'] as const)(
       });
     }
     expect(client.store.read(postId)).toBeUndefined();
+  },
+);
+
+test.each(['cache-first', 'network-only', 'stale-while-revalidate'] as const)(
+  'refetches %s data collected while hidden by <Activity> when revealed',
+  async (mode) => {
+    const fetchList = vi.fn(async () => ({
+      items: [{ cursor: 'c1', node: { __typename: 'Post', content: 'Apple', id: '1' } }],
+      pagination: { hasNext: false, hasPrevious: false },
+    }));
+    const fetchQuery = vi.fn(async () => ({ __typename: 'User', id: 'me', name: 'Ada' }));
+    const client = createClient({
+      gcReleaseBufferSize: 0,
+      roots: { posts: clientRoot('Post'), viewer: clientRoot('User') },
+      transport: { fetchById: vi.fn(), fetchList, fetchQuery },
+      types: [{ type: 'Post' }, { type: 'User' }],
+    });
+    const PostView = view<Post>()({ content: true, id: true });
+    const UserView = view<User>()({ id: true, name: true });
+    const Row = ({ post }: { post: ViewRef<'Post'> }) => useView(PostView, post).content;
+    const Feed = () => {
+      const { posts, viewer } = useRequest(
+        { posts: { list: PostView }, viewer: { view: UserView } },
+        { mode },
+      );
+      const user = useView(UserView, viewer);
+      return (
+        <>
+          {user ? user.name : 'No viewer'}:
+          {posts.map((post) => (
+            <Row key={post.id} post={post} />
+          ))}
+        </>
+      );
+    };
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const render = (visibility: 'hidden' | 'visible') =>
+      act(async () => {
+        root.render(
+          <FateClient client={client}>
+            <Suspense fallback="Loading">
+              <Activity mode={visibility}>
+                <Feed />
+              </Activity>
+            </Suspense>
+          </FateClient>,
+        );
+        await flushAsync();
+      });
+
+    try {
+      await render('visible');
+      expect(container.textContent).toBe('Ada:Apple');
+
+      await render('hidden');
+      expect(client.store.read(toEntityId('Post', '1'))).toBeUndefined();
+
+      await render('visible');
+      expect(container.textContent).toBe('Ada:Apple');
+      expect(fetchList).toHaveBeenCalledTimes(2);
+      expect(fetchQuery).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => root.unmount());
+    }
   },
 );
 

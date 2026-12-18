@@ -41,6 +41,9 @@ export type UseRequestOptions = Omit<RenderOptions, 'mode'> & {
 const readyGate = fulfilledThenable(undefined);
 const noopSubscribe = () => () => {};
 const getClientRender = () => false;
+// Committed readers whose retain was disconnected, for example by a hidden
+// <Activity>, mapped to the read that restores data collected in the meantime.
+const released = new WeakMap<object, PromiseLike<unknown> | null>();
 
 /**
  * Declares the data a screen needs and kicks off fetching, suspending while the
@@ -226,8 +229,44 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     if (active.requestPromise !== readyGate && active.mode !== 'cache-first') {
       active.client.releaseRequestKey(active.requestKey, active.mode, active.requestPromise);
     }
-    return retained.dispose;
+    if (released.has(active) && active.isComplete('cache-first')) {
+      released.delete(active);
+    }
+    return () => {
+      released.set(active, null);
+      retained.dispose();
+    };
   }, [active]);
+
+  // GC can collect a released reader's data after its gate opened. Suspend on
+  // a new read instead of rendering an incomplete result.
+  if (
+    released.has(active) &&
+    active === observed &&
+    active.mode !== 'cache-only' &&
+    !hydrating &&
+    !observer.isComplete('cache-first')
+  ) {
+    let restart = released.get(active);
+    if (!restart) {
+      const prepared = client.prepareRequestForRender(request, options as RequestOptions);
+      const { promise } = prepared;
+      restart = promise;
+      released.set(active, promise);
+      promise.then(
+        () => {
+          if (released.get(active) === promise) {
+            released.delete(active);
+          }
+          if (prepared.mode !== 'cache-first') {
+            client.releaseRequestKey(prepared.requestKey, prepared.mode, promise);
+          }
+        },
+        () => {},
+      );
+    }
+    use(restart);
+  }
 
   use(active.promise);
   return result as RequestResult<O, R> | undefined;
