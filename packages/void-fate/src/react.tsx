@@ -308,9 +308,12 @@ export function usePageRequestObserver<const R extends Request>(
         return reader.signal;
       },
     });
-    let released = false;
+    let connected = false;
+    let resumeOnShow = false;
     const cancel = () => {
-      released = false;
+      // A visible cancellation supersedes recovery. A hidden reader still
+      // needs to check for evicted data the next time its editor opens.
+      resumeOnShow = !connected;
       const stopped = reader;
       stopped.abort();
       // The observer starts an execution in a microtask, even for an immediate refetch.
@@ -320,17 +323,16 @@ export function usePageRequestObserver<const R extends Request>(
         }
       });
     };
-    let connected = false;
     const attach = () => {
       connected = true;
-      if (released && policy !== 'cache-only') {
+      if (resumeOnShow && policy !== 'cache-only') {
         // Activity keeps the observer across hides. On a rapid reveal, join
         // the cancelled execution before deciding whether to restart it.
         const resume = () => {
           const state = observer.getSnapshot();
           if (
             connected &&
-            released &&
+            resumeOnShow &&
             (state.status === 'missing' ||
               (state.error instanceof Error && state.error.name === 'AbortError'))
           ) {
@@ -350,7 +352,6 @@ export function usePageRequestObserver<const R extends Request>(
         queueMicrotask(() => {
           if (!connected) {
             cancel();
-            released = true;
           }
         });
       };

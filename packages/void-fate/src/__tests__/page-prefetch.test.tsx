@@ -811,3 +811,22 @@ test('explicit cancellation supersedes an Activity restart', async () => {
   });
   expect(fetchById).toHaveBeenCalledOnce();
 });
+
+test('a cancelled hidden read does not prevent a later cold open', async () => {
+  await setup(makeClient(0));
+  let cancel!: () => void;
+  function Editor() {
+    const page = usePageRequestObserver(request);
+    cancel = page.cancel;
+    return <p>{useView(Detail, page.data?.post)?.body}</p>;
+  }
+  await act(async () => renderEditor('visible', <Editor />));
+  expect(container.textContent).toBe('fresh');
+  await act(async () => renderEditor('hidden', <Editor />));
+  client.write('Post', { ...post, body: 'live' }, new Set(['title', 'body']));
+  cancel();
+  client.gc();
+  expect(client.store.read('Post:1')).toBeUndefined();
+  await act(async () => renderEditor('visible', <Editor />));
+  expect(container.textContent).toBe('fresh');
+});
