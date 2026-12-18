@@ -137,11 +137,15 @@ export const createRequestObserver = <T>({
     const signal = reader ? AbortSignal.any([reader, release.signal]) : release.signal;
     started = true;
     fetching = true;
-    requestError = undefined;
+    // A retry has not established that a previously rejected result is usable.
+    if (requestError !== undefined && getSnapshot().data === undefined) {
+      requestError = undefined;
+    }
     inFlight = Promise.resolve()
       .then(() => start(refresh, signal))
       .then(
         (data) => {
+          requestError = undefined;
           completed = true;
           return data;
         },

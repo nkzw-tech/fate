@@ -522,6 +522,10 @@ test('tracks the complete stale-while-revalidate lifecycle and reports its backg
       status: 'ready',
     }),
   );
+  const retry = observer.getSnapshot().refetch();
+  expect(observer.getSnapshot().error).toEqual(new Error('Background failure'));
+  await retry;
+  expect(observer.getSnapshot().error).toBeUndefined();
   unsubscribe();
 });
 

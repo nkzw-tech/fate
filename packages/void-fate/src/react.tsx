@@ -278,11 +278,12 @@ const PageMode = createContext<FatePageMode | undefined>(undefined);
 export type PageRequestObserver<R extends Request> = Readonly<{
   cancel: () => void;
   data: RequestResult<PageRoots, R> | undefined;
+  error: unknown;
   observer: RequestObserver<RequestResult<PageRoots, R>>;
 }>;
 
 /**
- * Read a page without suspending its editor. Only data changes render the component.
+ * Read a page without suspending its editor. Data and error changes render the component.
  * The native observer exposes errors, background progress and explicit refreshes.
  */
 export function usePageRequestObserver<const R extends Request>(
@@ -330,7 +331,12 @@ export function usePageRequestObserver<const R extends Request>(
   ]);
   const read = () => observer.getSnapshot().data;
   const data = useSyncExternalStore(observer.subscribe, read, () => undefined);
-  return { cancel, data, observer };
+  const error = useSyncExternalStore(
+    observer.subscribe,
+    () => observer.getSnapshot().error,
+    () => undefined,
+  );
+  return { cancel, data, error, observer };
 }
 
 /** Share Void's prefetch and inherit the closest FatePage's mode by default. */

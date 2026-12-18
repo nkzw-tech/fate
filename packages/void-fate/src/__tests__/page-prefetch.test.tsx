@@ -969,3 +969,42 @@ test.each(['invalidate', 'replace'] as const)(
     stop();
   },
 );
+
+test('a page can hide cached results across a denied refresh and retry without rendering fetch transitions', async () => {
+  await setup();
+  let page!: ReturnType<typeof usePageRequestObserver<typeof request>>;
+  let renders = 0;
+  function Editor() {
+    renders++;
+    page = usePageRequestObserver(request);
+    return <p>{page.error ? 'denied' : page.data?.post.id}</p>;
+  }
+  await act(async () => renderEditor('visible', <Editor />));
+  expect(container.textContent).toBe('1');
+  const before = renders;
+  await act(async () => {
+    await page.observer.getSnapshot().refetch();
+  });
+  expect(renders).toBe(before);
+  fetchById.mockRejectedValueOnce(new Error('denied'));
+  await act(async () => {
+    await page.observer
+      .getSnapshot()
+      .refetch()
+      .catch(() => {});
+  });
+  expect(container.textContent).toBe('denied');
+  const response = Promise.withResolvers<Array<typeof post>>();
+  fetchById.mockReturnValueOnce(response.promise);
+  let retry!: Promise<unknown>;
+  await act(async () => {
+    retry = page.observer.getSnapshot().refetch();
+  });
+  expect(container.textContent).toBe('denied');
+  await act(async () => {
+    response.resolve([post]);
+    await retry;
+  });
+  expect(container.textContent).toBe('1');
+  expect(fetchById).toHaveBeenCalledTimes(4);
+});

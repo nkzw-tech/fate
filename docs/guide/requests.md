@@ -319,7 +319,7 @@ const unsubscribe = observer.subscribe(() => {
 unsubscribe();
 ```
 
-The snapshot contains `data`, `error`, `isFetching`, `status`, and `refetch`. Data contains the same refs as `useRequest`. During a refresh, cached data stays available and `isFetching` is true. A failed refresh sets `error` and keeps the previous data.
+The snapshot contains `data`, `error`, `isFetching`, `status`, and `refetch`. Data contains the same refs as `useRequest`. During a refresh, cached data stays available and `isFetching` is true. A failed refresh sets `error` and keeps the previous data. While that data is cached, a retry keeps the error visible until it succeeds.
 
 Reading a snapshot does not start a request. The first subscription starts an enabled request and retains its data. The last unsubscribe releases that data. If garbage collection removes it, the next subscription loads it again.
 
