@@ -37,11 +37,22 @@ export function getPageClient({ prefetchScope }: PrefetchContextOptions) {
 // The page and the context can arrive in either order. Retain only successful
 // reads. Releasing a failed read could GC stale data before React commits.
 class PageRequests extends Map<string, Promise<unknown> | undefined> {
+  readonly prefetch = new AbortController();
+  private abandon = () => this.prefetch.abort();
+
   constructor(
     private client: Client,
     readonly signal: AbortSignal,
   ) {
     super();
+    signal.addEventListener('abort', this.abandon, { once: true });
+  }
+
+  // Suspense can adopt the pending promises directly, including deferred fields.
+  // Expiring the link still releases its retention, but must not abort the render.
+  forRender() {
+    this.signal.removeEventListener('abort', this.abandon);
+    return this;
   }
 
   track(

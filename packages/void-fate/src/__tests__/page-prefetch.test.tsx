@@ -2,7 +2,7 @@
  * @vitest-environment happy-dom
  */
 import { clientRoot, createClient, defer, toEntityId, view } from '@nkzw/fate';
-import { act } from 'react';
+import { Activity, act } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { useView } from 'react-fate';
@@ -34,7 +34,7 @@ const Summary = view<Post>()({ title: true });
 const request = { post: { id: '1', view: Detail } };
 const post = { body: 'fresh', id: '1', title: 'New' };
 const fetchById = vi.fn(async (): Promise<Array<Partial<Post>>> => [post]);
-const makeClient = (gcReleaseBufferSize?: number, requestMode?: FatePageMode) =>
+const makeClient = (gcReleaseBufferSize?: number, requestMode?: FatePageMode | 'network-only') =>
   createClient({
     gcReleaseBufferSize,
     requestMode,
@@ -650,4 +650,87 @@ test('a non-suspending page can show its editor immediately and share link inten
   });
   expect(container.querySelector('textarea')?.value).toBe('1');
   expect(fetchById).toHaveBeenCalledOnce();
+});
+
+function ObservedPost() {
+  const { data } = usePageRequestObserver(request);
+  return <p>{useView(Detail, data?.post)?.body}</p>;
+}
+
+test('a network-only client checks access even after a completed prefetch', async () => {
+  const controller = await setup(makeClient(0, 'network-only'));
+  await context.fate.request(controller.signal, request);
+  fetchById.mockResolvedValueOnce([{ ...post, body: 'checked' }]);
+  await act(async () =>
+    root.render(
+      <VoidFateClient userId="a">
+        <ObservedPost />
+      </VoidFateClient>,
+    ),
+  );
+  expect(container.textContent).toBe('checked');
+  expect(fetchById).toHaveBeenCalledTimes(2);
+});
+
+const showEditor = (mode: 'hidden' | 'visible') =>
+  act(async () =>
+    root.render(
+      <VoidFateClient userId="a">
+        <Activity mode={mode}>
+          <ObservedPost />
+        </Activity>
+      </VoidFateClient>,
+    ),
+  );
+
+test('a pending editor becomes visible again after Activity hides it', async () => {
+  await setup();
+  fetchById.mockImplementationOnce(() => new Promise(() => {}));
+  await showEditor('visible');
+  await showEditor('hidden');
+  await showEditor('visible');
+  expect(container.textContent).toBe('fresh');
+});
+
+test('cancelling a queued refresh does not start a second fetch', async () => {
+  await setup();
+  let refresh!: () => Promise<void>;
+  function Editor() {
+    const { cancel, observer } = usePageRequestObserver(request);
+    refresh = () => {
+      const pending = observer.getSnapshot().refetch();
+      cancel();
+      return pending.then(() => {});
+    };
+    return null;
+  }
+  await act(async () =>
+    root.render(
+      <VoidFateClient userId="a">
+        <Editor />
+      </VoidFateClient>,
+    ),
+  );
+  await expect(refresh()).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fetchById).toHaveBeenCalledOnce();
+});
+
+test('an expiring link does not cancel the mounted page refresh', async () => {
+  const controller = await setup();
+  await client.request(request);
+  let finish!: () => void;
+  fetchById.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve([{ ...post, body: 'refreshed' }]);
+      }),
+  );
+  const prefetch = context.fate.request(controller.signal, request).catch(() => {});
+  await render();
+  await act(async () => {
+    controller.abort();
+    finish();
+    await prefetch;
+  });
+  expect(container.textContent).toBe('refreshed');
 });

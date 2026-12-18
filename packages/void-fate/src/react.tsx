@@ -293,7 +293,7 @@ export function usePageRequestObserver<const R extends Request>(
   const pageMode = useContext(PageMode);
   const signal = usePageVisit();
   const key = client.getRequestKey(request, options);
-  const mode = options?.mode ?? pageMode;
+  const mode = options?.mode ?? pageMode ?? client.requestMode;
   const policy = typeof mode === 'object' ? mode.staleAfter : mode;
   const maxAge = options?.persist?.maxAge;
   const { cancel, observer } = useMemo(() => {
@@ -309,16 +309,29 @@ export function usePageRequestObserver<const R extends Request>(
       },
     });
     const cancel = () => {
-      reader.abort();
-      reader = new AbortController();
+      const stopped = reader;
+      stopped.abort();
+      // The observer starts an execution in a microtask, even for an immediate refetch.
+      queueMicrotask(() => {
+        if (reader === stopped) {
+          reader = new AbortController();
+        }
+      });
     };
     return { cancel, observer };
     // A layout that keeps this request across child navigations keeps its observer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, key, maxAge, options?.enabled, options?.timeout, policy]);
-  useLayoutEffect(() => cancel, [cancel]);
+  useLayoutEffect(() => {
+    // Activity can reconnect a still mounted editor after its read was aborted.
+    const state = observer.getSnapshot();
+    if (state.error instanceof Error && state.error.name === 'AbortError') {
+      void state.refetch().catch(() => {});
+    }
+    return cancel;
+  }, [cancel, observer]);
   const read = () => observer.getSnapshot().data;
-  const data = useSyncExternalStore(observer.subscribe, read, read);
+  const data = useSyncExternalStore(observer.subscribe, read, () => undefined);
   return { cancel, data, observer };
 }
 
@@ -337,7 +350,7 @@ export function usePageRequest<const R extends Request>(
   const signal = usePageVisit();
   const maxAge = options?.persist?.maxAge;
   const revalidated = useMemo(
-    () => (signal && !signal.aborted ? requestsFor(client, signal, maxAge) : undefined),
+    () => (signal && !signal.aborted ? requestsFor(client, signal, maxAge).forRender() : undefined),
     [client, signal, maxAge],
   );
   return useRequest<R, PageRoots>(request, {

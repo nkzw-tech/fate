@@ -32,7 +32,7 @@ export default function prefetchContext(context: PrefetchContextOptions) {
           const pending = client.request(request, {
             ...options,
             mode: options?.mode ?? 'network-only',
-            signal: reads.signal,
+            signal: reads.prefetch.signal,
           });
           reads.track(
             key,
