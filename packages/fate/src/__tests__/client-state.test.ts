@@ -2339,3 +2339,36 @@ test('a cold memo selection reads its owner once per pass across sibling fields'
     read.mockRestore();
   }
 });
+
+test('sibling memo dependencies reuse the related record only within a read', async () => {
+  type Person = { __typename: 'Person'; id: string; name: string };
+  const person = dataView<Person>('Person')({ id: true, name: true });
+  const selection = dataView<{ id: string; person: Person }>('Selection')({
+    id: true,
+    label: memo<{ id: string }, string>({
+      resolve: (_item, { id, name }) => `${id}: ${name}`,
+      select: { id: field('person.id'), name: field('person.name') },
+    }),
+    person,
+  });
+  const client = createClient({ types: [{ type: 'Person' }] }).registerClientSchema(
+    clientSchema({
+      roots: { selection: { id: 'main', type: 'Selection' } },
+      types: { Selection: { defaults: (id) => ({ id, person: { id: 'a' } }), view: selection } },
+    }),
+  );
+  const Label = view<EntityOf<typeof client, 'Selection'>>()({ label: true });
+  const ref = client.ref('Selection', 'main', Label);
+  client.write('Person', { id: 'a', name: 'Ada' }, new Set(['id', 'name']));
+  const read = vi.spyOn(client.store, 'read');
+  try {
+    expect((await client.readView(Label, ref)).data.label).toBe('a: Ada');
+    expect(
+      read.mock.calls.filter(([id]) => id === toEntityId('Person', 'a')).length,
+    ).toBeLessThanOrEqual(2);
+  } finally {
+    read.mockRestore();
+  }
+  client.write('Person', { id: 'a', name: 'Grace' }, new Set(['name']));
+  expect((await client.readView(Label, ref)).data.label).toBe('a: Grace');
+});
