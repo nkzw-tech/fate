@@ -172,16 +172,40 @@ test('scoped optimistic IDs reconcile with the server ID once in every target', 
   expect(client.store.read(toEntityId('Post', 'temporary'))).toBeUndefined();
 });
 
-test('a mutation returning a different ID than its input inserts the result without replacing the input record', async () => {
-  const { client, first, ids, mutate, second } = setup();
-  await client.request(first);
-  await client.request(second);
-  const ref = client.ref<Post>('Post', 'first', PostView);
-  mutate.mockResolvedValueOnce({ id: 'copy', title: 'Old (copy)' });
-  await client.mutations.duplicate({ input: { id: 'first' }, insert: 'before', view: PostView });
-  expect(ids(first)).toEqual(['copy', 'first']);
-  expect(ids(second)).toEqual(['copy', 'second']);
-  expect((await client.readView(PostView, ref)).data).toMatchObject({ id: 'first', title: 'Old' });
+test.each([undefined, {}, { title: 'Pending' }, { id: 'first', title: 'Pending' }])(
+  'a different mutation result ID preserves the input record (optimistic: %j)',
+  async (optimistic) => {
+    const { client, first, ids, mutate, second } = setup();
+    await client.request(first);
+    await client.request(second);
+    const ref = client.ref<Post>('Post', 'first', PostView);
+    mutate.mockResolvedValueOnce({ id: 'copy', title: 'Old (copy)' });
+    await client.mutations.duplicate({
+      input: { id: 'first' },
+      insert: 'before',
+      optimistic,
+      view: PostView,
+    });
+    expect(ids(first)).toEqual(['copy', 'first']);
+    expect(ids(second)).toEqual(['copy', 'second']);
+    expect((await client.readView(PostView, ref)).data).toMatchObject({
+      id: 'first',
+      title: 'Old',
+    });
+  },
+);
+
+test('a patch without its own ID cannot redirect an uncached input', async () => {
+  const { client, mutate } = setup();
+  const ref = client.ref<Post>('Post', 'original', PostView);
+  mutate.mockResolvedValueOnce({ id: 'copy', title: 'Copy' });
+  await client.mutations.duplicate({
+    input: { id: 'original' },
+    optimistic: { title: 'Pending' },
+    view: PostView,
+  });
+  client.write('Post', { id: 'original', title: 'Original' }, new Set(['id', 'title']));
+  expect((await client.readView(PostView, ref)).data.title).toBe('Original');
 });
 
 test('optimistic copies insert the temporary record instead of the input record', async () => {

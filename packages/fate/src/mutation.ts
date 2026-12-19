@@ -604,8 +604,6 @@ export function prepareMutation(
   const optimisticRecord = optimisticId == null ? optimistic : optimisticWithId;
   const optimisticRecordId = optimisticRecord ? (optimisticId ?? id) : null;
   const inputEntityId = id != null ? toEntityId(entity, id) : null;
-  // The optimistic record's ID is provisional and is replaced by the result's ID. Without an
-  // optimistic record, the input ID names an existing record that a different result must not replace.
   const optimisticEntityId =
     optimisticRecordId != null ? toEntityId(entity, optimisticRecordId) : inputEntityId;
   const optimisticSelection = optimisticRecord
@@ -755,11 +753,20 @@ export function prepareMutation(
               if (!deleteRecord && typeof insert !== 'string') {
                 client.insertMutationTargets(resultEntityId, insert);
               }
-              if (optimisticEntityId && optimisticRecordId != null) {
-                client.resolveOptimisticEntity(optimisticEntityId, resultEntityId);
-              }
-              if (optimisticRecordId != null && optimisticRecordId !== resultId) {
-                client.deleteRecord(entity, optimisticRecordId);
+              // A temporary ID can also be sent in the input. Only redirect it
+              // if the optimistic record supplied it and no confirmed record owns it.
+              if (
+                optimistic &&
+                optimisticEntityId &&
+                optimisticEntityId !== resultEntityId &&
+                !client.store.confirmedRecord(optimisticEntityId)
+              ) {
+                const temporaryId =
+                  id == null ? optimisticId : maybeGetId(config.getId, optimistic);
+                if (temporaryId != null && temporaryId === optimisticId) {
+                  client.resolveOptimisticEntity(optimisticEntityId, resultEntityId);
+                  client.deleteRecord(entity, temporaryId);
+                }
               }
             }
             if (deleteRecord && id != null && deletionRevision === undefined) {
