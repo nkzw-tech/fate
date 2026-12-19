@@ -902,3 +902,59 @@ test('an aborted recovery settles pending list activity even if the transport ig
     dispose();
   }
 });
+
+test('a rejected optimistic insertion rolls back after a page loads while it is pending', async () => {
+  const { client, fetchList, ids, mutate, read } = setup();
+  fetchList.mockResolvedValueOnce(page(['1', '2']));
+  await client.request(request(2));
+  const response = Promise.withResolvers<Item>();
+  mutate.mockReturnValueOnce(response.promise);
+  const pending = client.mutations
+    .add({
+      input: { name: 'New' },
+      insert: { into: read(2)!, position: 'before' },
+      optimistic: { id: 'temp', name: 'New' },
+      view: ItemView,
+    })
+    .catch(() => undefined);
+  fetchList.mockResolvedValueOnce(page(['3', '4'], false));
+  await createConnectionReader(client, windowMetadata(read(2))).load(ItemView, 'forward');
+  expect(ids(2)).toEqual(['temp', '1', '2', '3', '4']);
+  response.reject(new Error('Rejected'));
+  await pending;
+  expect(ids(2)).toEqual(['1', '2', '3', '4']);
+});
+
+test('a rejected optimistic removal rolls back after a page loads while it is pending', async () => {
+  const { client, fetchList, ids, mutate, read } = setup();
+  fetchList.mockResolvedValueOnce(page(['1', '2']));
+  await client.request(request(2));
+  const response = Promise.withResolvers<Item>();
+  mutate.mockReturnValueOnce(response.promise);
+  const list = read(2)!;
+  const pending = client.mutations
+    .add({
+      input: { name: '1' },
+      remove: { from: list, node: list.items[0].node },
+      view: ItemView,
+    })
+    .catch(() => undefined);
+  fetchList.mockResolvedValueOnce(page(['3', '4'], false));
+  await createConnectionReader(client, windowMetadata(read(2))).load(ItemView, 'forward');
+  expect(ids(2)).toEqual(['2', '3', '4']);
+  response.reject(new Error('Rejected'));
+  await pending;
+  expect(ids(2)).toEqual(['1', '2', '3', '4']);
+});
+
+test('rolling back an optimistic deletion restores the record after a page loads', async () => {
+  const { client, fetchList, ids, read } = setup();
+  fetchList.mockResolvedValueOnce(page(['1', '2']));
+  await client.request(request(2));
+  const rollback = client.store.optimisticUpdate(() => client.deleteRecord('Item', '1'));
+  fetchList.mockResolvedValueOnce(page(['3', '4'], false));
+  await createConnectionReader(client, windowMetadata(read(2))).load(ItemView, 'forward');
+  expect(ids(2)).toEqual(['2', '3', '4']);
+  rollback();
+  expect(ids(2)).toEqual(['1', '2', '3', '4']);
+});
