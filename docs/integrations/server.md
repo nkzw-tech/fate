@@ -312,6 +312,25 @@ app.all('/fate/live', handler);
 
 By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The client batches requests made in the same turn, so size the limits for your busiest page.
 
+### Reporting unexpected errors
+
+A batch can return HTTP 200 even when one operation fails. Pass `onError` to `createFateServer` to send the original error to your monitoring service. The response to the client stays the same.
+
+```ts
+const fate = createFateServer({
+  ...serverOptions,
+  onError(error, { kind, name, field }) {
+    logger.error({ error, kind, name, field });
+  },
+});
+```
+
+The second argument is a `FateServerFailure` from `@nkzw/fate/server`. Its `kind` identifies the operation or live subscription, or is `request` for failures such as creating the context. The `name` is the procedure name or entity type when available. With `fieldErrors: true`, `field` identifies the failed field path.
+
+Each failed operation or field is reported separately, even when two operations share a source read. The metadata omits requests, inputs, arguments and record IDs. The original error can still contain sensitive data.
+
+fate skips `FateRequestError` and `FateFieldError`. It doesn't log by default, wait for the handler to finish or propagate errors from the handler. On runtimes that stop work after sending the response, use the runtime's `waitUntil` API to keep asynchronous reporting alive.
+
 ### Limiting request complexity
 
 A page size limit applies to each list separately. A request for 100 posts with 100 comments each can still return 10,000 comments. Set `complexity` on `createFateServer` to limit the combined work of a native HTTP request, including requests through [Void](/integrations/void#server-setup).

@@ -18,6 +18,7 @@ export function createLiveAuthorization<SourceContext, Context extends SourceCon
   nested: ReadonlyMap<string, string>,
   roots: Readonly<Record<string, unknown>>,
   ctx: Context,
+  report: (error: unknown, topic: LiveTopic) => void,
 ) {
   let reads: Map<string, Promise<boolean>> | undefined;
   return async (topic: LiveTopic) => {
@@ -70,7 +71,8 @@ export function createLiveAuthorization<SourceContext, Context extends SourceCon
     };
     try {
       return (await authorize({ canRead, ctx, topic })) === true;
-    } catch {
+    } catch (error) {
+      report(error, topic);
       // A failed source or policy check grants no access to this topic.
       return false;
     }

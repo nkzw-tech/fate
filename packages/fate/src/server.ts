@@ -58,6 +58,7 @@ export type { AnyRecord as FateRecord } from './types.ts';
 export type {
   ContextServer,
   FateServer,
+  FateServerFailure,
   FateServerManifest,
   InferFateAPI,
   NativeFateAPI,

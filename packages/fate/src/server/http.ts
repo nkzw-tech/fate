@@ -2,6 +2,7 @@ import type { FieldError } from '../error-boundary.ts';
 import { isFieldError, publicFieldError } from '../field-errors.ts';
 import { normalizeConnectionArgs } from '../liveTopics.ts';
 import type {
+  FateLiveControlOperation,
   FateLiveControlRequest,
   FateLiveEvent,
   FateLiveMessage,
@@ -38,7 +39,7 @@ import type { SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveSourceByIds, resolveSourcePage } from './executor.ts';
 import type { MutationIdempotency } from './idempotency-types.ts';
 import { createLiveAuthorization, type LiveAuthorization } from './live-authorization.ts';
-import { parseLiveTopic } from './live-topic.ts';
+import { parseLiveTopic, type LiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import { readReferences, referenceScope, type ReferenceScope } from './reference-reads.ts';
@@ -102,10 +103,40 @@ export class FateFieldError extends Error {
   }
 }
 
+type ServerOperation = FateOperation | FateLiveControlOperation;
+type ReportError = (error: unknown, source?: ServerOperation | LiveTopic, field?: string) => void;
+
+export type FateServerFailure = Readonly<{
+  /** Selected field path when fieldErrors is enabled. */
+  field?: string;
+  kind: ServerOperation['kind'] | 'request';
+  /** Entity type for by-ID reads and entity subscriptions, otherwise the procedure name. */
+  name?: string;
+}>;
+
+function describeFailure(source?: ServerOperation | LiveTopic): FateServerFailure {
+  if (!source) {
+    return { kind: 'request' };
+  }
+  switch (source.kind) {
+    case 'unsubscribe':
+      return { kind: 'unsubscribe' };
+    case 'entity':
+    case 'subscribe':
+      return { kind: 'subscribe', name: source.type };
+    case 'global':
+    case 'connection':
+    case 'subscribeConnection':
+      return { kind: 'subscribeConnection', name: source.procedure };
+    default:
+      return { kind: source.kind, name: source.kind === 'byId' ? source.type! : source.name! };
+  }
+}
+
 // Only failed selections need their final indices after pagination and filtering.
 const unchanged = <T>(value: T) => value;
 const failedField = Symbol('failed field');
-const sourceFailures = () => {
+const sourceFailures = (operation: ServerOperation, report: ReportError) => {
   let failed: Set<string> | undefined;
   let publicErrors: Map<symbol, Pick<FieldError, 'code' | 'message'>> | undefined;
   const fieldFailure: FieldFailureHandler = (error, path) => {
@@ -118,6 +149,7 @@ const sourceFailures = () => {
         return marker;
       }
     }
+    report(error, operation, path);
     return failedField;
   };
   const collect = (result: unknown) => {
@@ -361,6 +393,8 @@ type FateServerOptions<
   /** Limit the number of items on each page, including nested connections. */
   maxPageSize?: number | undefined;
   mutations?: ContextualDefinitions<Mutations, MutationDefinition<Context, any, any>> | undefined;
+  /** Observe unexpected failures without changing the response or waiting for the handler. */
+  onError?: ((error: unknown, failure: FateServerFailure) => MaybePromise<void>) | undefined;
   queries?: ContextualDefinitions<Queries, QueryDefinition<Context, any, any>> | undefined;
   roots: Roots;
   sources: SourceResolver<SourceContext>;
@@ -895,6 +929,7 @@ export function createFateServer<
   maxOperations = 250,
   maxPageSize: limitPerPage,
   mutations,
+  onError,
   queries,
   roots,
   sources,
@@ -1011,6 +1046,23 @@ export function createFateServer<
     }
   }
 
+  const report: ReportError = (error, source, field) => {
+    if (!onError || error instanceof FateRequestError || error instanceof FateFieldError) {
+      return;
+    }
+    const failure = describeFailure(source);
+    void Promise.resolve()
+      .then(() => onError(error, field ? { ...failure, field } : failure))
+      .catch(() => {
+        // A failed reporter must not affect the request or live stream.
+      });
+  };
+
+  const operationError = (error: unknown, operation?: ServerOperation) => {
+    report(error, operation);
+    return toProtocolError(error);
+  };
+
   const getContext = async (request: Request, adapterContext?: AdapterContext): Promise<Context> =>
     context ? await context({ adapterContext, request }) : (undefined as Context);
 
@@ -1020,7 +1072,10 @@ export function createFateServer<
     scope?: ReferenceScope & { batchByIds: boolean },
   ): Promise<FateOperationResult> => {
     try {
-      const capture = fieldErrors && operation.kind !== 'mutation' ? sourceFailures() : undefined;
+      const capture =
+        fieldErrors && operation.kind !== 'mutation'
+          ? sourceFailures(operation, report)
+          : undefined;
       const collect = capture?.collect ?? unchanged;
       const input = {
         ...(scope && { [referenceScope]: scope }),
@@ -1166,7 +1221,7 @@ export function createFateServer<
       };
     } catch (error) {
       return {
-        error: toProtocolError(error),
+        error: operationError(error, operation),
         id: operation.id,
         ok: false,
       };
@@ -1264,6 +1319,7 @@ export function createFateServer<
             nested,
             manifest.lists,
             ctx,
+            report,
           )
       : undefined;
   const controls = policy
@@ -1413,7 +1469,9 @@ export function createFateServer<
               selectionArgs: operation.selectionArgs,
             };
             const capture =
-              fieldErrors && operation.fieldErrors === true ? sourceFailures() : undefined;
+              fieldErrors && operation.fieldErrors === true
+                ? sourceFailures(operation, report)
+                : undefined;
             const data =
               event.type === 'delete'
                 ? null
@@ -1458,7 +1516,9 @@ export function createFateServer<
           const nodeType = event.nodeType ?? operation.type;
           const source = nodeType ? sourcesByType.get(nodeType) : null;
           const capture =
-            fieldErrors && operation.fieldErrors === true ? sourceFailures() : undefined;
+            fieldErrors && operation.fieldErrors === true
+              ? sourceFailures(operation, report)
+              : undefined;
           const node =
             event.type === 'deleteEdge' || event.type === 'invalidate'
               ? null
@@ -1502,7 +1562,7 @@ export function createFateServer<
         } catch (error) {
           if (!item.subscription.controller.signal.aborted) {
             sendLiveMessage(connection, {
-              error: toProtocolError(error),
+              error: operationError(error, item.operation),
               id: item.operation.id,
               kind: 'error',
             });
@@ -1576,7 +1636,7 @@ export function createFateServer<
       } catch (error) {
         if (!subscription.controller.signal.aborted) {
           sendLiveMessage(connection, {
-            error: toProtocolError(error),
+            error: operationError(error, operation),
             id: operation.id,
             kind: 'error',
           });
@@ -1637,7 +1697,7 @@ export function createFateServer<
       } catch (error) {
         if (!subscription.controller.signal.aborted) {
           sendLiveMessage(connection, {
-            error: toProtocolError(error),
+            error: operationError(error, operation),
             id: operation.id,
             kind: 'error',
           });
@@ -1738,7 +1798,7 @@ export function createFateServer<
             connection.subscriptions.delete(id);
             abortSubscription(subscription);
           }
-          return { error: toProtocolError(error), id, ok: false };
+          return { error: operationError(error, operation), id, ok: false };
         }
       }),
     );
@@ -1756,7 +1816,11 @@ export function createFateServer<
       }
       let control = controls.get(request);
       if (!control || control.adapterContext !== adapterContext) {
-        control = { adapterContext, check: getContext(request, adapterContext).then(policy) };
+        const check = getContext(request, adapterContext).then(policy, (error: unknown) => {
+          report(error);
+          throw error;
+        });
+        control = { adapterContext, check };
         controls.set(request, control);
       }
       return (await control.check)(target);
@@ -1829,7 +1893,7 @@ export function createFateServer<
 
         return new Response(stream, { headers: sseHeaders });
       } catch (error) {
-        const protocolError = toProtocolError(error);
+        const protocolError = operationError(error);
         return Response.json(
           {
             results: [{ error: protocolError, id: 'live', ok: false }],
@@ -1864,7 +1928,7 @@ export function createFateServer<
           { headers: jsonHeaders },
         );
       } catch (error) {
-        const protocolError = toProtocolError(error);
+        const protocolError = operationError(error);
         return Response.json(
           {
             results: [{ error: protocolError, id: 'request', ok: false }],
