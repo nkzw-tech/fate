@@ -177,6 +177,14 @@ test.fails('a live view keeps updating after content suspends above VoidFateClie
 test.fails('a queued mutation stays pending when content suspends above VoidFateClient', () =>
   expectMutationToStayQueued({ boundary: 'above the provider' }));
 
+// In development, Strict Mode replays every effect below a boundary when it reveals its content.
+// That subscribes live views again, but it also runs the cleanup of a passive effect.
+test('Strict Mode subscribes a live view again after content suspends above VoidFateClient', () =>
+  expectLiveViewToKeepUpdating({ boundary: 'above the provider', strict: true }));
+
+test.fails('a queued mutation stays pending in Strict Mode when content suspends above VoidFateClient', () =>
+  expectMutationToStayQueued({ boundary: 'above the provider', strict: true }));
+
 const workingSetups: ReadonlyArray<[string, Setup]> = [
   ['in a boundary inside VoidFateClient', { boundary: 'inside the provider' }],
   [
