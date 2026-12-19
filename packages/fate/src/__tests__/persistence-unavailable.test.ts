@@ -1,5 +1,7 @@
 import { afterEach, expect, test, vi } from 'vite-plus/test';
+import { clientSchema, type EntityOf } from '../client-schema.ts';
 import { createClient } from '../client.ts';
+import { dataView } from '../data-view.ts';
 import { mutation } from '../mutation.ts';
 import type { PersistenceSession } from '../persistence-types.ts';
 import { createPersistence, type PersistenceStorage } from '../persistence.ts';
@@ -34,7 +36,7 @@ const unavailableStorage = (): PersistenceStorage => ({
   writeBatch: failToOpen,
 });
 
-const setup = () => {
+const setup = (storage = unavailableStorage()) => {
   const fetchById = vi.fn(async () => [serverNote]);
   const save = async (_name: string, input: NoteInput): Promise<any> => ({
     ...serverNote,
@@ -46,11 +48,7 @@ const setup = () => {
   const roots = { note: clientRoot('Note') };
   const client = createClient<[typeof roots, typeof mutations]>({
     mutations,
-    persistence: createPersistence({
-      key: 'account:1',
-      online: () => true,
-      storage: unavailableStorage(),
-    }),
+    persistence: createPersistence({ key: 'account:1', online: () => true, storage }),
     roots,
     transport: { fetchById, mutate, mutateDurably },
     types: [{ fields: { body: 'scalar', title: 'scalar' }, type: 'Note' }],
@@ -106,6 +104,50 @@ test.fails('an immediate mutation is sent when the storage cannot open', async (
   expect(result?.title).toBe('Edited');
   expect(mutate).toHaveBeenCalledOnce();
   expect(mutateDurably).not.toHaveBeenCalled();
+});
+
+test.fails('a request reads from the network without overwriting a corrupt journal', async () => {
+  const storage = memoryStorage();
+  const journal = { mutations: ['corrupt'], version: 999 };
+  await storage.writeBatch([['account:1', journal]]);
+  const { client, fetchById, session } = setup(storage);
+  await expect(bounded(session.ready)).rejects.toThrow(/corrupt/);
+  const writeBatch = vi.spyOn(storage, 'writeBatch');
+  await bounded(client.request({ note: { id: '1', view: NoteView } }));
+
+  expect(fetchById).toHaveBeenCalledOnce();
+  // Cache saves are batched, so give one time to start.
+  await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  expect(writeBatch).not.toHaveBeenCalled();
+  expect(await storage.read('account:1')).toEqual(journal);
+});
+
+test.fails('client state reads its defaults but cannot be saved over unreadable state', async () => {
+  const draft = dataView<{ id: string; text: string }>('Draft')({ id: true, text: true });
+  const schema = clientSchema({
+    roots: { draft: { id: 'main', type: 'Draft' } },
+    types: { Draft: { defaults: (id) => ({ id, text: 'Default' }), view: draft } },
+  });
+  // Writing works here, so only fate can protect the saved state it failed to read.
+  const writeBatch = vi.fn(async () => {});
+  const client = createClient({
+    persistence: createPersistence({
+      key: 'account:1',
+      online: () => true,
+      storage: { ...unavailableStorage(), writeBatch },
+    }),
+  }).registerClientSchema(schema, ({ mutation }) => ({
+    save: mutation('Draft', {
+      resolve: ({ store }) => store.update('Draft', 'main', { text: 'Edited' }),
+    }),
+  }));
+  sessions.push(client.persistence!);
+  const DraftView = view<EntityOf<typeof client, 'Draft'>>()({ id: true, text: true });
+
+  await expect(bounded(client.mutations.save())).rejects.toThrow(openError);
+  const result = await bounded(client.request({ draft: { view: DraftView } }));
+  expect((await bounded(client.readView(DraftView, result.draft))).data.text).toBe('Default');
+  expect(writeBatch).not.toHaveBeenCalled();
 });
 
 test('a queued mutation rejects without being sent when the storage cannot open', async () => {
