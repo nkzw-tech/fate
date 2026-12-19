@@ -45,6 +45,12 @@ const commentingIsDisabled = computed(
   () => commenting.value || commentText.value.trim().length === 0,
 );
 
+// Live updates can already include our like before its response arrives.
+const optimisticLikes = (delta: number) => {
+  const likes = fate.peekView(PostView, props.post)?.data.likes;
+  return likes === undefined ? undefined : { likes: Math.max(0, likes + delta) };
+};
+
 const like = async (options?: { error?: 'boundary' | 'callSite'; slow?: boolean }) => {
   if (!post.value) {
     return;
@@ -53,19 +59,18 @@ const like = async (options?: { error?: 'boundary' | 'callSite'; slow?: boolean 
   liking.value = true;
   likeError.value = null;
   try {
-    await fate.mutations.post.like({
+    const { error } = await fate.mutations.post.like({
       input: { id: post.value.id, ...options },
-      optimistic: { likes: post.value.likes + 1 },
+      optimistic: optimisticLikes(1),
       view: PostView,
     });
-  } catch (error) {
-    if (options?.error === 'callSite') {
+    if (error) {
       likeError.value = error;
       window.setTimeout(() => {
-        likeError.value = null;
+        if (likeError.value === error) {
+          likeError.value = null;
+        }
       }, 3000);
-    } else {
-      throw error;
     }
   } finally {
     liking.value = false;
@@ -81,9 +86,7 @@ const unlike = async () => {
   try {
     await fate.mutations.post.unlike({
       input: { id: post.value.id },
-      optimistic: {
-        likes: Math.max(post.value.likes - 1, 0),
-      },
+      optimistic: optimisticLikes(-1),
       view: PostView,
     });
   } finally {
@@ -102,7 +105,7 @@ const addComment = async () => {
   commentError.value = null;
 
   try {
-    await fate.mutations.comment.add({
+    const { error } = await fate.mutations.comment.add({
       input: { content, postId: post.value.id },
       insert: { into: post.value.comments, position: 'after' },
       optimistic: {
@@ -117,7 +120,11 @@ const addComment = async () => {
       }),
     });
 
-    commentText.value = '';
+    if (error) {
+      commentError.value = error;
+    } else {
+      commentText.value = '';
+    }
   } catch (error) {
     commentError.value = error;
   } finally {
@@ -199,7 +206,7 @@ const maybeSubmitComment = (event: KeyboardEvent) => {
               () =>
                 fate.mutations.post.like({
                   input: { id: post.id },
-                  optimistic: { likes: post.likes + 1 },
+                  optimistic: optimisticLikes(1),
                   view: PostView,
                 })
             "

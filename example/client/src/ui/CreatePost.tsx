@@ -1,6 +1,6 @@
 import Stack, { VStack } from '@nkzw/stack';
-import { KeyboardEvent, startTransition, useActionState, useState } from 'react';
-import { temporaryId, useFateClient, useView, ViewRef } from 'react-fate';
+import { KeyboardEvent, useState } from 'react';
+import { temporaryId, useFateAction, useFateClient, useView, ViewRef } from 'react-fate';
 import { Button } from '../ui/Button.tsx';
 import Card from './Card.tsx';
 import H3 from './H3.tsx';
@@ -16,7 +16,7 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
   const [missingOptimisticContent, setMissingOptimisticContent] = useState(false);
   const [missingMutationSelection, setMissingMutationSelection] = useState(false);
 
-  const [, createPost, isPending] = useActionState(async () => {
+  const [, createPost, isPending] = useFateAction(async () => {
     const content = contentValue.trim();
     const title = titleValue.trim();
 
@@ -46,15 +46,17 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
       ...(missingMutationSelection ? null : { view: PostView }),
     });
 
-    setContentValue('');
-    setTitleValue('');
+    if (!result.error) {
+      setContentValue('');
+      setTitleValue('');
+    }
 
     return result;
   }, null);
 
   const maybeSubmitPost = (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-      startTransition(createPost);
+      createPost();
     }
   };
 

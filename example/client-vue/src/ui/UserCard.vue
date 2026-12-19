@@ -49,14 +49,18 @@ const submit = async () => {
 
   try {
     error.value = null;
-    await fate.mutations.user.update({
+    const result = await fate.mutations.user.update({
       input: { name: newName },
       optimistic: {
         id: viewer.value.id,
-        username: newName,
+        name: newName,
       },
       view: UserView,
     });
+    if (result.error) {
+      error.value = result.error.message;
+      return;
+    }
     await AuthClient.updateUser({ name: newName });
   } catch (caughtError) {
     error.value =

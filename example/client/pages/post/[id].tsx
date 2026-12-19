@@ -14,7 +14,7 @@ export default function PostPage() {
 
   return (
     <Section>
-      <PostCard detail post={post} />
+      <PostCard detail key={id} post={post} />
     </Section>
   );
 }

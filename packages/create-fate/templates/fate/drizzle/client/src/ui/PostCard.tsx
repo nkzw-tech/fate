@@ -2,21 +2,14 @@ import type { Comment as InlineComment, Post } from '@app/server/src/router.ts';
 import Stack, { VStack } from '@nkzw/stack';
 import { cx } from 'class-variance-authority';
 import { fbs } from 'fbtee';
-import {
-  KeyboardEvent,
-  Suspense,
-  startTransition,
-  useActionState,
-  useCallback,
-  useEffect,
-  useState,
-} from 'react';
+import { KeyboardEvent, Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import {
   defer,
   type Deferred,
   temporaryId,
   useLiveListView,
+  useFateAction,
   useFateClient,
   useLiveView,
   useView,
@@ -90,7 +83,7 @@ const CommentInput = ({
   const user = session?.user;
   const [commentText, setCommentText] = useState('');
 
-  const [addCommentResult, handleAddComment, addCommentIsPending] = useActionState(async () => {
+  const [addCommentResult, handleAddComment, addCommentIsPending] = useFateAction(async () => {
     const content = commentText.trim();
 
     if (!content) {
@@ -117,14 +110,16 @@ const CommentInput = ({
       }),
     });
 
-    setCommentText('');
+    if (!result.error) {
+      setCommentText('');
+    }
 
     return result;
   }, null);
 
   const maybeSubmitComment = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-      startTransition(() => handleAddComment());
+      handleAddComment();
     }
   };
 
@@ -168,37 +163,37 @@ export function PostCard({ detail, post: postRef }: { detail?: boolean; post: Vi
   const post = useLiveView(PostView, postRef);
   const author = useView(UserView, post.author);
 
-  const [likeResult, likeAction, likeIsPending] = useActionState(fate.actions.post.like, null);
-
-  const [, unlikeAction, unlikeIsPending] = useActionState(fate.actions.post.unlike, null);
+  const [likeResult, likeAction, likeIsPending] = useFateAction(fate.actions.post.like, null);
+  const [, unlikeAction, unlikeIsPending] = useFateAction(fate.actions.post.unlike, null);
 
   useEffect(() => {
-    if (likeResult?.error) {
-      const timeout = setTimeout(() => startTransition(() => likeAction('reset')), 3000);
+    if (likeResult?.error && !likeIsPending) {
+      const timeout = setTimeout(() => likeAction('reset'), 3000);
       return () => clearTimeout(timeout);
     }
-  }, [likeAction, likeResult]);
+  }, [likeAction, likeIsPending, likeResult]);
 
-  const handleLike = useCallback(
-    async (options?: { error?: 'boundary' | 'callSite'; slow?: boolean }) => {
-      likeAction({
-        input: { id: post.id, ...options },
-        optimistic: { likes: post.likes + 1 },
-        view: PostView,
-      });
-    },
-    [likeAction, post.id, post.likes],
-  );
+  // Live updates can already include our like before its response arrives.
+  const optimisticLikes = (delta: number) => {
+    const likes = fate.peekView(PostView, postRef)?.data.likes;
+    return likes === undefined ? undefined : { likes: Math.max(0, likes + delta) };
+  };
 
-  const handleUnlike = useCallback(async () => {
-    unlikeAction({
-      input: { id: post.id },
-      optimistic: {
-        likes: Math.max(post.likes - 1, 0),
-      },
+  const handleLike = (options?: { error?: 'boundary' | 'callSite'; slow?: boolean }) => {
+    likeAction({
+      input: { id: post.id, ...options },
+      optimistic: optimisticLikes(1),
       view: PostView,
     });
-  }, [post.id, post.likes, unlikeAction]);
+  };
+
+  const handleUnlike = () => {
+    unlikeAction({
+      input: { id: post.id },
+      optimistic: optimisticLikes(-1),
+      view: PostView,
+    });
+  };
 
   return (
     <Card>
@@ -270,7 +265,7 @@ export function PostCard({ detail, post: postRef }: { detail?: boolean; post: Vi
                 onClick={() =>
                   fate.mutations.post.like({
                     input: { id: post.id },
-                    optimistic: { likes: post.likes + 1 },
+                    optimistic: optimisticLikes(1),
                     view: PostView,
                   })
                 }

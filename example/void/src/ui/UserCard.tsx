@@ -1,7 +1,7 @@
 import safeParse from '@nkzw/core/safeParse.js';
 import Stack, { VStack } from '@nkzw/stack';
-import { ChangeEvent, useActionState, useState } from 'react';
-import { useFateClient, useView, view, ViewRef } from 'react-fate';
+import { ChangeEvent, useState } from 'react';
+import { useFateAction, useFateClient, useView, view, ViewRef } from 'react-fate';
 import { User } from '../fate/server.ts';
 import { Button } from '../ui/Button.tsx';
 import Card from '../ui/Card.tsx';
@@ -38,7 +38,7 @@ const UserNameForm = ({ user }: { user: SessionUser }) => {
     setName(event.target.value);
   };
 
-  const [, submitAction, isPending] = useActionState(async () => {
+  const [, submitAction, isPending] = useFateAction(async () => {
     const id = user?.id;
     if (!id) {
       return;
@@ -54,15 +54,19 @@ const UserNameForm = ({ user }: { user: SessionUser }) => {
 
     try {
       setError(null);
-      await fate.mutations.user.update({
+      const result = await fate.mutations.user.update({
         input: { name: newName },
         optimistic: {
           id,
-          username: newName,
+          name: newName,
         },
         view: UserView,
       });
-      await AuthClient.updateUser({ name });
+      if (result.error) {
+        setError(result.error.message);
+        return;
+      }
+      await AuthClient.updateUser({ name: newName });
     } catch (error) {
       setError(
         (error instanceof Error &&

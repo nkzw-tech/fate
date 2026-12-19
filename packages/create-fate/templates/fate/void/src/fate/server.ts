@@ -292,7 +292,7 @@ export const fateServer = createFateServer({
           throw new Error('Simulated error.');
         } else if (input.error === 'callSite') {
           await new Promise((resolve) => setTimeout(resolve, 200));
-          throw new Error('Gotta pay up.');
+          throw new FateRequestError('BAD_REQUEST', 'Gotta pay up.');
         }
 
         const updated = await likePostRecord(input.id);
