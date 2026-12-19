@@ -38,7 +38,7 @@
     "@nkzw/oxlint-config": "^4.2.1",
     "@oxc-node/core": "^1.0.4",
     "@paper-design/shaders": "^0.0.84",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@swc/core": "^1.16.31",
     "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "catalog:",
@@ -53,8 +53,8 @@
     "oxlint": "^1.98.0",
     "prisma": "^7.10.1",
     "tailwindcss": "^4.3.5",
-    "tsrs": "7.1.0-rc.5",
-    "typescript": "^7.0.2",
+    "tsrs": "7.1.0",
+    "typescript": "^7.1.2",
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitepress": "2.0.0-alpha.21",
@@ -65,5 +65,5 @@
     "node": ">=26.12.0",
     "pnpm": ">=11.0.0"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.30.1"
 }

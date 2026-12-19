@@ -9,10 +9,11 @@ allowBuilds:
   workerd: true
 
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
-  vite-plus: 1.11.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
+  vite-plus: 1.11.1
   vitest: 5.1.2
 
+minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeExclude:
   - '@nkzw/*'
   - '@void/*'
@@ -28,8 +29,8 @@ onlyBuiltDependencies:
   - workerd
 
 overrides:
-  '@cloudflare/workers-types': 5.20261216.1
-  better-auth: 1.7.30
+  '@cloudflare/workers-types': 5.20261217.1
+  better-auth: 1.7.31
   drizzle-orm: 0.45.4
   kysely: 0.29.10
   vite: 'catalog:'

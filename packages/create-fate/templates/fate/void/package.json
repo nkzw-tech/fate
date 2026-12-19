@@ -28,9 +28,9 @@
     "@nkzw/core": "^1.3.1",
     "@nkzw/fate": "latest",
     "@nkzw/stack": "^2.3.2",
-    "@radix-ui/react-slot": "^1.5.3",
-    "@void/react": "1.18.0",
-    "better-auth": "^1.7.30",
+    "@radix-ui/react-slot": "^1.5.4",
+    "@void/react": "1.18.1",
+    "better-auth": "^1.7.31",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.4",
@@ -41,12 +41,12 @@
     "react-error-boundary": "^6.1.7",
     "react-fate": "latest",
     "tailwind-merge": "^3.7.3",
-    "void": "1.18.0",
+    "void": "1.18.1",
     "void-fate": "latest",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261216.1",
+    "@cloudflare/workers-types": "5.20261217.1",
     "@nkzw/eslint-plugin": "^3.0.0",
     "@nkzw/fbtee-compiler": "^7.0.0",
     "@nkzw/oxlint-config": "^4.2.1",
@@ -61,8 +61,8 @@
     "oxc-transform-react": "^0.163.0",
     "oxlint": "^1.98.0",
     "tailwindcss": "^4.3.5",
-    "tsrs": "7.1.0-rc.5",
-    "typescript": "^7.0.2",
+    "tsrs": "7.1.0",
+    "typescript": "^7.1.2",
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:"
@@ -76,5 +76,5 @@
     "node": "^24.22.0 || >=26.12.0",
     "pnpm": ">=11.0.0"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.30.1"
 }

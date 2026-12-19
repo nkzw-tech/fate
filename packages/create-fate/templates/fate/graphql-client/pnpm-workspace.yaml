@@ -9,10 +9,11 @@ allowBuilds:
   workerd: true
 
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
-  vite-plus: 1.11.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
+  vite-plus: 1.11.1
   vitest: 5.1.2
 
+minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeExclude:
   - '@nkzw/*'
   - '@void/*'
@@ -29,7 +30,7 @@ onlyBuiltDependencies:
   - workerd
 
 overrides:
-  better-auth: 1.7.30
+  better-auth: 1.7.31
   vite: 'catalog:'
   vitest: 'catalog:'
   'vite:peer': '*'

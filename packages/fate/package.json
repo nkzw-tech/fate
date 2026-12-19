@@ -84,8 +84,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@trpc/client": "^11.36.15",
-    "@trpc/server": "^11.36.15",
+    "@trpc/client": "^11.37.2",
+    "@trpc/server": "^11.37.2",
     "drizzle-orm": "^0.45.4",
     "esbuild": "^0.28.2",
     "vite": "catalog:",

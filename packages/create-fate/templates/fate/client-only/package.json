@@ -19,12 +19,12 @@
   "dependencies": {
     "@nkzw/fate": "latest",
     "@nkzw/fate-indexeddb": "latest",
-    "@void/react": "1.18.0",
+    "@void/react": "1.18.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",
     "react-fate": "latest",
-    "void": "1.18.0",
+    "void": "1.18.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -33,8 +33,8 @@
     "@types/react-dom": "^19.3.0",
     "eslint-plugin-perfectionist": "^5.14.0",
     "oxlint": "^1.98.0",
-    "tsrs": "7.1.0-rc.5",
-    "typescript": "^7.0.2",
+    "tsrs": "7.1.0",
+    "typescript": "^7.1.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },
@@ -47,5 +47,5 @@
     "node": "^24.22.0 || >=26.12.0",
     "pnpm": ">=11.0.0"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.30.1"
 }

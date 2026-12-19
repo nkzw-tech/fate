@@ -19,8 +19,8 @@ catalog:
   react-dom: 19.3.1
   '@types/react': 19.3.4
   '@types/react-dom': 19.3.0
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
-  vite-plus: 1.11.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
+  vite-plus: 1.11.1
   vitest: 5.1.2
   '@vitest/coverage-v8': 5.1.2
 
@@ -38,39 +38,38 @@ onlyBuiltDependencies:
   - workerd
 
 overrides:
-  '@cloudflare/workers-types': 5.20261216.1
+  '@cloudflare/workers-types': 5.20261217.1
   'drizzle-orm>@electric-sql/pglite:peer': ^0.6.3
   vite@*: 'catalog:'
   vitest@*: 'catalog:'
   'vite:peer': '*'
   'vitest:peer': '*'
 
+minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeExclude:
   - '@nkzw/*'
   - '@void/*'
   - '@voidzero-dev/*'
   - 'void'
   - vite-plus
-  - '@cloudflare/workers-types@5.20261117.1 || 5.20261125.1 || 5.20261216.1'
-  - '@hono/node-server@2.1.9'
-  - '@lucide/vue@1.74.0 || 1.94.0'
-  - cf@1.0.0-rc.0
-  - lucide-react@1.74.0 || 1.94.0
-  - '@trpc/client@11.36.15'
-  - '@trpc/server@11.36.15'
-  - vitest-pool-fastforks@0.1.7 || 0.1.8
-  - '@tsrs/darwin-arm64@7.1.0-rc.5'
-  - '@tsrs/darwin-x64@7.1.0-rc.5'
-  - '@tsrs/linux-arm64-gnu@7.1.0-rc.5'
-  - '@tsrs/linux-arm64-musl@7.1.0-rc.5'
-  - '@tsrs/linux-x64-gnu@7.1.0-rc.5'
-  - '@tsrs/linux-x64-musl@7.1.0-rc.5'
-  - '@tsrs/win32-arm64@7.1.0-rc.5'
-  - '@tsrs/win32-x64@7.1.0-rc.5'
-  - tsrs@7.1.0-rc.5
-  - miniflare@5.20261210.1
-  - '@cloudflare/runtime-types@1.0.5'
-  - '@cloudflare/test-server@0.2.1'
-  - '@cloudflare/vite-plugin@2.1.1'
-  - '@cloudflare/workers-auth@0.20.2'
-  - '@cloudflare/workers-utils@0.66.0'
+  - '@better-auth/core@1.7.31'
+  - '@better-auth/drizzle-adapter@1.7.31'
+  - '@better-auth/kysely-adapter@1.7.31'
+  - '@better-auth/memory-adapter@1.7.31'
+  - '@better-auth/mongo-adapter@1.7.31'
+  - '@better-auth/prisma-adapter@1.7.31'
+  - '@better-auth/telemetry@1.7.31'
+  - '@trpc/client@11.37.2'
+  - '@trpc/server@11.37.2'
+  - '@tsrs/darwin-arm64@7.1.0'
+  - '@tsrs/darwin-x64@7.1.0'
+  - '@tsrs/linux-arm64-gnu@7.1.0'
+  - '@tsrs/linux-arm64-musl@7.1.0'
+  - '@tsrs/linux-x64-gnu@7.1.0'
+  - '@tsrs/linux-x64-musl@7.1.0'
+  - '@tsrs/win32-arm64@7.1.0'
+  - '@tsrs/win32-x64@7.1.0'
+  - better-auth@1.7.31
+  - glob@15.0.9
+  - minimatch@11.0.19
+  - tsrs@7.1.0

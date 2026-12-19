@@ -11,10 +11,11 @@ allowBuilds:
   workerd: true
 
 catalog:
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
-  vite-plus: 1.11.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
+  vite-plus: 1.11.1
   vitest: 5.1.2
 
+minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeExclude:
   - '@nkzw/*'
   - '@void/*'
@@ -31,7 +32,7 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
-  better-auth: 1.7.30
+  better-auth: 1.7.31
   drizzle-orm: 0.45.4
   kysely: 0.29.10
   vite: 'catalog:'
