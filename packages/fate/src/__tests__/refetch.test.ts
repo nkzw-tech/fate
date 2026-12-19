@@ -660,6 +660,20 @@ test.each([
   },
 );
 
+test('omitting a child locator only clears it when explicitly selected', async () => {
+  const { client } = setup();
+  const selection = new Set(['friends.id']);
+  const partial = { friends: [{ id: '2' }], id: '1' };
+  client.write('User', { friends: [{ id: '2', username: 'friend' }], id: '1' }, selection);
+  client.write('User', partial, selection);
+
+  const profile = await client.readView(Profile, client.ref('User', '2', Profile));
+  expect(profile.data.bio).toBe('Friend biography');
+
+  client.write('User', partial, new Set(['friends.id', 'friends.username']));
+  expect(client.store.read('User:2')?.username).toBeUndefined();
+});
+
 test('keeps inline nested locator fields cached and masked', async () => {
   const { client, fetch } = setup();
   const Friends = view<User>()({ friends: { args: { first: 1 }, bio: true } });

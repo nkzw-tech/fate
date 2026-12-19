@@ -8082,7 +8082,8 @@ export class FateClient<
       const expanded = expandRefetchSelection(this.types, type, select);
       const paths = expanded === select ? select : new Set(expanded);
       normalized = {
-        children: groupSelectionByPrefix(paths),
+        // Each child adds its own implicit locators when present in the response.
+        children: groupSelectionByPrefix(select),
         coverage: new Map(),
         embedded: new Map(),
         fields: new Map(),
