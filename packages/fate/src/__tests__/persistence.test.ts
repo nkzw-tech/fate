@@ -23,6 +23,7 @@ afterEach(() => {
   for (const session of sessions.splice(0)) {
     session.dispose();
   }
+  vi.unstubAllGlobals();
 });
 const setup = (
   options: {
@@ -38,7 +39,8 @@ const setup = (
       identity?: MutationIdentity,
     ) => Promise<unknown>;
     mutationMaxAge?: number;
-    online?: () => boolean;
+    /** Offline when left out. Pass `undefined` to use the default connectivity check. */
+    online?: (() => boolean) | undefined;
     storage?: PersistenceStorage;
     supportsAliases?: boolean;
   } = {},
@@ -60,7 +62,7 @@ const setup = (
       key: options.key ?? 'account:1',
       maxBytes: options.maxBytes,
       mutationMaxAge: options.mutationMaxAge,
-      online: options.online ?? (() => false),
+      online: 'online' in options ? options.online : () => false,
       retryDelay: 20,
       storage,
     }),
@@ -2176,4 +2178,38 @@ test('a read finishing after its mounted observer leaves skips the buffer', asyn
   await session.flush();
   client.gc();
   expect(client.store.read(noteId)).toBeUndefined();
+});
+
+const queueWithConnectivity = async (online?: () => boolean) => {
+  const current = setup({ online });
+  await current.session.ready;
+  const submission = current.client.mutations.edit({ input: { id: '1', title: 'Queued' } });
+  void submission.catch(() => {});
+  await submission.locallyPersisted;
+  return current;
+};
+
+// Uses Node's real `navigator`, which exists but has no `onLine`.
+test.fails('the default connectivity check sends a queued mutation in Node', async () => {
+  const { mutate } = await queueWithConnectivity();
+  await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+});
+
+test('the default connectivity check holds a queued mutation while the browser is offline', async () => {
+  const browser = { onLine: false };
+  vi.stubGlobal('navigator', browser);
+  const { mutate, session } = await queueWithConnectivity();
+  session.retry();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(session.getSnapshot().mutations).toMatchObject([{ name: 'edit', status: 'queued' }]);
+  expect(mutate).not.toHaveBeenCalled();
+
+  browser.onLine = true;
+  session.retry();
+  await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+});
+
+test('an online override sends a queued mutation in Node', async () => {
+  const { mutate } = await queueWithConnectivity(() => true);
+  await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
 });
