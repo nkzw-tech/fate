@@ -276,22 +276,53 @@ const createSubscribe =
 // The client shares initial failures because React can discard uncommitted
 // hook state. A committed hook owns a weak scope so its errors disappear when
 // the hook unmounts, without retaining speculative readers or input arrays.
-const createReadScope = () => {
-  let current: object | undefined;
-  return {
-    commit() {
-      current ??= {};
-    },
-    get current() {
-      return current;
-    },
-  };
-};
-type ReadScope = ReturnType<typeof createReadScope>;
+class ReadScope {
+  current?: object;
+  version = 0;
 
-export function useReadScope() {
-  const [scope] = useState(createReadScope);
-  useEffect(() => scope.commit(), [scope]);
+  commit(reconnect: boolean) {
+    this.current ??= {};
+    if (!reconnect) {
+      this.version++;
+    }
+  }
+}
+
+type ReadInput = ViewRef<string> | Deferred<unknown> | null | undefined;
+
+function canReconnect(
+  client: FateClient<any, any>,
+  input: ReadInput | ReadonlyArray<ReadInput>,
+  view?: View<any, any>,
+) {
+  if (input == null) {
+    return true;
+  }
+  // Deferred inputs must first resolve their owner, which could have changed.
+  if (!view || isDeferred(input)) {
+    return false;
+  }
+  if ('__typename' in input) {
+    return client.hasCachedView(view, input);
+  }
+  for (const ref of input) {
+    if (ref && (isDeferred(ref) || !client.hasCachedView(view, ref))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function useReadScope(
+  client: FateClient<any, any>,
+  input: ReadInput | ReadonlyArray<ReadInput>,
+  view?: View<any, any>,
+) {
+  const [scope] = useState(() => new ReadScope());
+  const rendered = client.store.collectionCount;
+  useEffect(() => {
+    scope.commit(rendered === client.store.collectionCount || canReconnect(client, input, view));
+  }, [client, input, rendered, scope, view]);
   return scope;
 }
 
@@ -319,7 +350,7 @@ const createDeferredReader = <T>(
 export function useDeferredValueSnapshot<T>(input: T | Deferred<T>): T {
   const client = useFateClient();
   const hydrationReader = useHydrationReader(client);
-  const scope = useReadScope();
+  const scope = useReadScope(client, isDeferred(input) ? input : undefined);
   const getSnapshot = useMemo(() => {
     if (!isDeferred(input)) {
       const snapshot = fulfilledThenable({ coverage: [], data: input });
@@ -334,7 +365,8 @@ export function useDeferredValueSnapshot<T>(input: T | Deferred<T>): T {
         : getSnapshot,
     [getSnapshot, hydrationReader, input, scope],
   );
-  return useSnapshot(client, hydrationReader, getSnapshot, getServerSnapshot, true).data as T;
+  return useSnapshot(scope, client, hydrationReader, getSnapshot, getServerSnapshot, true)
+    .data as T;
 }
 
 export function useViewSnapshots<V extends View<any, any>>(
@@ -343,12 +375,12 @@ export function useViewSnapshots<V extends View<any, any>>(
 ): ReadonlyArray<unknown> {
   const client = useFateClient();
   const hydrationReader = useHydrationReader(client);
-  const scope = useReadScope();
   const [previousRefs, setPreviousRefs] = useState(refs);
   // Callers can construct arrays inline without rebuilding readers and subscriptions.
   const unchanged =
     refs.length === previousRefs.length && refs.every((ref, index) => ref === previousRefs[index]);
   const stableRefs = unchanged ? previousRefs : refs;
+  const scope = useReadScope(client, stableRefs, view);
   if (!unchanged) {
     setPreviousRefs(refs);
   }
@@ -361,7 +393,7 @@ export function useViewSnapshots<V extends View<any, any>>(
       hydrationReader ? createArrayReader(hydrationReader, view, stableRefs, scope) : getSnapshot,
     [getSnapshot, hydrationReader, view, stableRefs, scope],
   );
-  return useSnapshot(client, hydrationReader, getSnapshot, getServerSnapshot, true)
+  return useSnapshot(scope, client, hydrationReader, getSnapshot, getServerSnapshot, true)
     .data as ReadonlyArray<unknown>;
 }
 
@@ -372,7 +404,7 @@ export function useViewSnapshot<V extends View<any, any>>(
 ): Snapshot {
   const client = useViewClient(explicitClient);
   const hydrationReader = useHydrationReader(client);
-  const scope = useReadScope();
+  const scope = useReadScope(client, ref, view);
   const getSnapshot = useMemo(
     () => cacheReadError(createReader(client, view, ref, scope)),
     [client, view, ref, scope],
@@ -384,7 +416,7 @@ export function useViewSnapshot<V extends View<any, any>>(
         : getSnapshot,
     [getSnapshot, hydrationReader, view, ref, scope],
   );
-  return useSnapshot(client, hydrationReader, getSnapshot, getServerSnapshot, false);
+  return useSnapshot(scope, client, hydrationReader, getSnapshot, getServerSnapshot, false);
 }
 
 // Writes to unselected fields can give the live reader a new thenable.
@@ -438,6 +470,7 @@ function hydrationSnapshots(
 }
 
 function useSnapshot(
+  scope: ReadScope,
   client: FateClient<any, any>,
   hydrationReader: FateClient<any, any> | null,
   read: ReadSnapshot,
@@ -450,9 +483,25 @@ function useSnapshot(
   );
   // Follow the live read even while React displays the server snapshot.
   // When restoration settles, recheck any writes made while it was pending.
-  const subscribe = useMemo(() => createSubscribe(client, read, batch), [client, read, batch]);
-  const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
-  const input = useMemo(() => ({ reader: getSnapshot, snapshot: current }), [getSnapshot, current]);
+  // Activity may reconnect old subscriptions before the parent request renders.
+  // If GC invalidated the view, render first so old refs don't start by-id fetches.
+  const version = scope.version;
+  const store = useMemo(() => {
+    const subscribe = createSubscribe(client, read, batch);
+    let input: { reader: ReadSnapshot; snapshot: PromiseLike<Snapshot> } | undefined;
+    const snapshot = (value: PromiseLike<Snapshot>) => {
+      if (input?.snapshot !== value) {
+        input = { reader: getSnapshot, snapshot: value };
+      }
+      return input;
+    };
+    return {
+      getServerSnapshot: () => snapshot(getServerSnapshot()),
+      getSnapshot: () => (version === scope.version ? snapshot(getSnapshot()) : null),
+      subscribe: (notify: () => void) => (version === scope.version ? subscribe(notify) : () => {}),
+    };
+  }, [client, read, batch, getSnapshot, getServerSnapshot, version, scope]);
+  const input = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot)!;
   const deferred = useDeferredValue(input);
-  return use(deferred.reader === getSnapshot ? deferred.snapshot : current);
+  return use(deferred.reader === getSnapshot ? deferred.snapshot : input.snapshot);
 }

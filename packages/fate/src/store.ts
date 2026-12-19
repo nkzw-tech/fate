@@ -460,6 +460,12 @@ export function withoutReferences(value: unknown, targetIds: ReadonlySet<EntityI
 
 export class Store {
   private collectionRevision = 0;
+  private sweeps = 0;
+
+  /** @internal Only an actual sweep can collect data while a reader is disconnected. */
+  get collectionCount() {
+    return this.sweeps;
+  }
 
   /** @internal Changes on writes and on subscription changes that can pin field variants. */
   get gcRevision() {
@@ -2177,6 +2183,7 @@ export class Store {
     markedLists: ReadonlySet<string>,
     options: { onRecordDeleted?: (id: EntityId, record: AnyRecord | undefined) => void } = {},
   ) {
+    this.sweeps++;
     this.collectionRevision++;
     const revision = this.collectionRevision;
     const records = new Set<EntityId>();

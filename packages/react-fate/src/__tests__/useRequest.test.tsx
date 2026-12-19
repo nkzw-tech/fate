@@ -9,11 +9,12 @@ import {
   toEntityId,
   view,
   type Deferred,
+  type RequestOptions,
   type ViewRef,
 } from '@nkzw/fate';
-import { act, StrictMode, Suspense, use, useLayoutEffect, useState } from 'react';
+import { act, Activity, StrictMode, Suspense, use, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
+import { expect, expectTypeOf, onTestFinished, test, vi } from 'vite-plus/test';
 import { FateClient } from '../context.tsx';
 import { useListView, useView } from '../index.tsx';
 import { useRequest } from '../useRequest.tsx';
@@ -360,6 +361,334 @@ test.each(['network-only', 'stale-while-revalidate'] as const)(
     expect(client.store.read(postId)).toBeUndefined();
   },
 );
+
+function setupActivity(mode: RequestOptions['mode'], gcReleaseBufferSize = 0) {
+  const fetchList = vi.fn(async () => ({
+    items: [{ cursor: 'c1', node: { __typename: 'Post', content: 'Apple', id: '1' } }],
+    pagination: { hasNext: false, hasPrevious: false },
+  }));
+  const viewerData = { __typename: 'User', id: 'me', name: 'Ada' };
+  const fetchQuery = vi.fn(async () => viewerData);
+  const fetchById = vi.fn(async (_type: string, _ids: ReadonlyArray<string | number>) => []);
+  const client = createClient({
+    gcReleaseBufferSize,
+    roots: { post: clientRoot('Post'), posts: clientRoot('Post'), viewer: clientRoot('User') },
+    transport: { fetchById, fetchList, fetchQuery },
+    types: [{ type: 'Post' }, { type: 'User' }],
+  });
+  const PostView = view<Post>()({ content: true, id: true });
+  const UserView = view<User>()({ id: true, name: true });
+  const request = {
+    post: { id: 'absent', view: PostView },
+    posts: { list: PostView },
+    viewer: { view: UserView },
+  };
+  const renders: Array<string> = [];
+  const Row = ({ post }: { post: ViewRef<'Post'> }) => useView(PostView, post).content;
+  const Feed = ({ mounted }: { mounted?: boolean }) => {
+    const { posts, viewer } = useRequest(request, {
+      mode,
+      retention: mounted ? 'mounted' : undefined,
+    });
+    const user = useView(UserView, viewer);
+    renders.push(`${user ? user.name : 'No viewer'}:${posts.length}`);
+    return (
+      <>
+        {user ? user.name : 'No viewer'}:
+        {posts.map((post) => (
+          <Row key={post.id} post={post} />
+        ))}
+      </>
+    );
+  };
+
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const feed = <Feed />;
+  const render = (visibility: 'hidden' | 'visible', child = feed, sibling = false) =>
+    act(async () => {
+      root.render(
+        <StrictMode>
+          <FateClient client={client}>
+            <Suspense fallback="Loading">
+              <Activity mode={visibility}>{child}</Activity>
+            </Suspense>
+            {sibling && (
+              <Suspense fallback="Loading">
+                <Feed />
+              </Suspense>
+            )}
+          </FateClient>
+        </StrictMode>,
+      );
+      await flushAsync();
+    });
+
+  onTestFinished(async () => {
+    await act(async () => root.unmount());
+  });
+  const expectReads = (count: number) => {
+    expect(fetchList).toHaveBeenCalledTimes(count);
+    expect(fetchQuery).toHaveBeenCalledTimes(count);
+    // Reconnecting old views must not trigger by-id reads for the viewer or rows.
+    for (const [type, ids] of fetchById.mock.calls) {
+      expect([type, ids]).toEqual(['Post', ['absent']]);
+    }
+    expect(new Set(renders)).toEqual(new Set(['Ada:1']));
+  };
+  const reveal = async (sibling = false) => {
+    expect(client.store.read(toEntityId('Post', '1'))).toBeUndefined();
+    const pending = Promise.withResolvers<typeof viewerData>();
+    fetchQuery.mockReturnValueOnce(pending.promise);
+    await render('visible', feed, sibling);
+    expect(container.textContent).toContain('Loading');
+    await act(async () => {
+      pending.resolve(viewerData);
+      await flushAsync();
+    });
+    expect(container.textContent).toBe(sibling ? 'Ada:AppleAda:Apple' : 'Ada:Apple');
+  };
+  return { client, container, expectReads, Feed, fetchQuery, render, request, reveal };
+}
+
+test.each(['cache-first', 'network-only', 'stale-while-revalidate', { staleAfter: 1000 }] as const)(
+  'recovers collected %s requests when Activity reveals a stable child',
+  async (mode) => {
+    const { container, expectReads, render, reveal } = setupActivity(mode);
+    await render('visible');
+    expect(container.textContent).toBe('Ada:Apple');
+    await render('hidden');
+    expectReads(1);
+    await reveal();
+    expectReads(2);
+  },
+);
+
+test('reconnecting a resolved optimistic ref lets the query choose the current viewer', async () => {
+  const { client, container, expectReads, fetchQuery, render } = setupActivity('cache-first');
+  const handle = client.retain({ viewer: { id: 'me', view: DeferredUserView } });
+  try {
+    await render('visible');
+    await render('hidden');
+    client.resolveOptimisticEntity('User:me', 'User:saved');
+    client.gc();
+    fetchQuery.mockResolvedValueOnce({ __typename: 'User', id: 'other', name: 'Ada' });
+    await render('visible');
+    expect(container.textContent).toBe('Ada:Apple');
+    expectReads(2);
+  } finally {
+    handle.dispose();
+  }
+});
+
+test('reconnecting old rows does not fetch a partially restored relationship', async () => {
+  const author = { __typename: 'User', id: 'a', name: 'Ada' };
+  const post = { __typename: 'Post', author, id: '1' };
+  const fetchById = vi.fn(async () => [post]);
+  const fetchList = vi.fn(async () => ({
+    items: [{ cursor: 'c1', node: post }],
+    pagination: { hasNext: false, hasPrevious: false },
+  }));
+  const client = createClient({
+    gcReleaseBufferSize: 0,
+    roots: { posts: clientRoot('Post'), user: clientRoot('User') },
+    transport: { fetchById, fetchList },
+    types: [{ fields: { author: { type: 'User' } }, type: 'Post' }, { type: 'User' }],
+  });
+  const PostView = view<PostWithAuthor>()({ author: { id: true, name: true }, id: true });
+  const Row = ({ post }: { post: ViewRef<'Post'> }) => useView(PostView, post).author.name;
+  function Feed() {
+    const { posts } = useRequest({ posts: { list: PostView } });
+    return <Row post={posts[0]} />;
+  }
+  const feed = <Feed />;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const render = (mode: 'hidden' | 'visible') =>
+    act(async () => {
+      root.render(
+        <FateClient client={client}>
+          <Suspense fallback="Loading">
+            <Activity mode={mode}>{feed}</Activity>
+          </Suspense>
+        </FateClient>,
+      );
+    });
+  const handle = client.retain({ user: { id: 'a', view: DeferredUserView } });
+  try {
+    await render('visible');
+    expect(container.textContent).toBe('Ada');
+    await render('hidden');
+    client.gc();
+    // The previous author still exists, but the post now points at an incomplete one.
+    client.write(
+      'Post',
+      { ...post, author: { __typename: 'User', id: 'b' } },
+      new Set(['id', 'author.id']),
+    );
+    fetchList.mockResolvedValueOnce({
+      items: [{ cursor: 'c1', node: { ...post, author: { ...author, id: 'b', name: 'Bea' } } }],
+      pagination: { hasNext: false, hasPrevious: false },
+    });
+    await render('visible');
+    expect(container.textContent).toBe('Bea');
+    expect(fetchById).not.toHaveBeenCalled();
+  } finally {
+    handle.dispose();
+    await act(async () => root.unmount());
+  }
+});
+
+test('revealing buffered data accepts stale lists and known by-id misses', async () => {
+  const { client, container, expectReads, Feed, render, request } = setupActivity(
+    'network-only',
+    10,
+  );
+  await render('visible');
+  await render('hidden');
+  client.invalidate([client.getRequestResult(request).posts]);
+  client.gc();
+  await render('visible', <Feed />);
+  expect(container.textContent).toBe('Ada:Apple');
+  expectReads(1);
+});
+
+test('a fresh sibling shares the pending recovery across Suspense boundaries', async () => {
+  const { expectReads, render, reveal } = setupActivity('network-only');
+  await render('visible');
+  await render('hidden');
+  await reveal(true);
+  expectReads(2);
+});
+
+test('a completed hidden recovery does not satisfy a later network-only mount', async () => {
+  const { expectReads, Feed, render } = setupActivity('network-only');
+  await render('visible');
+  await render('hidden');
+  const hidden = <Feed />;
+  await render('hidden', hidden);
+  expectReads(2);
+  await render('hidden', hidden, true);
+  expectReads(3);
+});
+
+test('changing retention on reveal still recovers collected data', async () => {
+  const { expectReads, Feed, render, reveal } = setupActivity('cache-first');
+  const mounted = <Feed mounted />;
+  await render('visible', mounted);
+  await render('hidden', mounted);
+  await reveal();
+  expectReads(2);
+});
+
+test('recovers an initially hidden Activity collected before its first reveal', async () => {
+  const { client, expectReads, render, reveal } = setupActivity('cache-first');
+  await render('hidden');
+  client.gc();
+  await reveal();
+  expectReads(2);
+});
+
+test('recovers again after GC collects a hidden pre-render', async () => {
+  const { client, expectReads, Feed, render, reveal } = setupActivity('cache-first');
+  await render('visible');
+  await render('hidden');
+  await render('hidden', <Feed />);
+  expectReads(2);
+  client.gc();
+  await reveal();
+  expectReads(3);
+});
+
+test('preserves the order of Suspense reads when two requests recover together', async () => {
+  const roots = { user: clientRoot('User') };
+  const client = createClient({
+    gcReleaseBufferSize: 0,
+    roots,
+    transport: {
+      fetchById: async (_, ids) => ids.map((id) => ({ __typename: 'User', id, name: id })),
+    },
+    types: [{ type: 'User' }],
+  });
+  const UserView = view<User>()({ id: true, name: true });
+  const useUser = (id: string) => {
+    const request = { user: { id, view: UserView } };
+    const { user } = useRequest<typeof request, typeof roots>(request);
+    return useView(UserView, user);
+  };
+  const Pair = () => (
+    <>
+      {useUser('A')?.name}
+      {useUser('B')?.name}
+    </>
+  );
+  const container = document.createElement('div');
+  const onRecoverableError = vi.fn();
+  const root = createRoot(container, { onRecoverableError });
+  const render = (mode: 'visible' | 'hidden') =>
+    act(async () => {
+      root.render(
+        <FateClient client={client}>
+          <Suspense fallback="Loading">
+            <Activity mode={mode}>
+              <Pair />
+            </Activity>
+          </Suspense>
+        </FateClient>,
+      );
+    });
+  try {
+    await render('visible');
+    await render('hidden');
+    await render('visible');
+    expect(container.textContent).toBe('AB');
+    expect(onRecoverableError).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('distinguishes a collected query from a cached null when revealing a stable child', async () => {
+  const fetchQuery = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({
+    __typename: 'User',
+    id: 'me',
+    name: 'Ada',
+  });
+  const client = createClient({
+    gcReleaseBufferSize: 0,
+    roots: { viewer: clientRoot('User') },
+    transport: { fetchById: vi.fn(), fetchQuery },
+    types: [{ type: 'User' }],
+  });
+  const UserView = view<User>()({ id: true, name: true });
+  const Viewer = () => {
+    const { viewer } = useRequest({ viewer: { view: UserView } });
+    return useView(UserView, viewer)?.name ?? 'Guest';
+  };
+  const child = <Viewer />;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const render = (mode: 'hidden' | 'visible') =>
+    act(async () => {
+      root.render(
+        <FateClient client={client}>
+          <Suspense fallback="Loading">
+            <Activity mode={mode}>{child}</Activity>
+          </Suspense>
+        </FateClient>,
+      );
+    });
+  try {
+    await render('visible');
+    expect(container.textContent).toBe('Guest');
+    await render('hidden');
+    await render('visible');
+    expect(container.textContent).toBe('Ada');
+    expect(fetchQuery).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 test('supports requesting a single node through `byId` calls', async () => {
   const fetchById = vi.fn().mockResolvedValue([

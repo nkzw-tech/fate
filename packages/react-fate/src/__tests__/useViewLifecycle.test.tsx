@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import {
+  clientRoot,
   createClient,
   defer,
   isDeferred,
@@ -8,7 +9,15 @@ import {
   type ViewSelection,
   type ViewRef,
 } from '@nkzw/fate';
-import { act, Component, startTransition, StrictMode, Suspense, type ReactNode } from 'react';
+import {
+  act,
+  Activity,
+  Component,
+  startTransition,
+  StrictMode,
+  Suspense,
+  type ReactNode,
+} from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, test, vi } from 'vite-plus/test';
 import { FateClient, useView, useViews } from '../index.tsx';
@@ -27,6 +36,67 @@ class Boundary extends Component<{ children: ReactNode }, { error: Error | null 
     return this.state.error ? this.state.error.message : this.props.children;
   }
 }
+
+test.each([
+  { kind: 'single', retained: false },
+  { kind: 'plural', retained: false },
+  { kind: 'single', retained: true },
+  { kind: 'plural', retained: true },
+] as const)(
+  'standalone $kind view stays subscribed when Activity reconnects (retained $retained)',
+  async ({ kind, retained }) => {
+    const fetchById = vi.fn(async () => [{ id: 'A', name: 'Two' }]);
+    const client = createClient({
+      roots: { user: clientRoot('User') },
+      transport: { fetchById },
+      types: [{ type: 'User' }],
+    });
+    const write = (name: string) =>
+      client.write('User', { id: 'A', name }, new Set(['id', 'name']));
+    write('One');
+    const ref = client.ref('User', 'A', Name);
+    const handle = retained ? client.retain({ user: { id: 'A', view: Name } }) : undefined;
+    const Single = vi.fn(() => useView(Name, ref).name);
+    const Plural = vi.fn(() => useViews(Name, [ref])[0].name);
+    const stable = kind === 'single' ? <Single /> : <Plural />;
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const render = (mode: 'visible' | 'hidden') =>
+      act(async () =>
+        root.render(
+          <StrictMode>
+            <FateClient client={client}>
+              <Suspense fallback="Loading">
+                <Activity mode={mode}>
+                  {retained ? stable : kind === 'single' ? <Single /> : <Plural />}
+                </Activity>
+              </Suspense>
+            </FateClient>
+          </StrictMode>,
+        ),
+      );
+    try {
+      await render('visible');
+      expect(container.textContent).toBe('One');
+      await render('hidden');
+      Single.mockClear();
+      Plural.mockClear();
+      client.gc();
+      await render('visible');
+      if (retained) {
+        expect(Single).not.toHaveBeenCalled();
+        expect(Plural).not.toHaveBeenCalled();
+      }
+      expect(container.textContent).toBe(retained ? 'One' : 'Two');
+      await act(async () => write('Three'));
+      expect(container.textContent).toBe('Three');
+      expect(fetchById).toHaveBeenCalledTimes(retained ? 0 : 1);
+    } finally {
+      await act(async () => root.unmount());
+      handle?.dispose();
+    }
+  },
+);
 
 test.each(['single', 'plural'] as const)(
   'cancelled %s reader errors do not poison future cached reads',

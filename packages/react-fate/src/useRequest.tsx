@@ -79,7 +79,10 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     [cacheOnly, cacheRetention, client, hydrationReader, key, mode],
   );
   const preparation = useMemo(() => {
-    const prepare = () => {
+    const prepare = (
+      source: 'render' | 'resume' = 'render',
+      retention?: RenderOptions['retention'],
+    ) => {
       // Expiry leaves the mounted read alone. Check the visit's lifetime
       // here so a new request cannot reuse or extend an expired prefetch.
       const visit = revalidated?.signal.aborted ? undefined : revalidated;
@@ -88,7 +91,13 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
         return { mode: 'cache-first' as const, promise: pending, requestKey: key };
       }
       const shared = visit?.has(key);
-      const prepared = client.prepareRequestForRender(request, options as RequestOptions, shared);
+      const prepared = observer.prepare(
+        source === 'resume'
+          ? { ...(options as RequestOptions), retention }
+          : (options as RenderOptions),
+        shared,
+        source,
+      );
       if (shared || mode === 'cache-first') {
         return prepared;
       }
@@ -114,6 +123,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     // Only a consumer that read server HTML starts with an open Suspense gate.
     // A later mount under this provider must prepare its own request.
     let hydrated = false;
+    let completed = false;
     let failure: { error: unknown } | undefined;
     return {
       getServerSnapshot: () => {
@@ -128,7 +138,8 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
       },
       prepare,
       subscribe(notify: () => void) {
-        if (!hydrated) {
+        // Reconnecting an Activity is not a second hydration.
+        if (!hydrated || completed) {
           return () => {};
         }
         if (!observer.isComplete()) {
@@ -140,14 +151,19 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
         // The live observer publishes data changes. Only errors need a separate render.
         let active = true;
         void Promise.resolve()
-          .then(() => {
+          .then(async () => {
             if (!active) {
               return;
             }
             const { mode: preparedMode, promise, requestKey } = prepare();
-            return preparedMode === 'cache-first'
-              ? promise
-              : promise.finally(() => client.releaseRequestKey(requestKey, preparedMode, promise));
+            try {
+              await promise;
+              completed = true;
+            } finally {
+              if (preparedMode !== 'cache-first') {
+                client.releaseRequestKey(requestKey, preparedMode, promise);
+              }
+            }
           })
           .catch((error: unknown) => {
             if (active) {
@@ -167,45 +183,75 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     preparation.getSnapshot,
     preparation.getServerSnapshot,
   );
-  const {
-    mode: preparedMode,
-    promise,
-    requestKey,
-  } = useMemo(
-    () =>
-      cacheOnly || hydrating
-        ? {
-            mode: cacheOnly ? ('cache-only' as const) : ('cache-first' as const),
-            promise: readyGate,
-            requestKey: key,
-          }
-        : preparation.prepare(),
-    [cacheOnly, hydrating, key, preparation],
-  );
-
   const observed = useMemo(
     () => {
+      const current =
+        cacheOnly || hydrating
+          ? {
+              mode: cacheOnly ? ('cache-only' as const) : ('cache-first' as const),
+              promise: readyGate,
+              requestKey: key,
+            }
+          : preparation.prepare();
+      const { promise } = current;
       // A synchronous revalidation means the request already has usable data.
-      // Keep the real promise for visit tracking and release it after commit.
       const refreshing = 'revalidation' in promise && promise.revalidation;
+      // Activity may pre-render before its first retain, or disconnect a
+      // previously retained reader. Only recheck coverage after a GC sweep.
+      let releasedAt = promise === readyGate ? undefined : client.store.collectionCount;
+      // A later imperative refresh must not reset this reader's Suspense gate.
+      let gate = isFulfilledThenable(promise)
+        ? fulfilledThenable(promise.value)
+        : refreshing
+          ? readyGate
+          : Promise.resolve(promise);
+      let recovering = false;
+      const missing = () =>
+        releasedAt !== undefined &&
+        releasedAt !== client.store.collectionCount &&
+        !observer.isComplete('resume');
       return {
         ...observer,
-        client,
-        mode: preparedMode,
-        requestPromise: promise,
-        retain: () => client.retain(request, options),
-        // A later imperative refresh must not reset the initial Suspense gate.
-        promise: isFulfilledThenable(promise)
-          ? fulfilledThenable(promise.value)
-          : refreshing
-            ? readyGate
-            : Promise.resolve(promise),
-        requestKey,
+        // A collected query can look identical to a cached null result. Give
+        // React a distinct snapshot so even a stable child rerenders on reveal.
+        getSnapshot: () => (recovering || missing() ? null : observer.getSnapshot()),
+        read(collected: boolean, retention: RenderOptions['retention']) {
+          if (collected && !recovering) {
+            // Retry at most once per sweep, even if the response is incomplete.
+            const next = preparation.prepare('resume', retention);
+            releasedAt = client.store.collectionCount;
+            recovering = true;
+            gate = next.promise.then(() => {
+              recovering = false;
+            });
+          }
+          return gate;
+        },
+        retain(retention: RenderOptions['retention']) {
+          const { mode: preparedMode, promise, requestKey } = current;
+          if (preparedMode === 'cache-only') {
+            return;
+          }
+          const handle = client.retain(request, { deferred: options?.deferred, retention });
+          // React may reconnect effects before rendering the reader again.
+          if (!missing()) {
+            releasedAt = undefined;
+          }
+
+          // Render retries share the preparation until commit.
+          if (preparedMode !== 'cache-first') {
+            client.releaseRequestKey(requestKey, preparedMode, promise);
+          }
+          return () => {
+            releasedAt = client.store.collectionCount;
+            handle.dispose();
+          };
+        },
       };
     },
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [client, preparedMode, observer, promise, requestKey, options?.retention],
+    [cacheOnly, client, hydrating, key, observer, preparation],
   );
   const deferred = useDeferredValue(observed);
   const active = cacheOnly ? observed : deferred;
@@ -215,20 +261,10 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     active.getServerSnapshot,
   );
 
-  useEffect(() => {
-    if (active.mode === 'cache-only') {
-      return;
-    }
-    const retained = active.retain();
+  const retention = options?.retention;
+  const gate = active.read(result === null, retention);
+  useEffect(() => active.retain(retention), [active, gate, retention]);
 
-    // Render retries share the preparation until commit. After that this
-    // reader keeps its own gate, and a new mount can start a fresh request.
-    if (active.requestPromise !== readyGate && active.mode !== 'cache-first') {
-      active.client.releaseRequestKey(active.requestKey, active.mode, active.requestPromise);
-    }
-    return retained.dispose;
-  }, [active]);
-
-  use(active.promise);
+  use(gate);
   return result as RequestResult<O, R> | undefined;
 }

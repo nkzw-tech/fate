@@ -800,7 +800,7 @@ const createNormalizationContext = (optimisticMutationId?: string): Normalizatio
   windows: new Map(),
 });
 
-type CoverageMode = 'read' | 'cache-first' | 'refresh';
+type CoverageMode = 'read' | 'cache-first' | 'refresh' | 'resume';
 type MissingSelection = (id: EntityId, fields: ReadonlySet<string>) => void;
 
 type RequestListenerGroup = {
@@ -3216,6 +3216,15 @@ export class FateClient<
       ?.value;
   }
 
+  /** @internal Check a disconnected reader without resolving or fetching its selection. */
+  hasCachedView(view: View<any, any>, ref: ViewRef<string>) {
+    const id = toEntityId(ref.__typename, ref.id);
+    return (
+      this.resolveEntityId(id, ref) === id &&
+      !!this.viewDataCache.get(id, resolveView(view, ref), ref)
+    );
+  }
+
   /** @internal Keeps failures stable across discarded React render attempts. */
   readViewForRender<T extends Entity, S extends Selection<T>, V extends View<T, S>>(
     view: V,
@@ -5395,7 +5404,7 @@ export class FateClient<
             : mode === 'cache-only'
               ? 'cache-first'
               : mode,
-          { revalidateExisting: true },
+          'request',
           options,
         );
         return typeof mode === 'object'
@@ -5474,6 +5483,11 @@ export class FateClient<
       getServerSnapshot: reader ? () => read(reader) : getSnapshot,
       getSnapshot,
       isComplete: (mode?: CoverageMode) => this.hasRequestData(descriptor, mode),
+      prepare: (
+        options: (RequestOptions & RetainOptions) | undefined,
+        revalidated = false,
+        source: 'render' | 'resume' = 'render',
+      ) => this.prepareRenderRequest<R>(descriptor, options, revalidated, source),
       subscribe: cacheOnly
         ? this.observeRequest(request, {
             deferred: options?.deferred,
@@ -5509,9 +5523,7 @@ export class FateClient<
     return this.requestWithDescriptor(
       this.createRequestDescriptor(request, options),
       mode,
-      {
-        revalidateExisting: true,
-      },
+      'request',
       options,
     );
   }
@@ -5528,7 +5540,20 @@ export class FateClient<
     options: (RequestOptions & Pick<RequestStateOptions, 'retention'>) | undefined,
     revalidated = false,
   ) {
-    const descriptor = this.createRequestDescriptor(request, options);
+    return this.prepareRenderRequest<R>(
+      this.createRequestDescriptor(request, options),
+      options,
+      revalidated,
+      'render',
+    );
+  }
+
+  private prepareRenderRequest<R extends Request>(
+    descriptor: RequestDescriptor,
+    options: (RequestOptions & RetainOptions) | undefined,
+    revalidated: boolean,
+    source: 'render' | 'resume',
+  ) {
     const requestKey = this.requestCacheKey(descriptor, options);
     // Keep a suspended reader's original gate until commit. Only a new
     // reader can skip a refresh that the current visit already started.
@@ -5543,12 +5568,7 @@ export class FateClient<
 
     return {
       mode,
-      promise: this.requestWithDescriptor<R>(
-        descriptor,
-        mode,
-        { revalidateExisting: false },
-        options,
-      ),
+      promise: this.requestWithDescriptor<R>(descriptor, mode, source, options),
       requestKey,
     } as const;
   }
@@ -5708,7 +5728,7 @@ export class FateClient<
   private requestWithDescriptor<R extends Request>(
     descriptor: RequestDescriptor,
     mode: RequestMode,
-    { revalidateExisting }: { revalidateExisting: boolean },
+    source: 'request' | 'render' | 'resume',
     options?: Omit<RequestStateOptions, 'mode' | 'enabled'>,
   ): Promise<RequestResult<Roots, R>> & { readonly revalidation?: Promise<void> } {
     this.assertPersistenceActive();
@@ -5730,9 +5750,10 @@ export class FateClient<
       throw new Error('fate: staleAfter must be a non-negative integer duration in milliseconds.');
     }
     const controlled = options?.timeout !== undefined || options?.signal !== undefined;
-    // A render needs a stable Suspense gate. Imperative timed reads share
-    // network work without retaining a separate handle for every duration.
-    const cacheHandle = !revalidateExisting || (!controlled && typeof mode !== 'object');
+    // Only a new render needs a shared Suspense gate. A resumed reader already
+    // owns its gate and can share the transport without caching another handle.
+    const cacheHandle =
+      source === 'render' || (source === 'request' && !controlled && typeof mode !== 'object');
     const requestKey = this.requestCacheKey(descriptor, options);
     const existingRequest = cacheHandle
       ? this.requests.get(requestKey)?.get(modeKey(mode))
@@ -5787,7 +5808,8 @@ export class FateClient<
         existingRequest.status !== 'pending' &&
         (isFulfilledCacheFirstNeedingFetch ||
           expiredRender ||
-          (revalidateExisting && (mode !== 'cache-first' || existingRequest.status === 'rejected')))
+          (source === 'request' &&
+            (mode !== 'cache-first' || existingRequest.status === 'rejected')))
       ) {
         this.executeRequestHandle(existingRequest, mode, options);
       }
@@ -7040,8 +7062,9 @@ export class FateClient<
     mode: CoverageMode,
     onMissing?: MissingSelection,
   ): boolean {
-    const revalidate = mode !== 'read';
-    const acceptMiss = mode === 'cache-first' || this.isHydrationReader;
+    // Resuming an existing reader accepts both stale data and known by-id misses.
+    const revalidate = mode === 'cache-first' || mode === 'refresh';
+    const acceptMiss = mode === 'cache-first' || mode === 'resume' || this.isHydrationReader;
     for (const item of items) {
       if (item.kind === 'node' || item.kind === 'nodes') {
         const fields = item.plan.paths;

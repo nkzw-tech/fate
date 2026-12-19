@@ -3,7 +3,7 @@
  */
 
 import { clientRoot, clientValueRoot, ConnectionTag, createClient, view } from '@nkzw/fate';
-import { Suspense } from 'react';
+import { act, Activity, StrictMode, Suspense } from 'react';
 import { expect, test, vi } from 'vite-plus/test';
 import { FateClient, useRequest } from '../index.tsx';
 import renderHydrated from './renderHydrated.tsx';
@@ -59,6 +59,63 @@ const hydrate = async (items: Array<Post>) => {
     snapshot,
   };
 };
+
+test.each(['collected', 'pending'])(
+  'reconnects a hydrated Activity with a %s request',
+  async (scenario) => {
+    const post: Post = { __typename: 'Post', id: 'p1', title: 'One' };
+    const server = createPostClient([post]);
+    await server.request(requestFor('a'));
+    const snapshot = server.dehydrate();
+    const data = {
+      items: [{ cursor: post.id, node: post }],
+      pagination: { hasNext: false, hasPrevious: false },
+    };
+    const pending = Promise.withResolvers<typeof data>();
+    const fetchList = vi.fn(async () => (scenario === 'pending' ? pending.promise : data));
+    const browser = createClient<[typeof roots, Record<never, never>]>({
+      gcReleaseBufferSize: scenario === 'pending' ? 10 : 0,
+      roots,
+      transport: { fetchById: vi.fn(), fetchList },
+      types,
+    });
+    browser.hydrate(snapshot);
+    const renders: Array<number> = [];
+    function Posts() {
+      const { posts } = useRequest(requestFor('a'), { mode: 'network-only' });
+      renders.push(posts.length);
+      return <p>{posts.length}</p>;
+    }
+    const app = (client: Client, mode: 'visible' | 'hidden') => (
+      <StrictMode>
+        <FateClient client={client} hydrationState={snapshot}>
+          <Suspense fallback="Loading">
+            <Activity mode={mode}>
+              <Posts />
+            </Activity>
+          </Suspense>
+        </FateClient>
+      </StrictMode>
+    );
+    const { container, render } = await renderHydrated(
+      app(server, 'visible'),
+      app(browser, 'visible'),
+    );
+    expect(fetchList).toHaveBeenCalledTimes(1);
+    await render(app(browser, 'hidden'));
+    await render(app(browser, 'visible'));
+    expect(container.textContent).toBe('1');
+    expect(renders).not.toContain(0);
+    if (scenario === 'pending') {
+      expect(fetchList).toHaveBeenCalledTimes(1);
+      await expect(async () => {
+        await act(async () => pending.reject(new Error('Refresh failed')));
+      }).rejects.toThrow('Refresh failed');
+    } else {
+      expect(fetchList).toHaveBeenCalledTimes(2);
+    }
+  },
+);
 
 test('does not hold the hydrated result after the request changes', async () => {
   const { browser, posts, render } = await hydrate([]);
