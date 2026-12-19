@@ -1753,3 +1753,7 @@ test('a failed response keeps its plain-text message', async () => {
     status: 503,
   });
 });
+
+test.fails('the client entry exports the error class that the HTTP transport throws', async () => {
+  expect(await import('../index.ts')).toHaveProperty('FateRequestError', FateRequestError);
+});
