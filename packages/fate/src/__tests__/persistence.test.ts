@@ -494,9 +494,14 @@ test('draining queued confirmations checkpoints the cache once', async () => {
   await queued(current.session, 0);
 });
 
-test.each([false, true])(
-  'missing optimistic fields wait for durable confirmation (restored=%s)',
-  async (restored) => {
+test.each([
+  [false, { id: 'temporary' }],
+  [true, { id: 'temporary' }],
+  [false, {}],
+  [true, {}],
+] as const)(
+  'missing optimistic fields wait for durable confirmation (restored=%s, optimistic=%j)',
+  async (restored, optimistic) => {
     let online = false;
     const options = {
       mutate: async () => ({ __typename: 'Note', id: '1' }),
@@ -506,7 +511,7 @@ test.each([false, true])(
     const submission = first.client.mutations
       .edit({
         input: { id: 'temporary', title: 'Draft' },
-        optimistic: { id: 'temporary' },
+        optimistic,
         view: NoteView,
       })
       .catch(() => {});
