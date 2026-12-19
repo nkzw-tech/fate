@@ -99,7 +99,7 @@ const renderPage = async ({ boundary, persistence, plain, strict, transition }: 
   let open: () => void;
   const Page = () => {
     const [isOpen, setOpen] = useState(false);
-    client = useFateClient() as typeof client;
+    client = useFateClient<any>() as typeof client;
     open = () => setOpen(true);
     const content = isOpen && <Details />;
     return (
