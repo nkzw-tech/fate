@@ -518,7 +518,8 @@ const resolveNode = async <Item extends AnyRecord, Context>(
           const { field } = result;
           const path = node.path ? node.path + '.' + field : field;
           (failures ??= new Map()).set(field, result.fieldFailure(result.error, path));
-        } else if (result.value !== undefined) {
+        } else {
+          // Even undefined must replace a stored value with the same name.
           assign(result.field, result.value);
         }
       }

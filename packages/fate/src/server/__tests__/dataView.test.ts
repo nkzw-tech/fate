@@ -452,6 +452,34 @@ type SessionContext = { sessionUserId?: string };
 
 type UserWithEmailItem = { email: string; id: string; name: string };
 
+test('undefined from a memo or resolver replaces the stored value', async () => {
+  const view = dataView<UserWithEmailItem>('User')({
+    email: memo({
+      resolve: ({ id }: UserWithEmailItem, { email }, ctx?: SessionContext) =>
+        ctx?.sessionUserId === id ? email : undefined,
+      select: { email: true },
+    }),
+    id: true,
+    name: resolver({ resolve: async () => undefined, select: { name: true } }),
+  });
+  const plan = createViewPlan({
+    ctx: { sessionUserId: '2' },
+    select: ['email', 'name'],
+    view,
+  });
+  const rows = [
+    { email: 'one@example.com', id: '1', name: 'One' },
+    { email: 'two@example.com', id: '2', name: 'Two' },
+  ];
+  const result = await plan.resolveMany(rows);
+  expect(result[0]).toStrictEqual({ email: undefined, id: '1', name: undefined });
+  expect(await Response.json(result).json()).toEqual([
+    { id: '1' },
+    { email: 'two@example.com', id: '2' },
+  ]);
+  expect(rows[0]).toEqual({ email: 'one@example.com', id: '1', name: 'One' });
+});
+
 test('authorized resolvers can access context and return null when unauthorized', async () => {
   const userDataView = dataView<UserWithEmailItem>('User')({
     email: resolver<UserWithEmailItem, string | null, SessionContext>({

@@ -806,6 +806,8 @@ A resolver, its `authorize` callback, and its dynamic `select` receive only the 
 
 Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other selected fields. Memos run after resolvers, and independent memos can run together.
 
+The result of a server `memo` or `resolver` always replaces the stored value of the same name. JSON omits fields that resolve to `undefined`. For field-level access control, use `authorize`. When it returns `false`, fate skips the resolver and sends an explicit `null`.
+
 Data views can define computed fields with their own data dependencies. Let's say we want to show a user's email only to that user, and include a comment count on each post. We can define both fields with `memo`:
 
 ```tsx
