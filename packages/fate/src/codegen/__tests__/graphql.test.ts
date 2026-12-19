@@ -410,7 +410,7 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
         }),
       );
       const result = await execFileAsync(process.execPath, [
-        path.join(root, 'node_modules/typescript/bin/tsc'),
+        path.join(root, 'node_modules/tsrs/bin/tsrs'),
         '-p',
         path.join(directory, 'tsconfig.json'),
       ]).catch((error: Error & { stdout: string }) => {

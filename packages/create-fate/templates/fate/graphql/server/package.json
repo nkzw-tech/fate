@@ -50,7 +50,6 @@
     "prisma": "^7.10.1",
     "prisma-json-types-generator": "^6.0.1",
     "tsrs": "7.1.0",
-    "typescript": "^7.1.2",
     "vite-plus": "catalog:",
     "vitest": "catalog:"
   },

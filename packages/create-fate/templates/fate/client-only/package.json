@@ -34,7 +34,6 @@
     "eslint-plugin-perfectionist": "^5.14.0",
     "oxlint": "^1.98.0",
     "tsrs": "7.1.0",
-    "typescript": "^7.1.2",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   },

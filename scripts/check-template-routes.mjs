@@ -57,7 +57,7 @@ export const missingLink: LinkProps = { to: '/missing-page' };
       include: ['./routes.ts'],
     }),
   );
-  execFileSync('vp', ['exec', 'tsc', '--project', join(directory, 'tsconfig.json')], {
+  execFileSync('vp', ['exec', 'tsrs', '--project', join(directory, 'tsconfig.json')], {
     cwd: frontend,
     stdio: 'inherit',
   });

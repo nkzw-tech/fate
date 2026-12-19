@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
+  pack: { dts: { generator: 'tsrs' } },
   run: {
     tasks: {
       build: {
