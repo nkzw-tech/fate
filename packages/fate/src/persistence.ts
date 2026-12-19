@@ -162,7 +162,7 @@ export function createPersistence({
   maxAge = 86_400_000,
   maxBytes = 25 * 1024 * 1024,
   mutationMaxAge = defaultMutationMaxAge,
-  online = () => typeof navigator === 'undefined' || navigator.onLine,
+  online = () => typeof navigator === 'undefined' || navigator.onLine !== false,
   retryDelay = 1000,
   storage,
 }: PersistenceOptions): Persistence {

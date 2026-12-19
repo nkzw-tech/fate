@@ -23,6 +23,8 @@ afterEach(() => {
   for (const session of sessions.splice(0)) {
     session.dispose();
   }
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 const setup = (
   options: {
@@ -38,7 +40,8 @@ const setup = (
       identity?: MutationIdentity,
     ) => Promise<unknown>;
     mutationMaxAge?: number;
-    online?: () => boolean;
+    /** Offline when left out. Pass `undefined` to use the default connectivity check. */
+    online?: (() => boolean) | undefined;
     storage?: PersistenceStorage;
     supportsAliases?: boolean;
   } = {},
@@ -60,7 +63,7 @@ const setup = (
       key: options.key ?? 'account:1',
       maxBytes: options.maxBytes,
       mutationMaxAge: options.mutationMaxAge,
-      online: options.online ?? (() => false),
+      online: 'online' in options ? options.online : () => false,
       retryDelay: 20,
       storage,
     }),
@@ -83,6 +86,40 @@ const setup = (
 const queued = async (session: PersistenceSession, count = 1) => {
   await waitFor(() => expect(session.getSnapshot().mutations).toHaveLength(count));
 };
+
+test.each([
+  { browser: {}, online: undefined, reason: 'navigator.onLine is missing' },
+  { browser: { onLine: false }, online: () => true, reason: 'the online override returns true' },
+])('sends a queued mutation when $reason', async ({ browser, online }) => {
+  vi.useFakeTimers();
+  vi.stubGlobal('navigator', browser);
+  const { client, mutate } = setup({ online });
+  const submission = client.mutations.edit({ input: { id: '1', title: 'Queued' } });
+  void submission.catch(() => {});
+  await submission.locallyPersisted;
+  await vi.runAllTimersAsync();
+  expect(mutate).toHaveBeenCalledOnce();
+  expect((await submission).result?.title).toBe('Queued');
+});
+
+test('the default connectivity check holds a queued mutation while the browser is offline', async () => {
+  vi.useFakeTimers();
+  const browser = { onLine: false };
+  vi.stubGlobal('navigator', browser);
+  const { client, mutate, session } = setup({ online: undefined });
+  const submission = client.mutations.edit({ input: { id: '1', title: 'Queued' } });
+  void submission.catch(() => {});
+  await submission.locallyPersisted;
+  await vi.runAllTimersAsync();
+  expect(session.getSnapshot().mutations).toMatchObject([{ name: 'edit', status: 'queued' }]);
+  expect(mutate).not.toHaveBeenCalled();
+
+  browser.onLine = true;
+  session.retry();
+  await vi.runAllTimersAsync();
+  await submission;
+  expect(mutate).toHaveBeenCalledOnce();
+});
 
 test.each(['mutation', 'action'] as const)(
   'a %s exposes durable admission before offline delivery and survives reload',
