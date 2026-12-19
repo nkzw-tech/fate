@@ -6,6 +6,7 @@ import {
 } from './client-state-migration.ts';
 import type { FateClient } from './client.ts';
 import { getPartial } from './field-errors.ts';
+import { isGraphQLMutationRefusal } from './graphql-error.ts';
 import {
   decodeClientHydrationState,
   decodeHydrationValue,
@@ -35,7 +36,7 @@ import {
 } from './persistence-journal.ts';
 import type { Persistence, PersistenceRuntime, PersistenceSnapshot } from './persistence-types.ts';
 import { persistencePageSize, yieldPersistenceTask } from './persistence-utils.ts';
-import { FateMutationError, FateRequestError } from './protocol.ts';
+import { errorCodeFromStatus, FateMutationError, FateRequestError } from './protocol.ts';
 import type { RequestDescriptor } from './request-descriptor.ts';
 import type { StoreChange } from './store.ts';
 import type { AnyRecord, EntityId, ServerTypeName } from './types.ts';
@@ -77,7 +78,7 @@ const replaceMutation = (
 
 const isTerminalDeliveryError = (error: unknown, status?: number) =>
   status === 403
-    ? error instanceof FateMutationError
+    ? error instanceof FateMutationError || isGraphQLMutationRefusal(error)
     : status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 
 const mutationDiscardedError = () => new Error('fate: Mutation was discarded.');
@@ -580,15 +581,11 @@ class Session implements PersistenceRuntime {
         } else {
           operation?.rollback();
           const { code, message, status = 400 } = entry.error;
+          const fallback =
+            status === 403 || status === 410 ? errorCodeFromStatus(status) : 'BAD_REQUEST';
           this.waiters
             .get(entry.id)
-            ?.reject(
-              new FateRequestError(
-                code ?? (status === 410 ? 'MUTATION_EXPIRED' : 'BAD_REQUEST'),
-                message,
-                { status },
-              ),
-            );
+            ?.reject(new FateRequestError(code ?? fallback, message, { status }));
         }
         this.operations.delete(entry.id);
         this.waiters.delete(entry.id);

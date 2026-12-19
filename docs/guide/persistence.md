@@ -320,6 +320,8 @@ Without a durable adapter, queued mutations stay saved until the adapter is avai
 
 For GraphQL, return a standard `extensions.code` or numeric `extensions.http.status` for terminal client errors. Unrecognized execution errors remain retryable for saved mutations.
 
+To refuse a saved GraphQL mutation permanently, return HTTP 200 with a null mutation result and a single error on the mutation field with `extensions.code: 'FORBIDDEN'`. Use `UNAUTHENTICATED` or `UNAUTHORIZED` when the user needs to sign in again. A 403 for the whole request or a `FORBIDDEN` error on a nested field keeps the mutation queued because the write may already have succeeded.
+
 ## Persistence State
 
 Use `fate.persistence` to observe pending changes and storage errors:

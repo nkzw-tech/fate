@@ -1,3 +1,5 @@
+import { isRecord } from './record.ts';
+
 export type GraphQLErrorPayload = Readonly<{
   extensions?: Record<string, unknown>;
   message?: string;
@@ -35,4 +37,24 @@ export class GraphQLRequestError extends Error {
   get path() {
     return this.errors[0]?.path;
   }
+}
+
+export const durableMutationAlias = 'result';
+
+// A nested error can follow a successful write, even when null bubbles to the root.
+export function isGraphQLMutationRefusal(error: unknown) {
+  if (!(error instanceof GraphQLRequestError) || error.status !== 200 || error.data !== null) {
+    return false;
+  }
+  const { extensions, path } = error;
+  return (
+    error.errors.length === 1 &&
+    Array.isArray(path) &&
+    path.length === 1 &&
+    path[0] === durableMutationAlias &&
+    extensions?.code === 'FORBIDDEN' &&
+    (!isRecord(extensions.http) ||
+      extensions.http.status === undefined ||
+      extensions.http.status === 403)
+  );
 }

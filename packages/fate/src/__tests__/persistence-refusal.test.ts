@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { z } from 'zod';
 import { createClient } from '../client.ts';
+import { createGraphQLTransport } from '../graphqlTransport.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
 import { createMutationIdempotency, type MutationReceipt } from '../idempotency.ts';
 import { mutation } from '../mutation.ts';
@@ -256,4 +257,97 @@ test('replays a lost response after signing back in without repeating the write'
   signedIn = true;
   await expect(pending).resolves.toMatchObject({ result: { title: 'Edited' } });
   expect(resolve).toHaveBeenCalledOnce();
+});
+
+const forbidden = { extensions: { code: 'FORBIDDEN' }, message: 'Locked', path: ['result'] };
+const refused = { data: { result: null }, errors: [forbidden] };
+
+test.each([
+  { body: refused, name: 'nullable root', terminal: true },
+  { body: { ...refused, data: null }, name: 'non-null root', terminal: true },
+  { body: refused, name: 'request-level 403', status: 403 },
+  { body: { errors: [forbidden] }, name: 'missing data' },
+  { body: { data: null, errors: [{ ...forbidden, path: ['other'] }] }, name: 'unrelated path' },
+  {
+    body: { ...refused, errors: [{ ...forbidden, path: { 0: 'result', length: 1 } }] },
+    name: 'malformed path',
+  },
+  {
+    body: {
+      ...refused,
+      errors: [{ ...forbidden, extensions: { code: 'FORBIDDEN', http: { status: 429 } } }],
+    },
+    name: 'conflicting status',
+  },
+  { body: { ...refused, errors: [{ ...forbidden, path: undefined }] }, name: 'global error' },
+  {
+    body: { ...refused, errors: [{ ...forbidden, path: ['result', 'title'] }] },
+    name: 'nested field',
+  },
+  { body: { ...refused, data: { result: { id: '1' } } }, name: 'non-null result' },
+  {
+    body: { ...refused, errors: [forbidden, { message: 'Unknown failure' }] },
+    name: 'mixed failures',
+  },
+  {
+    body: { ...refused, errors: [{ ...forbidden, extensions: { code: 'UNAUTHENTICATED' } }] },
+    name: 'authentication',
+  },
+])('GraphQL durable mutation delivery handles a $name', async ({ body, status, terminal }) => {
+  const delivered: Array<string> = [];
+  const mutations = { edit: mutation<Note, NoteInput, Note>('Note') };
+  const client = createClient<[Record<never, never>, typeof mutations]>({
+    mutations,
+    persistence: createPersistence({
+      key: account,
+      online: () => true,
+      retryDelay: 5,
+      storage: memoryStorage(),
+    }),
+    transport: createGraphQLTransport({
+      durableMutations: ['edit'],
+      fetch: async (_url, init) => {
+        const { extensions } = JSON.parse(String(init?.body));
+        const id = extensions.fateMutation.id;
+        delivered.push(id);
+        if (delivered.length === 1) {
+          return Response.json(body, { status: status ?? 200 });
+        }
+        return Response.json({
+          data: {
+            result: { __typename: 'Note', id: id === delivered[0] ? '1' : '2', title: 'Saved' },
+          },
+        });
+      },
+      live: false,
+      mutations: { edit: { entity: 'Note', field: 'edit' } },
+      types: [{ type: 'Note' }],
+      url: '/graphql',
+    }),
+    types: [{ type: 'Note' }],
+  });
+  const session = client.persistence!;
+  sessions.push(session);
+  await session.ready;
+  client.write('Note', { id: '1', title: 'Original' }, new Set(['id', 'title']));
+  const first = client.mutations.edit({
+    input: { id: '1', title: 'Edit' },
+    optimistic: { title: 'Edit' },
+  });
+  const second = client.mutations.edit({ input: { id: '2', title: 'Next' } });
+  const [outcome, later] = await Promise.allSettled([first, second]);
+  expect(later).toMatchObject({ status: 'fulfilled', value: { result: { id: '2' } } });
+  if (terminal) {
+    expect(outcome).toMatchObject({
+      reason: { code: 'FORBIDDEN', message: 'Locked', status: 403 },
+      status: 'rejected',
+    });
+    expect(client.store.read(toEntityId('Note', '1'))?.title).toBe('Original');
+    expect(session.getSnapshot().mutations).toMatchObject([{ status: 'failed' }]);
+    expect(delivered).toHaveLength(2);
+  } else {
+    expect(outcome).toMatchObject({ status: 'fulfilled', value: { result: { id: '1' } } });
+    expect(delivered).toEqual([delivered[0], delivered[0], expect.any(String)]);
+    expect(session.getSnapshot().mutations).toHaveLength(0);
+  }
 });

@@ -4,7 +4,11 @@ import { getArgsAtPath } from './args.ts';
 import type { FieldError } from './error-boundary.ts';
 import { readErrorResponse } from './error-response.ts';
 import { isFieldFailure, partialError, recoverMappedRecords } from './field-errors.ts';
-import { GraphQLRequestError, type GraphQLErrorPayload } from './graphql-error.ts';
+import {
+  durableMutationAlias,
+  GraphQLRequestError,
+  type GraphQLErrorPayload,
+} from './graphql-error.ts';
 import { readGraphQLIncremental } from './graphqlIncremental.ts';
 import {
   graphQLOutputRelations,
@@ -928,7 +932,7 @@ export function createGraphQLTransport<
       new Promise<unknown>((resolve, reject) => {
         pending.push({
           ...operation,
-          alias: operation.identity ? 'result' : `f${++nextId}`,
+          alias: operation.identity ? durableMutationAlias : `f${++nextId}`,
           reject,
           resolve,
         });
