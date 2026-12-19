@@ -205,3 +205,40 @@ test.each([{}, { data: false, errors: [{ message: 'Not an execution result' }] }
     );
   },
 );
+
+const failedQuery = (response: Response) =>
+  createGraphQLTransport({
+    fetch: async () => response,
+    live: false,
+    roots: { viewer: { type: 'User' } },
+    types: [{ type: 'User' }],
+    url: '/graphql',
+  }).fetchQuery!('viewer', new Set(['name']));
+
+// A proxy in front of the server answers with its own page. HTTP/2 has no status text.
+test.fails.each([
+  { message: 'Bad Gateway', statusText: 'Bad Gateway' },
+  { message: 'HTTP 502', statusText: '' },
+])('an HTML error page is reported as "$message"', async ({ message, statusText }) => {
+  const page = '<!doctype html><html><body><h1>502 Bad Gateway</h1></body></html>';
+  const response = new Response(page, {
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+    status: 502,
+    statusText,
+  });
+
+  await expect(failedQuery(response)).rejects.toMatchObject({ message, status: 502 });
+});
+
+test('a failed response keeps its plain-text message', async () => {
+  const response = new Response('Try again in a minute.', {
+    headers: { 'content-type': 'text/plain; charset=utf-8' },
+    status: 503,
+    statusText: 'Service Unavailable',
+  });
+
+  await expect(failedQuery(response)).rejects.toMatchObject({
+    message: 'Try again in a minute.',
+    status: 503,
+  });
+});

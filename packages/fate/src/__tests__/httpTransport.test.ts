@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
-import { FateEntityError } from '../protocol.ts';
+import { FateEntityError, FateRequestError } from '../protocol.ts';
 import { view } from '../view.ts';
 import waitFor from './waitFor.ts';
 
@@ -1706,4 +1706,50 @@ test('a terminal native stream error retires the stream before the next subscrip
   MockEventSource.instances[1]!.ready();
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   next!();
+});
+
+const failedQuery = (response: Response) =>
+  createHTTPTransport({ fetch: async () => response, live: false, url: '/fate' }).fetchQuery!(
+    'viewer',
+    new Set(['id']),
+  );
+
+// A proxy in front of the server answers with its own page. HTTP/2 has no status text.
+test.fails.each([
+  { message: 'Bad Gateway', statusText: 'Bad Gateway' },
+  { message: 'HTTP 502', statusText: '' },
+])('an HTML error page is reported as "$message"', async ({ message, statusText }) => {
+  const page = '<!doctype html><html><body><h1>502 Bad Gateway</h1></body></html>';
+  const response = new Response(page, {
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+    status: 502,
+    statusText,
+  });
+
+  await expect(failedQuery(response)).rejects.toMatchObject({ message, status: 502 });
+});
+
+test('a failed response keeps its protocol error message', async () => {
+  const error = { code: 'UNAUTHORIZED', message: 'You must be logged in.' };
+  const response = Response.json(
+    { results: [{ error, id: '1', ok: false }], version: 4 },
+    { status: 401 },
+  );
+
+  const failure = failedQuery(response);
+  await expect(failure).rejects.toBeInstanceOf(FateRequestError);
+  await expect(failure).rejects.toMatchObject({ ...error, status: 401 });
+});
+
+test('a failed response keeps its plain-text message', async () => {
+  const response = new Response('Try again in a minute.', {
+    headers: { 'content-type': 'text/plain; charset=utf-8' },
+    status: 503,
+    statusText: 'Service Unavailable',
+  });
+
+  await expect(failedQuery(response)).rejects.toMatchObject({
+    message: 'Try again in a minute.',
+    status: 503,
+  });
 });
