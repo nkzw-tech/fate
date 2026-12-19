@@ -194,6 +194,7 @@ test('keeps cached data after an observer refresh times out', async () => {
   expect(observer.getSnapshot()).toMatchObject({
     data: { value: 'cached' },
     error: { name: 'TimeoutError' },
+    fetchSource: undefined,
     isFetching: false,
   });
   unsubscribe();

@@ -688,6 +688,12 @@ test('hydration restores local roots over untouched defaults and keeps later cli
   expect(() => createClient().hydrate(snapshot)).toThrow('scope');
 });
 
+test('a local-only refetch completes without using the network', async () => {
+  const observer = makeClient().observeRequest({ ui: { view: UIView } });
+  await observer.getSnapshot().refetch();
+  expect(observer.getSnapshot().fetchSource).toBe('cache');
+});
+
 test('local relationships can load server records without sending local paths', async () => {
   type Person = { __typename: 'Person'; id: string; name: string };
   const person = dataView<Person>('Person')({ id: true, name: true });
@@ -719,7 +725,9 @@ test('local relationships can load server records without sending local paths', 
   expect(fetchById).toHaveBeenCalledTimes(2);
 
   fetchById.mockResolvedValue([{ id: 'a', name: 'Fresh' }]);
-  await client.request({ selection: { view: SelectionView } }, { mode: 'network-only' });
+  const observer = client.observeRequest({ selection: { view: SelectionView } });
+  await observer.getSnapshot().refetch();
+  expect(observer.getSnapshot().fetchSource).toBe('network');
   expect((await client.readView(SelectionView, selected)).data.person.name).toBe('Fresh');
   expect(fetchById).toHaveBeenCalledTimes(3);
 });

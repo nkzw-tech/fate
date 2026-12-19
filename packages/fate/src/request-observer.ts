@@ -11,6 +11,11 @@ export type RequestStateOptions = Omit<RequestOptions, 'mode'> & {
 export type RequestState<T> = Readonly<{
   data: T | undefined;
   error: unknown;
+  /**
+   * How this observer's latest request completed, including shared reads.
+   * Undefined until the request succeeds. Store updates leave it unchanged.
+   */
+  fetchSource: 'cache' | 'network' | undefined;
   isFetching: boolean;
   refetch: () => Promise<T>;
   status: 'disabled' | 'missing' | 'pending' | 'ready' | 'error';
@@ -20,6 +25,8 @@ export type RequestObserver<T> = Readonly<{
   getSnapshot: () => RequestState<T>;
   subscribe: (listener: () => void) => () => void;
 }>;
+
+export type FetchOutcome = { source?: RequestState<unknown>['fetchSource'] };
 
 export const createRequestObserver = <T>({
   enabled,
@@ -36,13 +43,14 @@ export const createRequestObserver = <T>({
   read: (requireFresh: boolean) => T | undefined;
   restore?: () => Promise<void>;
   retain: () => { dispose: () => void };
-  start: (refresh: boolean) => Promise<T>;
+  start: (refresh: boolean, outcome: FetchOutcome) => Promise<T>;
   subscribe: (listener: () => void) => () => void;
 }): RequestObserver<T> => {
   const cacheOnly = mode === 'cache-only';
   const listeners = new Set<() => void>();
   let snapshot: RequestState<T> | undefined;
   let requestError: unknown;
+  let fetchSource: RequestState<T>['fetchSource'];
   let fetching = false;
   let started = false;
   let inFlight: Promise<T> | undefined;
@@ -67,6 +75,7 @@ export const createRequestObserver = <T>({
     const next: RequestState<T> = {
       data,
       error,
+      fetchSource: fetching ? undefined : fetchSource,
       isFetching: fetching,
       refetch,
       status: !enabled
@@ -83,6 +92,7 @@ export const createRequestObserver = <T>({
       snapshot &&
       snapshot.status === next.status &&
       snapshot.error === error &&
+      snapshot.fetchSource === next.fetchSource &&
       snapshot.isFetching === fetching &&
       Object.is(snapshot.data, data)
     ) {
@@ -108,11 +118,14 @@ export const createRequestObserver = <T>({
     }
     started = true;
     fetching = true;
+    fetchSource = undefined;
+    const outcome: FetchOutcome = {};
     requestError = undefined;
     inFlight = Promise.resolve()
-      .then(() => start(refresh))
+      .then(() => start(refresh, outcome))
       .then(
         (data) => {
+          fetchSource = outcome.source;
           completed = true;
           return data;
         },

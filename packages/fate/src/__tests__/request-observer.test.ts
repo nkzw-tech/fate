@@ -485,6 +485,7 @@ test('awaits refresh completion, keeps usable data, exposes failures, and retrie
   const observer = client.observeRequest(request);
   const unsubscribe = observer.subscribe(() => {});
   await vi.waitFor(() => expect(observer.getSnapshot().isFetching).toBe(false));
+  expect(observer.getSnapshot().fetchSource).toBe('cache');
   let reject!: (error: Error) => void;
   fetchQuery.mockImplementationOnce(
     () =>
@@ -499,6 +500,7 @@ test('awaits refresh completion, keeps usable data, exposes failures, and retrie
   await vi.waitFor(() => expect(fetchQuery).toHaveBeenCalledTimes(2));
   expect(observer.getSnapshot()).toMatchObject({
     data: { viewer: { id: '1' } },
+    fetchSource: undefined,
     isFetching: true,
     status: 'ready',
   });
@@ -507,6 +509,7 @@ test('awaits refresh completion, keeps usable data, exposes failures, and retrie
   expect(observer.getSnapshot()).toMatchObject({
     data: { viewer: { id: '1' } },
     error: new Error('Offline'),
+    fetchSource: undefined,
     isFetching: false,
     status: 'ready',
   });
@@ -516,6 +519,9 @@ test('awaits refresh completion, keeps usable data, exposes failures, and retrie
   expect((await client.readView(UserView, observer.getSnapshot().data!.viewer)).data).toMatchObject(
     { name: 'Grace' },
   );
+  expect(observer.getSnapshot().fetchSource).toBe('network');
+  client.write('User', { id: '1', name: 'Lin' }, new Set(['name']));
+  expect(observer.getSnapshot().fetchSource).toBe('network');
   unsubscribe();
 });
 
@@ -557,6 +563,7 @@ test('deduplicates concurrent explicit refreshes and refuses network work for di
   expect(fetchQuery).toHaveBeenCalledTimes(count + 1);
   for (const options of [{ enabled: false }, { mode: 'cache-only' as const }]) {
     const passive = client.observeRequest(request, options);
+    expect(passive.getSnapshot().fetchSource).toBeUndefined();
     await expect(passive.getSnapshot().refetch()).rejects.toThrow(/disabled|cache-only/);
   }
   expect(fetchQuery).toHaveBeenCalledTimes(count + 1);

@@ -311,7 +311,17 @@ const unsubscribe = observer.subscribe(() => {
 unsubscribe();
 ```
 
-The snapshot contains `data`, `error`, `isFetching`, `status`, and `refetch`. Data contains the same refs as `useRequest`. During a refresh, cached data stays available and `isFetching` is true. A failed refresh sets `error` and keeps the previous data.
+The snapshot contains `data`, `error`, `fetchSource`, `isFetching`, `status`, and `refetch`. Data contains the same refs as `useRequest`. During a refresh, cached data stays available and `isFetching` is true. A failed refresh sets `error` and keeps the previous data.
+
+Even a cache hit can briefly set `isFetching` to true. Use `fetchSource` to tell how this observer's latest request completed.
+
+| `fetchSource` | Meaning                                                                                                                                                        |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'cache'`     | The request succeeded using memory, restored data, or local state alone.                                                                                       |
+| `'network'`   | The request succeeded using the transport for at least part of the selection, including a read shared with another caller.                                     |
+| `undefined`   | The request hasn't started, is pending, failed, was cancelled, or was superseded by invalidation. Disabled and cache-only observers also have no fetch source. |
+
+For example, a fresh `staleAfter` read can finish from cache while another caller refreshes the same record. An observer that joins the refresh gets `'network'` even if the response contains identical data. Store updates leave `fetchSource` unchanged. A new request clears it until that request succeeds.
 
 Reading a snapshot does not start a request. The first subscription starts an enabled request and retains its data; the last unsubscribe releases it. Use `enabled: false` to disable fetching, or `mode: 'cache-only'` to observe cached data without fetching missing fields. The possible statuses are:
 

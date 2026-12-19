@@ -158,6 +158,7 @@ import {
 } from './request-descriptor.ts';
 import {
   createRequestObserver,
+  type FetchOutcome,
   type RequestObserver,
   type RequestStateOptions,
 } from './request-observer.ts';
@@ -305,6 +306,14 @@ export type RequestOptions = Readonly<{
 
 type RequestSelection = Pick<RequestOptions, 'deferred'>;
 type RetainOptions = Pick<RequestStateOptions, 'deferred' | 'retention'>;
+// A client-only root may still follow an edge to a server record. Keep the
+// outcome with the shared work, independent of which reader started it.
+type ReadWork = {
+  fetchAll: boolean;
+  fetchedKey?: string;
+  invalidatedAt?: number;
+  network: boolean;
+};
 type ReadExecutionOptions = {
   fetchAll: boolean;
   persist?: RequestPersistenceOptions;
@@ -5396,7 +5405,7 @@ export class FateClient<
           }
         : undefined,
       retain: () => this.operationLifetime.retain(descriptor, options.retention),
-      start: (refresh) => {
+      start: (refresh, outcome) => {
         const promise = this.requestWithDescriptor<R>(
           descriptor,
           refresh || mode === 'stale-while-revalidate'
@@ -5406,6 +5415,7 @@ export class FateClient<
               : mode,
           'request',
           options,
+          outcome,
         );
         return typeof mode === 'object'
           ? promise.then(async () => {
@@ -5574,7 +5584,7 @@ export class FateClient<
   }
 
   private readonly readRequests = new SharedReads<
-    string | { invalidatedAt: number } | undefined,
+    ReadWork,
     string,
     SelectionPlan | Map<string, SelectionPlan>
   >();
@@ -5730,6 +5740,7 @@ export class FateClient<
     mode: RequestMode,
     source: 'request' | 'render' | 'resume',
     options?: Omit<RequestStateOptions, 'mode' | 'enabled'>,
+    outcome?: FetchOutcome,
   ): Promise<RequestResult<Roots, R>> & { readonly revalidation?: Promise<void> } {
     this.assertPersistenceActive();
     const persistence = this.persistenceRuntime;
@@ -5750,10 +5761,11 @@ export class FateClient<
       throw new Error('fate: staleAfter must be a non-negative integer duration in milliseconds.');
     }
     const controlled = options?.timeout !== undefined || options?.signal !== undefined;
-    // Only a new render needs a shared Suspense gate. A resumed reader already
-    // owns its gate and can share the transport without caching another handle.
+    // Resumed readers already have a Suspense gate. Observers need the
+    // outcome of their own execution. Both can still share pending reads.
     const cacheHandle =
-      source === 'render' || (source === 'request' && !controlled && typeof mode !== 'object');
+      source === 'render' ||
+      (source === 'request' && !outcome && !controlled && typeof mode !== 'object');
     const requestKey = this.requestCacheKey(descriptor, options);
     const existingRequest = cacheHandle
       ? this.requests.get(requestKey)?.get(modeKey(mode))
@@ -5823,7 +5835,7 @@ export class FateClient<
     );
 
     if (!cacheHandle) {
-      this.executeRequestHandle(handle, mode, options);
+      this.executeRequestHandle(handle, mode, options, outcome);
       return handle as Promise<RequestResult<Roots, R>>;
     }
     if (controlled) {
@@ -6375,6 +6387,7 @@ export class FateClient<
     handle: FateRequestPromise<RequestResult<Roots, Request>, RequestDescriptor>,
     mode: RequestMode,
     options?: Omit<RequestStateOptions, 'mode' | 'enabled'>,
+    outcome?: FetchOutcome,
   ) {
     handle.generation = this.writeGeneration;
     const persistence = this.persistenceRuntime;
@@ -6406,10 +6419,15 @@ export class FateClient<
       // Retry only if the shared response revealed a dependency that was
       // already invalidated when this reader joined.
       return work.then((result) =>
-        typeof result === 'object' && result.invalidatedAt <= joinedAt
+        result.invalidatedAt !== undefined && result.invalidatedAt <= joinedAt
           ? this.executeRequest(handle.descriptor, executionOptions)
           : result,
       );
+    };
+    const recordSource = (result: ReadWork) => {
+      if (outcome && result.invalidatedAt === undefined) {
+        outcome.source = result.network ? 'network' : 'cache';
+      }
     };
     const { descriptor } = handle;
     this.pendingReads.set(descriptor, (this.pendingReads.get(descriptor) ?? 0) + 1);
@@ -6441,7 +6459,8 @@ export class FateClient<
               ).then(read)
             : read();
         remaining++;
-        handle.revalidation = refresh.then(() => {
+        handle.revalidation = refresh.then((result) => {
+          recordSource(result);
           if (this.hasFieldFailures) {
             this.checkFieldErrors(handle.descriptor);
           }
@@ -6449,7 +6468,10 @@ export class FateClient<
         void handle.revalidation.then(settle, settle);
         return Promise.resolve(this.getRequestResultFromDescriptor(handle.descriptor));
       }
-      return read().then(() => this.requestValue(handle.descriptor));
+      return read().then((result) => {
+        recordSource(result);
+        return this.requestValue(handle.descriptor);
+      });
     };
     const execution =
       persistence && !cached
@@ -6826,12 +6848,13 @@ export class FateClient<
       // Readers with different error boundaries share a fetch but have
       // separate result keys. Only a complete fetch renews either selection.
       if (owner) {
-        return pending.then((fetchedKey) => {
-          if (typeof fetchedKey === 'string' && fetchedKey !== request.key) {
+        return pending.then((result) => {
+          const { fetchedKey } = result;
+          if (fetchedKey !== undefined && fetchedKey !== request.key) {
             this.requestHandles(request.key).fetchedAt = this.requests.get(fetchedKey)?.fetchedAt;
             this.persistenceRuntime?.fetched(request, options.persist);
           }
-          return fetchedKey;
+          return result;
         });
       }
       return pending;
@@ -6845,7 +6868,14 @@ export class FateClient<
     // Join with this reader's boundaries. After the full read, retry only
     // missing data and account for invalidations that arrived while waiting.
     const retry = () => run(this.readRequestKey(request, options.persist?.maxAge));
-    return run(fullKey).then(retry, retry);
+    return run(fullKey).then(async (full) => {
+      const remaining = await retry();
+      // A cache-only coverage check after a successful join must preserve
+      // the network result. Never mutate the outcome shared by other readers.
+      return full.invalidatedAt === undefined && full.network && !remaining.network
+        ? { ...remaining, network: true }
+        : remaining;
+    }, retry);
   }
 
   private async executeRequestWork(
@@ -6867,6 +6897,7 @@ export class FateClient<
       }
     >();
 
+    const work: ReadWork = { fetchAll, network: false };
     const promises: Array<Promise<void>> = [];
     const fetchedItems: Array<RequestDescriptor['items'][number]> = [];
     let argumentGroups = 0;
@@ -6906,6 +6937,7 @@ export class FateClient<
         sources?.set(item.name, item.plan);
         if (item.kind === 'value') {
           if (fetchAll || !this.rootValues.has(item.queryKey)) {
+            work.network = true;
             promises.push(this.fetchValue(item, signal));
             fetchedItems.push(item);
           } else {
@@ -6928,7 +6960,7 @@ export class FateClient<
               : item.plan.paths;
 
           if (fetchAll || !hasResult || (entityId && missing.size > 0)) {
-            promises.push(this.fetchQueryAndNormalize(item, signal, fetchAll));
+            promises.push(this.fetchQueryAndNormalize(item, signal, work));
             fetchedItems.push(item);
           } else {
             fetchedAll = false;
@@ -6943,7 +6975,8 @@ export class FateClient<
           fetchedAll = false;
           continue;
         }
-        promises.push(this.fetchListAndNormalize(item, signal, fetchAll));
+        work.network = true;
+        promises.push(this.fetchListAndNormalize(item, signal, work));
         fetchedItems.push(item);
       }
     }
@@ -6965,17 +6998,19 @@ export class FateClient<
               null,
               signal,
               group.plan.args.size ? batch : undefined,
-              fetchAll,
+              work,
             )
           : Promise.resolve(),
       ),
     ]);
     const invalidatedAt = this.requestInvalidation(request, generation);
     if (invalidatedAt > generation) {
-      return { invalidatedAt };
+      work.invalidatedAt = invalidatedAt;
+      return work;
     }
     const complete = fetchedAll && fetchedItems.length > 0;
     if (complete) {
+      work.fetchedKey = request.key;
       this.requestHandles(request.key).fetchedAt = Date.now();
     }
     const persistence = this.persistenceRuntime;
@@ -7000,7 +7035,7 @@ export class FateClient<
         persistence.used(request, options.persist);
       }
     }
-    return complete ? request.key : undefined;
+    return work;
   }
 
   private hasRequestData(request: RequestDescriptor, mode: CoverageMode = 'read'): boolean {
@@ -7393,7 +7428,7 @@ export class FateClient<
     paths: Iterable<string>,
     plan?: SelectionPlan,
     signal?: AbortSignal,
-    fetchAll = false,
+    work?: ReadWork,
   ) {
     if (!this.clientState.definitions.size) {
       return;
@@ -7447,12 +7482,12 @@ export class FateClient<
             paths: new Set([tail.join('.')]),
           };
           if (
-            fetchAll ||
+            work?.fetchAll ||
             this.missingForSelection(childId, childPlan.paths, childPlan, undefined, true).size
           ) {
             const id = typeof rawId === 'string' || typeof rawId === 'number' ? rawId : child.id;
             tasks.push(
-              fetchAll
+              work?.fetchAll
                 ? this.fetchByIdAndNormalize(
                     child.type,
                     [id],
@@ -7461,9 +7496,17 @@ export class FateClient<
                     null,
                     signal,
                     undefined,
-                    true,
+                    work,
                   )
-                : this.fetchMissingFields(child.type, id, childPlan.paths, childPlan, signal, true),
+                : this.fetchMissingFields(
+                    child.type,
+                    id,
+                    childPlan.paths,
+                    childPlan,
+                    signal,
+                    true,
+                    work,
+                  ),
             );
           }
         } else {
@@ -7486,18 +7529,19 @@ export class FateClient<
     plan: SelectionPlan,
     signal?: AbortSignal,
     revalidate = false,
+    work?: ReadWork,
   ) {
     const entityId = toEntityId(type, id);
     if (this.hasClientState() && !this.isClientOwnedType(type) && this.store.read(entityId)) {
       // An existing parent may already cover every server field in the view.
       // Resolve client relationships first, including on query-only types.
-      await this.loadClientEdges([entityId], select, plan, signal);
+      await this.loadClientEdges([entityId], select, plan, signal, work);
       select = this.missingForSelection(entityId, select, plan, undefined, revalidate);
       if (!select.size) {
         return;
       }
     }
-    await this.fetchByIdAndNormalize(type, [id], select, plan, null, signal);
+    await this.fetchByIdAndNormalize(type, [id], select, plan, null, signal, undefined, work);
   }
 
   private async fetchByIdAndNormalize(
@@ -7508,7 +7552,7 @@ export class FateClient<
     prefix: string | null = null,
     signal?: AbortSignal,
     batch?: { generation: number; normalization: NormalizationContext },
-    fetchAll = false,
+    work?: ReadWork,
   ) {
     if (this.clientState.localTypes.has(type)) {
       for (const id of ids) {
@@ -7521,9 +7565,12 @@ export class FateClient<
         select,
         plan,
         signal,
-        fetchAll,
+        work,
       );
       return;
+    }
+    if (work) {
+      work.network = true;
     }
     const fetch = async (
       sharedSignal?: AbortSignal,
@@ -7551,7 +7598,7 @@ export class FateClient<
             ),
           ),
         );
-        await this.loadClientEdges(entityIds, select, plan, sharedSignal, fetchAll);
+        await this.loadClientEdges(entityIds, select, plan, sharedSignal, work);
         if (entityIds.length < ids.length) {
           throwIfAborted(sharedSignal);
           // Check the normalized base only for short responses. An optimistic
@@ -7647,8 +7694,8 @@ export class FateClient<
 
   private async fetchQueryAndNormalize(
     item: QueryRequestDescriptor,
-    signal?: AbortSignal,
-    fetchAll = false,
+    signal: AbortSignal | undefined,
+    work: ReadWork,
   ) {
     const localRoot = this.clientState.roots.get(item.procedure);
     if (localRoot) {
@@ -7658,7 +7705,7 @@ export class FateClient<
           throw result.error.value;
         }
         if (result.id) {
-          await this.loadClientEdges([result.id], item.plan.paths, item.plan, signal, fetchAll);
+          await this.loadClientEdges([result.id], item.plan.paths, item.plan, signal, work);
         }
         return;
       }
@@ -7672,10 +7719,11 @@ export class FateClient<
         null,
         signal,
         undefined,
-        fetchAll,
+        work,
       );
       return;
     }
+    work.network = true;
     if (!this.transport.fetchQuery) {
       throw new Error(
         `fate: transport does not support queries. Please add support for 'fetchQuery' in your transport for '${item.name}'.`,
@@ -7724,7 +7772,7 @@ export class FateClient<
         this.rootRequests.set(item.queryKey, entityId);
         this.restoredRoots.delete(`request:${item.queryKey}`);
       }
-      await this.loadClientEdges([entityId], item.plan.paths, item.plan, signal, fetchAll);
+      await this.loadClientEdges([entityId], item.plan.paths, item.plan, signal, work);
     });
   }
 
@@ -7760,8 +7808,8 @@ export class FateClient<
 
   private async fetchListAndNormalize(
     item: ListRequestDescriptor,
-    signal?: AbortSignal,
-    fetchAll = false,
+    signal: AbortSignal | undefined,
+    work: ReadWork,
   ) {
     if (!this.transport.fetchList) {
       throw new Error(
@@ -7847,7 +7895,7 @@ export class FateClient<
           );
         }),
       );
-      await this.loadClientEdges(ids, item.plan.paths, item.plan, signal, fetchAll);
+      await this.loadClientEdges(ids, item.plan.paths, item.plan, signal, work);
     });
   }
 

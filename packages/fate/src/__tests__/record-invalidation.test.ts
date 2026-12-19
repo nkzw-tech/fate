@@ -427,7 +427,9 @@ test('a superseded first check cannot expose stale data to a network-only observ
   older.resolve({ id: '1', title: 'Superseded' });
   await pending;
   expect(observer.getSnapshot().data).toBeUndefined();
+  expect(observer.getSnapshot().fetchSource).toBeUndefined();
   await observer.getSnapshot().refetch();
+  expect(observer.getSnapshot().fetchSource).toBe('network');
   expect(observer.getSnapshot().data?.post?.id).toBe('1');
   client.invalidate([ref!]);
   expect(observer.getSnapshot().data?.post?.id).toBe('1');

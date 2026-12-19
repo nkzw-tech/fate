@@ -397,3 +397,75 @@ test('zero reuses a warm Suspense gate across retries until commit', async () =>
   expect(render()).toBe(first);
   expect(fetchById).toHaveBeenCalledTimes(2);
 });
+
+test.each([
+  { kind: 'fresh', source: 'cache' },
+  { kind: 'invalidated', source: 'network' },
+  { kind: 'expired', source: 'network' },
+] as const)(
+  'reports fetchSource alongside a pending refresh ($kind selection)',
+  async ({ kind, source }) => {
+    const tick = clock();
+    const { client, fetchById } = setup();
+    await client.request(request);
+    if (kind === 'invalidated') {
+      client.store.invalidateRecord('Note:1');
+    } else if (kind === 'expired') {
+      tick(SECOND);
+    }
+
+    const gate = Promise.withResolvers<Array<Note>>();
+    fetchById.mockReturnValueOnce(gate.promise);
+    const refresh = client.request(request, { mode: 'network-only' });
+    const observer = client.observeRequest(request, {
+      mode: kind === 'invalidated' ? 'cache-first' : { staleAfter: SECOND },
+    });
+    const stop = observer.subscribe(() => {});
+    // Join the automatic opening without starting another refresh.
+    const opening = observer.getSnapshot().refetch();
+    expect(observer.getSnapshot()).toMatchObject({ isFetching: true, status: 'ready' });
+    await Promise.resolve();
+    if (kind === 'fresh') {
+      await opening;
+      expect(observer.getSnapshot().fetchSource).toBe('cache');
+    }
+    gate.resolve([{ __typename: 'Note', id: '1', title: 'Saved' }]);
+    await Promise.all([opening, refresh]);
+    expect(fetchById).toHaveBeenCalledTimes(2);
+    expect(observer.getSnapshot()).toMatchObject({
+      fetchSource: source,
+      isFetching: false,
+      status: 'ready',
+    });
+    stop();
+  },
+);
+
+test('reports the network for a partial read and cache for the next observer', async () => {
+  const { client, fetchById } = setup();
+  await client.request(request);
+  const both = { note: { ids: ['1', '2'], view: NoteView } };
+  for (const source of ['network', 'cache']) {
+    const observer = client.observeRequest(both);
+    const stop = observer.subscribe(() => {});
+    await observer.getSnapshot().refetch();
+    expect(observer.getSnapshot().fetchSource).toBe(source);
+    stop();
+  }
+  expect(fetchById.mock.calls.map(([, ids]) => ids)).toEqual([['1'], ['2']]);
+});
+
+test('a fresh restored selection completes from cache', async () => {
+  const storage = memoryStorage();
+  const first = setup(storage);
+  await first.client.request(request);
+  await first.client.persistence!.flush();
+  first.client.persistence!.dispose();
+  const { client, fetchById } = setup(storage);
+  const observer = client.observeRequest(request, { mode: { staleAfter: DAY } });
+  const stop = observer.subscribe(() => {});
+  await observer.getSnapshot().refetch();
+  expect(observer.getSnapshot().fetchSource).toBe('cache');
+  expect(fetchById).not.toHaveBeenCalled();
+  stop();
+});
