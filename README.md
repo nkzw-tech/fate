@@ -620,6 +620,8 @@ This component suspends or throws errors, which bubble up to the nearest error b
 </ErrorBoundary>
 ```
 
+For native HTTP errors, import `FateRequestError` from `@nkzw/fate`, `react-fate` or `vue-fate`. Check `error instanceof FateRequestError` to access its `code`, `status` and `issues`. For GraphQL, use [`GraphQLRequestError`](/docs/integrations/graphql.md#errors-and-partial-results).
+
 > [!NOTE]
 >
 > fate batches requests made together. With tRPC, configure [HTTP Batch Link](https://trpc.io/docs/client/links/httpBatchLink) to send them in one network request.
@@ -1454,36 +1456,44 @@ These errors don't go to the component's error boundary.
 
 ## Actions
 
-fate does not provide hooks for mutations like traditional data fetching libraries do. Instead, mutations are exposed in two ways:
+fate exposes mutations in two ways.
 
-- `fate.actions` for use with [`useActionState`](https://react.dev/reference/react/useActionState) and React Actions.
+- `fate.actions` for use with `useFateAction` or React's [`useActionState`](https://react.dev/reference/react/useActionState).
 - `fate.mutations` for traditional imperative mutation calls.
 
 fate's Vite plugin makes your server mutations available on the client. The API works the same way with native HTTP, tRPC, GraphQL, and Void.
 
 You can also define mutations for [Client State](/docs/guide/client-state.md). Components call them through the same `fate.actions` and `fate.mutations` APIs.
 
-If you have a mutation named `post.like`, a `LikeButton` component using fate Actions and an async component library could look like this:
+If you have a mutation named `post.like`, you can build a `LikeButton` component using fate Actions and an async component library.
 
 ```tsx
-import { useActionState } from 'react';
-import { useFateClient } from 'react-fate';
+import { useFateAction, useFateClient } from 'react-fate';
 
 const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
   const fate = useFateClient();
-  const [result, like] = useActionState(fate.actions.post.like, null);
+  const [result, like, isPending] = useFateAction(fate.actions.post.like, null);
 
   return (
-    <Button action={() => like({ input: { id: post.id } })}>
+    <Button action={() => like({ input: { id: post.id } })} disabled={isPending}>
       {result?.error ? 'Oops!' : 'Like'}
     </Button>
   );
 };
 ```
 
-If you are not using an async component library, you can use React's `useTransition` to start the action in a transition:
+With `useFateAction`, you can navigate away while the mutation is pending. You can use `like` in a form action, an async transition, or directly in an `onClick` handler. The hook tracks the mutation separately, so the transition can finish while `isPending` is still `true`.
+
+Each hook runs its calls in order. Two buttons using separate hooks share optimistic updates through fate's cache. To share pending state and ordering too, call the hook once in their parent.
+
+In a form, React can reset uncontrolled inputs and clear the pending state from `useFormStatus` before the mutation finishes. Use React's `useActionState` if you want the form to wait for the server response. Keep in mind that this can also delay other transitions, including navigation.
+
+If you are not using an async component library, you can use React's `useTransition` to start the action in a transition.
 
 ```tsx
+import { useActionState, useTransition } from 'react';
+import { useFateClient } from 'react-fate';
+
 const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
   const fate = useFateClient();
   const [, startTransition] = useTransition();
@@ -1508,13 +1518,14 @@ const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
 
 ### Optimistic Updates
 
-Use an optimistic function to increment the cached like count while the mutation is pending.
+Use an optimistic function to increment the cached like count while the mutation is pending. This way, two buttons clicked before either re-renders can each increment the count.
 
 ```tsx
 like({
   input: { id: post.id },
   optimistic: (current) => (current.likes === undefined ? undefined : { likes: current.likes + 1 }),
   persist: false,
+  view: PostView,
 });
 ```
 
@@ -1523,6 +1534,8 @@ Views that select `likes` update immediately. Views that only select other field
 fate reruns pending functions in submission order when confirmed data changes. Each function receives the cached record after earlier pending updates. Keep the function synchronous and pure. Cached fields can be missing. Return `undefined` to skip the update, or return one patch containing all the fields to update. The function can also read the mutation input as its second argument. Use a view or selection to request any result fields a conditional patch might update.
 
 An object with fixed values, such as `optimistic: { archived: true }`, reapplies those values on every replay. Use a [registered updater](/docs/guide/persistence.md#actions-mutations) for offline replay. If live updates can include this mutation before its response arrives, use [versioned snapshots](/docs/integrations/server.md#optimistic-reconciliation) to prevent double counting.
+
+The live examples use [`peekView`](/docs/guide/client-state.md#synchronous-reads-outside-components) to read the count at click time and apply a fixed patch. This can hide concurrent changes until the server responds.
 
 ### Inserting New Objects
 
@@ -1568,10 +1581,10 @@ addComment({
 
 The server returns the selected fields, and views that display the post's comment count update automatically.
 
-Use `.with()` before `useActionState` to include selected fields in `state.result`:
+Use `.with()` with either hook to include selected fields in `state.result`.
 
 ```tsx
-const [state, addComment] = useActionState(fate.actions.comment.add.with(CommentView), null);
+const [state, addComment] = useFateAction(fate.actions.comment.add.with(CommentView), null);
 ```
 
 Pass a view or a raw selection. Chaining `.with()` adds fields to the existing selection, for example `.with(CommentView).with({ post: { commentCount: true } })`.
@@ -1588,7 +1601,7 @@ const result = await fate.mutations.comment.add({
 
 The options are the same as for Actions, including `optimistic`, `insert`, `remove`, `invalidate`, and `view`. The call returns a promise. Handle pending state and errors in the calling code.
 
-If a mutation doesn't take any input, you can omit the arguments entirely. For example, our [client counter](/docs/guide/client-state.md#reading-and-updating-state) increments with `fate.mutations.counter.increment()`. You can still pass options such as `{ view: CounterView }`. Actions take an options object, so dispatch the same mutation with `increment({})` inside a React Action or transition. Mutations that declare input fields still require `input`, even if every field is optional.
+If a mutation doesn't take any input, you can omit the arguments entirely. For example, our [client counter](/docs/guide/client-state.md#reading-and-updating-state) increments with `fate.mutations.counter.increment()`. You can still pass options such as `{ view: CounterView }`. Actions take an options object, so dispatch the same mutation with `increment({})`. Mutations that declare input fields still require `input`, even if every field is optional.
 
 ### Mutation Server Implementation
 
@@ -1599,14 +1612,14 @@ Define mutations in your backend and return the fields requested by the client. 
 Expected errors, such as a validation failure or a `404`, are returned in `result.error`. You can show a message next to the button or form:
 
 ```tsx
-const [result, deletePost] = useActionState(fate.actions.post.delete, null);
+const [result, deletePost] = useFateAction(fate.actions.post.delete, null);
 
 if (result?.error) {
   return <p>Could not delete this post. Please try again.</p>;
 }
 ```
 
-Network failures, server errors, and authentication or authorization errors are thrown. React Actions send them to the nearest error boundary:
+Network failures, server errors, and authentication or authorization errors are thrown. Both hooks send them to the nearest error boundary while the component is mounted and skip any queued calls.
 
 ```tsx
 <ErrorBoundary FallbackComponent={ErrorComponent}>
@@ -1623,7 +1636,7 @@ When calling `fate.mutations` directly, use `try`/`catch` to handle thrown error
 Pass `delete: true` to remove an object immediately. fate also removes it from lists that contain it and restores it if the mutation fails:
 
 ```tsx
-const [result, deleteAction] = useActionState(fate.actions.post.delete, null);
+const [result, deleteAction] = useFateAction(fate.actions.post.delete, null);
 
 deleteAction({
   input: { id: post.id },
@@ -1633,14 +1646,12 @@ deleteAction({
 
 ### Resetting Action State
 
-To clear an action's result without sending another mutation, dispatch `'reset'` inside a transition:
+To clear an action's result without sending another mutation, dispatch `'reset'`. With React's `useActionState`, dispatch it inside a transition.
 
 ```tsx
-import { startTransition, useActionState } from 'react';
+const [result, like] = useFateAction(fate.actions.post.like, null);
 
-const [result, like] = useActionState(fate.actions.post.like, null);
-
-const dismiss = () => startTransition(() => like('reset'));
+const dismiss = () => like('reset');
 ```
 
 ### Controlling List Insertion Behavior
@@ -1914,7 +1925,7 @@ const like = mutation<Post, { id: string }, Post>('Post', {
 With persistence and a [durable mutation transport](#server-deduplication) configured, select the registered updater with `optimistic: true`. Pass a view or selection that includes the fields the server should return. The saved selection stays the same across retries, even when the optimistic patch depends on changing cache data.
 
 ```tsx
-const [result, like] = useActionState(fate.actions.post.like, null);
+const [result, like, isPending] = useFateAction(fate.actions.post.like, null);
 
 like({
   input: { id: post.id },
@@ -1925,9 +1936,11 @@ like({
 
 fate saves the mutation before applying the optimistic update or sending it to the server. Reloading reapplies the updater over the saved confirmed data. When the connection returns and the app is running, fate sends the mutation with the original ID.
 
+By default, fate pauses delivery only when `navigator.onLine` is `false`. If your runtime doesn't provide that signal, fate tries to send queued mutations. To use your own connectivity check, pass `online: () => isConnected()` to `createPersistence`. If your runtime doesn't emit an `online` event, call `fate.persistence?.retry()` when connectivity returns.
+
 Mutations are delivered in the order they were saved, one at a time per persistence key. Tabs sharing a key coordinate delivery. Temporary failures are retried. Authentication failures wait for the user to sign in again. A terminal client error rolls back the optimistic update.
 
-The mutation promise stays pending until confirmation, which can take until the user is back online. After a reload, use [Persistence State](#persistence-state) to show pending or failed changes.
+The mutation promise stays pending until confirmation, which can take until the user is back online. [`useFateAction`](/docs/guide/actions.md) lets users navigate away, but later calls queued on the same hook wait in memory. To save several edits offline, call `fate.mutations` directly for each edit and [wait for local persistence](#waiting-for-local-persistence). After a reload, use [Persistence State](#persistence-state) to show pending or failed changes.
 
 We can add client fields or change computations without invalidating saved server mutations. Their recovery data contains server fields; saved client fields use [migrations](/docs/guide/client-state.md#migrations). If the server schema scope changes or a mutation is removed, fate keeps the mutation's input and marks it as failed.
 
@@ -3394,6 +3407,25 @@ app.all('/fate/live', handler);
 ```
 
 By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The client batches requests made in the same turn, so size the limits for your busiest page.
+
+#### Reporting unexpected errors
+
+A batch can return HTTP 200 even when one operation fails. Pass `onError` to `createFateServer` to send the original error to your monitoring service. The response to the client stays the same.
+
+```ts
+const fate = createFateServer({
+  ...serverOptions,
+  onError(error, { kind, name, field }) {
+    logger.error({ error, kind, name, field });
+  },
+});
+```
+
+The second argument is a `FateServerFailure` from `@nkzw/fate/server`. Its `kind` identifies the operation or live subscription, or is `request` for failures such as creating the context. The `name` is the procedure name or entity type when available. With `fieldErrors: true`, `field` identifies the failed field path.
+
+Each failed operation or field is reported separately, even when two operations share a source read. The metadata omits requests, inputs, arguments and record IDs. The original error can still contain sensitive data.
+
+fate skips `FateRequestError` and `FateFieldError`. It doesn't log by default, wait for the handler to finish or propagate errors from the handler. On runtimes that stop work after sending the response, use the runtime's `waitUntil` API to keep asynchronous reporting alive.
 
 #### Limiting request complexity
 

@@ -100,7 +100,7 @@ Our mutation doesn't take any input, so we can call `fate.mutations.counter.incr
 
 Without persistence, synchronous client mutations update the data immediately, before their returned promise settles. With [persistence](#persisting-client-state), fate saves the changes before making the confirmed state available to views.
 
-You can also use `fate.actions.counter.increment` with React's `useActionState`. Dispatch it with `increment({})`, or pass options such as `increment({ view: CounterView })`. See [Actions](/guide/actions).
+You can also use `fate.actions.counter.increment` with `useFateAction` or React's `useActionState`. Dispatch it with `increment({})`, or pass options such as `increment({ view: CounterView })`. See [Actions](/guide/actions).
 
 ### Reading Without Suspense
 

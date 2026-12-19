@@ -1,35 +1,43 @@
 # Actions
 
-fate does not provide hooks for mutations like traditional data fetching libraries do. Instead, mutations are exposed in two ways:
+fate exposes mutations in two ways.
 
-- `fate.actions` for use with [`useActionState`](https://react.dev/reference/react/useActionState) and React Actions.
+- `fate.actions` for use with `useFateAction` or React's [`useActionState`](https://react.dev/reference/react/useActionState).
 - `fate.mutations` for traditional imperative mutation calls.
 
 fate's Vite plugin makes your server mutations available on the client. The API works the same way with native HTTP, tRPC, GraphQL, and Void.
 
 You can also define mutations for [Client State](/guide/client-state). Components call them through the same `fate.actions` and `fate.mutations` APIs.
 
-If you have a mutation named `post.like`, a `LikeButton` component using fate Actions and an async component library could look like this:
+If you have a mutation named `post.like`, you can build a `LikeButton` component using fate Actions and an async component library.
 
 ```tsx
-import { useActionState } from 'react';
-import { useFateClient } from 'react-fate';
+import { useFateAction, useFateClient } from 'react-fate';
 
 const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
   const fate = useFateClient();
-  const [result, like] = useActionState(fate.actions.post.like, null);
+  const [result, like, isPending] = useFateAction(fate.actions.post.like, null);
 
   return (
-    <Button action={() => like({ input: { id: post.id } })}>
+    <Button action={() => like({ input: { id: post.id } })} disabled={isPending}>
       {result?.error ? 'Oops!' : 'Like'}
     </Button>
   );
 };
 ```
 
-If you are not using an async component library, you can use React's `useTransition` to start the action in a transition:
+With `useFateAction`, you can navigate away while the mutation is pending. You can use `like` in a form action, an async transition, or directly in an `onClick` handler. The hook tracks the mutation separately, so the transition can finish while `isPending` is still `true`.
+
+Each hook runs its calls in order. Two buttons using separate hooks share optimistic updates through fate's cache. To share pending state and ordering too, call the hook once in their parent.
+
+In a form, React can reset uncontrolled inputs and clear the pending state from `useFormStatus` before the mutation finishes. Use React's `useActionState` if you want the form to wait for the server response. Keep in mind that this can also delay other transitions, including navigation.
+
+If you are not using an async component library, you can use React's `useTransition` to start the action in a transition.
 
 ```tsx
+import { useActionState, useTransition } from 'react';
+import { useFateClient } from 'react-fate';
+
 const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
   const fate = useFateClient();
   const [, startTransition] = useTransition();
@@ -54,13 +62,14 @@ const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
 
 ## Optimistic Updates
 
-Use an optimistic function to increment the cached like count while the mutation is pending.
+Use an optimistic function to increment the cached like count while the mutation is pending. This way, two buttons clicked before either re-renders can each increment the count.
 
 ```tsx
 like({
   input: { id: post.id },
   optimistic: (current) => (current.likes === undefined ? undefined : { likes: current.likes + 1 }),
   persist: false,
+  view: PostView,
 });
 ```
 
@@ -69,6 +78,8 @@ Views that select `likes` update immediately. Views that only select other field
 fate reruns pending functions in submission order when confirmed data changes. Each function receives the cached record after earlier pending updates. Keep the function synchronous and pure. Cached fields can be missing. Return `undefined` to skip the update, or return one patch containing all the fields to update. The function can also read the mutation input as its second argument. Use a view or selection to request any result fields a conditional patch might update.
 
 An object with fixed values, such as `optimistic: { archived: true }`, reapplies those values on every replay. Use a [registered updater](/guide/persistence#actions-mutations) for offline replay. If live updates can include this mutation before its response arrives, use [versioned snapshots](/integrations/server#optimistic-reconciliation) to prevent double counting.
+
+The live examples use [`peekView`](/guide/client-state#synchronous-reads-outside-components) to read the count at click time and apply a fixed patch. This can hide concurrent changes until the server responds.
 
 ## Inserting New Objects
 
@@ -114,10 +125,10 @@ addComment({
 
 The server returns the selected fields, and views that display the post's comment count update automatically.
 
-Use `.with()` before `useActionState` to include selected fields in `state.result`:
+Use `.with()` with either hook to include selected fields in `state.result`.
 
 ```tsx
-const [state, addComment] = useActionState(fate.actions.comment.add.with(CommentView), null);
+const [state, addComment] = useFateAction(fate.actions.comment.add.with(CommentView), null);
 ```
 
 Pass a view or a raw selection. Chaining `.with()` adds fields to the existing selection, for example `.with(CommentView).with({ post: { commentCount: true } })`.
@@ -134,7 +145,7 @@ const result = await fate.mutations.comment.add({
 
 The options are the same as for Actions, including `optimistic`, `insert`, `remove`, `invalidate`, and `view`. The call returns a promise. Handle pending state and errors in the calling code.
 
-If a mutation doesn't take any input, you can omit the arguments entirely. For example, our [client counter](/guide/client-state#reading-and-updating-state) increments with `fate.mutations.counter.increment()`. You can still pass options such as `{ view: CounterView }`. Actions take an options object, so dispatch the same mutation with `increment({})` inside a React Action or transition. Mutations that declare input fields still require `input`, even if every field is optional.
+If a mutation doesn't take any input, you can omit the arguments entirely. For example, our [client counter](/guide/client-state#reading-and-updating-state) increments with `fate.mutations.counter.increment()`. You can still pass options such as `{ view: CounterView }`. Actions take an options object, so dispatch the same mutation with `increment({})`. Mutations that declare input fields still require `input`, even if every field is optional.
 
 ## Mutation Server Implementation
 
@@ -145,14 +156,14 @@ Define mutations in your backend and return the fields requested by the client. 
 Expected errors, such as a validation failure or a `404`, are returned in `result.error`. You can show a message next to the button or form:
 
 ```tsx
-const [result, deletePost] = useActionState(fate.actions.post.delete, null);
+const [result, deletePost] = useFateAction(fate.actions.post.delete, null);
 
 if (result?.error) {
   return <p>Could not delete this post. Please try again.</p>;
 }
 ```
 
-Network failures, server errors, and authentication or authorization errors are thrown. React Actions send them to the nearest error boundary:
+Network failures, server errors, and authentication or authorization errors are thrown. Both hooks send them to the nearest error boundary while the component is mounted and skip any queued calls.
 
 ```tsx
 <ErrorBoundary FallbackComponent={ErrorComponent}>
@@ -169,7 +180,7 @@ When calling `fate.mutations` directly, use `try`/`catch` to handle thrown error
 Pass `delete: true` to remove an object immediately. fate also removes it from lists that contain it and restores it if the mutation fails:
 
 ```tsx
-const [result, deleteAction] = useActionState(fate.actions.post.delete, null);
+const [result, deleteAction] = useFateAction(fate.actions.post.delete, null);
 
 deleteAction({
   input: { id: post.id },
@@ -179,14 +190,12 @@ deleteAction({
 
 ## Resetting Action State
 
-To clear an action's result without sending another mutation, dispatch `'reset'` inside a transition:
+To clear an action's result without sending another mutation, dispatch `'reset'`. With React's `useActionState`, dispatch it inside a transition.
 
 ```tsx
-import { startTransition, useActionState } from 'react';
+const [result, like] = useFateAction(fate.actions.post.like, null);
 
-const [result, like] = useActionState(fate.actions.post.like, null);
-
-const dismiss = () => startTransition(() => like('reset'));
+const dismiss = () => like('reset');
 ```
 
 ## Controlling List Insertion Behavior

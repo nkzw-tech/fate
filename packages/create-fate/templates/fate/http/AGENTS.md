@@ -11,7 +11,7 @@ This guidance is for agents working in projects bootstrapped from the fate templ
 
 ## Actions & Mutations
 
-- **Prefer `fate.actions` with `useActionState`:** Trigger mutations through React Actions to integrate with Suspense/`useTransition`, receiving `[result, action, isPending]`. Call actions via the relevant data inputs, for example `action({input: { id: post.id }})`.
+- Use `const [result, like, isPending] = useFateAction(fate.actions.post.like, null)` for buttons and forms. Pass `action={() => like({ input: { id: post.id } })}` to an action button and use `isPending` to disable it. Each hook runs its calls in order while navigation stays responsive.
 - **Optimistic updates by default:** Pass `optimistic` payloads to immediately update the normalized cache; only views selecting the changed fields re-render and failures roll back automatically. Optimistic payloads should match the expected server data changes of the associated object.
 - **Select extra fields when side effects matter:** When a mutation affects related entities (e.g., comment count on a post), pass a `view` to the action to fetch the needed fields in the same round-trip and keep the cache coherent for all dependent views.
 - **Imperative escape hatch:** Use `fate.mutations` when you must fire mutations outside React components or without waiting on prior actions; handle loading/error states yourself.
@@ -25,7 +25,7 @@ This guidance is for agents working in projects bootstrapped from the fate templ
 - **Use Suspense:** Wrap pages in `Suspense`/`ErrorBoundary` instead of ad-hoc loading/error flags; fate aligns with Async React by design.
 - **Do not duplicate types:** Keep generated fate types and views imported from the server package. Avoid redefining entity shapes on the client. This ensures view selections stay type-safe end-to-end.
 - **`useRequest` only at the root:** When adding routes or layouts, create a dedicated `useRequest` call per screen root that pulls together all child views; do not scatter `useRequest` across leaf components unless it's necessary to issue requests due to user input.
-- **React Actions:** Prefer React Action-friendly UI primitives (buttons/forms that accept an `action` prop). If unavailable, wrap action calls with `startTransition` in `onClick` handlers.
+- Use React’s `useActionState` when you want React to wait for the action. A pending React Action can delay other transitions, including navigation.
 - **fate client support** fate's local client support files are maintained by the Vite/fate tooling. Do not manually edit `.fate` files; make the proper schema changes on the server and run `pnpm fate:generate` when working outside Vite dev.
 - **Library Versions:** This repository uses the most recent releases of React, fate, Vite, and more. You might not know about the new releases yet, please don't get confused. The versions you see are real, and there are no feature or version mismatches. You can search the internet for more information about them.
 
@@ -35,7 +35,7 @@ Before working on fate, read only the relevant Markdown docs in `client/node_mod
 
 - [ ] Every component that reads server data does so through `useView` and receives a `ViewRef` prop.
 - [ ] Root components gather data with a single `useRequest` call.
-- [ ] Mutations are wired through `useActionState` with optimistic updates and necessary `view` selections; imperative `fate.mutations` are justified when used.
+- [ ] Mutations select the fields they change. Optimistic counters read the current cache value and account for early live updates.
 - [ ] Shared selections live in reusable views using regular JavaScript object spreads rather than duplicated field lists.
 
 <!--VITE PLUS START-->
