@@ -183,7 +183,7 @@ import {
   Store,
   type StorePreview,
 } from './store.ts';
-import { Transport } from './transport.ts';
+import { LiveAliasPaths, type Transport } from './transport.ts';
 import {
   SelectionArgs,
   ConnectionMetadata,
@@ -3746,13 +3746,10 @@ export class FateClient<
     if (isBoundary(selection)) {
       plan = { ...plan, boundaries: new Map(plan.boundaries).set('*', boundaryMode(selection)) };
     }
-    const remotePaths = new Set(this.remoteSelection(type, plan.paths, plan));
-    if (
-      this.clientState.localTypes.has(type) ||
-      plan.paths.size === 0 ||
-      (this.clientState.definitions.size &&
-        this.clientState.expand(type, plan.paths, true).size === 0)
-    ) {
+    const paths = this.clientState.definitions.size
+      ? this.clientState.expand(type, plan.paths, true, plan)
+      : plan.paths;
+    if (this.clientState.localTypes.has(type) || !paths.size) {
       return () => {};
     }
     this.assertLiveViewSupport();
@@ -3790,9 +3787,10 @@ export class FateClient<
       subscription.unsubscribe = this.dispatch.subscribeById!(
         type,
         id,
-        remotePaths,
+        expandRefetchSelection(this.types, type, paths),
         this.clientState.remoteArgs(type, args, plan),
         {
+          [LiveAliasPaths]: paths,
           ...(plan.boundaries && { fieldErrors: true }),
           onClose: close,
           onData: (record, liveSelect, errors) => {
@@ -3812,7 +3810,7 @@ export class FateClient<
                 return;
               }
             }
-            const select = new Set(liveSelect ?? plan.paths);
+            const select = liveSelect ? new Set(liveSelect) : plan.paths;
 
             this.withResponseWrite('live', () =>
               this.write(type, record as AnyRecord, select, plan, 'none'),
@@ -3975,13 +3973,17 @@ export class FateClient<
     };
     let unsubscribe: () => void;
     try {
+      const paths = this.clientState.definitions.size
+        ? new Set(this.clientState.remoteSelection(connection.type, plan.paths, plan))
+        : plan.paths;
       unsubscribe = this.dispatch.subscribeConnection!(
         connection.procedure,
         connection.type,
         connectionArgs,
-        this.remoteSelection(connection.type, plan.paths, plan),
+        expandRefetchSelection(this.types, connection.type, paths),
         this.clientState.remoteArgs(connection.type, resolvedArgsFromPlan(plan), plan),
         {
+          [LiveAliasPaths]: paths,
           onClose: close,
           onError: (error) => {
             if (!this.persistenceDisposal?.signal.aborted) {
@@ -4040,7 +4042,7 @@ export class FateClient<
     view: V,
     connection: ConnectionMetadata,
     plan: SelectionPlan,
-    event: FateLiveConnectionEvent,
+    event: FateLiveConnectionEvent & { [LiveAliasPaths]?: ReadonlySet<string> },
   ) {
     return this.store.update(() => {
       if (event.type === 'invalidate') {
@@ -4070,7 +4072,7 @@ export class FateClient<
       }
 
       const entityId = this.withResponseWrite('live', () =>
-        this.write(nodeType, nodeRecord, plan.paths, plan, 'none'),
+        this.write(nodeType, nodeRecord, event[LiveAliasPaths] ?? plan.paths, plan, 'none'),
       );
       if (!this.canReferenceEntity(entityId, nodeRecord)) {
         return;

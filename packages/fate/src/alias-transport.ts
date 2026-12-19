@@ -3,7 +3,7 @@ import type { FieldError } from './error-boundary.ts';
 import { getPartial, partialError } from './field-errors.ts';
 import { isRecord } from './record.ts';
 import { addSelectionPath, projectChildren, type SelectionTree } from './selection-tree.ts';
-import type { ReadContext, Transport } from './transport.ts';
+import { LiveAliasPaths, type ReadContext, type Transport } from './transport.ts';
 import type { SelectionArgs, AnyRecord, MutationShape, TypeConfig, FateRoots } from './types.ts';
 
 export class UnsupportedSelectionError extends Error {}
@@ -78,6 +78,17 @@ const groupsFor = (
 
 const project = (value: unknown, tree: SelectionTree): unknown =>
   projectChildren(value, tree, project, schemaField);
+
+const originalPaths = (group: Group, paths: Iterable<string>, requested?: ReadonlySet<string>) => {
+  const mapped: Array<string> = [];
+  for (const path of paths) {
+    const original = group.sources.get(path);
+    if (original && (!requested || requested.has(original))) {
+      mapped.push(original);
+    }
+  }
+  return mapped;
+};
 
 function scopedContext(context: ReadContext, selectionArgs?: SelectionArgs) {
   return selectionArgs === context.selectionArgs ? context : { ...context, selectionArgs };
@@ -367,20 +378,23 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
           if (!hasAliases(paths)) {
             return dispatch().subscribeById!(type, id, paths, args, handlers);
           }
-          const disposers = groupsFor(paths, members(type)).map((group) =>
-            dispatch().subscribeById!(type, id, group.paths, scopedArgs(args, group), {
+          const groups = groupsFor(paths, members(type));
+          const disposers = groups.map((group) => {
+            const full =
+              groups.length > 1
+                ? originalPaths(group, group.paths, handlers[LiveAliasPaths])
+                : undefined;
+            return dispatch().subscribeById!(type, id, group.paths, scopedArgs(args, group), {
               ...handlers,
               onData: (record, selected, errors) =>
                 handlers.onData(
                   project(record, group.tree),
-                  selected?.flatMap((path) => {
-                    const original = group.sources.get(path);
-                    return original ? [original] : [];
-                  }),
+                  // A full update only carries this group's fields.
+                  selected ? originalPaths(group, selected) : full,
                   ...(errors ? [projectErrors(errors, group)] : []),
                 ),
-            }),
-          );
+            });
+          });
           return () => disposers.forEach((dispose) => dispose());
         }
       : undefined,
@@ -397,8 +411,17 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
               handlers,
             );
           }
-          const disposers = groupsFor(paths, members(type)).map((group) =>
-            dispatch().subscribeConnection!(
+          const groups = groupsFor(paths, members(type));
+          const disposers = groups.map((group) => {
+            const scope =
+              groups.length > 1
+                ? {
+                    [LiveAliasPaths]: new Set(
+                      originalPaths(group, group.paths, handlers[LiveAliasPaths]),
+                    ),
+                  }
+                : undefined;
+            return dispatch().subscribeConnection!(
               procedure,
               type,
               args,
@@ -406,21 +429,22 @@ export const withAliasSupport = <M extends Record<string, MutationShape>>(
               scopedArgs(selectionArgs, group),
               {
                 ...handlers,
-                onEvent: (event) =>
-                  handlers.onEvent(
-                    'edge' in event
-                      ? {
-                          ...event,
-                          ...(event.fieldErrors && {
-                            fieldErrors: projectErrors(event.fieldErrors, group),
-                          }),
-                          edge: { ...event.edge, node: project(event.edge.node, group.tree) },
-                        }
-                      : event,
-                  ),
+                onEvent: (event) => {
+                  if (!('edge' in event)) {
+                    return handlers.onEvent(event);
+                  }
+                  handlers.onEvent({
+                    ...event,
+                    ...scope,
+                    ...(event.fieldErrors && {
+                      fieldErrors: projectErrors(event.fieldErrors, group),
+                    }),
+                    edge: { ...event.edge, node: project(event.edge.node, group.tree) },
+                  });
+                },
               },
-            ),
-          );
+            );
+          });
           return () => disposers.forEach((dispose) => dispose());
         }
       : undefined,

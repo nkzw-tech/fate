@@ -29,8 +29,12 @@ type TRPCListResult = {
   pagination: Pagination;
 };
 
+/** @internal Fields requested by a live view before adding implicit refetch locators. */
+export const LiveAliasPaths = Symbol('fate.liveAliasPaths');
+
 type LiveHandlers = Readonly<{
   fieldErrors?: boolean;
+  [LiveAliasPaths]?: ReadonlySet<string>;
   /** The transport has permanently stopped this subscription. */
   onClose?: () => void;
   onError?: (error: unknown) => void;
