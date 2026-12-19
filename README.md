@@ -1526,9 +1526,11 @@ An object with fixed values, such as `optimistic: { archived: true }`, reapplies
 
 ### Inserting New Objects
 
-Let's add a comment to a post. Pass the comments list as `insert.into` and give the optimistic comment a temporary ID:
+Let's add a comment to a post. Pass the comments list as `insert.into` and call `temporaryId()` for each new comment. If two comments share an ID, fate treats them as the same record.
 
 ```tsx
+import { temporaryId } from 'react-fate';
+
 const content = 'New Comment text';
 addComment({
   input: { content, postId: post.id },
@@ -1536,13 +1538,17 @@ addComment({
   optimistic: {
     author: { id: user.id, name: user.name },
     content,
-    id: `optimistic:${Date.now().toString(36)}`,
+    id: temporaryId(),
     post: { commentCount: post.commentCount + 1, id: post.id },
   },
 });
 ```
 
 The comment appears immediately. When the server responds, fate replaces the temporary ID with the real one. If the mutation fails, the comment disappears and the count is restored.
+
+`temporaryId()` returns a string and is also available from `@nkzw/fate` and `vue-fate`. If your records use numeric IDs or a custom identity field, supply your own unique temporary value.
+
+An optimistic patch inherits `input.id` by default. That's useful when updating an existing record. When duplicating a record, pass the original ID in `input.id`. If you show the copy optimistically, set `optimistic.id` to `temporaryId()` so the copy doesn't replace the original.
 
 Use `position: 'before'` for a newest-first list. Without `insert`, fate updates existing records but does not add them to lists. See [Controlling List Insertion Behavior](#controlling-list-insertion-behavior) for deferred lists and inserting into more than one list.
 
@@ -1659,7 +1665,7 @@ const addComment = () =>
     insert: { into: post.comments, position: 'after' },
     optimistic: {
       content: 'New Comment text',
-      id: 'optimistic:new-comment',
+      id: temporaryId(),
     },
     view: CommentView,
   });

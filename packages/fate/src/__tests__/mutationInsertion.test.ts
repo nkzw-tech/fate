@@ -3,6 +3,7 @@ import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import { createGraphQLArgumentSchema } from '../codegen/graphql.ts';
 import { createGraphQLTransport, graphqlMutation } from '../graphqlTransport.ts';
+import { temporaryId } from '../index.ts';
 import { mutation, type ListInsertion, type MutationOptions } from '../mutation.ts';
 import { toEntityId } from '../ref.ts';
 import { clientRoot } from '../root.ts';
@@ -170,6 +171,53 @@ test('scoped optimistic IDs reconcile with the server ID once in every target', 
   expect(ids(first)).toEqual(['server', 'first']);
   expect(ids(second)).toEqual(['second', 'server']);
   expect(client.store.read(toEntityId('Post', 'temporary'))).toBeUndefined();
+});
+
+test('temporary IDs work on HTTP development hosts without crypto.randomUUID', ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  expect(temporaryId()).not.toBe(temporaryId());
+});
+
+test('concurrent optimistic insertions keep distinct refs when the second commits first', async () => {
+  const { client, first, ids, mutate } = setup();
+  const posts = (await client.request(first)).posts;
+  const create = (title: string) => {
+    const response = Promise.withResolvers<{ id: string; title: string }>();
+    mutate.mockReturnValueOnce(response.promise);
+    const id = temporaryId();
+    const submission = client.mutations.create({
+      input: { title },
+      insert: { into: posts, position: 'after' },
+      optimistic: { id, title },
+      view: PostView,
+    });
+    return { id, response, submission };
+  };
+
+  const a = create('A');
+  const b = create('B');
+  expect(a.id).not.toBe(b.id);
+  expect(ids(first)).toEqual(['first', a.id, b.id]);
+  const [, { node: refA }, { node: refB }] = client.getRequestResult(first).posts.items;
+  expect((await client.readView(PostView, refA)).data.title).toBe('A');
+  expect((await client.readView(PostView, refB)).data.title).toBe('B');
+
+  b.response.resolve({ id: 'b', title: 'Saved B' });
+  await b.submission;
+  expect(ids(first)).toEqual(['first', 'b', a.id]);
+  expect((await client.readView(PostView, refA)).data.title).toBe('A');
+  expect((await client.readView(PostView, refB)).data.title).toBe('Saved B');
+
+  a.response.resolve({ id: 'a', title: 'Saved A' });
+  await a.submission;
+  expect(ids(first)).toEqual(['first', 'b', 'a']);
+  expect((await client.readView(PostView, refA)).data.title).toBe('Saved A');
+  expect((await client.readView(PostView, refB)).data.title).toBe('Saved B');
 });
 
 test('a mutation returning a different ID than its input inserts the result without replacing the input record', async () => {

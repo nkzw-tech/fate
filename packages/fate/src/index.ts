@@ -102,7 +102,7 @@ export type {
 } from './protocol.ts';
 export { getSelectionPlan } from './selection.ts';
 export { isRecord } from './record.ts';
-export { mutation, valueMutation } from './mutation.ts';
+export { mutation, temporaryId, valueMutation } from './mutation.ts';
 export { clientRoot, clientValueRoot } from './root.ts';
 export { toEntityId } from './ref.ts';
 export { viewFor } from './viewFor.ts';

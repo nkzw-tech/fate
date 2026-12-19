@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { ViewRef } from 'vue-fate';
-import { useFateClient, useView } from 'vue-fate';
+import { temporaryId, useFateClient, useView } from 'vue-fate';
 import { PostView, UserCardView } from '../fateViews.ts';
 import Button from './Button.vue';
 import Card from './Card.vue';
@@ -44,7 +44,7 @@ const submit = async () => {
         ? {
             author: user.value,
             comments: [],
-            id: `optimistic:${Date.now().toString(36)}`,
+            id: temporaryId(),
             title,
           }
         : {
@@ -52,7 +52,7 @@ const submit = async () => {
             commentCount: 0,
             comments: [],
             content,
-            id: `optimistic:${Date.now().toString(36)}`,
+            id: temporaryId(),
             likes: 0,
             title,
           },

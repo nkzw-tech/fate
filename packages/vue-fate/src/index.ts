@@ -26,6 +26,7 @@ export {
   graphqlValueRoot,
   GraphQLRequestError,
   mutation,
+  temporaryId,
   valueMutation,
   toEntityId,
   type ConnectionRef,

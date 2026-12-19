@@ -2,7 +2,7 @@
 import type { Comment as InlineComment } from '@nkzw/fate-server/src/trpc/router.ts';
 import { computed, ref } from 'vue';
 import type { ViewRef } from 'vue-fate';
-import { useFateClient, useLiveListView, useLiveView, useView, view } from 'vue-fate';
+import { temporaryId, useFateClient, useLiveListView, useLiveView, useView, view } from 'vue-fate';
 import {
   CategorySummaryView,
   CommentConnectionView,
@@ -108,7 +108,7 @@ const addComment = async () => {
       optimistic: {
         author: user ? { id: user.id, name: user.name } : null,
         content,
-        id: `optimistic:${Date.now().toString(36)}`,
+        id: temporaryId(),
         post: { commentCount: post.value.commentCount + 1, id: post.value.id },
       },
       view: view<InlineComment>()({

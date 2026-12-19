@@ -15,6 +15,7 @@ import { ErrorBoundary } from 'react-error-boundary';
 import {
   defer,
   type Deferred,
+  temporaryId,
   useLiveListView,
   useFateClient,
   useLiveView,
@@ -116,7 +117,7 @@ const CommentInput = ({
       optimistic: {
         author: user ? { id: user.id, name: user.name } : null,
         content,
-        id: `optimistic:${Date.now().toString(36)}`,
+        id: temporaryId(),
         post: { commentCount: post.commentCount + 1, id: post.id },
       },
       view: view<InlineComment>()({

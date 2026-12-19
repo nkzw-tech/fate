@@ -1,6 +1,6 @@
 import Stack, { VStack } from '@nkzw/stack';
 import { KeyboardEvent, startTransition, useActionState, useState } from 'react';
-import { useFateClient, useView, ViewRef } from 'react-fate';
+import { temporaryId, useFateClient, useView, ViewRef } from 'react-fate';
 import { Button } from '../ui/Button.tsx';
 import Card from './Card.tsx';
 import H3 from './H3.tsx';
@@ -31,7 +31,7 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
         ? {
             author: user,
             comments: [],
-            id: `optimistic:${Date.now().toString(36)}`,
+            id: temporaryId(),
             title,
           }
         : {
@@ -39,7 +39,7 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
             commentCount: 0,
             comments: [],
             content,
-            id: `optimistic:${Date.now().toString(36)}`,
+            id: temporaryId(),
             likes: 0,
             title,
           },

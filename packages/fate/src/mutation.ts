@@ -79,6 +79,10 @@ export function valueMutation<I, R>(): MutationDefinitionFor<{ __typename: '__va
   return mutation<{ __typename: '__value__' }, I, R>('__value__');
 }
 
+/** Call once per new optimistic record to give it a unique string ID until the server responds. */
+export const temporaryId = () =>
+  `optimistic:${crypto.getRandomValues(new Uint32Array(4)).join('-')}`;
+
 /** Where (or if) to insert the resulting record into relevant lists. */
 export type InsertPosition = 'after' | 'before' | 'none';
 
