@@ -141,6 +141,7 @@ test('custom native lists receive bounded defaults and cannot overread through a
         operations: [{ id: '1', kind: 'list', name: 'search', select: ['id'] }],
         version: 4,
       }),
+      headers: { 'content-type': 'application/json' },
       method: 'POST',
     }),
   );

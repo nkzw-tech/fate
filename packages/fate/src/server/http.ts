@@ -567,6 +567,12 @@ const getWaitUntil = <AdapterContext>(adapterContext?: AdapterContext): WaitUnti
 const tooLarge = (message: string) => new FateRequestError('BAD_REQUEST', message, { status: 413 });
 
 const parseJSON = async (request: Request, maxBodyBytes: number, maxOperations: number) => {
+  // Require a single JSON media type for both native operations and live controls.
+  if (!/^application\/json(?:[ \t]*;[^,]*)?$/i.test(request.headers.get('content-type') ?? '')) {
+    throw new FateRequestError('BAD_REQUEST', 'Content-Type must be application/json.', {
+      status: 415,
+    });
+  }
   let value: unknown;
   try {
     const reader = request.body?.getReader();

@@ -51,6 +51,38 @@ const post = (body: BodyInit, headers: Record<string, string> = {}) =>
 
 const MiB = 1024 * 1024;
 
+test.each([null, 'text/plain', 'application/jsonp', 'application/json, text/plain'])(
+  'rejects a non-JSON Content-Type (%s) before reading operations or live controls',
+  async (type) => {
+    const { context, fate, resolve } = createServer();
+    const request = () => {
+      const req = post(JSON.stringify({ operations: [operation(1)], version: 4 }));
+      if (type === null) {
+        req.headers.delete('content-type');
+      } else {
+        req.headers.set('content-type', type);
+      }
+      return req;
+    };
+    const rpc = request();
+    const live = request();
+    expect((await fate.handleRequest(rpc)).status).toBe(415);
+    expect((await fate.handleLiveRequest(live)).status).toBe(415);
+    expect(rpc.bodyUsed || live.bodyUsed).toBe(false);
+    expect(context).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+  },
+);
+
+test('accepts JSON with a charset and case-insensitive media type', async () => {
+  const { fate } = createServer();
+  const body = JSON.stringify({ operations: [operation(1)], version: 4 });
+  const response = await fate.handleRequest(
+    post(body, { 'content-type': 'Application/JSON; charset=UTF-8' }),
+  );
+  expect(response.status).toBe(200);
+});
+
 test('the default batch limit is inclusive', async () => {
   const { context, fate, resolve } = createServer();
 

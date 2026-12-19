@@ -51,6 +51,7 @@ const setup = (limits?: ComplexityLimits, maxPageSize?: number) => {
     server.handleRequest(
       new Request('http://local/fate', {
         body: JSON.stringify({ operations, version: 4 }),
+        headers: { 'content-type': 'application/json' },
         method: 'POST',
       }),
     );

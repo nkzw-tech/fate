@@ -195,6 +195,7 @@ test('durable identity metadata cannot be sent as an ignorable version 1 extensi
       ],
       version: 1,
     }),
+    headers: { 'content-type': 'application/json' },
     method: 'POST',
   });
   expect(response.status).toBe(400);

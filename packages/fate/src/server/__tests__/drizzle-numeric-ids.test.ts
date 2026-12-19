@@ -39,6 +39,7 @@ test('Drizzle resolves numeric primary keys', async () => {
     const response = await server.handleRequest(
       new Request('http://local/fate', {
         body: JSON.stringify({ operations, version: 4 }),
+        headers: { 'content-type': 'application/json' },
         method: 'POST',
       }),
     );
@@ -77,6 +78,7 @@ test('native Drizzle lists can paginate using cursors from numeric primary keys'
             operations: [{ args, id: '1', kind: 'list', name: 'posts', select: ['id'] }],
             version: 4,
           }),
+          headers: { 'content-type': 'application/json' },
           method: 'POST',
         }),
       );

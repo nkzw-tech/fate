@@ -72,7 +72,7 @@ A custom adapter receives a flat `SelectionArgs` map keyed by paths in `select`.
 
 ### Native HTTP and live connections
 
-If you construct requests by hand, update the protocol `version` to `4` in both request batches and live control messages. This includes test fixtures and deployment checks. The generated client handles both automatically.
+If you construct requests by hand, use protocol `version` `4` and set `Content-Type: application/json` on both request batches and native live control POSTs. This includes test fixtures and deployment checks. The generated client handles both automatically.
 
 Remove `live.allowLegacyConnections`. Custom native live clients must open the stream without a `connectionId` query parameter and use the secret from the `ready` event as `connectionId` in control POST bodies. Get a new secret on every reconnect. Void and GraphQL use their own live transports.
 

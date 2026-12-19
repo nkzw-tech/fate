@@ -91,6 +91,7 @@ test('native root lists sharing a view use their own ordering', async () => {
           })),
           version: 4,
         }),
+        headers: { 'content-type': 'application/json' },
         method: 'POST',
       }),
     );
