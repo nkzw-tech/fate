@@ -1,10 +1,10 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClient, createHTTPTransport, mutation, toEntityId } from '@nkzw/fate';
+import { createClient, createHTTPTransport, toEntityId } from '@nkzw/fate';
 import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
 import { expect, test, vi } from 'vite-plus/test';
-import type { Note } from '../model.ts';
+import { mutations, type NotesAPI, NoteView } from '../model.ts';
 import { createBackend } from '../server.ts';
 
 test('SQLite receipts and the client journal survive losing a response and restarting both sides', async () => {
@@ -42,16 +42,7 @@ test('SQLite receipts and the client journal survive losing a response and resta
       }
     },
   };
-  const mutations = {
-    like: mutation<Note, { id: string }, Note>('Note'),
-    save: mutation<Note, { id: string; title: string }, Note>('Note'),
-  };
-  const transport = createHTTPTransport<{
-    mutations: {
-      like: { input: { id: string }; output: Note };
-      save: { input: { id: string; title: string }; output: Note };
-    };
-  }>({
+  const transport = createHTTPTransport<NotesAPI>({
     async fetch(url, init) {
       if (!online) {
         throw new TypeError('Offline');
@@ -86,24 +77,26 @@ test('SQLite receipts and the client journal survive losing a response and resta
     const id = crypto.randomUUID();
     await client.mutations.save({ input: { id, title: 'Durable' } });
     dropNext = true;
-    const pending = client.mutations
-      .like({ input: { id }, optimistic: { likes: 1 } })
-      .catch(() => {});
+    const pending = client.mutations.like({ input: { id }, optimistic: true, view: NoteView });
     await vi.waitFor(() =>
       expect(client.persistence!.getSnapshot().mutations[0]?.error).toMatch(/lost after commit/),
     );
+    const queued = client.mutations.like({ input: { id }, optimistic: true, view: NoteView });
+    await queued.locallyPersisted;
+    expect(client.store.read(toEntityId('Note', id))?.likes).toBe(2);
     client.persistence!.dispose();
-    await pending;
+    await Promise.allSettled([pending, queued]);
     backend.close();
     backend = createBackend(filename);
     client = create();
     await client.persistence!.ready;
+    expect(client.store.read(toEntityId('Note', id))?.likes).toBe(2);
     online = true;
     client.persistence!.retry();
     await vi.waitFor(() => expect(client.persistence!.getSnapshot().mutations).toHaveLength(0));
     const [note] = await transport.fetchById('Note', [id], ['id', 'title', 'likes']);
-    expect(note).toMatchObject({ id, likes: 1, title: 'Durable' });
-    expect(client.store.read(toEntityId('Note', id))?.likes).toBe(1);
+    expect(note).toMatchObject({ id, likes: 2, title: 'Durable' });
+    expect(client.store.read(toEntityId('Note', id))?.likes).toBe(2);
   } finally {
     client.persistence!.dispose();
     backend.close();

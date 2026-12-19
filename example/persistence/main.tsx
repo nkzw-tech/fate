@@ -14,26 +14,18 @@ import {
   createClient,
   createHTTPTransport,
   FateClient,
-  mutation,
   useListView,
   useRequest,
   useView,
-  view,
   type ViewRef,
 } from 'react-fate';
-import type { Note } from './model.ts';
+import { mutations, type NotesAPI, NoteView } from './model.ts';
 import './style.css';
 
 const account = new URLSearchParams(location.search).get('account') === 'bob' ? 'bob' : 'alice';
 let offline = sessionStorage.getItem('offline') === 'true';
 let loseResponse = false;
-const transport = createHTTPTransport<{
-  mutations: {
-    like: { input: { id: string }; output: Note };
-    remove: { input: { id: string }; output: null };
-    save: { input: { id: string; title: string }; output: Note };
-  };
-}>({
+const transport = createHTTPTransport<NotesAPI>({
   async fetch(url, init) {
     if (offline) {
       throw new TypeError('Offline');
@@ -52,11 +44,6 @@ const transport = createHTTPTransport<{
   url: '/api/fate',
 });
 const roots = { notes: clientRoot('Note') };
-const mutations = {
-  like: mutation<Note, { id: string }, Note>('Note'),
-  remove: mutation<Note, { id: string }, null>('Note'),
-  save: mutation<Note, { id: string; title: string }, Note>('Note'),
-};
 const client = createClient<[typeof roots, typeof mutations]>({
   mutations,
   persistence: createPersistence({
@@ -71,7 +58,6 @@ const client = createClient<[typeof roots, typeof mutations]>({
   types: [{ fields: { likes: 'scalar', title: 'scalar' }, type: 'Note' }],
 });
 const session = client.persistence!;
-const NoteView = view<Note>()({ id: true, likes: true, title: true });
 const NotesView = {
   items: { cursor: true, node: NoteView },
   pagination: { hasNext: true, hasPrevious: true },
@@ -103,7 +89,8 @@ function NoteRow({ noteRef, report }: { noteRef: ViewRef<'Note'>; report(message
               handle(
                 client.mutations.like({
                   input: { id: note.id },
-                  optimistic: { likes: note.likes + 1 },
+                  optimistic: true,
+                  view: NoteView,
                 }),
               )
             }
