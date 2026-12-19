@@ -65,6 +65,7 @@ export {
 } from '@nkzw/fate';
 
 export { FateClient, useFateClient } from './context.tsx';
+export { useFateAction } from './useFateAction.ts';
 export { useLiveView } from './useLiveView.tsx';
 export { useLiveListView } from './useLiveListView.tsx';
 export { useView } from './useView.tsx';
