@@ -1,4 +1,5 @@
 import type { FieldError } from './error-boundary.ts';
+import { readErrorResponse } from './error-response.ts';
 import { getPartial, isFieldError, partialError } from './field-errors.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
 import type {
@@ -371,32 +372,14 @@ const normalizeEndpoint = (url: string | URL): string => String(url).replace(/\/
 const liveEndpoint = (url: string): string => `${normalizeEndpoint(url)}/live`;
 
 const responseError = async (response: Response): Promise<Error> => {
-  let message = response.statusText || `HTTP ${response.status}`;
-  try {
-    const payload = (await response.clone().json()) as unknown;
-    if (
-      isRecord(payload) &&
-      Array.isArray(payload.results) &&
-      isRecord(payload.results[0]) &&
-      isRecord(payload.results[0].error) &&
-      typeof payload.results[0].error.message === 'string'
-    ) {
-      message = payload.results[0].error.message;
-    }
-  } catch {
-    try {
-      const text = await response.text();
-      if (text) {
-        message = text;
-      }
-    } catch {
-      // Keep the status text fallback.
-    }
-  }
-
-  return new FateRequestError(errorCodeFromStatus(response.status), message, {
-    status: response.status,
-  });
+  const { message, payload } = await readErrorResponse(response);
+  const result = Array.isArray(payload?.results) ? payload.results[0] : undefined;
+  const error = isRecord(result) ? result.error : undefined;
+  return new FateRequestError(
+    errorCodeFromStatus(response.status),
+    isRecord(error) && typeof error.message === 'string' ? error.message : message,
+    { status: response.status },
+  );
 };
 
 const assertProtocolResponse = (value: unknown): FateProtocolResponse => {

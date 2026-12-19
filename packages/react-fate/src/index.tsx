@@ -18,6 +18,7 @@ export {
   defer,
   errorBoundary,
   type ErrorBoundary,
+  FateRequestError,
   type FieldError,
   type FieldResult,
   graphqlMutation,

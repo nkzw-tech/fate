@@ -2,6 +2,7 @@ import { withAliasSupport } from './alias-transport.ts';
 import { responseField, schemaField, typeCondition } from './alias.ts';
 import { getArgsAtPath } from './args.ts';
 import type { FieldError } from './error-boundary.ts';
+import { readErrorResponse } from './error-response.ts';
 import { isFieldFailure, partialError, recoverMappedRecords } from './field-errors.ts';
 import { GraphQLRequestError, type GraphQLErrorPayload } from './graphql-error.ts';
 import { readGraphQLIncremental } from './graphqlIncremental.ts';
@@ -305,22 +306,12 @@ const defaultDecodeNodeId = (type: string, id: string | number): string | number
 };
 
 const responseError = async (response: Response): Promise<Error> => {
-  let message = response.statusText || `HTTP ${response.status}`;
-  try {
-    const payload = assertGraphQLResponse(await response.clone().json());
-    return new GraphQLRequestError(payload.errors ?? [], {
-      data: payload.data,
-      message,
-      status: response.status,
-    });
-  } catch {
-    try {
-      message = (await response.text()) || message;
-    } catch {
-      // Keep the HTTP status fallback when the response body cannot be read.
-    }
-  }
-  return new GraphQLRequestError([], { message, status: response.status });
+  const { message, payload } = await readErrorResponse(response);
+  return new GraphQLRequestError(Array.isArray(payload?.errors) ? payload.errors : [], {
+    data: payload?.data,
+    message,
+    status: response.status,
+  });
 };
 
 const assertGraphQLResponse = (value: unknown): GraphQLResponse => {

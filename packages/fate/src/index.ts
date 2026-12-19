@@ -119,6 +119,7 @@ export type {
 
 export type { GraphQLArgumentSchema } from './graphqlSchema.ts';
 
+export { FateRequestError } from './protocol.ts';
 export { GraphQLRequestError, type GraphQLErrorPayload } from './graphql-error.ts';
 
 export type { OperationListener } from './operation-observer.ts';

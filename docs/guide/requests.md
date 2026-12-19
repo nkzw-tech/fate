@@ -24,6 +24,8 @@ This component suspends or throws errors, which bubble up to the nearest error b
 </ErrorBoundary>
 ```
 
+For native HTTP errors, import `FateRequestError` from `@nkzw/fate`, `react-fate` or `vue-fate`. Check `error instanceof FateRequestError` to access its `code`, `status` and `issues`. For GraphQL, use [`GraphQLRequestError`](/integrations/graphql#errors-and-partial-results).
+
 > [!NOTE]
 >
 > fate batches requests made together. With tRPC, configure [HTTP Batch Link](https://trpc.io/docs/client/links/httpBatchLink) to send them in one network request.
