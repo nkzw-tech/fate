@@ -579,15 +579,16 @@ class Session implements PersistenceRuntime {
           this.waiters.get(entry.id)?.resolve(result);
         } else {
           operation?.rollback();
-          this.waiters.get(entry.id)?.reject(
-            new FateRequestError(
-              entry.error?.status === 410 ? 'MUTATION_EXPIRED' : 'BAD_REQUEST',
-              entry.error?.message ?? 'Mutation failed.',
-              {
-                status: entry.error?.status ?? 400,
-              },
-            ),
-          );
+          const { code, message, status = 400 } = entry.error;
+          this.waiters
+            .get(entry.id)
+            ?.reject(
+              new FateRequestError(
+                code ?? (status === 410 ? 'MUTATION_EXPIRED' : 'BAD_REQUEST'),
+                message,
+                { status },
+              ),
+            );
         }
         this.operations.delete(entry.id);
         this.waiters.delete(entry.id);
@@ -1001,7 +1002,11 @@ class Session implements PersistenceRuntime {
       replaceMutation(data, id, (entry) => ({
         attempts: entry.attempts,
         command: entry.command,
-        error: { message: failure.message, status },
+        error: {
+          ...(failure instanceof FateRequestError && { code: failure.code }),
+          message: failure.message,
+          status,
+        },
         id: entry.id,
         scope: entry.scope,
         status: 'failed',

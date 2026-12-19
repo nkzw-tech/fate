@@ -116,13 +116,13 @@ const setup = async ({
 
 test('a mutation refused by its resolver settles and rolls back', async () => {
   const { edit, resolve, session, title } = await setup();
-  const { settled } = edit(lockedNoteId);
-
-  await waitFor(() =>
-    expect(settled).toHaveBeenCalledWith(
-      expect.objectContaining({ message: 'You cannot edit this note.', status: 403 }),
-    ),
-  );
+  const { pending } = edit(lockedNoteId);
+  await expect(pending).rejects.toBeInstanceOf(FateRequestError);
+  await expect(pending).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+    message: 'You cannot edit this note.',
+    status: 403,
+  });
   expect(resolve).toHaveBeenCalledOnce();
   expect(title(lockedNoteId)).toBe('Original');
   expect(session.getSnapshot().mutations).toMatchObject([
@@ -166,7 +166,9 @@ test('a validation error is final and does not block the next mutation', async (
     ),
   );
   expect(invalid.settled).toHaveBeenCalledWith(
-    expect.objectContaining({ error: expect.objectContaining({ message: 'Validation failed.' }) }),
+    expect.objectContaining({
+      error: expect.objectContaining({ code: 'VALIDATION_ERROR', message: 'Validation failed.' }),
+    }),
   );
   expect(title('1')).toBe('Original');
   expect(resolve).toHaveBeenCalledTimes(1);

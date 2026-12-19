@@ -678,6 +678,24 @@ test('lost responses reuse identity and execute one logical effect', async () =>
   expect(session.getSnapshot().mutations).toHaveLength(0);
 });
 
+test('preserves the original error code when another tab delivers a saved mutation', async () => {
+  const first = setup();
+  const pending = first.client.mutations.edit({ input: { id: '1', title: 'Edit' } });
+  await pending.locallyPersisted;
+  const second = setup({
+    mutate: async () => {
+      throw new FateRequestError('NOT_FOUND', 'Note deleted.');
+    },
+    online: () => true,
+    storage: first.storage,
+  });
+  await expect(pending).resolves.toMatchObject({
+    error: { code: 'NOT_FOUND', message: 'Note deleted.', status: 404 },
+  });
+  expect(first.mutate).not.toHaveBeenCalled();
+  expect(second.mutate).toHaveBeenCalledOnce();
+});
+
 test('multiple clients share one delivery lock and both observe confirmation', async () => {
   const storage = memoryStorage();
   const effect = vi.fn(async (input) => ({ ...input, __typename: 'Note' }));

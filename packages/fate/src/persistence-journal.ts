@@ -5,9 +5,10 @@ import {
   yieldPersistenceTask,
 } from './persistence-utils.ts';
 import type { PersistenceStorage } from './persistence.ts';
+import type { FateProtocolErrorCode } from './protocol.ts';
 
 type Encoded = ReturnType<typeof encodeHydrationValue>;
-type JournalError = { message: string; status?: number };
+type JournalError = { code?: FateProtocolErrorCode; message: string; status?: number };
 type JournalEntryBase = {
   attempts: number;
   command: Encoded;
