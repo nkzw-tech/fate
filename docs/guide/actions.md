@@ -90,6 +90,8 @@ addComment({
 
 The comment appears immediately. When the server responds, fate replaces the temporary ID with the real one. If the mutation fails, the comment disappears and the count is restored.
 
+When duplicating a record, pass the original ID in `input.id`. If you show the copy optimistically, give it a distinct temporary `optimistic.id`. A patch without its own ID inherits `input.id`, so fate would replace the original when the copy arrives.
+
 Use `position: 'before'` for a newest-first list. Without `insert`, fate updates existing records but does not add them to lists. See [Controlling List Insertion Behavior](#controlling-list-insertion-behavior) for deferred lists and inserting into more than one list.
 
 ## Selecting a View with Actions

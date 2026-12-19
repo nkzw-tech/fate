@@ -172,41 +172,45 @@ test('scoped optimistic IDs reconcile with the server ID once in every target', 
   expect(client.store.read(toEntityId('Post', 'temporary'))).toBeUndefined();
 });
 
-test.each([undefined, {}, { title: 'Pending' }, { id: 'first', title: 'Pending' }])(
-  'a different mutation result ID preserves the input record (optimistic: %j)',
-  async (optimistic) => {
-    const { client, first, ids, mutate, second } = setup();
-    await client.request(first);
-    await client.request(second);
-    const ref = client.ref<Post>('Post', 'first', PostView);
-    mutate.mockResolvedValueOnce({ id: 'copy', title: 'Old (copy)' });
-    await client.mutations.duplicate({
-      input: { id: 'first' },
-      insert: 'before',
+test('a mutation returning a different ID than its input inserts the result without replacing the input record', async () => {
+  const { client, first, ids, mutate, second } = setup();
+  await client.request(first);
+  await client.request(second);
+  const ref = client.ref<Post>('Post', 'first', PostView);
+  mutate.mockResolvedValueOnce({ id: 'copy', title: 'Old (copy)' });
+  await client.mutations.duplicate({ input: { id: 'first' }, insert: 'before', view: PostView });
+  expect(ids(first)).toEqual(['copy', 'first']);
+  expect(ids(second)).toEqual(['copy', 'second']);
+  expect((await client.readView(PostView, ref)).data).toMatchObject({ id: 'first', title: 'Old' });
+});
+
+test.each([false, true])(
+  'optimistic refs follow the ID captured at submission (inherited from input: %s)',
+  async (inherited) => {
+    const { client, first, mutate } = setup();
+    const posts = (await client.request(first)).posts;
+    const optimistic = { title: 'Draft', ...(!inherited && { id: 'temporary' }) };
+    const response = Promise.withResolvers<{ id: string; title: string }>();
+    mutate.mockReturnValueOnce(response.promise);
+    const submission = client.mutations.save({
+      input: { id: 'temporary', title: 'Draft' },
+      insert: { into: posts, position: 'before' },
       optimistic,
       view: PostView,
     });
-    expect(ids(first)).toEqual(['copy', 'first']);
-    expect(ids(second)).toEqual(['copy', 'second']);
-    expect((await client.readView(PostView, ref)).data).toMatchObject({
-      id: 'first',
-      title: 'Old',
+    const pending = client.getRequestResult(first).posts.items[0].node;
+    expect(pending.id).toBe('temporary');
+    if (!inherited) {
+      optimistic.id = 'another-draft';
+    }
+    response.resolve({ id: 'server', title: 'Saved' });
+    await submission;
+    expect((await client.readView(PostView, pending)).data).toMatchObject({
+      id: 'server',
+      title: 'Saved',
     });
   },
 );
-
-test('a patch without its own ID cannot redirect an uncached input', async () => {
-  const { client, mutate } = setup();
-  const ref = client.ref<Post>('Post', 'original', PostView);
-  mutate.mockResolvedValueOnce({ id: 'copy', title: 'Copy' });
-  await client.mutations.duplicate({
-    input: { id: 'original' },
-    optimistic: { title: 'Pending' },
-    view: PostView,
-  });
-  client.write('Post', { id: 'original', title: 'Original' }, new Set(['id', 'title']));
-  expect((await client.readView(PostView, ref)).data.title).toBe('Original');
-});
 
 test('optimistic copies insert the temporary record instead of the input record', async () => {
   const { client, first, ids, mutate } = setup();

@@ -605,7 +605,9 @@ export function prepareMutation(
   const optimisticRecordId = optimisticRecord ? (optimisticId ?? id) : null;
   const inputEntityId = id != null ? toEntityId(entity, id) : null;
   const optimisticEntityId =
-    optimisticRecordId != null ? toEntityId(entity, optimisticRecordId) : inputEntityId;
+    optimisticRecordId != null && optimisticRecordId !== id
+      ? toEntityId(entity, optimisticRecordId)
+      : inputEntityId;
   const optimisticSelection = optimisticRecord
     ? collectImplicitSelectedPaths(optimisticRecord)
     : undefined;
@@ -753,20 +755,14 @@ export function prepareMutation(
               if (!deleteRecord && typeof insert !== 'string') {
                 client.insertMutationTargets(resultEntityId, insert);
               }
-              // A temporary ID can also be sent in the input. Only redirect it
-              // if the optimistic record supplied it and no confirmed record owns it.
+              // A mutation can return a copy of its input. Only replace an optimistic record.
               if (
-                optimistic &&
+                optimisticRecordId != null &&
                 optimisticEntityId &&
-                optimisticEntityId !== resultEntityId &&
-                !client.store.confirmedRecord(optimisticEntityId)
+                optimisticEntityId !== resultEntityId
               ) {
-                const temporaryId =
-                  id == null ? optimisticId : maybeGetId(config.getId, optimistic);
-                if (temporaryId != null && temporaryId === optimisticId) {
-                  client.resolveOptimisticEntity(optimisticEntityId, resultEntityId);
-                  client.deleteRecord(entity, temporaryId);
-                }
+                client.resolveOptimisticEntity(optimisticEntityId, resultEntityId);
+                client.deleteRecord(entity, optimisticRecordId);
               }
             }
             if (deleteRecord && id != null && deletionRevision === undefined) {
