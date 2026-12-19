@@ -18,6 +18,7 @@ import {
   errorCodeFromStatus,
   FateEntityError,
   FateLiveListError,
+  FateMutationError,
   FateRequestError,
 } from './protocol.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
@@ -400,7 +401,11 @@ const resultValue = (result: FateOperationResult, operation?: FateOperation): un
     return result.data;
   }
 
-  const ErrorType = operation?.kind === 'byId' ? FateEntityError : FateRequestError;
+  const ErrorType = operation?.mutation
+    ? FateMutationError
+    : operation?.kind === 'byId'
+      ? FateEntityError
+      : FateRequestError;
   const error = new ErrorType(result.error.code, result.error.message, {
     issues: result.error.issues,
   });

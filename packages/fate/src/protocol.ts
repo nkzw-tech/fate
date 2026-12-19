@@ -186,6 +186,9 @@ export class FateRequestError extends Error {
 // A by-ID result or entity event, never a shared HTTP or live control failure.
 export class FateEntityError extends FateRequestError {}
 
+// The server answered this durable mutation, not the entire HTTP request.
+export class FateMutationError extends FateRequestError {}
+
 // A list registration failed. A single failed edge read must not end the list.
 export class FateLiveListError extends FateRequestError {}
 

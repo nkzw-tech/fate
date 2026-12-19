@@ -146,6 +146,10 @@ By default, fate pauses delivery only when `navigator.onLine` is `false`. If you
 
 Mutations are delivered in the order they were saved, one at a time per persistence key. Tabs sharing a key coordinate delivery. Temporary failures are retried. Authentication failures wait for the user to sign in again. A terminal client error rolls back the optimistic update.
 
+For native HTTP and Void, throw `FateRequestError` with `UNAUTHORIZED` when the user needs to sign in again. Use `FORBIDDEN` in a mutation resolver to refuse that write. fate rolls back the optimistic update, keeps the failed input for inspection and continues with the next saved mutation. A 401 or 403 for the entire HTTP request still pauses delivery.
+
+Upgrade servers before clients. Older versions of `createMutationIdempotency` report a missing or mismatched account as `FORBIDDEN`, which newer clients treat as a final refusal. The updated helper returns `UNAUTHORIZED` so delivery can resume with the original account. Custom idempotency adapters must do the same.
+
 The mutation promise stays pending until confirmation, which can take until the user is back online. [`useFateAction`](/guide/actions) lets users navigate away, but later calls queued on the same hook wait in memory. To save several edits offline, call `fate.mutations` directly for each edit and [wait for local persistence](#waiting-for-local-persistence). After a reload, use [Persistence State](#persistence-state) to show pending or failed changes.
 
 We can add client fields or change computations without invalidating saved server mutations. Their recovery data contains server fields; saved client fields use [migrations](/guide/client-state#migrations). If the server schema scope changes or a mutation is removed, fate keeps the mutation's input and marks it as failed.

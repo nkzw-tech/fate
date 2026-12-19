@@ -35,7 +35,7 @@ import {
 } from './persistence-journal.ts';
 import type { Persistence, PersistenceRuntime, PersistenceSnapshot } from './persistence-types.ts';
 import { persistencePageSize, yieldPersistenceTask } from './persistence-utils.ts';
-import { FateRequestError } from './protocol.ts';
+import { FateMutationError, FateRequestError } from './protocol.ts';
 import type { RequestDescriptor } from './request-descriptor.ts';
 import type { StoreChange } from './store.ts';
 import type { AnyRecord, EntityId, ServerTypeName } from './types.ts';
@@ -75,8 +75,10 @@ const replaceMutation = (
   }
 };
 
-const isTerminalDeliveryError = (status?: number) =>
-  status !== undefined && status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
+const isTerminalDeliveryError = (error: unknown, status?: number) =>
+  status === 403
+    ? error instanceof FateMutationError
+    : status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
 
 const mutationDiscardedError = () => new Error('fate: Mutation was discarded.');
 
@@ -1121,7 +1123,7 @@ class Session implements PersistenceRuntime {
       if (
         error instanceof UnsupportedSelectionError ||
         getPartial(error)?.committed ||
-        isTerminalDeliveryError(status)
+        isTerminalDeliveryError(error, status)
       ) {
         await this.fail(entry.id, error);
         return true;

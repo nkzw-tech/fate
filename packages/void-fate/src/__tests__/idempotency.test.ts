@@ -145,11 +145,11 @@ describe.each(['D1', 'PostgreSQL'] as const)('%s', (dialect) => {
     await execute({ id });
     await expect(execute({ id }, { value: 2 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(execute({ id, scope: getVoidFatePersistenceKey('u2') })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
+      code: 'UNAUTHORIZED',
     });
     await expect(
       execute({ id }, undefined, undefined, { db: harness.db, user: null }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(runs).toBe(1);
   });
 

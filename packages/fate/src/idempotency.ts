@@ -69,7 +69,7 @@ export function createMutationIdempotency<
       const scope = await options.scope(ctx);
       if (!scope || scope !== identity.scope) {
         throw new FateRequestError(
-          'FORBIDDEN',
+          'UNAUTHORIZED',
           'Mutation identity does not match the authenticated persistence scope.',
         );
       }
