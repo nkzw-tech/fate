@@ -59,3 +59,18 @@ Then, at the root of the project, run:
 - Run `vp test` to run all tests.
 - Run `vp check` to run linting and type checking.
 - If `@nkzw/fate` or `react-fate` modules cannot be resolved it means you forgot to run `vp run build`.
+
+## Publishing to npm
+
+Update the version in every public `packages/*/package.json` and commit the changes to `main`.
+Push a matching `vX.Y.Z` tag on that commit. Here’s an example for version `3.2.2`.
+
+```sh
+git tag -s v3.2.2 -m v3.2.2
+git push origin main v3.2.2
+```
+
+The [Publish workflow](.github/workflows/publish.yml) checks the versions, builds, tests and
+publishes the public packages to npm. Prerelease tags do not trigger it.
+For each new package, configure npm trusted publishing for `nkzw-tech/fate`, workflow
+`publish.yml`, environment `Release`, with permission to publish.

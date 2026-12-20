@@ -3,6 +3,11 @@
   "version": "3.2.1",
   "description": "Optional IndexedDB persistence adapter for fate.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nkzw-tech/fate",
+    "directory": "packages/fate-indexeddb"
+  },
   "files": [
     "lib"
   ],

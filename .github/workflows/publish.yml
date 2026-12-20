@@ -1,0 +1,45 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+concurrency: publish
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: Release
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check package versions against the tag
+        run: |
+          for manifest in packages/*/package.json; do
+            jq -e '.private or ("v" + .version == env.GITHUB_REF_NAME)' "$manifest" > /dev/null || {
+              echo "::error file=$manifest::Expected version ${GITHUB_REF_NAME#v}"
+              exit 1
+            }
+          done
+
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          node-version: '26'
+          run-install: false
+
+      - run: vp install --frozen-lockfile
+      - run: vp run dev:setup
+      - run: vp run build:all && vp run copy-package-docs
+      - run: vp check
+      - run: vp test
+
+      - name: Publish to npm
+        run: vp pm publish -r --filter './packages/*' --access public --no-git-checks
