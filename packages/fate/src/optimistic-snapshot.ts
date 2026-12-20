@@ -138,7 +138,7 @@ export const hasNewerOptimisticDescendant = (record: AnyRecord, path: string, re
   );
 };
 
-const restoreField = (merged: AnyRecord, previous: AnyRecord, path: string) => {
+export const restoreField = (merged: AnyRecord, previous: AnyRecord, path: string) => {
   const dot = path.indexOf('.');
   const field = dot === -1 ? path : path.slice(0, dot);
   const oldValue = previous[field];

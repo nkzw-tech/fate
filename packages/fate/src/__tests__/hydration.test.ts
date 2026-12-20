@@ -1,5 +1,6 @@
 import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
+import { argumentFieldKey } from '../field-key.ts';
 import {
   decodeClientHydrationState,
   decodeHydrationValue,
@@ -8,6 +9,7 @@ import {
 } from '../hydration.ts';
 import { mutation } from '../mutation.ts';
 import { createNodeRef, getNodeRefId } from '../node-ref.ts';
+import { readOptimisticField, withOptimisticSnapshot } from '../optimistic-snapshot.ts';
 import { toEntityId } from '../ref.ts';
 import { clientRoot, clientValueRoot } from '../root.ts';
 import { getListKey, parseListKey, Store } from '../store.ts';
@@ -54,7 +56,7 @@ const createMetadataClient = () =>
   createClient({
     roots: {},
     transport: { fetchById: vi.fn() },
-    types: [{ fields: { metadata: 'scalar' }, type: 'Post' }],
+    types: [{ fields: { metadata: 'scalar', stats: { embedded: 'Stats' } }, type: 'Post' }],
   });
 
 const emptyHydrationState = () => ({
@@ -321,6 +323,148 @@ test('lets a snapshot replace data restored from disk but keeps data written sin
   };
   expect(rootRequests).toEqual([['post', postId]]);
 });
+
+test.each([
+  { diskRevision: 1, order: 'disk first' },
+  { diskRevision: 1, order: 'page first' },
+  { diskRevision: 1, order: 'edited after restore' },
+  { diskRevision: 3, order: 'disk first' },
+  { diskRevision: 3, order: 'page first' },
+])(
+  'merges partial embedded fields without reviving old keys in whole JSON values ($order, disk revision $diskRevision)',
+  ({ diskRevision, order }) => {
+    const localized = argumentFieldKey('metadata', 'locale:en');
+    const snapshot = (revision: number, stats: AnyRecord) => {
+      const source = createMetadataClient();
+      const value = { [revision]: true };
+      source.write(
+        'Post',
+        withOptimisticSnapshot(
+          { id: '1', [localized]: value, metadata: value, stats },
+          { revision },
+        ),
+        new Set(['id', 'metadata', localized, ...Object.keys(stats).map((key) => 'stats.' + key)]),
+      );
+      return source.dehydrate();
+    };
+    const disk = snapshot(diskRevision, { likes: 1 });
+    const page = snapshot(2, { comments: 2 });
+    const browser = createMetadataClient();
+    const restore = () =>
+      browser.restorePersistenceData(decodeClientHydrationState(disk.data, undefined, true));
+    if (order === 'page first') {
+      browser.hydrate(page);
+      restore();
+    } else {
+      restore();
+      if (order === 'edited after restore') {
+        browser.write(
+          'Post',
+          withOptimisticSnapshot({ id: '1', metadata: { 4: true } }, { revision: 4 }),
+          new Set(['id', 'metadata']),
+        );
+      }
+      browser.hydrate(page);
+    }
+    const record = browser.store.read('Post:1')!;
+    const latest = Math.max(2, diskRevision);
+    const main = order === 'edited after restore' ? 4 : latest;
+    expect(record.metadata).toEqual({ [main]: true });
+    expect(record[localized]).toEqual({ [latest]: true });
+    expect(readOptimisticField(record, 'metadata')?.revision).toBe(main);
+    expect(readOptimisticField(record, localized)?.revision).toBe(latest);
+    expect(record.stats).toEqual({ comments: 2, likes: 1 });
+  },
+);
+
+const statsSnapshot = (...writes: Array<[number, AnyRecord, ...Array<string>]>) => {
+  const source = createMetadataClient();
+  for (const [revision, stats, ...paths] of writes) {
+    source.write(
+      'Post',
+      withOptimisticSnapshot({ id: '1', stats }, { revision }),
+      new Set(['id', ...paths]),
+    );
+  }
+  return source.dehydrate();
+};
+
+const mergeStats = (order: string, disk: FateDehydratedState, page: FateDehydratedState) => {
+  const browser = createMetadataClient();
+  const restore = () =>
+    browser.restorePersistenceData(decodeClientHydrationState(disk.data, undefined, true));
+  if (order === 'page first') {
+    browser.hydrate(page);
+    restore();
+  } else {
+    restore();
+    browser.hydrate(page);
+  }
+  return browser.store.read('Post:1')!;
+};
+
+test.each(['disk first', 'page first'])(
+  'keeps a nested JSON value whole alongside a restored sibling (%s)',
+  (order) => {
+    const disk = statsSnapshot([
+      1,
+      { json: { old: true }, sibling: 1 },
+      'stats.json',
+      'stats.sibling',
+    ]);
+    const page = statsSnapshot([2, { json: { fresh: true } }, 'stats.json']);
+    const record = mergeStats(order, disk, page);
+    expect(record.stats).toEqual({ json: { fresh: true }, sibling: 1 });
+    expect(readOptimisticField(record, 'stats.json')?.revision).toBe(2);
+    expect(readOptimisticField(record, 'stats.sibling')?.revision).toBe(1);
+  },
+);
+
+test.each([
+  { diskRevision: 1, order: 'disk first' },
+  { diskRevision: 1, order: 'page first' },
+  { diskRevision: 3, order: 'disk first' },
+  { diskRevision: 3, order: 'page first' },
+])(
+  'reconciles a whole object with a versioned partial update ($order, disk revision $diskRevision)',
+  ({ diskRevision, order }) => {
+    const disk = statsSnapshot([diskRevision, { old: true }, 'stats']);
+    const page = statsSnapshot([2, { fresh: true }, 'stats.fresh']);
+    const record = mergeStats(order, disk, page);
+    expect(record.stats).toEqual(diskRevision === 1 ? { fresh: true, old: true } : { old: true });
+    expect(readOptimisticField(record, 'stats.fresh')?.revision).toBe(Math.max(2, diskRevision));
+    expect(readOptimisticField(record, 'stats.old')?.revision).toBe(diskRevision);
+  },
+);
+
+test.each(['disk first', 'page first'])(
+  'keeps only newer children when replacing a versioned parent (%s)',
+  (order) => {
+    const disk = statsSnapshot([4, { disk: true }, 'stats']);
+    const page = statsSnapshot([1, { old: true }, 'stats'], [5, { fresh: true }, 'stats.fresh']);
+    const record = mergeStats(order, disk, page);
+    expect(record.stats).toEqual({ disk: true, fresh: true });
+    expect(readOptimisticField(record, 'stats.fresh')?.revision).toBe(5);
+    expect(readOptimisticField(record, 'stats.disk')?.revision).toBe(4);
+  },
+);
+
+test.each(['disk first', 'page first'])(
+  'respects a newer intermediate parent in a multi-revision snapshot (%s)',
+  (order) => {
+    const disk = statsSnapshot(
+      [1, { json: { x: 'old' }, sibling: true }, 'stats'],
+      [4, { json: { x: 'disk' } }, 'stats.json'],
+    );
+    const page = statsSnapshot(
+      [0, { lost: true }, 'stats'],
+      [2, { json: { x: 'page' } }, 'stats.json.x'],
+    );
+    const record = mergeStats(order, disk, page);
+    expect(record.stats).toEqual({ json: { x: 'disk' }, sibling: true });
+    expect(readOptimisticField(record, 'stats.json.x')?.revision).toBe(4);
+  },
+);
 
 test('lets a snapshot win inside a restored nested field and keeps paths only disk has', () => {
   const postId = toEntityId('Post', 'post-1');

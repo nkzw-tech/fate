@@ -2133,7 +2133,14 @@ export class FateClient<
           this.deleteRecords(new Set([id]), optimisticIncarnationFloor(incarnation));
         }
         const paths = coverage.get(id) ?? [];
-        const merged = existing ? mergePreservingExisting(record, existing) : record;
+        const merged = existing
+          ? mergePreservingExisting(
+              record,
+              existing,
+              (key) => this.store.hasCoverage(id, key),
+              reconcile,
+            )
+          : record;
         const restoredFields = Object.keys(record).filter(
           (field) =>
             field !== '__typename' &&

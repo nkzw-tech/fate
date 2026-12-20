@@ -20,13 +20,16 @@ import { getNodeRefId, isNodeRef } from './node-ref.ts';
 import {
   isOptimisticFieldKey,
   optimisticDeletionRevision,
+  optimisticFieldKey,
   optimisticFieldPath,
   optimisticIncarnationFloor,
+  type OptimisticSnapshot,
   optimisticTombstone,
   preserveNewerOptimisticFields,
   readOptimisticField,
   reconcileOptimisticDeletion,
   rememberOptimisticDeletion,
+  restoreField,
 } from './optimistic-snapshot.ts';
 import { isDate } from './record.ts';
 import {
@@ -258,17 +261,20 @@ const omitRestoredPath = (record: AnyRecord, path: string) => {
 const mergeHydrationRecords = (
   incoming: AnyRecord,
   existing: AnyRecord,
-  hasFieldMetadata = false,
+  whole: (path: string) => boolean,
+  disk = false,
+  prefix = '',
 ): AnyRecord => {
   const result: AnyRecord = Object.create(null);
   // Nested objects can keep the winning source's identity when the other
   // side adds no paths. The top-level record remains writable for reconciliation.
-  let reuseExisting = !hasFieldMetadata;
+  let reuseExisting = !!prefix;
+  let overlays: Map<string, { children: Array<string>; replace: boolean }> | undefined;
   for (const [key, value] of Object.entries(incoming)) {
     if (reuseExisting && !Object.hasOwn(existing, key)) {
       reuseExisting = false;
     }
-    if (hasFieldMetadata && isOptimisticFieldKey(key)) {
+    if (!prefix && isOptimisticFieldKey(key)) {
       const path = optimisticFieldPath(key);
       if (readOptimisticField(existing, path) || retainsExistingPath(existing, path)) {
         continue;
@@ -277,8 +283,32 @@ const mergeHydrationRecords = (
     result[key] = value;
   }
   for (const [key, value] of Object.entries(existing)) {
-    if (hasFieldMetadata && isOptimisticFieldKey(key)) {
+    if (!prefix && isOptimisticFieldKey(key)) {
       const path = optimisticFieldPath(key);
+      // A whole versioned disk value can supersede the base of a page's partial writes.
+      if (disk) {
+        // Visit ancestors first so restoring a parent never undoes a child's newer write.
+        for (let dot = path.indexOf('.'); dot > 0; dot = path.indexOf('.', dot + 1)) {
+          const parent = path.slice(0, dot);
+          const base = incoming[optimisticFieldKey(parent)] as OptimisticSnapshot | undefined;
+          if (!base || base.revision <= (readOptimisticField(existing, parent)?.revision ?? -1)) {
+            continue;
+          }
+          let overlay = overlays?.get(parent);
+          if (!overlay) {
+            overlay = {
+              children: [],
+              replace: !!existing[optimisticFieldKey(parent)] || whole(parent),
+            };
+            (overlays ??= new Map()).set(parent, overlay);
+          }
+          if ((value as OptimisticSnapshot).revision >= base.revision) {
+            overlay.children.push(path);
+          } else {
+            overlay.replace = true;
+          }
+        }
+      }
       if (!retainsExistingPath(existing, path)) {
         // Older snapshots may have a revision for an omitted field without an own value.
         omitRestoredPath(result, path);
@@ -287,12 +317,31 @@ const mergeHydrationRecords = (
       continue;
     }
     const previous = result[key];
-    result[key] =
-      isPlainRecord(previous) && isPlainRecord(value)
-        ? mergeHydrationRecords(previous, value)
-        : value;
+    // A complete selection replaces the value, including keys removed from JSON.
+    if (isPlainRecord(previous) && isPlainRecord(value)) {
+      const path = prefix + key;
+      result[key] = whole(path)
+        ? value
+        : mergeHydrationRecords(previous, value, whole, false, path + '.');
+    } else {
+      result[key] = value;
+    }
     if (reuseExisting && !Object.is(result[key], value)) {
       reuseExisting = false;
+    }
+  }
+  // Restore each winning base once and replay only its newer page selections.
+  if (overlays) {
+    for (const [parent, { children, replace }] of overlays) {
+      const key = optimisticFieldKey(parent);
+      result[key] = incoming[key];
+      // When all page children are newer, the normal partial merge already did this.
+      if (replace) {
+        restoreField(result, incoming, parent);
+        for (const path of children) {
+          restoreField(result, existing, path);
+        }
+      }
     }
   }
   return reuseExisting ? existing : result;
@@ -303,12 +352,14 @@ const mergeRestoredPaths = (
   previous: AnyRecord,
   incoming: AnyRecord,
   replaced: ReadonlySet<string>,
+  fresh: ReadonlySet<string>,
+  whole: (key: string) => boolean,
 ): AnyRecord => {
   // Merge in the opposite direction for disk fields, then put back any
   // newer persisted paths together with their mutation acknowledgements.
   const preferred = preserveNewerOptimisticFields(
     previous,
-    mergePreservingExisting(previous, incoming),
+    mergePreservingExisting(previous, incoming, (key) => fresh.has(key), true),
     { preferVersioned: true },
   );
   const retained = { ...previous };
@@ -320,7 +371,12 @@ const mergeRestoredPaths = (
       delete retained[key];
     }
   }
-  return mergePreservingExisting(preferred, retained);
+  // Removing a nested path leaves a partial branch even if it was once complete.
+  return mergePreservingExisting(
+    preferred,
+    retained,
+    (path) => whole(path) && readRecordPath(retained, path) === readRecordPath(previous, path),
+  );
 };
 
 /** Whether `path` or one of its ancestors is in `paths`. */
@@ -334,10 +390,15 @@ export const coversPath = (paths: ReadonlySet<string>, path: string) => {
 };
 
 /** Keep each field's snapshot metadata with the value selected by the merge. */
-export const mergePreservingExisting = (incoming: AnyRecord, existing: AnyRecord): AnyRecord =>
+export const mergePreservingExisting = (
+  incoming: AnyRecord,
+  existing: AnyRecord,
+  whole: (path: string) => boolean,
+  disk = false,
+): AnyRecord =>
   // oxlint-disable-next-line quality/no-known-value-widening -- Only recursively merge plain objects; other record-shaped instances must retain their identity.
   isPlainRecord(incoming) && isPlainRecord(existing)
-    ? mergeHydrationRecords(incoming, existing, true)
+    ? mergeHydrationRecords(incoming, existing, whole, disk)
     : existing;
 
 export const areHydrationValuesEqual = (left: unknown, right: unknown): boolean => {
@@ -1277,9 +1338,9 @@ export class Store {
           : undefined;
       const replaced =
         restored && new Set([...restored].filter((path) => retainsExistingPath(incoming, path)));
-      if (replaced?.size) {
+      const fresh = replaced?.size ? new Set(incomingCoverage.get(id)) : undefined;
+      if (fresh && replaced) {
         // Paths the snapshot now provides are no longer stale.
-        const fresh = new Set(incomingCoverage.get(id));
         const stale = this.stalePaths.get(id)?.filter((path) => {
           const field = path.split('.', 1)[0];
           return (
@@ -1297,13 +1358,16 @@ export class Store {
           this.stalePaths.delete(id);
         }
       }
-      const next =
-        previous && mode === 'preserve-existing' && !options.initialRecords?.has(previous)
-          ? (reconcileOptimisticDeletion(previous, incoming) ??
-            (replaced?.size
-              ? mergeRestoredPaths(previous, incoming, replaced)
-              : mergePreservingExisting(incoming, previous)))
-          : incoming;
+      let next = incoming;
+      if (previous && mode === 'preserve-existing' && !options.initialRecords?.has(previous)) {
+        const mask = coverage.get(id);
+        const whole = (key: string) => !!mask && isCovered(mask, key);
+        next =
+          reconcileOptimisticDeletion(previous, incoming) ??
+          (fresh && replaced
+            ? mergeRestoredPaths(previous, incoming, replaced, fresh, whole)
+            : mergePreservingExisting(incoming, previous, whole));
+      }
       // A disk value may equal the snapshot but still have a different identity.
       // Keep the snapshot's winning paths so the hydration reader sees the same inputs.
       records.set(
