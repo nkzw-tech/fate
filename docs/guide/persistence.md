@@ -338,7 +338,9 @@ const unsubscribe = session.subscribe(() => {
 
 Each mutation exposes its ID, name, input, status (`queued`, `sending`, or `failed`), and last error. `getSnapshot()` also works with React's `useSyncExternalStore`.
 
-A failed initial restore rejects `ready`. Storage errors appear in the snapshot. A cache read failure can fall back to the network, but a mutation that cannot be saved is not sent.
+If the initial restore fails, `ready` rejects and the snapshot reports `status: 'error'`. Reads can still use in-memory data and fetch from the server. Immediate server mutations still run. Durable mutations reject without sending, and saved client state stays protected from writes. Client state may show defaults, so check the snapshot before treating a draft as empty.
+
+Persistence stays unavailable for that session. Create a new client to try restoring again. A later cache read failure after a successful restore can fall back to the network without disabling persistence.
 
 Read-cache writes are batched. Before a reload you control, call `flush()` to save the latest data:
 

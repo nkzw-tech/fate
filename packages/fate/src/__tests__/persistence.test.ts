@@ -1,6 +1,6 @@
 import { afterEach, expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { alias } from '../alias.ts';
-import { clientSchema } from '../client-schema.ts';
+import { clientSchema, type EntityOf } from '../client-schema.ts';
 import { createClient } from '../client.ts';
 import { dataView, memo } from '../data-view.ts';
 import { GraphQLRequestError } from '../graphql-error.ts';
@@ -1071,11 +1071,146 @@ test('unsupported transport fails before executing and account keys isolate the 
   expect(second.client.store.read(noteId)).toBeUndefined();
 });
 
+const openError = new Error('Storage unavailable');
+const failToOpen = async () => {
+  throw openError;
+};
+const unavailableStorage = () => ({
+  ...memoryStorage(),
+  read: failToOpen,
+  scan: failToOpen,
+  writeBatch: failToOpen,
+});
+
+test.each(['cache-first', 'network-only'] as const)(
+  'a %s request can fetch and release records when storage cannot open',
+  async (mode) => {
+    const { client, fetchById, session } = setup({ storage: unavailableStorage() });
+    const { note } = await client.request({ note: { id: '1', view: NoteView } }, { mode });
+    expect(fetchById).toHaveBeenCalledOnce();
+    expect((await client.readView(NoteView, note)).data.title).toBe('Server');
+    await expect(session.ready).rejects.toBe(openError);
+    expect(session.getSnapshot()).toMatchObject({ error: openError, status: 'error' });
+    client.gc();
+    expect(client.store.read(noteId)).toBeUndefined();
+  },
+);
+
+test('a view can load missing fields during a failed restore and reuse them from memory', async () => {
+  const { client, fetchById } = setup({ storage: unavailableStorage() });
+  const ref = client.ref('Note', '1', NoteView);
+  expect((await client.readView(NoteView, ref)).data.title).toBe('Server');
+  expect(client.peekView(NoteView, ref)?.data.title).toBe('Server');
+  expect((await client.readView(NoteView, ref)).data.title).toBe('Server');
+  expect(fetchById).toHaveBeenCalledOnce();
+});
+
+test('a read started during journal reconciliation survives a late startup failure', async () => {
+  const storage = memoryStorage();
+  storage.subscribe = () => {
+    throw openError;
+  };
+  const { client, session } = setup({ storage });
+  let read: Promise<unknown> | undefined;
+  session.subscribe(() => {
+    if (session.getSnapshot().status === 'ready') {
+      read ??= client.request({ note: { id: '1', view: NoteView } });
+    }
+  });
+  await expect(session.ready).rejects.toBe(openError);
+  await expect(read).resolves.toMatchObject({ note: { id: '1' } });
+});
+
+test('cache-only observers stay in memory when persistence cannot open', async () => {
+  const { client, fetchById } = setup({ storage: unavailableStorage() });
+  const observer = client.observeRequest(
+    { note: { id: '1', view: NoteView } },
+    { mode: 'cache-only' },
+  );
+  const stop = observer.subscribe(() => {});
+  try {
+    await waitFor(() =>
+      expect(observer.getSnapshot()).toMatchObject({
+        error: undefined,
+        isFetching: false,
+        status: 'missing',
+      }),
+    );
+    expect(fetchById).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+});
+
+test('a failed restore still allows a background refresh of in-memory data', async () => {
+  const { client, fetchById } = setup({ storage: unavailableStorage() });
+  client.write('Note', { id: '1', title: 'Cached' }, new Set(['id', 'title']));
+  const read = client.request(
+    { note: { id: '1', view: NoteView } },
+    { mode: 'stale-while-revalidate' },
+  );
+  await read;
+  await read.revalidation;
+  expect(fetchById).toHaveBeenCalledOnce();
+  expect(client.store.read(noteId)?.title).toBe('Server');
+});
+
+test.each([true, false])(
+  'storage failure allows immediate writes (durable transport: %s)',
+  async (durable) => {
+    const { client, mutate } = setup({ durable, storage: unavailableStorage() });
+    const { result } = await client.mutations.edit({
+      input: { id: '1', title: 'Edited' },
+      persist: durable ? false : undefined,
+    });
+    expect(result?.title).toBe('Edited');
+    expect(mutate).toHaveBeenCalledOnce();
+  },
+);
+
+test('storage failure rejects durable writes without sending them', async () => {
+  const { client, mutate } = setup({ online: () => true, storage: unavailableStorage() });
+  const edit = client.mutations.edit({ input: { id: '1', title: 'Edited' } });
+  await expect(edit).rejects.toBe(openError);
+  await expect(edit.locallyPersisted).rejects.toBe(openError);
+  expect(mutate).not.toHaveBeenCalled();
+});
+
+test('client state reads its defaults but cannot be saved over unreadable state', async () => {
+  const draft = dataView<{ id: string; text: string }>('Draft')({ id: true, text: true });
+  const schema = clientSchema({
+    roots: { draft: { id: 'main', type: 'Draft' } },
+    types: { Draft: { defaults: (id) => ({ id, text: 'Default' }), view: draft } },
+  });
+  // Writing works here, so only fate can protect the saved state it failed to read.
+  const writeBatch = vi.fn(async () => {});
+  const client = createClient({
+    persistence: createPersistence({
+      key: 'account:1',
+      online: () => true,
+      storage: { ...unavailableStorage(), writeBatch },
+    }),
+  }).registerClientSchema(schema, ({ mutation }) => ({
+    save: mutation('Draft', {
+      resolve: ({ store }) => store.update('Draft', 'main', { text: 'Edited' }),
+    }),
+  }));
+  sessions.push(client.persistence!);
+  const DraftView = view<EntityOf<typeof client, 'Draft'>>()({ id: true, text: true });
+
+  await expect(client.mutations.save()).rejects.toThrow(openError);
+  const result = await client.request({ draft: { view: DraftView } });
+  expect((await client.readView(DraftView, result.draft)).data.text).toBe('Default');
+  expect(writeBatch).not.toHaveBeenCalled();
+});
+
 test('corrupt data blocks restore without overwriting the journal', async () => {
   const storage = memoryStorage();
   await storage.writeBatch([['account:1', { mutations: ['corrupt'], version: 999 }]]);
   const { client, mutate, session } = setup({ online: () => true, storage });
   await expect(session.ready).rejects.toThrow(/corrupt/);
+  const { note } = await client.request({ note: { id: '1', view: NoteView } });
+  expect((await client.readView(NoteView, note)).data.title).toBe('Server');
   await expect(client.mutations.edit({ input: { id: '1', title: 'A' } })).rejects.toThrow(
     /corrupt/,
   );

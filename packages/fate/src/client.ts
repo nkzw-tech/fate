@@ -110,6 +110,7 @@ import {
   readOptimisticSnapshot,
   reconcileOptimisticDeletion,
 } from './optimistic-snapshot.ts';
+import { waitForRestore } from './persistence-restore.ts';
 import type {
   MutationIdentity,
   Persistence,
@@ -3288,8 +3289,8 @@ export class FateClient<
     cacheOnly: boolean | 'partial' = false,
   ): Pick<FateThenable<ViewSnapshot<T, S>>, 'value'> | undefined {
     view = resolveView(view, ref);
-    const persistence = this.persistence;
-    const status = persistence?.getSnapshot().status;
+    const status = this.persistence?.getSnapshot().status;
+    const persistence = status === 'error' ? undefined : this.persistence;
     if (cacheOnly && persistence && status !== 'ready') {
       return undefined;
     }
@@ -3363,7 +3364,7 @@ export class FateClient<
           key,
           view,
           ref,
-          () => persistence.ready,
+          () => waitForRestore(persistence),
           () => {
             if (this.persistence?.getSnapshot().status === 'disposed') {
               throw new Error('fate: Persistence was disposed.');
@@ -5390,7 +5391,7 @@ export class FateClient<
       restore: this.persistenceRuntime
         ? async () => {
             await this.withPersistenceLifecycle(async () => {
-              await this.persistenceRuntime!.ready;
+              await waitForRestore(this.persistenceRuntime!);
               await this.persistenceRuntime!.restoreRequest(descriptor);
             });
           }
@@ -6456,7 +6457,7 @@ export class FateClient<
         const refresh =
           cached && persistence
             ? this.withPersistenceLifecycle(() =>
-                abortable(persistence.ready, control?.signal),
+                abortable(waitForRestore(persistence), control?.signal),
               ).then(read)
             : read();
         remaining++;
@@ -6473,7 +6474,7 @@ export class FateClient<
     const execution =
       persistence && !cached
         ? this.withPersistenceLifecycle(() =>
-            persistence.ready
+            waitForRestore(persistence)
               .then(() => {
                 throwIfAborted(control?.signal);
                 return mode === 'network-only'
@@ -6572,7 +6573,7 @@ export class FateClient<
   async trackPendingRequest<T>(request: () => Promise<T>): Promise<T> {
     return this.withPersistenceLifecycle(async () => {
       if (this.persistence) {
-        await this.persistence.ready;
+        await waitForRestore(this.persistence);
       }
       this.assertPersistenceActive();
       this.pendingNetworkRequests += 1;
@@ -7175,10 +7176,7 @@ export class FateClient<
     }
     if (item.kind === 'query') {
       const local = this.resolveClientQuery(item);
-      if (
-        local?.error &&
-        (!this.persistence || this.persistence.getSnapshot().status === 'ready')
-      ) {
+      if (local?.error && this.persistence?.getSnapshot().status !== 'restoring') {
         throw local.error.value;
       }
       const entityId = local ? local.id : this.rootRequests.get(item.queryKey);

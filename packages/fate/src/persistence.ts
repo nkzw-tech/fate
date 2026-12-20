@@ -283,6 +283,7 @@ class Session implements PersistenceRuntime {
       void this.restoration.catch((error: unknown) => {
         if (!this.disposed) {
           this.disconnect();
+          this.cache.reset();
           this.snapshot = { ...this.snapshot, status: 'error' };
           this.report(error);
         }
@@ -754,7 +755,14 @@ class Session implements PersistenceRuntime {
     return this.clientState.mutate(run);
   }
 
+  private get cacheUnavailable() {
+    return this.disposed || this.snapshot.status === 'error';
+  }
+
   restoreRequest(request: RequestDescriptor) {
+    if (this.snapshot.status === 'error') {
+      return Promise.resolve();
+    }
     const { key } = request;
     let pending = this.pendingRestores.get(key);
     if (!pending) {
@@ -784,7 +792,7 @@ class Session implements PersistenceRuntime {
   }
 
   fetched(request: RequestDescriptor, options?: { maxAge: number }) {
-    if (this.disposed) {
+    if (this.cacheUnavailable) {
       return;
     }
     this.cache.fetched(request, options?.maxAge);
@@ -792,7 +800,7 @@ class Session implements PersistenceRuntime {
   }
 
   used(request: RequestDescriptor, options?: { maxAge: number }) {
-    if (this.disposed) {
+    if (this.cacheUnavailable) {
       return;
     }
     this.cache.fetched(request, options?.maxAge, false);
@@ -800,7 +808,7 @@ class Session implements PersistenceRuntime {
   }
 
   changed(change?: StoreChange) {
-    if (this.disposed) {
+    if (this.cacheUnavailable) {
       return;
     }
     if (change?.kind === 'record' && this.client.hasClientState()) {
@@ -821,7 +829,7 @@ class Session implements PersistenceRuntime {
   }
 
   clientRecordCollected(id: EntityId, record: AnyRecord | undefined) {
-    if (!this.disposed && this.client.hasClientState()) {
+    if (!this.cacheUnavailable && this.client.hasClientState()) {
       this.clientState.trackRecordReferences(id, record);
     }
   }

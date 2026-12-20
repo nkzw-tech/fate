@@ -133,7 +133,7 @@ const snapshot = fate.peekView(CounterView, ref);
 const value = snapshot?.data.value;
 ```
 
-`peekView` returns the same snapshot as `readView`, including computed fields and optimistic updates. If the object or selected fields are missing, or persistence isn't ready, it returns `undefined`. It reads from memory without fetching or restoring saved data. The same method works with cached server data and relationships.
+`peekView` returns the same snapshot as `readView`, including computed fields and optimistic updates. It returns `undefined` if the object or selected fields are missing, while persistence is restoring, or after disposal. Even after a failed restore, you can read in-memory data, including cached server data and relationships. Peeking never fetches or restores saved data.
 
 For a preview, use `fate.peekView(ProfileView, ref, { partial: true })`. If the record is in memory, you get the fields already cached for that view. Missing fields are `undefined`, including fields inside related records. A cached `null` stays `null`. The preview still respects view masking and leaves missing fields for a later `readView` to fetch.
 

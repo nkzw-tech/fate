@@ -15,6 +15,7 @@ import {
   readOptimisticSnapshot,
   withoutOptimisticSnapshot,
 } from './optimistic-snapshot.ts';
+import { waitForRestore } from './persistence-restore.ts';
 import type { MutationIdentity } from './persistence-types.ts';
 import { FateRequestError } from './protocol.ts';
 import { isDate, isRecord, setRecordValue } from './record.ts';
@@ -893,7 +894,7 @@ export function wrapMutation<
           persistence.reject(new Error('fate: This mutation is not persisted locally.'));
         }
         if (client.persistence) {
-          await client.withPersistenceLifecycle(() => client.persistence!.ready);
+          await client.withPersistenceLifecycle(() => waitForRestore(client.persistence!));
         }
         const run = async (commit: (apply: () => void) => void | Promise<void>) => {
           client.assertPersistenceActive();
