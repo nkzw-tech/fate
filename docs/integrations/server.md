@@ -713,7 +713,7 @@ Count filters can use equality objects or Drizzle predicates such as `(columns) 
 
 For request-specific sorting, prefer a custom root query that validates and translates explicit sort args.
 
-Define many-to-many joins in your Drizzle schema so fate can discover them. If a join is ambiguous, provide its metadata explicitly:
+Define many-to-many joins in your Drizzle schema so fate can discover them. If several tables or columns match, registration fails. Specify the table and the columns for each role explicitly:
 
 ```tsx
 {

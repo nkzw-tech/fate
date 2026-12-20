@@ -83,3 +83,168 @@ test.each(['team', 'member'])('Drizzle rejects a composite %s key on a join tabl
     /Membership\.(member|team).*single-column/,
   );
 });
+
+const invitation = pgTable('Invitation', {
+  guestId: text().notNull(),
+  invitedBy: text().notNull(),
+  ownerId: text().notNull(),
+});
+const membershipRelations = relations(membership, ({ one }) => ({
+  member: one(member, { fields: [membership.memberId], references: [member.id] }),
+  team: one(team, { fields: [membership.teamId], references: [team.id] }),
+}));
+const invitationRelations = relations(invitation, ({ one }) => ({
+  guest: one(member, { fields: [invitation.guestId], references: [member.id] }),
+  team: one(team, { fields: [invitation.ownerId], references: [team.id] }),
+}));
+
+test.each([true, false])(
+  'Drizzle requires a unique join table regardless of schema order (%s)',
+  (reverse) => {
+    const first = { invitation };
+    const second = { membership };
+    const schema = {
+      ...(reverse ? { ...second, ...first } : { ...first, ...second }),
+      invitationRelations,
+      member,
+      membershipRelations,
+      team,
+    };
+    expect(() => createDrizzleSourceAdapter({ db, schema, views: [members, memberView] })).toThrow(
+      /Team\.members.*(?=.*invitation)(?=.*membership)/i,
+    );
+    const adapter = createDrizzleSourceAdapter({
+      db,
+      schema,
+      views: [{ manyToMany: { members: invitation }, table: team, view: members }, memberView],
+    });
+    expect(adapter.getSource(members).relations?.members).toMatchObject({
+      kind: 'manyToMany',
+      through: { foreignKey: 'guestId', localKey: 'ownerId' },
+    });
+  },
+);
+
+test('Drizzle resolves multiple roles on one join table only with explicit columns', () => {
+  const schema = {
+    invitation,
+    invitationRelations: relations(invitation, ({ one }) => ({
+      guest: one(member, { fields: [invitation.guestId], references: [member.id] }),
+      inviter: one(member, { fields: [invitation.invitedBy], references: [member.id] }),
+      team: one(team, { fields: [invitation.ownerId], references: [team.id] }),
+    })),
+    member,
+    team,
+  };
+  expect(() => createDrizzleSourceAdapter({ db, schema, views: [members, memberView] })).toThrow(
+    /Team\.members.*guest.*inviter/,
+  );
+  const adapter = createDrizzleSourceAdapter({
+    db,
+    schema,
+    views: [
+      {
+        manyToMany: {
+          members: {
+            foreignColumn: invitation.guestId,
+            localColumn: invitation.ownerId,
+            table: invitation,
+          },
+        },
+        table: team,
+        view: members,
+      },
+      memberView,
+    ],
+  });
+  expect(adapter.getSource(members).relations?.members).toMatchObject({
+    through: { foreignKey: 'guestId', localKey: 'ownerId' },
+  });
+});
+
+test('an explicit direct relation takes priority over unrelated through tables', () => {
+  const adapter = createDrizzleSourceAdapter({
+    db,
+    schema: { member, membership, membershipRelations, team },
+    views: [
+      {
+        relations: { members: { foreignKey: 'teamId', localKey: 'id' } },
+        table: team,
+        view: members,
+      },
+      memberView,
+    ],
+  });
+  expect(adapter.getSource(members).relations?.members).toMatchObject({
+    foreignKey: 'teamId',
+    kind: 'many',
+    localKey: 'id',
+  });
+});
+
+test('a missing configured join cannot fall back to a different table or a direct relation', () => {
+  expect(() =>
+    createDrizzleSourceAdapter({
+      db,
+      schema: { member, membership, membershipRelations, team },
+      views: [
+        {
+          manyToMany: { members: invitation },
+          relations: { members: { foreignKey: 'id', localKey: 'id' } },
+          table: team,
+          view: members,
+        },
+        memberView,
+      ],
+    }),
+  ).toThrow(/No matching Drizzle join found for Team.members/);
+});
+
+test('Drizzle still infers a unique join when a different table has an unrelated composite key', () => {
+  const adapter = createDrizzleSourceAdapter({
+    db,
+    schema: {
+      invitation,
+      invitationRelations: relations(invitation, ({ one }) => ({
+        team: one(team, {
+          fields: [invitation.ownerId, invitation.guestId],
+          references: [team.id, team.tenantId],
+        }),
+      })),
+      member,
+      membership,
+      membershipRelations,
+      team,
+    },
+    views: [members, memberView],
+  });
+  expect(adapter.getSource(members).relations?.members).toMatchObject({
+    kind: 'manyToMany',
+    through: { foreignKey: 'memberId', localKey: 'teamId' },
+  });
+});
+
+test('a shared parent with inverse relations is not a join table', () => {
+  const tenant = pgTable('Tenant', { id: text().notNull() });
+  const schema = {
+    member,
+    memberRelations: relations(member, ({ one }) => ({
+      tenant: one(tenant, { fields: [member.tenantId], references: [tenant.id] }),
+    })),
+    membership,
+    membershipRelations,
+    team,
+    teamRelations: relations(team, ({ one }) => ({
+      tenant: one(tenant, { fields: [team.tenantId], references: [tenant.id] }),
+    })),
+    tenant,
+    tenantRelations: relations(tenant, ({ many }) => ({
+      members: many(member),
+      teams: many(team),
+    })),
+  };
+  const adapter = createDrizzleSourceAdapter({ db, schema, views: [members, memberView] });
+  expect(adapter.getSource(members).relations?.members).toMatchObject({
+    through: { foreignKey: 'memberId', localKey: 'teamId' },
+  });
+});

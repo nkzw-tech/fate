@@ -25,6 +25,7 @@ import {
   lt,
   lte,
   Many,
+  One,
   normalizeRelation,
   or,
   sql,
@@ -716,45 +717,85 @@ const inferManyToManyRelation = ({
   const sourceTableConfig = getTableConfig({ config: sourceConfig, metadata });
   const targetTableConfig = getTableConfig({ config: targetConfig, metadata });
 
-  for (const joinTableConfig of Object.values(metadata.schema)) {
-    if (joinTableConfig === sourceTableConfig || joinTableConfig === targetTableConfig) {
+  const configured = sourceConfig.manyToMany?.[field];
+  const through = isTable(configured) ? { table: configured } : configured;
+  const keys = sourceConfig.relations?.[field]?.through;
+  const candidates = [];
+
+  for (const join of Object.values(metadata.schema)) {
+    const table = metadata.fullSchema[join.tsName];
+    if (
+      join === sourceTableConfig ||
+      join === targetTableConfig ||
+      !isTable(table) ||
+      (through && through.table !== table)
+    ) {
       continue;
     }
 
-    const relations = Object.values(joinTableConfig.relations);
-    const source = relations.findLast(
-      (relation) => relation.referencedTable === sourceConfig.table,
+    const relations = Object.values(join.relations);
+    const roles = (target: DrizzleTable, column?: AnyColumn) =>
+      relations.filter(
+        (relation) =>
+          is(relation, One) &&
+          !!relation.config &&
+          relation.referencedTable === target &&
+          (!column ||
+            normalizeRelation(metadata.schema, metadata.tableNamesMap, relation).fields.includes(
+              column,
+            )),
+      );
+    const columns = through?.columns ?? join.columns;
+    if (keys && (!columns[keys.localKey] || !columns[keys.foreignKey])) {
+      continue;
+    }
+    const sources = roles(
+      sourceConfig.table,
+      through?.localColumn ?? (keys && columns[keys.localKey]),
     );
-    const target = relations.findLast(
-      (relation) => relation.referencedTable === targetConfig.table,
+    const targets = roles(
+      targetConfig.table,
+      through?.foreignColumn ?? (keys && columns[keys.foreignKey]),
     );
-    if (!source || !target || source === target) {
-      continue;
+    if (sources.length && targets.length) {
+      candidates.push({ join, sources, table, targets });
     }
-    const sourceJoin = getJoinColumns(metadata, source);
-    const targetJoin = getJoinColumns(metadata, target);
-
-    const joinTable = metadata.fullSchema[joinTableConfig.tsName];
-    if (!isTable(joinTable)) {
-      continue;
-    }
-
-    sourceConfig.manyToMany = {
-      ...sourceConfig.manyToMany,
-      [field]: sourceConfig.manyToMany?.[field] ?? joinTable,
-    };
-
-    return {
-      foreignKey: getColumnKey(targetTableConfig.columns, targetJoin.reference),
-      localKey: getColumnKey(sourceTableConfig.columns, sourceJoin.reference),
-      through: {
-        foreignKey: getColumnKey(joinTableConfig.columns, targetJoin.field),
-        localKey: getColumnKey(joinTableConfig.columns, sourceJoin.field),
-      },
-    };
   }
 
-  return null;
+  if (!candidates.length) {
+    if (through || keys) {
+      throw new Error(
+        `No matching Drizzle join found for ${sourceConfig.view.typeName}.${field}. Check the configured table and columns.`,
+      );
+    }
+    return undefined;
+  }
+  const { join, sources, table, targets } = candidates[0];
+  if (
+    candidates.length > 1 ||
+    sources.length > 1 ||
+    targets.length > 1 ||
+    sources[0] === targets[0]
+  ) {
+    const names = candidates.map(
+      ({ join, sources, targets }) =>
+        `${join.tsName} (${[...sources, ...targets].map((relation) => relation.fieldName).join(', ')})`,
+    );
+    throw new Error(
+      `Ambiguous Drizzle relation ${sourceConfig.view.typeName}.${field}: ${names.join(', ')}. Specify the join table and columns in manyToMany.`,
+    );
+  }
+  const sourceJoin = getJoinColumns(metadata, sources[0]);
+  const targetJoin = getJoinColumns(metadata, targets[0]);
+  (sourceConfig.manyToMany ??= {})[field] ??= table;
+  return {
+    foreignKey: getColumnKey(targetTableConfig.columns, targetJoin.reference),
+    localKey: getColumnKey(sourceTableConfig.columns, sourceJoin.reference),
+    through: {
+      foreignKey: getColumnKey(join.columns, targetJoin.field),
+      localKey: getColumnKey(join.columns, sourceJoin.field),
+    },
+  };
 };
 
 const resolveManyToManyConfig = ({
@@ -827,22 +868,21 @@ export function createDrizzleSourceAdapter<Context>({
         return undefined;
       }
 
+      const sourceConfig = config as DrizzleViewConfig<AnyRecord>;
+      const keys = config.relations?.[field];
+      const table = sourceConfig.manyToMany?.[field];
+      const options = { field, metadata, sourceConfig, targetConfig };
+      if (table || keys?.through) {
+        return table && keys?.through && keys.localKey && keys.foreignKey
+          ? undefined
+          : inferManyToManyRelation(options);
+      }
+      if (keys?.localKey && keys.foreignKey) {
+        return undefined;
+      }
       return (
-        inferDirectRelation({
-          field,
-          metadata,
-          sourceConfig: config as DrizzleViewConfig<AnyRecord>,
-          targetConfig,
-        }) ??
-        (kind === 'many'
-          ? inferManyToManyRelation({
-              field,
-              metadata,
-              sourceConfig: config as DrizzleViewConfig<AnyRecord>,
-              targetConfig,
-            })
-          : undefined) ??
-        undefined
+        inferDirectRelation(options) ??
+        (kind === 'many' ? inferManyToManyRelation(options) : undefined)
       );
     },
   });
