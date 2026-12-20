@@ -806,7 +806,7 @@ For Prisma, pass Prisma query options such as `{ where: { ... } }` in `extra` in
 
 A resolver, its `authorize` callback, and its dynamic `select` receive only the arguments declared on that field. If the field has no arguments, `args` is `undefined`. The same rule applies to `memo`. Keep root filters on `input.args` and forward the entire `input` to source adapters so they receive `input.selectionArgs` too. See [Upgrading to fate 3.0](/guide/upgrading-to-3) for examples.
 
-Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other selected fields. Memos run after resolvers, and independent memos can run together.
+Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other fields. Memos run after resolvers, and independent memos can run together.
 
 The result of a server `memo` or `resolver` always replaces the stored value of the same name. JSON omits fields that resolve to `undefined`. For field-level access control, use `authorize`. When it returns `false`, fate skips the resolver and sends an explicit `null`.
 
@@ -837,9 +837,11 @@ export const postDataView = dataView<PostItem>('Post')({
 });
 ```
 
-The `select` object describes what each resolver needs. `email: true` selects the user's stored email, and `count('comments')` asks the adapter to count the post's comments. The resolver receives those values in its second argument. Annotating the first argument with `UserItem` or `PostItem` lets TypeScript infer the dependency types.
+When a memo selects its own name, as in `email: true` above, it reads the stored column. In any other memo on that view, `email: true` reads the result of the `email` memo, including `null` when access is denied. This works even when the client never asks for `email`. Dependencies run once per record and stay out of the response unless selected.
 
-Use `field('path')` to give a dependency a different name or read through a relationship. The adapters fetch the dependencies for you, while the client only receives the computed field's result. The same `dataView` and `memo` helpers are available for [client computed fields](/guide/client-state#computed-fields).
+Read these values from the second argument of `resolve`. The first argument gives server code access to the source record. Annotating it with `UserItem` or `PostItem` lets TypeScript infer dependency types from the stored fields. Handle any changes in type or nullability introduced by computed fields.
+
+Use `count('comments')` to count the post's comments, or `field('path')` to give a dependency a different name or read a specific field through a relationship. The adapters fetch the dependencies for you, while the client only receives the computed field's result. The same `dataView` and `memo` helpers are available for [client computed fields](/guide/client-state#computed-fields).
 
 ## Connecting the Client
 

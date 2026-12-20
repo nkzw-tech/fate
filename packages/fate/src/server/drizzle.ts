@@ -50,7 +50,6 @@ import {
   resolveSourceConnection,
   type SourceRegistry,
 } from './executor.ts';
-import { selectedSibling } from './fieldBatches.ts';
 import {
   createQueryLimiter,
   runQuery as queryImmediately,
@@ -290,34 +289,16 @@ const addColumnField = (fields: Set<string>, field: string) => {
   fields.add(field);
 };
 
-const getRequiredFields = (
-  node: SourcePlanNode<any, any>,
-  columns: ColumnMap,
-  extraFields: Array<string>,
-) => {
+const getRequiredFields = (node: SourcePlanNode<any, any>, extraFields: Array<string>) => {
   const fields = new Set<string>(extraFields);
   addColumnField(fields, node.source.id);
 
   for (const field of node.selectedFields) {
-    addColumnField(fields, field);
+    addColumnField(fields, field.includes('.') ? field.split('.', 1)[0] : field);
   }
 
   for (const order of node.orderBy) {
     addColumnField(fields, order.field);
-  }
-
-  for (const [field, computed] of node.computeds) {
-    for (const selection of Object.values(computed.select ?? {})) {
-      if (selection.kind === 'field') {
-        const dependency = selection.path.split('.', 1)[0];
-        if (
-          !node.referenceFields?.has(dependency) &&
-          (Object.hasOwn(columns, dependency) || !selectedSibling(node, field, dependency))
-        ) {
-          addColumnField(fields, dependency);
-        }
-      }
-    }
   }
 
   for (const [field] of node.relations) {
@@ -953,7 +934,7 @@ export function createDrizzleSourceAdapter<Context>({
     const config = getSourceConfig(node.source);
     const selection: Record<string, any> = {};
 
-    for (const field of getRequiredFields(node, config.columns, extraFields)) {
+    for (const field of getRequiredFields(node, extraFields)) {
       selection[field] = getColumn(config.columns, field);
     }
 

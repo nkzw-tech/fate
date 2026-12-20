@@ -1,5 +1,5 @@
 import { isReference, isOwnerList, type OwnerList } from '../data-view.ts';
-import type { MemoField, MemoSelection, DataField, DataView, ResolverField } from '../data-view.ts';
+import type { MemoField, DataField, DataView, ResolverField } from '../data-view.ts';
 import { optimisticSnapshotKey } from '../optimistic-snapshot.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
@@ -8,11 +8,11 @@ import {
   isConnectionResult,
   nestedWindow,
   pageLimit,
-  toConnectionResult,
+  arrayToConnection,
   type ConnectionResult,
   type ConnectionWindow,
 } from './connection.ts';
-import { fieldBatches, type FieldBatch } from './fieldBatches.ts';
+import { fieldBatches, type FieldBatch, type MemoInput } from './fieldBatches.ts';
 import { toPrismaSelect } from './prismaSelect.ts';
 import { getScopedArgs } from './queryArgs.ts';
 import type { ReferenceSelection, ReferenceValues } from './references.ts';
@@ -61,18 +61,26 @@ const isComputedField = <Item extends AnyRecord, Context>(
 const isDataViewField = (field: DataField<AnyRecord>): field is DataView<AnyRecord> =>
   Boolean(field) && typeof field === 'object' && 'fields' in field;
 
-const readPath = (value: unknown, segments: ReadonlyArray<string>, reference = false): unknown => {
-  if (reference && typeof value === 'symbol') {
+const readPath = (
+  value: unknown,
+  segments: ReadonlyArray<string>,
+  resolved = false,
+  index = 0,
+): unknown => {
+  if (resolved && typeof value === 'symbol') {
     throw new Error('fate: A memo dependency failed.');
   }
-  const [name, ...tail] = segments;
+  const name = segments[index];
   if (name === undefined) {
     return value;
   }
-  if (Array.isArray(value)) {
-    return value.map((entry) => readPath(entry, segments));
+  if (resolved && isConnectionResult(value)) {
+    return value.items.map(({ node }) => readPath(node, segments, true, index));
   }
-  return isRecord(value) ? readPath(value[name], tail, reference) : undefined;
+  if (Array.isArray(value)) {
+    return value.map((entry) => readPath(entry, segments, resolved, index));
+  }
+  return isRecord(value) ? readPath(value[name], segments, resolved, index + 1) : undefined;
 };
 
 type ComputedState = Record<string, Record<string, unknown>>;
@@ -102,40 +110,34 @@ export const attachComputedState = <Item extends AnyRecord>(
 };
 
 const getComputedDeps = <Context>(
-  item: AnyRecord,
+  result: AnyRecord,
   field: string,
-  select: Record<string, MemoSelection> | undefined,
+  inputs: ReadonlyArray<MemoInput>,
   failures: ReadonlyMap<string, unknown> | undefined,
-  { item: raw, node, options: { references } }: ResolveOptions<AnyRecord, Context>,
+  { item, node, options: { references } }: ResolveOptions<AnyRecord, Context>,
 ) => {
-  const attached = getComputedState(item)?.[field] ?? {};
-  const deps = { ...attached };
-
-  if (!select) {
-    return deps;
+  const deps: AnyRecord = {};
+  for (const { kind, name, path } of inputs) {
+    if (kind === 'count') {
+      deps[name] = getComputedState(item)?.[field]?.[name] ?? readPath(item, path) ?? 0;
+    } else if (kind === 'stored') {
+      deps[name] = readPath(item, path);
+    } else {
+      const key = path[0];
+      if (failures?.has(key)) {
+        throw new Error('fate: A memo dependency failed.');
+      }
+      const link = node.referenceFields?.get(key);
+      if (link) {
+        deps[name] = readPath(references?.get(link)?.get(item)?.record ?? null, path, true, 1);
+      } else {
+        if (!Object.hasOwn(result, key) && (node.computeds.has(key) || node.resolvers.has(key))) {
+          throw new Error(`fate: Unresolved memo dependency '${key}'.`);
+        }
+        deps[name] = readPath(result, path, true);
+      }
+    }
   }
-
-  for (const [name, selection] of Object.entries(select)) {
-    if (deps[name] !== undefined) {
-      continue;
-    }
-
-    if (selection.kind === 'count') {
-      deps[name] = readPath(item, `_count.${selection.relation}`.split('.')) ?? 0;
-      continue;
-    }
-
-    const path = selection.path.split('.');
-    if (failures?.has(path[0])) {
-      throw new Error('fate: A memo dependency failed.');
-    }
-    const link = node.referenceFields?.get(path[0]);
-    const reference = link && references?.get(link);
-    deps[name] = reference
-      ? readPath(reference.get(raw)?.record ?? null, path.slice(1), true)
-      : readPath(item, path);
-  }
-
   return deps;
 };
 
@@ -232,6 +234,7 @@ type ResolveOptions<Item extends AnyRecord, Context> = {
   options: {
     context?: Context;
     fieldFailure?: FieldFailureHandler;
+    nestedCursorApplied?: boolean | 'auto';
     references?: ReferenceValues;
   };
 };
@@ -250,129 +253,157 @@ const createSelectedNode = <Context>(
   view,
 });
 
-// A reference dependency reads one declared leaf through a chain of references.
-// Never fall back to the parent's unverified stub or hand a memo sibling fields.
-function referenceDependency(
+type Ancestors = Array<[DataView<AnyRecord>, string]>;
+
+function enterMemo(chain: Ancestors, view: DataView<AnyRecord>, name: string) {
+  if (chain.some(([owner, key]) => owner.fields === view.fields && key === name)) {
+    throw new Error(`fate: Circular memo dependency on '${name}'.`);
+  }
+  chain.push([view, name]);
+}
+
+// References start a separate plan at execution time. Follow the target's
+// dependencies here as well so cycles cannot cross that plan boundary.
+function validateDependency(
   view: DataView<AnyRecord>,
   parts: Array<string>,
-  ancestors?: Array<[DataView<AnyRecord>, string]>,
+  chain: Ancestors,
+  checked?: Map<DataView<AnyRecord>['fields'], Set<string>>,
 ) {
   let references = 0;
-  for (let index = 0; index < parts.length; index++) {
-    const field = view.fields[parts[index]];
+  for (const [index, name] of parts.entries()) {
+    const field = view.fields[name];
     if (isReference(field)) {
       references++;
       view = field.view;
     } else if (isDataViewField(field)) {
+      if (checked && field.kind === 'list' && isComputedField(field.fields.id)) {
+        validateDependency(field, ['id'], chain, checked);
+      }
       view = field;
     } else {
-      if (!references || references !== index || index !== parts.length - 1) {
+      if (
+        references &&
+        (references !== index ||
+          index !== parts.length - 1 ||
+          !(field === true || isResolverField(field) || isComputedField(field)))
+      ) {
         break;
       }
-      if (field === true || isResolverField(field)) {
-        return true;
-      }
-      if (isComputedField(field)) {
-        const chain = ancestors ?? [];
-        const name = parts[index];
-        if (chain.some(([owner, key]) => owner.fields === view.fields && key === name)) {
-          throw new Error(`fate: Circular memo dependency on '${name}'.`);
+      if ((references || checked) && isComputedField(field)) {
+        checked ??= new Map();
+        let fields = checked.get(view.fields);
+        if (fields?.has(name)) {
+          return;
         }
-        chain.push([view, name]);
+        if (!fields) {
+          fields = new Set();
+          checked.set(view.fields, fields);
+        }
+        enterMemo(chain, view, name);
         for (const dep of Object.values(field.select ?? {})) {
           if (dep.kind === 'field') {
-            referenceDependency(view, dep.path.split('.'), chain);
+            const path = dep.path.split('.');
+            if (path[0] !== name) {
+              validateDependency(view, path, chain, checked);
+            }
           }
         }
         chain.pop();
-        return true;
+        fields.add(name);
       }
-      break;
+      return;
     }
   }
-  if (!references) {
-    return false;
+  if (references) {
+    throw new Error(
+      `fate: Unsupported reference memo dependency '${parts.join('.')}'. Select a single field through references.`,
+    );
   }
-  throw new Error(
-    `fate: Unsupported reference memo dependency '${parts.join('.')}'. Select a single field through references.`,
-  );
 }
 
+type PlanningOptions<Context> = {
+  ctx?: Context;
+  maxPageSize?: number;
+  root: SelectedViewNode<Context>;
+  selectedPaths: Set<string>;
+  selectionArgs?: SelectionArgs;
+};
+
 const assignPath = <Context>(
+  options: PlanningOptions<Context>,
   node: SelectedViewNode<Context>,
-  segments: Array<string>,
-  path: string | null,
-  selectionArgs: SelectionArgs | undefined,
-  selectedPaths: Set<string>,
-  view: DataView<AnyRecord>,
-  maxPageSize?: number,
-  root = node,
-  dependency = false,
+  [segment, ...rest]: Array<string>,
+  ancestors?: Ancestors,
 ) => {
-  if (segments.length === 0) {
-    return;
-  }
-
-  const [segment, ...rest] = segments;
+  const { ctx, maxPageSize, root, selectedPaths, selectionArgs } = options;
+  const { path, view } = node;
   const field = view.fields[segment];
-
-  if (!field) {
-    return;
-  }
-
   const nextPath = path ? `${path}.${segment}` : segment;
-
-  if (field === true) {
-    if (rest.length === 0) {
+  if (!field || field === true) {
+    if (ancestors) {
+      node.selectedFields.add(rest.length ? [segment, ...rest].join('.') : segment);
+    } else if (field && !rest.length) {
       node.selectedFields.add(segment);
       selectedPaths.add(nextPath);
     }
     return;
   }
 
-  if (selectionArgs && !rest.length) {
+  if (isResolverField(field) || isComputedField(field)) {
+    if (!ancestors) {
+      if (rest.length) {
+        return;
+      }
+      selectedPaths.add(nextPath);
+    }
+    if (node.computeds.has(segment) || node.resolvers.has(segment)) {
+      return;
+    }
     const args = getScopedArgs(selectionArgs, nextPath);
     if (args) {
       (node.fieldArgs ??= Object.create(null))[segment] = args;
     }
-  }
-  if (isResolverField(field)) {
-    if (rest.length === 0) {
-      node.resolvers.set(segment, field);
-      selectedPaths.add(nextPath);
-    }
-    return;
-  }
-
-  if (isComputedField(field)) {
-    if (rest.length === 0) {
-      for (const dep of Object.values(field.select ?? {})) {
-        if (dep.kind !== 'field') {
-          continue;
-        }
-        if (dep.args) {
-          throw new Error(
-            'fate: Parameterized memo dependencies are only supported in client schemas.',
-          );
-        }
-        const parts = dep.path.split('.');
-        if (referenceDependency(view, parts)) {
-          assignPath(
-            node,
-            parts,
-            path,
-            selectionArgs,
-            selectedPaths,
-            view,
-            maxPageSize,
-            root,
-            true,
-          );
+    if (isResolverField(field)) {
+      const select =
+        typeof field.select === 'function' ? field.select({ args, context: ctx }) : field.select;
+      if (select) {
+        for (const key of Object.keys(select)) {
+          if (select[key] === true) {
+            node.selectedFields.add(key);
+          }
         }
       }
-      node.computeds.set(segment, field);
-      selectedPaths.add(nextPath);
+      node.resolvers.set(
+        segment,
+        typeof field.select === 'function' ? { ...field, select: select || undefined } : field,
+      );
+      return;
     }
+    const chain = ancestors ?? [];
+    enterMemo(chain, view, segment);
+    for (const dep of Object.values(field.select ?? {})) {
+      if (dep.kind !== 'field') {
+        continue;
+      }
+      if (dep.args) {
+        throw new Error(
+          'fate: Parameterized memo dependencies are only supported in client schemas.',
+        );
+      }
+      const parts = dep.path.split('.');
+      // The defining memo alone can request its own stored input.
+      if (parts[0] === segment) {
+        node.selectedFields.add(dep.path);
+      } else {
+        if (parts.length > 1 || isReference(view.fields[parts[0]])) {
+          validateDependency(view, parts, chain);
+        }
+        assignPath(options, node, parts, chain);
+      }
+    }
+    chain.pop();
+    node.computeds.set(segment, field);
     return;
   }
 
@@ -385,7 +416,7 @@ const assignPath = <Context>(
       (node.referenceFields ??= new Map()).set(segment, nextPath);
       node.selectedFields.add(field.from ?? segment);
     }
-    if (dependency) {
+    if (ancestors) {
       (selection.dependencies ??= new Set()).add(rest.join('.'));
     } else {
       selectedPaths.add(nextPath);
@@ -397,6 +428,9 @@ const assignPath = <Context>(
   }
 
   if (isOwnerList(field)) {
+    if (ancestors) {
+      throw new Error(`fate: Unsupported owner list memo dependency '${nextPath}'.`);
+    }
     // These fields come from the page query, never a column or ORM relation.
     const lists = (root.ownerLists ??= new Map());
     let selection = lists.get(nextPath);
@@ -418,30 +452,37 @@ const assignPath = <Context>(
         relationNode.window = nestedWindow(relationNode.args, maxPageSize);
       }
       node.relations.set(segment, relationNode);
+      // Generating list cursors requires the logical ID even if it is hidden.
+      if (
+        field.kind === 'list' &&
+        (isComputedField(field.fields.id) || isResolverField(field.fields.id))
+      ) {
+        relationNode.selectedFields.add('id');
+        assignPath(options, relationNode, ['id'], ancestors ?? []);
+      }
     }
 
     if (field.fields.id === true) {
       relationNode.selectedFields.add('id');
-      selectedPaths.add(`${nextPath}.id`);
+      if (!ancestors) {
+        selectedPaths.add(`${nextPath}.id`);
+      }
     }
 
     if (rest.length === 0) {
+      if (ancestors) {
+        throw new Error(`fate: Select a field on memo dependency '${nextPath}'.`);
+      }
       selectedPaths.add(nextPath);
       return;
     }
 
-    assignPath(
-      relationNode,
-      rest,
-      nextPath,
-      selectionArgs,
-      selectedPaths,
-      field,
-      maxPageSize,
-      root,
-    );
+    assignPath(options, relationNode, rest, ancestors);
   }
 };
+
+const needsResolution = <Context>(node: SelectedViewNode<Context>) =>
+  !!(node.computeds.size || node.resolvers.size || node.relations.size || node.referenceFields);
 
 const resolveNode = async <Item extends AnyRecord, Context>(
   options: ResolveOptions<Item, Context>,
@@ -459,32 +500,80 @@ const resolveNode = async <Item extends AnyRecord, Context>(
       }
     }
   }
-  let result: AnyRecord | null = null;
-  // Keep failure markers out of application resolvers and authorization checks.
-  let failures: Map<string, unknown> | undefined;
+  if (!needsResolution(node)) {
+    return item;
+  }
 
-  const assign = (key: string, value: unknown) => {
-    if (!result) {
-      result = { ...item };
-      const state = getComputedState(item);
-      if (state) {
-        Object.defineProperty(result, computedStateKey, {
-          configurable: true,
-          enumerable: false,
-          value: state,
-          writable: true,
-        });
-      }
+  // Only stored fields can enter the resolved record directly. In particular,
+  // fetching a memo's own column never makes that column a field result.
+  const result: AnyRecord = {};
+  if (Object.hasOwn(item, optimisticSnapshotKey)) {
+    result[optimisticSnapshotKey] = item[optimisticSnapshotKey];
+  }
+  for (const path of node.selectedFields) {
+    const dot = path.indexOf('.');
+    const key = dot < 0 ? path : path.slice(0, dot);
+    const config = node.view.fields[key];
+    if ((!config || config === true) && key in item) {
+      result[key] = item[key];
     }
-    result[key] = value;
-  };
+  }
 
-  const getItem = () => result ?? item;
+  for (const [field, relationNode] of node.relations) {
+    if (!(field in item)) {
+      continue;
+    }
+    const raw = item[field];
+    // Trim the lookahead row before resolving page dependencies. Computed
+    // cursors, however, must be formed from the resolved IDs.
+    const list = relationNode.view.kind === 'list';
+    const page = (rows: Array<any>) =>
+      arrayToConnection(rows, {
+        cursorApplied: resolverOptions.nestedCursorApplied,
+        window: relationNode.window,
+      });
+    const current =
+      list && relationNode.window && relationNode.view.fields.id === true && Array.isArray(raw)
+        ? page(raw)
+        : raw;
+    if (!needsResolution(relationNode)) {
+      result[field] = list && Array.isArray(current) ? page(current) : current;
+      continue;
+    }
+    const resolve = (child: AnyRecord) =>
+      resolveNode({ item: child, node: relationNode, options: resolverOptions });
+    if (isConnectionResult(current)) {
+      result[field] = {
+        ...current,
+        items: await Promise.all(
+          current.items.map(async (entry) => ({
+            ...entry,
+            node: await resolve(entry.node as AnyRecord),
+          })),
+        ),
+      };
+    } else if (Array.isArray(current)) {
+      const rows = await Promise.all(current.map(resolve));
+      result[field] = list ? page(rows) : rows;
+    } else {
+      result[field] = isRecord(current) ? await resolve(current) : current;
+    }
+  }
+
+  if (node.referenceFields) {
+    for (const [name, path] of node.referenceFields) {
+      result[name] = resolverOptions.references?.get(path)?.get(item)?.value ?? null;
+    }
+  }
 
   if (node.resolvers.size || node.computeds.size) {
+    let failures: Map<string, unknown> | undefined;
     const { context, fieldFailure } = resolverOptions;
-    const resolveField = async ([field, definition]: FieldBatch<Context>[number]) => {
-      const source = getItem();
+    const batches = (node.batches ??= fieldBatches(node));
+    // Callbacks in later batches have always seen earlier sibling results on
+    // their source record. Keep that input separate from the returned fields.
+    let source: AnyRecord = item;
+    const resolveField = async ([field, definition, inputs]: FieldBatch<Context>[number]) => {
       const args = node.fieldArgs?.[field];
       if (definition.authorize && !(await definition.authorize(source, context, args))) {
         return { field, value: null };
@@ -495,7 +584,7 @@ const resolveNode = async <Item extends AnyRecord, Context>(
             ? await definition.resolve(source, context, args)
             : await definition.resolve(
                 source,
-                getComputedDeps(source, field, definition.select, failures, options) as never,
+                getComputedDeps(result, field, inputs, failures, options) as never,
                 context,
                 args,
               );
@@ -507,91 +596,36 @@ const resolveNode = async <Item extends AnyRecord, Context>(
         return { error, field, fieldFailure };
       }
     };
-    for (const batch of (node.batches ??= fieldBatches(node))) {
+    for (const batch of batches) {
       // Siblings see the same input. Apply values and failures in selection order.
       const results =
         batch.length === 1
           ? [await resolveField(batch[0])]
           : await Promise.all(batch.map(resolveField));
-      for (const result of results) {
-        if (result.fieldFailure) {
-          const { field } = result;
+      const hasDependents = batch !== batches.at(-1);
+      for (const entry of results) {
+        if (entry.fieldFailure) {
+          const { field } = entry;
           const path = node.path ? node.path + '.' + field : field;
-          (failures ??= new Map()).set(field, result.fieldFailure(result.error, path));
+          (failures ??= new Map()).set(field, entry.fieldFailure(entry.error, path));
         } else {
-          // Even undefined must replace a stored value with the same name.
-          assign(result.field, result.value);
+          result[entry.field] = entry.value;
+          if (hasDependents) {
+            if (source === item) {
+              source = { ...item };
+            }
+            source[entry.field] = entry.value;
+          }
         }
       }
     }
-  }
-
-  for (const [field, relationNode] of node.relations) {
-    const current = getItem()[field];
-
-    if (isConnectionResult(current)) {
-      const resolvedItems = await Promise.all(
-        current.items.map(async (entry) => ({
-          ...entry,
-          node: await resolveNode({
-            item: entry.node as AnyRecord,
-            node: relationNode,
-            options: resolverOptions,
-          }),
-        })),
-      );
-
-      const changed = resolvedItems.some(
-        (value, index) => value.node !== current.items[index]?.node,
-      );
-      if (changed) {
-        assign(field, { ...current, items: resolvedItems });
-      }
-      continue;
-    }
-
-    if (Array.isArray(current)) {
-      const resolved = await Promise.all(
-        current.map((entry) =>
-          resolveNode({
-            item: entry as AnyRecord,
-            node: relationNode,
-            options: resolverOptions,
-          }),
-        ),
-      );
-
-      const changed = resolved.some((value, index) => value !== current[index]);
-      if (changed) {
-        assign(field, resolved);
-      }
-      continue;
-    }
-
-    if (current && typeof current === 'object') {
-      const resolved = await resolveNode({
-        item: current as AnyRecord,
-        node: relationNode,
-        options: resolverOptions,
-      });
-
-      if (resolved !== current) {
-        assign(field, resolved);
+    if (failures) {
+      for (const [field, failure] of failures) {
+        result[field] = failure;
       }
     }
   }
-
-  if (node.referenceFields) {
-    for (const [name, path] of node.referenceFields) {
-      assign(name, resolverOptions.references?.get(path)?.get(item)?.value ?? null);
-    }
-  }
-  if (failures) {
-    for (const [field, failure] of failures) {
-      assign(field, failure);
-    }
-  }
-  return result ?? item;
+  return result;
 };
 
 /**
@@ -622,27 +656,25 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   const root = createSelectedNode(view, null, args);
   root.selectedFields.add('id');
 
+  const options = { ctx, maxPageSize, root, selectedPaths, selectionArgs };
+  if (isComputedField(view.fields.id) || isResolverField(view.fields.id)) {
+    assignPath(options, root, ['id']);
+  }
   for (const path of initialSelect) {
-    if (!path) {
-      continue;
+    if (path) {
+      assignPath(options, root, path.split('.'));
     }
-
-    assignPath(root, path.split('.'), null, selectionArgs, selectedPaths, view, maxPageSize);
   }
 
   const resolve = async (item: Item, references?: ReferenceValues): Promise<AnyRecord> =>
-    toConnectionResult(
-      filterToViewFields(
-        await resolveNode({
-          item,
-          node: root,
-          options: { context: ctx, fieldFailure, references },
-        }),
-        root.view,
-        selectedPaths,
-      ),
-      root,
-      nestedCursorApplied,
+    filterToViewFields(
+      await resolveNode({
+        item,
+        node: root,
+        options: { context: ctx, fieldFailure, nestedCursorApplied, references },
+      }),
+      root.view,
+      selectedPaths,
     );
 
   return {

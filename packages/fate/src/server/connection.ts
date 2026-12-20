@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { Pagination } from '../types.ts';
-import type { ViewPlanNode } from './dataView.ts';
 
 export type ConnectionInput = z.infer<typeof connectionInput>;
 
@@ -299,82 +298,6 @@ export function arrayToConnection<TNode extends { id: string | number }>(
       ? { ...window, cursor: undefined }
       : window;
   return connectionPage(limitPage(selectedNodes, window), getCursor, page, selectedNodes.length);
-}
-
-const assignIfChanged = <Value>(
-  current: AnyRecord | null,
-  key: string,
-  next: Value,
-  existing: Value | Array<unknown>,
-): AnyRecord | null => {
-  if (next === existing) {
-    return current;
-  }
-
-  if (!current) {
-    return { [key]: next };
-  }
-
-  current[key] = next;
-  return current;
-};
-
-export function toConnectionResult<Item extends AnyRecord, Context>(
-  item: Item,
-  node: ViewPlanNode<Context>,
-  cursorApplied?: boolean | 'auto',
-): Item {
-  if (!isRecord(item)) {
-    return item;
-  }
-
-  let result: AnyRecord | null = null;
-
-  for (const [field, relation] of node.relations) {
-    const current = item[field];
-    if (relation.view.kind === 'list') {
-      if (isConnectionResult(current)) {
-        const wrappedItems = current.items.map((entry) => ({
-          ...entry,
-          node: toConnectionResult(entry.node as AnyRecord, relation, cursorApplied),
-        }));
-        const connection =
-          wrappedItems.some((entry, index) => entry.node !== current.items[index]?.node) ||
-          wrappedItems.length !== current.items.length
-            ? { ...current, items: wrappedItems }
-            : current;
-        result = assignIfChanged(result, field, connection, current);
-        continue;
-      }
-
-      if (!Array.isArray(current)) {
-        continue;
-      }
-
-      const wrappedItems = current.map((item) => toConnectionResult(item, relation, cursorApplied));
-      const connection = arrayToConnection(wrappedItems, {
-        cursorApplied,
-        window: relation.window,
-      });
-      result = assignIfChanged(result, field, connection, current);
-      continue;
-    }
-
-    if (Array.isArray(current)) {
-      const wrapped = current.map((entry) =>
-        toConnectionResult(entry as AnyRecord, relation, cursorApplied),
-      );
-      result = assignIfChanged(result, field, wrapped, current);
-      continue;
-    }
-
-    if (isRecord(current)) {
-      const wrapped = toConnectionResult(current, relation, cursorApplied);
-      result = assignIfChanged(result, field, wrapped, current);
-    }
-  }
-
-  return (result ? { ...item, ...result } : item) as Item;
 }
 
 // Only tRPC procedures need this optional peer, and only on rejected requests.

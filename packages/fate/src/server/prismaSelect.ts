@@ -1,5 +1,4 @@
 import type { ViewPlan, ViewPlanNode } from './dataView.ts';
-import { selectedSibling } from './fieldBatches.ts';
 import { stableStringify } from './stableStringify.ts';
 
 type AnyRecord = Record<string, unknown>;
@@ -101,7 +100,7 @@ const assignDependencyPath = (select: AnyRecord, path: string) => {
 const applyComputedSelections = <Context>(node: ViewPlanNode<Context>, select: AnyRecord) => {
   const conflictingCountRelations = getConflictingCountRelations(node);
 
-  for (const [field, computed] of node.computeds) {
+  for (const computed of node.computeds.values()) {
     if (!computed.select) {
       continue;
     }
@@ -118,12 +117,6 @@ const applyComputedSelections = <Context>(node: ViewPlanNode<Context>, select: A
         const countSelect = (existing.select as AnyRecord | undefined) ?? {};
         existing.select = countSelect;
         countSelect[selection.relation] = selection.where ? { where: selection.where } : true;
-        continue;
-      }
-
-      const dependency = selection.path.split('.', 1)[0];
-      if (!node.referenceFields?.has(dependency) && !selectedSibling(node, field, dependency)) {
-        assignDependencyPath(ensureRelationSelect(select, node.path), selection.path);
       }
     }
   }
@@ -133,21 +126,8 @@ const applyComputedSelections = <Context>(node: ViewPlanNode<Context>, select: A
   }
 };
 
-const collectResolverSelections = <Context>(
-  node: ViewPlanNode<Context>,
-  select: AnyRecord,
-  context?: Context,
-) => {
-  for (const [field, resolver] of node.resolvers) {
-    if (!resolver.select) {
-      continue;
-    }
-
-    const addition =
-      typeof resolver.select === 'function'
-        ? resolver.select({ args: node.fieldArgs?.[field], context })
-        : resolver.select;
-
+const collectResolverSelections = <Context>(node: ViewPlanNode<Context>, select: AnyRecord) => {
+  for (const { select: addition } of node.resolvers.values()) {
     if (addition && typeof addition === 'object' && !Array.isArray(addition)) {
       const target = ensureRelationSelect(select, node.path);
       mergeObject(target, addition as AnyRecord);
@@ -155,7 +135,7 @@ const collectResolverSelections = <Context>(
   }
 
   for (const relation of node.relations.values()) {
-    collectResolverSelections(relation, select, context);
+    collectResolverSelections(relation, select);
   }
 };
 
@@ -166,7 +146,11 @@ const buildNodeSelect = <Context>(node: ViewPlanNode<Context>) => {
     if (field === 'cursor') {
       continue;
     }
-    select[field] = true;
+    if (field.includes('.')) {
+      assignDependencyPath(select, field);
+    } else {
+      select[field] = true;
+    }
   }
 
   for (const [field, relation] of node.relations) {
@@ -211,6 +195,6 @@ export function toPrismaSelect<Item extends AnyRecord, Context = unknown>(
 ): AnyRecord {
   const select = buildNodeSelect(plan.root);
   applyComputedSelections(plan.root, select);
-  collectResolverSelections(plan.root, select, plan.ctx);
+  collectResolverSelections(plan.root, select);
   return select;
 }
