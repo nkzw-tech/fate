@@ -91,11 +91,11 @@ const waiting = 'still waiting';
 const orWaiting = <T>(read: PromiseLike<T>) =>
   Promise.race([read, new Promise<typeof waiting>((resolve) => setTimeout(resolve, 500, waiting))]);
 
-/** What `useView` reads. */
+/** The read behind `useView`. */
 const readBody = async (client: NoteClient, id: string) =>
   (await client.readView(BodyView, client.ref<Note>('Note', id, BodyView))).data.body;
 
-/** What `useDeferred` reads. */
+/** The read behind `useView` with a deferred ref. */
 const readDeferredBody = async (client: NoteClient, id: string) => {
   const ref = client.ref<Note>('Note', id, DeferredBodyView);
   const { data } = await client.readView(DeferredBodyView, ref);
