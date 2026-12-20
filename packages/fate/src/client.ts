@@ -2633,9 +2633,22 @@ export class FateClient<
   }
 
   /** @internal Validates local wiring without requiring network connectivity. */
-  validatePersistence(key?: string): void {
-    if (this.mutationEntities?.size) {
+  validatePersistence(key?: string, command?: MutationCommand): void {
+    if (command || this.mutationEntities?.size) {
       this.requireDurableMutationTransport(key);
+    }
+    if (!command) {
+      return;
+    }
+    const { entity, optimistic, plan } = command;
+    if (this.aliases && plan && hasAliases(plan.paths)) {
+      const paths = optimistic
+        ? new Set([...plan.paths, ...collectImplicitSelectedPaths(optimistic)])
+        : plan.paths;
+      this.aliases.validateMutationSelection?.(
+        command.key,
+        entity === '__value__' ? paths : this.remoteSelection(entity, paths, plan),
+      );
     }
   }
 
@@ -2654,17 +2667,7 @@ export class FateClient<
     if (!this.persistenceRuntime) {
       throw new Error('fate: Persistence is not configured.');
     }
-    this.requireDurableMutationTransport(command.key);
-    const { entity, key, optimistic, plan } = command;
-    if (this.aliases && plan && hasAliases(plan.paths)) {
-      const paths = optimistic
-        ? new Set([...plan.paths, ...collectImplicitSelectedPaths(optimistic)])
-        : plan.paths;
-      this.aliases.validateMutationSelection?.(
-        key,
-        entity === '__value__' ? paths : this.remoteSelection(entity, paths, plan),
-      );
-    }
+    this.validatePersistence(command.key, command);
     return this.persistenceRuntime.mutate(command, onPersisted);
   }
 

@@ -1223,27 +1223,35 @@ class Session implements PersistenceRuntime {
             return;
           }
           const command = this.command(entry);
+          let error: Error | undefined;
           if (
             !this.client.isPersistenceScopeCompatible(entry.scope) ||
             !this.client.hasMutation(command.key, command.entity) ||
             (command.optimisticUpdater && !this.client.getOptimisticUpdater(command.key))
           ) {
-            await this.fail(
-              entry.id,
-              new FateRequestError(
-                'BAD_REQUEST',
-                'Persisted mutation is incompatible with this client. Its input has been preserved.',
-              ),
+            error = new FateRequestError(
+              'BAD_REQUEST',
+              'Persisted mutation is incompatible with this client. Its input has been preserved.',
             );
-            continue;
-          }
-          if (!this.client.supportsDurableMutations(command.key)) {
-            const error = new FateRequestError(
+          } else if (!this.client.supportsDurableMutations(command.key)) {
+            error = new FateRequestError(
               'BAD_REQUEST',
               `Durable delivery for '${command.key}' is disabled. Restore the idempotency adapter to resume delivery.`,
             );
+          } else if (entry.attempts && command.plan) {
+            // Check compatibility before claiming another delivery attempt.
+            try {
+              this.client.validatePersistence(command.key, command);
+            } catch (error_) {
+              if (!(error_ instanceof UnsupportedSelectionError)) {
+                throw error_;
+              }
+              error = error_;
+            }
+          }
+          if (error) {
             // An attempted write may already have committed. Keep its place in the
-            // queue until a client with the original adapter can recover its receipt.
+            // queue until a compatible client can recover its receipt.
             if (entry.attempts) {
               this.blocked = { error, id: entry.id };
               this.report(error);

@@ -2158,40 +2158,64 @@ test('discard in another tab does not require a receipt lookup for a disabled mu
   expect(second.client.store.read(noteId)?.title).not.toBe('Pending');
 });
 
-test('a disabled mutation with an unknown outcome stays protected until a capable client resumes it', async () => {
-  const original = setup({
-    mutate: async () => {
-      throw new Error('Lost reply');
-    },
-    online: () => true,
-  });
-  const pending = original.client.mutations
-    .edit({ input: { id: '1', title: 'Pending' } })
-    .catch(() => {});
-  await waitFor(() =>
-    expect(original.session.getSnapshot().mutations[0]?.error).toBe('Lost reply'),
-  );
-  const [entry] = original.session.getSnapshot().mutations;
-  original.session.dispose();
-  await pending;
-  const restored = setup({ durableMutations: [], online: () => true, storage: original.storage });
-  await restored.session.ready;
-  await waitFor(() =>
-    expect(restored.session.getSnapshot().error?.message).toMatch(/idempotency/i),
-  );
-  expect(restored.mutate).not.toHaveBeenCalled();
-  await restored.session.flush();
-  expect(restored.session.getSnapshot().error?.message).toMatch(/idempotency/i);
-  await expect(restored.session.discard(entry.id)).rejects.toThrow(/may have committed/);
-  await expect(restored.session.erase({ discardPending: true })).rejects.toThrow(
-    /may have committed/,
-  );
-  restored.session.dispose();
-  const repaired = setup({ online: () => true, storage: original.storage });
-  await waitFor(() => expect(repaired.mutate).toHaveBeenCalledOnce());
-  expect(repaired.mutate.mock.calls[0][3]?.id).toBe(entry.id);
-  await queued(repaired.session, 0);
-});
+test.each([
+  {
+    config: { supportsAliases: false },
+    error: /native alias support/i,
+    reason: 'unsupported selection',
+  },
+  { config: { durableMutations: [] }, error: /idempotency/i, reason: 'disabled delivery' },
+  {
+    config: { hydrationScope: 'different-backend' },
+    error: /incompatible/i,
+    reason: 'incompatible scope',
+  },
+])(
+  'an unknown outcome stays protected across $reason until a capable client resumes it',
+  async ({ config, error }) => {
+    const original = setup({
+      mutate: async () => {
+        throw new Error('Lost reply');
+      },
+      online: () => true,
+      supportsAliases: true,
+    });
+    const pending = original.client.mutations
+      .edit({ input: { id: '1', title: 'Pending' }, view: localized })
+      .catch(() => {});
+    await waitFor(() =>
+      expect(original.session.getSnapshot().mutations[0]?.error).toBe('Lost reply'),
+    );
+    const [entry] = original.session.getSnapshot().mutations;
+    original.session.dispose();
+    await pending;
+    const restored = setup({
+      supportsAliases: true,
+      ...config,
+      online: () => true,
+      storage: original.storage,
+    });
+    await restored.session.ready;
+    await waitFor(() => expect(restored.session.getSnapshot().error?.message).toMatch(error));
+    expect(restored.session.getSnapshot().mutations[0]?.status).toBe(entry.status);
+    expect(restored.mutate).not.toHaveBeenCalled();
+    await restored.session.flush();
+    expect(restored.session.getSnapshot().error?.message).toMatch(error);
+    await expect(restored.session.discard(entry.id)).rejects.toThrow(/may have committed/);
+    await expect(restored.session.erase({ discardPending: true })).rejects.toThrow(
+      /may have committed/,
+    );
+    restored.session.dispose();
+    const repaired = setup({
+      online: () => true,
+      storage: original.storage,
+      supportsAliases: true,
+    });
+    await waitFor(() => expect(repaired.mutate).toHaveBeenCalledOnce());
+    expect(repaired.mutate.mock.calls[0][3]?.id).toBe(entry.id);
+    await queued(repaired.session, 0);
+  },
+);
 
 test('concurrent readers of one cached root share a single restore', async () => {
   const request = { note: { id: '1', view: NoteView } };
