@@ -3970,13 +3970,13 @@ For Prisma, pass Prisma query options such as `{ where: { ... } }` in `extra` in
 
 ### Data View Resolvers
 
-A resolver, its `authorize` callback, and its dynamic `select` receive only the arguments declared on that field. If the field has no arguments, `args` is `undefined`. The same rule applies to `memo`. Keep root filters on `input.args` and forward the entire `input` to source adapters so they receive `input.selectionArgs` too. See [Upgrading to fate 3.0](/docs/guide/upgrading-to-3.md) for examples.
+A resolver, its `authorize.check`, and its dynamic `select` receive only the arguments declared on that field. If the field has no arguments, `args` is `undefined`. The same rule applies to `memo`. Keep root filters on `input.args` and forward the entire `input` to source adapters so they receive `input.selectionArgs` too. See [Upgrading to fate 3.0](/docs/guide/upgrading-to-3.md) for examples.
 
-A source must return each input requested by a resolver's `select` before fate can run its `authorize` or `resolve` callback. A database `null` is valid. A missing key or `undefined` is an error. Drizzle accepts column selections only and checks them at setup, or before the query for dynamic selections.
+A source must return each input requested by a resolver's `select` before fate can run its authorization check or `resolve` callback. A database `null` is valid. A missing key or `undefined` is an error. Drizzle accepts column selections only and checks them at setup, or before the query for dynamic selections.
 
 Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other fields. Memos run after resolvers, and independent memos can run together.
 
-The result of a server `memo` or `resolver` always replaces the stored value of the same name. JSON omits fields that resolve to `undefined`. For field-level access control, use `authorize`. When it returns `false`, fate skips the resolver and sends an explicit `null`.
+The result of a server `memo` or `resolver` always replaces the stored value of the same name. JSON omits fields that resolve to `undefined`. For field-level access control, use `authorize.check`. Only `true` allows the field to resolve. On denial, fate skips `resolve` and sends an explicit `null`.
 
 Data views can define computed fields with their own data dependencies. Let's say we want to show a user's email only to that user, and include a comment count on each post. We can define both fields with `memo`:
 
@@ -3985,7 +3985,9 @@ import { memo, count } from '@nkzw/fate/server';
 
 export const userDataView = dataView<UserItem>('User')({
   email: memo({
-    authorize: ({ id }, context?: AppContext) => context?.sessionUser?.id === id,
+    authorize: {
+      check: ({ id }, context?: AppContext) => context?.sessionUser?.id === id,
+    },
     select: {
       email: true,
     },
@@ -4012,6 +4014,37 @@ Read these values from the second argument of `resolve`. The first argument give
 Use `count('comments')` to count the post's comments, or `field('path')` to give a dependency a different name or read a specific field through a relationship. The adapters fetch the dependencies for you, while the client only receives the computed field's result. The same `dataView` and `memo` helpers are available for [client computed fields](/docs/guide/client-state.md#computed-fields).
 
 With `maxPageSize` enabled, a list dependency such as `field('comments.id')` reads a [bounded page](#limiting-page-sizes), even when the client selects only the memo. Use `count('comments')` for the total. Counting the returned IDs only tells you how many comments are on the page.
+
+#### Authorizing a field
+
+Both `memo` and `resolver` accept an `authorize` object. The check receives the stored `id`, the context and the field's arguments. If the decision also depends on a stored column such as the post's owner, declare it in `authorize.select`.
+
+```tsx
+const postDataView = dataView<PostItem>('Post')({
+  draft: resolver({
+    authorize: {
+      select: { ownerId: true },
+      check: ({ ownerId }, ctx?: AppContext) =>
+        ownerId !== null && ctx?.sessionUser?.id === ownerId,
+    },
+    select: { draft: true },
+    resolve: (post: PostItem) => post.draft,
+  }),
+  id: true,
+});
+```
+
+Here the check sees only `{ id, ownerId }`. It sees the stored owner even when another field computes a different `ownerId`. The client cannot change those inputs by selecting extra fields. A column requested only for authorization stays out of the response and other field callbacks. Declare dependencies for `resolve` separately in the field's own `select`.
+
+Use flat scalar columns, including dates. A source must return the stored ID and every requested column. A missing or `undefined` value fails the request before the check runs. A nullable column can contain `null`, so handle it explicitly. Custom sources should read the fields in `plan.root.selectedFields` and the corresponding nested plans.
+
+##### Migrating existing checks
+
+The callback form `authorize: (row, ctx) => …` is deprecated and still receives the existing source record, which can vary with the selection and include earlier field results. Upgrading alone leaves those checks unchanged. Development builds warn when a view declares a legacy callback.
+
+Review each server `memo` and `resolver` with a callback. Move the function into `authorize.check` and list every stored column it reads except `id` in `authorize.select`. For a check that only needs the ID, use the email example above. If the decision needs related data, load the permissions in your server context.
+
+When adding columns to a field with explicit type arguments such as `resolver<PostItem, string, AppContext>`, remove the type arguments and annotate the parameters as in the draft example. This lets TypeScript infer the selected keys and the nullable result. Test both allowed and denied reads with the protected field selected alone and alongside its siblings. The callback form is planned for removal in fate 4.0.
 
 ### Connecting the Client
 

@@ -11,7 +11,7 @@ import type { AppContext } from './context.ts';
 
 export const userDataView = dataView<UserRow>('User')({
   email: memo<UserRow, string | null, AppContext>({
-    authorize: ({ id }, context) => context?.sessionUser?.id === id,
+    authorize: { check: ({ id }, context) => context?.sessionUser?.id === id },
     resolve: (_item, deps) => (deps.email as string | null) ?? null,
     select: {
       email: field('email'),
