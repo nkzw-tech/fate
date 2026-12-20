@@ -20,6 +20,23 @@ If you want to build an app entirely with client state, choose **Client Only** o
 
 The HTTP, Drizzle, Prisma and GraphQL starters generate a private `BETTER_AUTH_SECRET` in `server/.env` for local development. Use a separate secret per deployment. Start the server with `NODE_ENV=production` and set `BETTER_AUTH_URL` and `CLIENT_DOMAIN` to the exact HTTPS origins of the API and frontend, without trailing slashes.
 
+Before running `vp run build` from the app root, set `VITE_SERVER_URL` in `server/.env` to the public API origin, for example `https://api.example.com`. Vite embeds this value in the browser bundle. Rebuild the client if it changes.
+
+The server build exports a Hono app from `server/dist/index.js`. Deploy its default export to a compatible host, or create `server/start.mjs` to run it with Node and the included adapter.
+
+```js
+import { serve } from '@hono/node-server';
+import app from './dist/index.js';
+
+serve({
+  fetch: app.fetch,
+  hostname: process.env.SERVER_HOST ?? '0.0.0.0',
+  port: Number(process.env.PORT ?? 9000),
+});
+```
+
+With the production environment loaded, run `node server/start.mjs` from the app root. The development entry point in `server/src/index.tsx` starts its own listener.
+
 Configure [Better Auth rate limiting](https://better-auth.com/docs/concepts/rate-limit) for your deployment. Only trust a client IP header if a trusted proxy overwrites it and clients cannot reach the application directly. The default counters are per process. The Node starters limit request bodies to 1 MiB. Review that limit at the proxy too, especially if you add file uploads.
 
 The full-stack starters allow email registration through Better Auth even without a sign-up form. To close registration, set `emailAndPassword.disableSignUp` to `true` on the server.

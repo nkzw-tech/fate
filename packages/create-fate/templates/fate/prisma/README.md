@@ -110,12 +110,15 @@ The client runs at `http://localhost:5173` and the server runs at `http://localh
 ## Before deployment
 
 - Use a fresh database and a separate `BETTER_AUTH_SECRET`. Run schema migrations only. Development seeds create accounts with public passwords. Grant the first admin role to a verified user ID from a trusted server-side script.
+- Before running `vp run build`, set `VITE_SERVER_URL` in `server/.env` to the public API origin. Vite embeds it in the browser bundle. Rebuild the client if the origin changes.
 - Set `NODE_ENV=production`. Set `BETTER_AUTH_URL` to the public API origin and `CLIENT_DOMAIN` to the frontend origin. Both must be exact HTTPS origins without a path or trailing slash.
 - Put the production server behind a trusted proxy that overwrites the client IP header and prevents direct access. Match [Better Auth's rate limiter](https://better-auth.com/docs/concepts/rate-limit) to the proxy with `advanced.ipAddress`. Use shared rate-limit storage for multiple instances.
 - Better Auth accepts public email registration even without a sign-up form. To close it, set `emailAndPassword.disableSignUp` to `true` in `server/src/lib/auth.ts`.
 - If you enable durable mutations, consider passing a dedicated server secret in [`receiptKeys`](https://fate.technology/guide/persistence#receipt-fingerprints) to `createMutationIdempotency`. Keep passwords and tokens out of the offline queue.
 
-Postgres and the development API listen on loopback. For LAN testing, set `SERVER_HOST` to a specific interface and update the client URL and allowed origin. Production binds to `0.0.0.0` unless overridden.
+Postgres and the development API listen on loopback. For LAN testing, set `SERVER_HOST` to a specific interface and update the client URL and allowed origin. The listener in `server/src/index.tsx` reads `SERVER_HOST`.
+
+The production build exports a Hono app from `server/dist/index.js`. Serve its default export with your host's adapter or [start a Node listener](https://fate.technology/guide/getting-started#deploying-a-starter) using the included `@hono/node-server` package.
 
 ## Development
 
