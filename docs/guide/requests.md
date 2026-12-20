@@ -17,12 +17,16 @@ export function App() {
 This component suspends or throws errors, which bubble up to the nearest error boundary. Wrap your component tree with `ErrorBoundary` and `Suspense` components to show error and loading states:
 
 ```tsx
-<ErrorBoundary FallbackComponent={ErrorComponent}>
+<ErrorBoundary FallbackComponent={ErrorComponent} onReset={() => client.clearFailedReads()}>
   <Suspense fallback={<div>Loading…</div>}>
     <App />
   </Suspense>
 </ErrorBoundary>
 ```
+
+For a retry button, get the client with `useFateClient()` and call `client.clearFailedReads()` when the boundary resets. This lets the next render retry failed requests and view reads across the client. It preserves cached data and pending reads. Other boundaries keep showing their fallback until they reset.
+
+[Field errors](/guide/views#handling-field-errors) stored alongside partial data remain cached. Refresh the affected fields or update them with a successful write to clear those errors.
 
 For native HTTP errors, import `FateRequestError` from `@nkzw/fate`, `react-fate` or `vue-fate`. Check `error instanceof FateRequestError` to access its `code`, `status` and `issues`. For GraphQL, use [`GraphQLRequestError`](/integrations/graphql#errors-and-partial-results).
 

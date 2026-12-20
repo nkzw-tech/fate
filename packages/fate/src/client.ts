@@ -5840,6 +5840,25 @@ export class FateClient<
     return handle as Promise<RequestResult<Roots, R>>;
   }
 
+  /** Forget failed reads across this client so the next render can retry them. */
+  clearFailedReads(): void {
+    this.renderReadErrors.reset();
+    for (const key of this.requests.keys()) {
+      this.dropRejectedRequests(key);
+    }
+  }
+
+  private dropRejectedRequests(key: string) {
+    const requests = this.requests.get(key);
+    if (requests) {
+      for (const [mode, handle] of requests) {
+        if (handle.status === 'rejected') {
+          this.dropRequest(key, mode);
+        }
+      }
+    }
+  }
+
   releaseRequest(request: Request, mode: RequestMode, options?: RequestSelection): void {
     const key = this.createRequestDescriptor(request, options).key;
     this.releaseRequestKey(key, mode);
@@ -6472,12 +6491,7 @@ export class FateClient<
           handle.descriptor.key,
           ...(this.controlledRequestKeys.get(handle.descriptor.key) ?? []),
         ]) {
-          const requests = this.requests.get(key);
-          for (const [mode, previous] of requests ?? []) {
-            if (previous.status === 'rejected') {
-              this.dropRequest(key, mode);
-            }
-          }
+          this.dropRejectedRequests(key);
         }
         return result;
       }),

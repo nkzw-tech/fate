@@ -1,6 +1,6 @@
 type ReadEntry = {
   error?: unknown;
-  failed: boolean;
+  failedAt?: number;
   promise: PromiseLike<unknown>;
   requestKey: string;
 };
@@ -10,6 +10,12 @@ type ReadEntry = {
 export default class RenderReadErrors {
   private readonly initialScope = {};
   private readonly entries = new WeakMap<object, WeakMap<object, WeakMap<object, ReadEntry>>>();
+  private generation = 0;
+
+  reset() {
+    // Pending reads must still report failures that arrive after the reset.
+    this.generation++;
+  }
 
   clear(owner: object, input: object) {
     this.entries.get(owner)?.delete(input);
@@ -30,7 +36,7 @@ export default class RenderReadErrors {
     let inputs = this.entries.get(owner);
     let scopes = inputs?.get(input);
     const previous = scopes?.get(key);
-    if (previous?.failed && previous.requestKey === requestKey) {
+    if (previous?.failedAt === this.generation && previous.requestKey === requestKey) {
       throw previous.error;
     }
     const promise = read();
@@ -46,7 +52,6 @@ export default class RenderReadErrors {
       inputs.set(input, scopes);
     }
     const entry: ReadEntry = {
-      failed: false,
       promise,
       requestKey,
     };
@@ -60,7 +65,7 @@ export default class RenderReadErrors {
       (error) => {
         if (scopes.get(key) === entry) {
           entry.error = error;
-          entry.failed = true;
+          entry.failedAt = this.generation;
         }
       },
     );
