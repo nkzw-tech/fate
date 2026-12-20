@@ -73,6 +73,24 @@ Choose a backend in the template selector: Void, tRPC with Drizzle or Prisma, Gr
 
 If you want to build an app entirely with client state, choose **Client Only** or pass `--template client-only`. This template includes Void Pages Routing and a task list saved in IndexedDB. Try editing a task and reloading the page to see persistence in action. See [Client State](/docs/guide/client-state.md).
 
+#### Deploying a starter
+
+The HTTP, Drizzle, Prisma and GraphQL starters generate a private `BETTER_AUTH_SECRET` in `server/.env` for local development. Use a separate secret per deployment. Start the server with `NODE_ENV=production` and set `BETTER_AUTH_URL` and `CLIENT_DOMAIN` to the exact HTTPS origins of the API and frontend, without trailing slashes.
+
+Configure [Better Auth rate limiting](https://better-auth.com/docs/concepts/rate-limit) for your deployment. Only trust a client IP header if a trusted proxy overwrites it and clients cannot reach the application directly. The default counters are per process. The Node starters limit request bodies to 1 MiB. Review that limit at the proxy too, especially if you add file uploads.
+
+The full-stack starters allow email registration through Better Auth even without a sign-up form. To close registration, set `emailAndPassword.disableSignUp` to `true` on the server.
+
+If you generated an app with an older template, upgrading fate leaves your server files unchanged. Check your deployed configuration. If you kept a shared example secret, replace it across all server instances, retire the old key and revoke existing sessions. Users will need to sign in again.
+
+**Check for demo accounts before deploying an existing app.** Older Void projects included `20260508120500_seed_void_demo.sql`. Other starters may have run a development seed. Keep applied migrations intact. Disable sign-in for confirmed demo accounts, remove any admin roles and revoke their sessions. Review ownership of posts and comments before deleting users. Rotating a signing secret alone leaves account passwords unchanged.
+
+New Void projects apply schema migrations without creating accounts. Use the local development seed for sample data. To provision a real admin, verify the intended user's identity and grant the admin role to that user ID through a trusted server-side operation.
+
+Older starters also enabled [Better Auth cookie caching](https://better-auth.com/docs/concepts/session-management#cookie-cache). Remove `session.cookieCache` to check the session store on each request. This adds a database read but lets the next request see a revoked session. Close open streams separately when access changes.
+
+For private data, review [row access](/docs/integrations/server.md#row-level-read-access) and [live subscriptions](/docs/guide/live-views.md#authorizing-subscriptions) together.
+
 ### Manual Installation
 
 For a React client, install `react-fate`. It requires React 19.2+:
@@ -613,12 +631,16 @@ export function App() {
 This component suspends or throws errors, which bubble up to the nearest error boundary. Wrap your component tree with `ErrorBoundary` and `Suspense` components to show error and loading states:
 
 ```tsx
-<ErrorBoundary FallbackComponent={ErrorComponent}>
+<ErrorBoundary FallbackComponent={ErrorComponent} onReset={() => client.clearFailedReads()}>
   <Suspense fallback={<div>Loading…</div>}>
     <App />
   </Suspense>
 </ErrorBoundary>
 ```
+
+For a retry button, get the client with `useFateClient()` and call `client.clearFailedReads()` when the boundary resets. This lets the next render retry failed requests and view reads across the client. It preserves cached data and pending reads. Other boundaries keep showing their fallback until they reset.
+
+[Field errors](/docs/guide/views.md#handling-field-errors) stored alongside partial data remain cached. Refresh the affected fields or update them with a successful write to clear those errors.
 
 For native HTTP errors, import `FateRequestError` from `@nkzw/fate`, `react-fate` or `vue-fate`. Check `error instanceof FateRequestError` to access its `code`, `status` and `issues`. For GraphQL, use [`GraphQLRequestError`](/docs/integrations/graphql.md#errors-and-partial-results).
 
@@ -1225,7 +1247,7 @@ import { Root } from './views.ts';
 export const live = createLiveEventBus();
 
 export const fate = createFateServer<AppContext>({
-  live,
+  live, // All topics in this example are public.
   roots: Root,
   sources,
 });
@@ -1255,7 +1277,7 @@ Each native HTTP stream receives a fresh secret in its initial `ready` event. Th
 
 ### Authorizing subscriptions
 
-Even when a viewer cannot read a row, a live event can reveal that it changed or that an ID left a list. Use `live.authorize` to decide who may receive those events. Passing a bare bus leaves access unrestricted.
+Even when a viewer cannot read a row, a live event can reveal that it changed or that an ID left a list. Use `live.authorize` to decide who may receive those events. Passing a bare bus leaves access unrestricted. For a complete example covering comments, counts, writes and topics, see [private posts](/docs/integrations/server.md#row-level-read-access).
 
 ```ts
 export const fate = createFateServer({
@@ -2132,7 +2154,9 @@ const unsubscribe = session.subscribe(() => {
 
 Each mutation exposes its ID, name, input, status (`queued`, `sending`, or `failed`), and last error. `getSnapshot()` also works with React's `useSyncExternalStore`.
 
-A failed initial restore rejects `ready`. Storage errors appear in the snapshot. A cache read failure can fall back to the network, but a mutation that cannot be saved is not sent.
+If the initial restore fails, `ready` rejects and the snapshot reports `status: 'error'`. Reads can still use in-memory data and fetch from the server. Immediate server mutations still run. Durable mutations reject without sending, and saved client state stays protected from writes. Client state may show defaults, so check the snapshot before treating a draft as empty.
+
+Persistence stays unavailable for that session. Create a new client to try restoring again. A later cache read failure after a successful restore can fall back to the network without disabling persistence.
 
 Read-cache writes are batched. Before a reload you control, call `flush()` to save the latest data:
 
@@ -2263,14 +2287,13 @@ import AppRoutes from './AppRoutes.vue';
 
 const token = ref<string | null>(null);
 
-const fate = computed(() =>
-  createFateClient({
-    headers: () => ({
-      authorization: token.value ? `Bearer ${token.value}` : '',
-    }),
+const fate = computed(() => {
+  const currentToken = token.value;
+  return createFateClient({
+    headers: () => ({ authorization: currentToken ? `Bearer ${currentToken}` : '' }),
     url: '/fate',
-  }),
-);
+  });
+});
 </script>
 
 <template>
@@ -2282,7 +2305,7 @@ const fate = computed(() =>
 </template>
 ```
 
-The `client` prop accepts a plain client, a ref, a computed value, or a getter. Descendants always read the current client, so switching credentials, endpoints, or transports does not require remounting the provider.
+The `client` prop accepts a plain client, a ref, a computed value, or a getter. When you switch clients, Vue updates the provider and its descendants together. Calling a resource's `ready()` after the switch waits for Vue to apply pending prop changes before reading the result. Pass a getter for inputs that can change, such as `() => request.data.value?.posts`. Passing the connection itself keeps that snapshot even after a switch.
 
 You can also install the client as a Vue plugin:
 
@@ -2440,7 +2463,7 @@ const post = useLiveView(PostCardView, () => props.post);
 const [comments] = useLiveListView(CommentView, () => post.value?.comments);
 ```
 
-Vue cleans up resources when the component unmounts. Call `dispose()` to stop a resource earlier.
+Live subscriptions start when the component mounts and stop when it unmounts. Server rendering reads the data without opening a stream. In a standalone browser `effectScope()` with the app's injection context, subscriptions start immediately and stop when you call `scope.stop()`. Call `dispose()` to stop an individual resource earlier.
 
 ### Mutations
 
@@ -2540,7 +2563,7 @@ import { fate } from 'react-fate/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  devtools: true,
+  devtools: { apply: 'serve' },
   plugins: [
     fate({
       module: '@your-org/server/trpc/router.ts',
@@ -2627,6 +2650,8 @@ vp create fate -- --template graphql
 
 Both templates include `src/fate/graphql.ts`, where you map your schema's queries and mutations to fate.
 
+In the full starter, set `CLIENT_DOMAIN` to your frontend origin. Hono owns credentialed CORS and applies CSRF checks to browser form submissions, including uploads. Keep [Yoga CORS](https://the-guild.dev/graphql/yoga-server/docs/features/cors) disabled when using this setup. If you add an origin, update the shared policy in `server/src/lib/origins.ts` and test both `/graphql` and `/graphql/stream`.
+
 ### GraphQL Schema Shape
 
 The GraphQL transport expects a schema with Relay-style object identity and pagination:
@@ -2671,7 +2696,9 @@ export const fateGraphQL = {
 
 The `schema` option accepts schema definition language (SDL) text or a `GraphQLSchema` object. Install `graphql` in the package that generates the client when using SDL.
 
-fate derives entity types, query arguments, and mutation inputs and results from the schema. Use `field` when a fate root name differs from its GraphQL query field, for example `viewer: { field: 'currentUser' }`. The schema is used during generation and is excluded from the browser bundle.
+fate derives entity types, query arguments, and mutation inputs and results from the schema. Use `field` when a fate root name differs from its GraphQL query field, for example `viewer: { field: 'currentUser' }`.
+
+TypeScript types disappear at build time. The generated client can still include type, field, argument and enum names from the schema, even for operations you haven't mapped. Generate from a public schema and enforce access on the server.
 
 You can also define a mapping manually with [data views](/docs/integrations/server.md#data-views) and a `Root` export.
 
@@ -3053,6 +3080,8 @@ const fate = createFateClient({
 
 Your server must implement these subscription fields. See the [GraphQL subscription example](https://github.com/nkzw-tech/fate/blob/main/example/server-graphql/src/graphql/live.tsx) for their event shapes and resolvers. For servers without these subscriptions, set `live: false`.
 
+The starter treats topic metadata as public. It reads each changed row with the subscriber's context. Publish IDs and changed paths. For private topics, check access before subscribing to each entity or list, including deletions and invalidations. Keep private values out of cursors and shared event errors.
+
 For a list with several entity types, fate subscribes to membership events with an empty `select`. Return an event with `type: 'invalidate'` when membership changes. fate reruns the list query with the original arguments and view selection.
 
 ### Existing Servers
@@ -3414,7 +3443,7 @@ app.all('/fate/live', handler);
 
 Native request batches and live control POSTs require `Content-Type: application/json`. The built-in client sets it automatically. A missing or unsupported media type returns HTTP 415 before fate reads the body. If your app uses cookies for authentication, restrict credentialed CORS to trusted origins and keep your [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) in place.
 
-By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The client batches requests made in the same turn, so size the limits for your busiest page.
+By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The native client batches reads and mutations separately. Each batch has its own limits.
 
 #### Reporting unexpected errors
 
@@ -3437,6 +3466,8 @@ fate skips `FateRequestError` and `FateFieldError`. It doesn't log by default, w
 
 #### Limiting request complexity
 
+Even without a cost estimate, native requests and live controls allow at most 64 fields per path and 16,384 path segments per operation, counting repeated paths. Mixed lists enforce the same structural limits and allow at most 64 separate alias groups per member type. Split larger selections across requests.
+
 A page size limit applies to each list separately. A request for 100 posts with 100 comments each can still return 10,000 comments. Set `complexity` on `createFateServer` to limit the combined work of a native HTTP request, including requests through [Void](/docs/integrations/void.md#server-setup).
 
 ```ts
@@ -3452,7 +3483,7 @@ export const fate = createFateServer({
 });
 ```
 
-All three limits are optional positive safe integers. The values above are examples. When you omit `complexity`, fate skips the check.
+All three limits are optional positive safe integers. New HTTP and Void projects use the values above. The Prisma and Drizzle tRPC starters also cap pages at 120 items, HTTP batches at 32 operations and request bodies at 1 MiB. Existing applications need to set their own limits. When you omit `complexity`, fate skips the cost estimate.
 
 | Limit        | What fate counts                                                                                                                                |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -3462,7 +3493,9 @@ All three limits are optional positive safe integers. The values above are examp
 
 For example, requesting two posts with three comments each and selecting only `comments.id` has depth 3 and breadth 3. Its complexity is **14** — two posts, six comments and six comment IDs. Adding `comments.body` costs six more units because the two fields share the same comments.
 
-A list uses `first`, `last` or the effective default page size. A by-ID read uses the number of IDs. Each multiplier is at least one. For an unpaginated nested relation with no `maxPageSize`, fate estimates ten rows, and the actual result can be larger. Set [a page size limit](#limiting-page-sizes) to bound these relations. For mixed lists, fate counts all selected type branches conservatively.
+The cost estimate uses the page size after applying `maxPageSize` to `first`, `last` or the default. A by-ID read uses the number of IDs. Each multiplier is at least one. For an unpaginated nested relation with no `maxPageSize`, fate estimates ten rows, and the actual result can be larger. Set [a page size limit](#limiting-page-sizes) to bound these relations. For mixed lists, fate counts all selected type branches conservatively.
+
+The complexity estimate includes fields read by server memos. A memo and an explicit selection of the same field on the same view share that cost. Only explicit selections count toward depth and breadth.
 
 The estimate uses registered data views. For custom queries and lists, declare the result `type` when there is no matching root, and set `defaultSize` if a custom list uses a different default. Fields without a known view still count, but fate cannot infer the work inside a resolver. Limit expensive custom queries in the resolver too.
 
@@ -3472,13 +3505,19 @@ Native live subscriptions are checked when registered or resumed. Each subscript
 
 #### Limiting page sizes
 
-Pass `maxPageSize: 500` to `createFateServer` to allow up to 500 items per page. The maximum is optional. It applies independently to each root or nested connection, including mixed lists and lists queried by owner. An explicit `first` or `last` above the limit fails with `BAD_REQUEST`. When a maximum is configured, even nested lists without pagination arguments get a page of up to 20 items by default, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
+Pass `maxPageSize: 500` to `createFateServer` to allow up to 500 items per page. The maximum is optional. It applies independently to each root or nested connection, including mixed lists and lists queried by owner. If a read or mutation requests `first: 1000` with a limit of 500, fate returns up to 500 items. Use `hasNext` and `nextCursor` to continue. The same rule applies to `last` with `hasPrevious` and `previousCursor`. Invalid arguments such as negative sizes or specifying both `first` and `last` still fail with `BAD_REQUEST`.
+
+With a maximum configured, nested lists without pagination arguments get up to 20 items, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
 
 You can set the same option on the Prisma and Drizzle adapters, including `createPrismaFate` and `createDrizzleFate`. When both server and adapter specify a maximum, the smaller one applies. Standalone resolvers accept `createResolver({ maxPageSize, ... })` and tRPC procedures can use `withConnection(procedure, { maxPageSize })`.
 
-Forward the resolver's `input` when reading through a source. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
+With `maxPageSize`, each native or Void mutation needs a registered data view for its result `type`. A view registered only on the source adapter is enough. It does not need a public by-ID endpoint. Before calling the mutation resolver, fate caps list sizes in `selectionArgs`, including lists read by server memos. Forward `select` and `selectionArgs` together so the adapter uses the same defaults. Durable retries look up existing receipts before checking the result window. The batch complexity check still applies to the whole request.
 
-Live recovery currently refreshes the entire loaded window in one request. A maximum below the number of loaded items can prevent that refresh. Account for how far readers paginate before enabling the limit on live lists.
+Forward the resolver's `input` when reading through a source. With a maximum configured, custom native list resolvers, `withConnection` queries and mixed list queries receive the effective `first` or `last` in their arguments, even if the caller omitted the size. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
+
+After a gap in live events, fate refreshes the rows loaded on each side of the list’s starting cursor. It requests the loaded range together where possible and follows fresh cursors if the server caps a page. Shared previews may need separate pages to preserve their pagination cursors. Readers keep the previous rows until the refresh completes.
+
+The native HTTP transport sends enlarged recovery reads separately so they cannot consume another request’s complexity budget. If the server rejects a larger read with HTTP 400 or 413, fate retries at the original page size and uses that size for the rest of the recovery.
 
 Configure the Vite plugin with the native transport:
 
@@ -3540,7 +3579,7 @@ const client = createFateClient({
 
 :::
 
-Calls made together are batched into one HTTP request. The `/fate/live` route is used for [Live Views](/docs/guide/live-views.md).
+The native and Void clients group calls made in the same turn into one HTTP request for reads and another for mutations. An over-budget read cannot reject a simultaneous mutation. Mutations in the same batch share a complexity budget. The two requests can finish in either order, so await a mutation before issuing a read that depends on it. The `/fate/live` route is used for [Live Views](/docs/guide/live-views.md).
 
 #### Sharing a server context
 
@@ -3603,16 +3642,35 @@ const source = createDrizzleSourceAdapter<AppContext>({
     const visiblePosts = db
       .$with('Post', {})
       .as(sql`select * from main."Post" where "authorId" = ${sessionUser?.id ?? null}`);
-    return db.with(visiblePosts);
+    const visibleComments = db.$with('Comment', {}).as(sql`
+      select * from main."Comment" where "postId" in (select "id" from "Post")
+    `);
+    return db.with(visiblePosts, visibleComments);
   },
   schema,
   views: Root,
 });
 ```
 
-The SQLite `WITH` clause gives each adapter query a filtered set of rows named `Post`. Inside that clause, `main."Post"` refers to the underlying table. The adapter reads the filtered rows for ID lookups, pagination, nested relations, and counts like `Category.postCount`. When the viewer is signed out, the comparison with `NULL` matches no posts.
+The SQLite `WITH` clause scopes both tables for each adapter query. `main."Post"` names the stored rows. `"Post"` in the comment query names the posts visible to this viewer. A signed-out viewer matches neither. The same filters apply to direct IDs, `Category.posts`, comment search, nested lists and counts. Filtering posts alone would leave a separate query for comments unrestricted.
 
-If a custom resolver reads directly from `db`, apply the ownership filter in that query too. To restrict a field on a row the viewer can already read, such as a user's email, use [`memo.authorize`](#data-view-resolvers).
+Use that same rule outside the adapter.
+
+- **Writes** should check ownership in the write itself. For example, update likes with `where "id" = ? and "authorId" = ?` using the post ID and the authenticated viewer ID. For a comment insert, select its parent with both conditions in the same statement. Only publish a change if the write succeeded.
+- **Live events** need their own permission check, including events that carry only IDs. In the Void starter, replace the public `live.authorize` callback with the following policy and remove `allowAnonymousControl: true` from the [stream configuration](/docs/integrations/void.md#routes). Keep the `onSubscribe` hook.
+
+```ts
+authorize({ canRead, topic }) {
+  if (topic.kind === 'entity') {
+    return topic.type === 'Post' && canRead();
+  }
+  return topic.kind === 'connection' && topic.procedure === 'Post.comments' && canRead();
+}
+```
+
+Here `canRead()` checks the post through the scoped source for either topic. Root lists and broadcasts are denied. Publish changes to `live.connection('Post.comments', { id: postId })` for that post only. If access changes, close affected streams. See [Authorizing subscriptions](/docs/guide/live-views.md#authorizing-subscriptions).
+
+Test with two authors. The second author should see no match for the first author's post or comments, no increase in their counts, no successful write and no live notification. For an individual field on a visible row, such as a user's email, use [`memo.authorize`](#data-view-resolvers).
 
 #### Custom Mutations
 
@@ -3691,6 +3749,10 @@ The Prisma and Drizzle tRPC integrations connect your data views to your databas
 Pass the `Root` export from `views.ts` to the ORM helper in your tRPC `init.ts` file:
 
 #### Prisma
+
+fate combines columns from two selections of the same relation only when their filters, ordering and pagination agree. Reuse the same object for shared options such as `where`. Separate objects are treated as independent requirements. Check membership separately when a view also displays a filtered or paginated member list.
+
+Use the Prisma adapter when two memos count the same relation with different filters. The adapter fetches separate counts. A manual `createResolver` read cannot satisfy both from one Prisma `_count` value and will throw.
 
 Use `createPrismaFate` from `@nkzw/fate/server/prisma` next to your tRPC helpers. By default, fate reads Prisma delegates from `ctx.prisma` using each data view's type name:
 
@@ -3776,6 +3838,8 @@ export const fate = createDrizzleFate<AppContext, typeof procedure>({
 });
 ```
 
+Drizzle joins require one column on each side, including joins used for counts and both legs of a many-to-many relation. Registration fails if an inferred join uses a composite key. Use a custom source that matches all key columns for those relations.
+
 The Drizzle adapter loads the selected fields and relations for you. By default,
 nested pagination queries each parent separately. On databases that support
 window functions, set `nestedPaginationBatching: true` to group parents into
@@ -3794,7 +3858,7 @@ Count filters can use equality objects or Drizzle predicates such as `(columns) 
 
 For request-specific sorting, prefer a custom root query that validates and translates explicit sort args.
 
-Define many-to-many joins in your Drizzle schema so fate can discover them. If a join is ambiguous, provide its metadata explicitly:
+Define many-to-many joins in your Drizzle schema so fate can discover them. If several tables or columns match, registration fails. Specify the table and the columns for each role explicitly:
 
 ```tsx
 {
@@ -3908,6 +3972,8 @@ For Prisma, pass Prisma query options such as `{ where: { ... } }` in `extra` in
 
 A resolver, its `authorize` callback, and its dynamic `select` receive only the arguments declared on that field. If the field has no arguments, `args` is `undefined`. The same rule applies to `memo`. Keep root filters on `input.args` and forward the entire `input` to source adapters so they receive `input.selectionArgs` too. See [Upgrading to fate 3.0](/docs/guide/upgrading-to-3.md) for examples.
 
+A source must return each input requested by a resolver's `select` before fate can run its `authorize` or `resolve` callback. A database `null` is valid. A missing key or `undefined` is an error. Drizzle accepts column selections only and checks them at setup, or before the query for dynamic selections.
+
 Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other fields. Memos run after resolvers, and independent memos can run together.
 
 The result of a server `memo` or `resolver` always replaces the stored value of the same name. JSON omits fields that resolve to `undefined`. For field-level access control, use `authorize`. When it returns `false`, fate skips the resolver and sends an explicit `null`.
@@ -3944,6 +4010,8 @@ When a memo selects its own name, as in `email: true` above, it reads the stored
 Read these values from the second argument of `resolve`. The first argument gives server code access to the source record. Annotating it with `UserItem` or `PostItem` lets TypeScript infer dependency types from the stored fields. Handle any changes in type or nullability introduced by computed fields.
 
 Use `count('comments')` to count the post's comments, or `field('path')` to give a dependency a different name or read a specific field through a relationship. The adapters fetch the dependencies for you, while the client only receives the computed field's result. The same `dataView` and `memo` helpers are available for [client computed fields](/docs/guide/client-state.md#computed-fields).
+
+With `maxPageSize` enabled, a list dependency such as `field('comments.id')` reads a [bounded page](#limiting-page-sizes), even when the client selects only the memo. Use `count('comments')` for the total. Counting the returned IDs only tells you how many comments are on the page.
 
 ### Connecting the Client
 
@@ -4264,7 +4332,7 @@ export const fateStream = defineLiveStream({
 });
 ```
 
-Void handles subscriptions separately from fate RPCs. Install `onSubscribe` to enforce `live.authorize` on the stream. Without a policy the hook denies every topic. The example checks that the viewer can read the post before subscribing to it or its comments. It refuses procedure-wide broadcasts. Only enable `allowAnonymousControl` for public streams. See [Authorizing subscriptions](/docs/guide/live-views.md#authorizing-subscriptions) for root lists and broadcasts.
+Void handles subscriptions separately from fate RPCs. Install `onSubscribe` to enforce `live.authorize` on the stream. Without a policy the hook denies every topic. The starter makes posts and comments public. For private posts, [scope the source and restrict live topics](/docs/integrations/server.md#row-level-read-access) together. Only enable `allowAnonymousControl` for public streams. See [Authorizing subscriptions](/docs/guide/live-views.md#authorizing-subscriptions) for root lists and broadcasts.
 
 Add one route for fate RPC requests:
 
@@ -4315,7 +4383,7 @@ provides the fate client through the matching adapter.
 
 ```tsx [React]
 import { useShared } from '@void/react';
-import type { ReactNode } from 'react';
+import { Suspense, type ReactNode } from 'react';
 import { VoidFateClient } from 'void-fate/react';
 import type { SharedData } from '../src/lib/shared.ts';
 
@@ -4326,7 +4394,7 @@ export default function Layout({ children }: { children: ReactNode }) {
 
   return (
     <VoidFateClient origin={origin} userId={userId}>
-      {children}
+      <Suspense fallback="Loading…">{children}</Suspense>
     </VoidFateClient>
   );
 }
@@ -4362,6 +4430,8 @@ const fate = computed(() =>
 `userId` is optional, but passing it lets the client be recreated when the
 signed-in user changes. Browser requests include credentials when a `userId` is
 present.
+
+In React, put the page's `Suspense` boundary inside `VoidFateClient`. This lets React commit an account change and disconnect the previous user's live stream and mutation queue while the new page loads. If the boundary wraps the provider, React can keep the previous session active until the new page is ready. When the boundary must wrap the provider, key that boundary by account.
 
 ### Client State
 
@@ -4438,7 +4508,7 @@ onUnmounted(() => fate.value.persistence?.dispose());
 
 :::
 
-The client saves data in IndexedDB for the signed-in user, under the key `void-fate:user:<userId>`. Nothing is saved without a `userId` or during server rendering. When the user changes, the previous session stops delivering mutations. That user's saved data and queued mutations stay on the device for their next sign-in.
+The client saves data in IndexedDB for the signed-in user, under the key `void-fate:user:<userId>`. Nothing is saved without a `userId` or during server rendering. When the [layout](#layout) commits a user change, the previous session stops delivering mutations. That user's saved data and queued mutations stay on the device for their next sign-in.
 
 To keep drafts and cached reads on disk while sending all server mutations immediately, pass `durableMutations={[]}`. This requires no receipts table. To queue only certain mutations, list their generated names, such as `durableMutations={['post.like']}`. In Vue, set the same option on `createFateClient`. Omitting the list keeps all server mutations eligible for persistence.
 
