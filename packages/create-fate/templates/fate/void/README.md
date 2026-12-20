@@ -25,6 +25,8 @@ Install dependencies:
 vp install
 ```
 
+The generator creates a private `.env` with a development `FATE_RECEIPT_KEY` for durable mutation receipts. After cloning, generate a new local key with `openssl rand -base64 32` if you use durable mutations.
+
 Set up Void local files, seed the local database, and prepare fate client support:
 
 ```bash
@@ -60,7 +62,7 @@ Migrations install the schema without demo accounts. Keep `db:seed` local. To cr
 
 Better Auth accepts public email registration by default, even without a sign-up form. To keep registration private, set `emailAndPassword.disableSignUp` to `true` in `auth.ts`.
 
-If you enable durable mutations, consider passing a dedicated server secret in [`receiptKeys`](https://fate.technology/guide/persistence#receipt-fingerprints) to `createVoidMutationIdempotency`. Keep passwords and tokens out of the offline queue.
+If you enable durable mutations, set a separate production key with `vp exec void secret put FATE_RECEIPT_KEY`. Make the key required in `env.ts`, import `env` from `void/env` and pass `receiptKeys: [{ id: 'v1', key: env.FATE_RECEIPT_KEY }]` to `createVoidMutationIdempotency` for [HMAC fingerprints](https://fate.technology/guide/persistence#receipt-fingerprints). Keep passwords and tokens out of the offline queue.
 
 Deploy directly to your own Cloudflare account:
 

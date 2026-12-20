@@ -59,14 +59,14 @@ if [[ -d "${target_dir}/server" ]]; then
   git -C "${target_dir}" check-ignore -q server/.env
 
   database_url="${DATABASE_URL:-postgresql://fate:echo@localhost:5432/fate}"
-  better_auth_secret="$(node --env-file="${target_dir}/server/.env" -p 'process.env.BETTER_AUTH_SECRET')"
+  secrets="$(grep -E '^(BETTER_AUTH_SECRET|FATE_RECEIPT_KEY)=' "${target_dir}/server/.env")"
   better_auth_url="${BETTER_AUTH_URL:-http://localhost:9000}"
   client_domain="${CLIENT_DOMAIN:-http://localhost:5173}"
   vite_server_url="${VITE_SERVER_URL:-http://localhost:9000}"
 
   cat >"${target_dir}/server/.env" <<EOF
 DATABASE_URL="${database_url}"
-BETTER_AUTH_SECRET="${better_auth_secret}"
+${secrets}
 BETTER_AUTH_URL="${better_auth_url}"
 CLIENT_DOMAIN="${client_domain}"
 VITE_SERVER_URL="${vite_server_url}"

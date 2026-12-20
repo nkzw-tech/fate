@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -152,6 +153,12 @@ describe.concurrent('create-fate templates', () => {
       );
 
       await execFileAsync('git', ['init', '--quiet', target]);
+      if (template === 'void') {
+        expect(readFileSync(join(target, 'env.ts'), 'utf8')).toContain('FATE_RECEIPT_KEY');
+        expect(existsSync(join(target, '.env.example'))).toBe(false);
+      } else if (!existsSync(join(target, 'server'))) {
+        expect(existsSync(join(target, '.env'))).toBe(false);
+      }
       const localFiles = ['.env', '.env.local', 'client/.env.production.local', 'server/.env'];
       const { stdout } = await execFileAsync('git', [
         '-C',
@@ -204,24 +211,35 @@ describe.concurrent('create-fate templates', () => {
     }
   });
 
-  test('generates a private development secret for each server', async () => {
+  test('generates independent private development secrets for each server', async () => {
     const root = mkdtempSync(join(tmpdir(), 'create-fate-auth-'));
     const secrets = new Set<string>();
     try {
-      for (const [index, template] of ['http', 'http', 'drizzle', 'graphql', 'prisma'].entries()) {
+      const templates = ['http', 'http', 'drizzle', 'graphql', 'prisma', 'void'];
+      for (const [index, template] of templates.entries()) {
         const target = join(root, String(index));
         const { stderr, stdout } = await execFileAsync(
           process.execPath,
           [join(packageRoot, 'bin/create-fate.mjs'), target, '--template', template, '--no-setup'],
           { env: { ...process.env, npm_config_registry: registryURL } },
         );
-        const env = join(target, 'server/.env');
-        const secret = parseEnv(readFileSync(env, 'utf8')).BETTER_AUTH_SECRET!;
-        expect(parseEnv(readFileSync(`${env}.example`, 'utf8')).BETTER_AUTH_SECRET).toBe('');
-        expect(secret.length).toBeGreaterThanOrEqual(32);
-        expect(secrets.has(secret)).toBe(false);
-        expect((stdout + stderr).includes(secret)).toBe(false);
-        secrets.add(secret);
+        const env = join(target, template === 'void' ? '.env' : 'server/.env');
+        const values = parseEnv(readFileSync(env, 'utf8'));
+        const keys = ['FATE_RECEIPT_KEY'];
+        if (template !== 'void') {
+          keys.push('BETTER_AUTH_SECRET');
+          const example = parseEnv(readFileSync(`${env}.example`, 'utf8'));
+          for (const key of keys) {
+            expect(example[key]).toBe('');
+          }
+        }
+        for (const key of keys) {
+          const secret = values[key]!;
+          expect(Buffer.from(secret, 'base64').length).toBe(32);
+          expect(secrets.has(secret)).toBe(false);
+          expect((stdout + stderr).includes(secret)).toBe(false);
+          secrets.add(secret);
+        }
       }
 
       const server = join(root, '0/server');

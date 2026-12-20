@@ -27,7 +27,9 @@ jobs:
           cache: true
           run-install: true
       - run: |
-          sed "s/^BETTER_AUTH_SECRET=.*/BETTER_AUTH_SECRET=$(openssl rand -hex 32)/" server/.env.example > server/.env
+          sed -e "s/^BETTER_AUTH_SECRET=.*/BETTER_AUTH_SECRET=$(openssl rand -hex 32)/" \
+              -e "s/^FATE_RECEIPT_KEY=.*/FATE_RECEIPT_KEY=$(openssl rand -hex 32)/" \
+              server/.env.example > server/.env
           vp run --filter '@app/client' dev:setup
           vp run fate:generate
           vp run test:all

@@ -1034,7 +1034,10 @@ const main = async () => {
   if (selectedFramework === 'vue') {
     configureVueReadme(targetPath, selectedVariant);
   }
-  createServerEnv(path.join(targetPath, 'server'));
+  createServerEnv(
+    selectedVariant === 'void' ? targetPath : path.join(targetPath, 'server'),
+    selectedVariant,
+  );
   const fateDependencyVersions = await resolveFateDependencyVersions(targetPath);
   updatePackageJsonFiles(
     targetPath,

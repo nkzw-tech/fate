@@ -18,7 +18,9 @@ If you want to build an app entirely with client state, choose **Client Only** o
 
 ### Deploying a starter
 
-The HTTP, Drizzle, Prisma and GraphQL starters generate a private `BETTER_AUTH_SECRET` in `server/.env` for local development. Use a separate secret per deployment. Start the server with `NODE_ENV=production` and set `BETTER_AUTH_URL` and `CLIENT_DOMAIN` to the exact HTTPS origins of the API and frontend, without trailing slashes.
+The HTTP, Drizzle, Prisma and GraphQL starters generate independent `BETTER_AUTH_SECRET` and `FATE_RECEIPT_KEY` values in `server/.env`. The Void starter generates `FATE_RECEIPT_KEY` in the root `.env`. Use separate production secrets. If you enable durable mutations, pass the receipt key explicitly in `receiptKeys` for [HMAC fingerprints](/guide/persistence#receipt-fingerprints).
+
+For the Node starters, start the server with `NODE_ENV=production` and set `BETTER_AUTH_URL` and `CLIENT_DOMAIN` to the exact HTTPS origins of the API and frontend, without trailing slashes.
 
 Before running `vp run build` from the app root, set `VITE_SERVER_URL` in `server/.env` to the public API origin, for example `https://api.example.com`. Vite embeds this value in the browser bundle. Rebuild the client if it changes.
 

@@ -57,7 +57,7 @@ Install dependencies:
 vp install
 ```
 
-The generator creates `server/.env` with a random development value for `BETTER_AUTH_SECRET`. After cloning, copy `server/.env.example` to `server/.env` if it is missing and set the secret to a fresh value from `openssl rand -base64 32`. Keep this file out of git. Use a separate secret for each deployment.
+The generator creates `server/.env` with independent development secrets for `BETTER_AUTH_SECRET` and `FATE_RECEIPT_KEY`. After cloning, copy `server/.env.example` to `server/.env` if it is missing and run `openssl rand -base64 32` separately for each secret. Keep this file out of git.
 
 The default local values expect:
 
@@ -114,7 +114,7 @@ The client runs at `http://localhost:5173` and the server runs at `http://localh
 - Set `NODE_ENV=production`. Set `BETTER_AUTH_URL` to the public API origin and `CLIENT_DOMAIN` to the frontend origin. Both must be exact HTTPS origins without a path or trailing slash.
 - Put the production server behind a trusted proxy that overwrites the client IP header and prevents direct access. Match [Better Auth's rate limiter](https://better-auth.com/docs/concepts/rate-limit) to the proxy with `advanced.ipAddress`. Use shared rate-limit storage for multiple instances.
 - Better Auth accepts public email registration even without a sign-up form. To close it, set `emailAndPassword.disableSignUp` to `true` in `server/src/lib/auth.ts`.
-- If you enable durable mutations, consider passing a dedicated server secret in [`receiptKeys`](https://fate.technology/guide/persistence#receipt-fingerprints) to `createMutationIdempotency`. Keep passwords and tokens out of the offline queue.
+- If you enable durable mutations, set a separate production `FATE_RECEIPT_KEY` shared by all server instances. Pass `receiptKeys: [{ id: 'v1', key: process.env.FATE_RECEIPT_KEY! }]` to `createMutationIdempotency` for [HMAC fingerprints](https://fate.technology/guide/persistence#receipt-fingerprints). Keep passwords and tokens out of the offline queue.
 
 Postgres and the development API listen on loopback. For LAN testing, set `SERVER_HOST` to a specific interface and update the client URL and allowed origin. The listener in `server/src/index.tsx` reads `SERVER_HOST`.
 
