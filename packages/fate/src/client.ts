@@ -760,40 +760,12 @@ const groupSelectionByPrefix = (select: ReadonlySet<string>): ReadonlyMap<string
 
 const emptySelectionTree: SelectionTree = new Map();
 
-// Only partial embedded objects need separate generations for the newest
-// descendant and the last whole-value replacement.
+// A number covers a whole selected field. Projections track the latest
+// descendant and replacement separately, even when the value is null or an array.
+type EmbeddedWrite = 'partial' | 'projected' | 'replace';
 type FieldVersion = number | { latest: number; whole: number };
 const latestVersion = (version: FieldVersion | undefined) =>
   typeof version === 'number' ? version : (version?.latest ?? 0);
-
-// A late whole-value replacement can lose to a newer partial write. Keep
-// only the descendants that were written after that replacement.
-function keepNewerFields(
-  value: AnyRecord,
-  prefix: string,
-  versions: ReadonlyMap<string, FieldVersion>,
-  generation: number,
-  replaced: Set<string>,
-): AnyRecord {
-  const result: AnyRecord = {};
-  for (const key of Object.keys(value)) {
-    const path = prefix + '.' + key;
-    const version = versions.get(path);
-    if (latestVersion(version) <= generation) {
-      replaced.add(path);
-    } else {
-      const child = value[key];
-      setRecordValue(
-        result,
-        key,
-        typeof version === 'object' && version.whole <= generation && isRecord(child)
-          ? keepNewerFields(child, path, versions, generation, replaced)
-          : child,
-      );
-    }
-  }
-  return result;
-}
 
 type NormalizationField = {
   args: ReturnType<SelectionPlan['args']['get']>;
@@ -897,7 +869,7 @@ export class FateClient<
     id: EntityId,
     field: string,
     generation: number,
-    mode: 'partial' | 'replace' | 'change' = 'replace',
+    mode: EmbeddedWrite | 'change' = 'replace',
   ): boolean {
     if (
       this.store.isPreviewing ||
@@ -918,7 +890,7 @@ export class FateClient<
       }
       // Even a superseded replacement rules out older descendants. Store
       // notifications for a merged sibling don't represent a replacement.
-      if (mode === 'replace' && generation <= previous.latest) {
+      if (mode !== 'change' && generation <= previous.latest) {
         previous.whole = Math.max(previous.whole, generation);
       }
     }
@@ -933,8 +905,104 @@ export class FateClient<
       fields = new Map();
       this.fieldWriteVersions.set(id, fields);
     }
-    fields.set(field, mode === 'partial' ? { latest: generation, whole: latest } : generation);
+    fields.set(
+      field,
+      mode === 'partial' || mode === 'projected'
+        ? { latest: generation, whole: mode === 'partial' ? latest : generation }
+        : generation,
+    );
     return true;
+  }
+
+  // A late replacement loses to newer projections, but still clears older
+  // siblings. Narrow any whole-field coverage to just the surviving paths.
+  private keepNewerFields(
+    entityId: EntityId,
+    path: string,
+    previous: unknown,
+    generation: number,
+    replaced: Set<string>,
+  ): AnyRecord | false {
+    const versions = this.fieldWriteVersions.get(entityId)!;
+    const version = versions.get(path);
+    if (typeof version !== 'object' || version.whole !== generation || !isRecord(previous)) {
+      return false;
+    }
+
+    replaced.add(path);
+    const prune = (value: AnyRecord, prefix: string): AnyRecord => {
+      const result: AnyRecord = {};
+      let changed = false;
+      for (const key of Object.keys(value)) {
+        const childPath = prefix + '.' + key;
+        const childVersion = versions.get(childPath);
+        if (latestVersion(childVersion) <= generation) {
+          changed = true;
+          continue;
+        }
+        const child = value[key];
+        let next = child;
+        if (
+          typeof childVersion === 'object' &&
+          childVersion.whole <= generation &&
+          isRecord(child)
+        ) {
+          next = prune(child, childPath);
+          changed ||= next !== child;
+        }
+        setRecordValue(result, key, next);
+      }
+      return changed ? result : value;
+    };
+    return prune(previous, path);
+  }
+
+  private restoreEmbeddedCoverage(
+    id: EntityId,
+    generation: number,
+    replaced: Set<string>,
+    selected: Array<string>,
+  ) {
+    const versions = this.fieldWriteVersions.get(id);
+    if (!versions) {
+      return;
+    }
+    // Replacing a nested path also clears its nearest whole ancestor mask.
+    let narrowed: Set<string> | undefined;
+    for (const path of replaced) {
+      let end = path.lastIndexOf('.');
+      while (end > 0) {
+        const parent = path.slice(0, end);
+        if (!this.store.hasCoverage(id, parent)) {
+          break;
+        }
+        (narrowed ??= new Set()).add(parent);
+        end = parent.lastIndexOf('.');
+      }
+    }
+    for (const [field, version] of versions) {
+      if (typeof version !== 'number' || version === generation) {
+        continue;
+      }
+      let restore = false;
+      for (let end = field.lastIndexOf('.'); end > 0; end = field.lastIndexOf('.', end - 1)) {
+        const parent = field.slice(0, end);
+        const ancestor = versions.get(parent);
+        // A projected replacement owns its own selection until a later
+        // partial write turns that null or array back into an object.
+        if (
+          typeof ancestor === 'number' ||
+          (ancestor && ancestor.whole >= version && ancestor.latest > version)
+        ) {
+          restore = false;
+          break;
+        }
+        restore ||= replaced.has(parent) || !!narrowed?.has(parent);
+      }
+      if (restore) {
+        selected.push(field);
+      }
+    }
   }
 
   private acceptWrite(key: string, generation: number): boolean {
@@ -7965,12 +8033,7 @@ export class FateClient<
     replacedPaths: Set<string>,
     preserveSiblings = true,
     input?: NormalizationInput,
-    acceptPath?: (
-      path: string,
-      replace: boolean,
-      stamp?: boolean,
-      previous?: unknown,
-    ) => boolean | AnyRecord,
+    acceptPath?: (path: string, mode: EmbeddedWrite, previous?: unknown) => boolean | AnyRecord,
   ): unknown {
     if (input && input.connection(value) !== value) {
       return this.normalizeEmbedded(
@@ -7991,7 +8054,7 @@ export class FateClient<
     }
     const leaf = selection.size === 0 || isFieldFailure(value);
     if (acceptPath && (leaf || !isRecord(value))) {
-      const accepted = acceptPath(storagePrefix, true, true, previous);
+      const accepted = acceptPath(storagePrefix, leaf ? 'replace' : 'projected', previous);
       if (accepted !== true) {
         return accepted || previous;
       }
@@ -8021,7 +8084,7 @@ export class FateClient<
       );
       return reuseNormalizedField(items, existing);
     }
-    if (acceptPath && !acceptPath(storagePrefix, false, false)) {
+    if (acceptPath && !acceptPath(storagePrefix, 'partial')) {
       return previous;
     }
     const existing = isRecord(previous) && !isFieldFailure(previous) ? previous : undefined;
@@ -8172,7 +8235,7 @@ export class FateClient<
     let writtenEmbeddedPaths = 0;
     const acceptEmbeddedPath =
       Boolean(writtenPaths || optimisticMutationId) &&
-      ((path: string, replace: boolean, stamp = true) => {
+      ((path: string, mode: EmbeddedWrite) => {
         if (isAcknowledged?.(path)) {
           return false;
         }
@@ -8180,13 +8243,13 @@ export class FateClient<
         if (
           snapshot &&
           ((previous && previous.revision > snapshot.revision) ||
-            (replace &&
+            (mode !== 'partial' &&
               beforeSnapshot &&
               hasNewerOptimisticDescendant(beforeSnapshot, path, snapshot.revision)))
         ) {
           return false;
         }
-        if (stamp) {
+        if (mode !== 'partial') {
           writtenEmbeddedPaths++;
           writtenPaths?.add(path);
         }
@@ -8202,6 +8265,7 @@ export class FateClient<
       return entityId;
     }
     const result: AnyRecord = {};
+    let projectionVersions: Map<string, FieldVersion> | undefined;
     let replacedPaths: Set<string> | undefined;
     let rejectedPaths: Set<string> | undefined;
     let normalized = selections.get(select)?.get(type);
@@ -8276,6 +8340,14 @@ export class FateClient<
             return true;
           }
         : undefined;
+    // Contended responses merge embedded projections at the paths they
+    // actually return. Local edits and revisions still own the whole field.
+    const contended =
+      this.applyingGeneration === generation &&
+      this.uncontendedWriteGeneration !== generation &&
+      this.pendingNetworkRequests > 0 &&
+      !this.mutationWrite &&
+      !acceptReconciled;
     for (const key of keys) {
       const field = normalizationField(fields, key, pathPrefix, config, plan);
       const {
@@ -8291,16 +8363,10 @@ export class FateClient<
       const childInput =
         input && value && typeof value === 'object' ? input.child(record, key) : undefined;
       const initializeChild = initializing || Boolean(defaults && Object.hasOwn(defaults, key));
-      // Contended responses merge embedded projections at the paths they
-      // actually return. Local edits and revisions still own the whole field.
       const split =
+        contended &&
         relationDescriptor !== 'scalar' &&
         'embedded' in relationDescriptor &&
-        this.applyingGeneration === generation &&
-        this.uncontendedWriteGeneration !== generation &&
-        this.pendingNetworkRequests > 0 &&
-        !this.mutationWrite &&
-        !acceptReconciled &&
         !isFieldFailure(value);
       const acceptField =
         split ||
@@ -8618,30 +8684,30 @@ export class FateClient<
           }
           const previousSize = writtenEmbeddedPaths;
           const acceptPath = split
-            ? (path: string, replace: boolean, stamp = true, previous?: unknown) => {
-                const mode = replace ? 'replace' : 'partial';
+            ? (path: string, mode: EmbeddedWrite, previous?: unknown) => {
                 if (!this.acceptFieldWrite(entityId, path, generation, mode)) {
                   (rejectedPaths ??= new Set()).add(path);
-                  if (replace && isRecord(previous)) {
-                    const versions = this.fieldWriteVersions.get(entityId)!;
-                    const version = versions.get(path);
-                    if (typeof version === 'object' && version.whole === generation) {
-                      writtenEmbeddedPaths++;
-                      return keepNewerFields(
-                        previous,
-                        path,
-                        versions,
-                        generation,
-                        (replacedPaths ??= new Set()),
-                      );
-                    }
+                  const retained =
+                    mode !== 'partial' &&
+                    this.keepNewerFields(
+                      entityId,
+                      path,
+                      previous,
+                      generation,
+                      (replacedPaths ??= new Set()),
+                    );
+                  if (retained) {
+                    writtenEmbeddedPaths++;
                   }
-                  return false;
+                  return retained;
+                }
+                if (mode === 'projected') {
+                  projectionVersions = this.fieldWriteVersions.get(entityId);
                 }
                 if (acceptEmbeddedPath) {
-                  return acceptEmbeddedPath(path, replace, stamp);
+                  return acceptEmbeddedPath(path, mode);
                 }
-                if (stamp) {
+                if (mode !== 'partial') {
                   writtenEmbeddedPaths++;
                 }
                 return true;
@@ -8715,17 +8781,39 @@ export class FateClient<
         continue;
       }
       if (Object.hasOwn(result, storageKey)) {
+        // Arrays and nulls stop normalization before their selection leaves.
+        // Record those exact paths so a later mask change can recover them.
+        if (storageKey !== storagePath && typeof projectionVersions?.get(storageKey) === 'object') {
+          projectionVersions.set(storagePath, generation);
+        }
         selectedPaths.push(storagePath);
       } else if (
         !initializing &&
-        !(input ? input.has(record, recordKey) : Object.hasOwn(record, recordKey)) &&
-        (acceptReconciled
-          ? acceptReconciled(storageKey)
-          : this.acceptFieldWrite(entityId, storageKey, generation)) &&
-        (!acceptEmbeddedPath || acceptEmbeddedPath(storageKey, true))
+        !(input ? input.has(record, recordKey) : Object.hasOwn(record, recordKey))
       ) {
-        // JSON omits selected undefined fields. Clear any previous value.
+        // JSON omits selected undefined fields. Reconcile them as replacements.
         const previous = this.store.read(entityId);
+        if (acceptReconciled) {
+          if (!acceptReconciled(storageKey)) {
+            continue;
+          }
+        } else if (!this.acceptFieldWrite(entityId, storageKey, generation)) {
+          (rejectedPaths ??= new Set()).add(storageKey);
+          const retained = this.keepNewerFields(
+            entityId,
+            storageKey,
+            previous?.[storageKey],
+            generation,
+            (replacedPaths ??= new Set()),
+          );
+          if (retained) {
+            setRecordValue(result, storageKey, retained);
+          }
+          continue;
+        }
+        if (acceptEmbeddedPath && !acceptEmbeddedPath(storageKey, 'replace')) {
+          continue;
+        }
         if (
           snapshot ||
           (previous && Object.hasOwn(previous, storageKey) && previous[storageKey] !== undefined)
@@ -8735,6 +8823,10 @@ export class FateClient<
         }
         selectedPaths.push(storagePath);
       }
+    }
+
+    if (contended && replacedPaths?.size) {
+      this.restoreEmbeddedCoverage(entityId, generation, replacedPaths, selectedPaths);
     }
 
     if (writtenPaths) {

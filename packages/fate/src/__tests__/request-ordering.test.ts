@@ -247,6 +247,7 @@ type Account = {
   id: string;
   profile: {
     address: string;
+    details: { color: string; title: string } | null;
     name: string;
     rows: Array<{ color: number; unitId: number }>;
     title: string;
@@ -301,10 +302,15 @@ test('merging a sibling does not restore coverage for a rejected embedded array'
   ).toEqual(new Set(['profile.rows.color']));
 });
 
-test.each(['012', '021', '102', '120', '201', '210', 'partial'])(
-  'an intermediate embedded write blocks older fields only for a replacement (%s)',
-  async (order) => {
-    const replace = order !== 'partial';
+test.each([
+  ...['012', '021', '102', '120', '201', '210'].flatMap((order) => [
+    { order, profile: null },
+    { order, profile: undefined },
+  ]),
+  { order: '210', profile: { title: 'Title' } },
+])(
+  'an intermediate embedded write blocks older fields only for a replacement ($order, $profile)',
+  async ({ order, profile }) => {
     const { client, pending } = accounts();
     const reads = [
       accountView({ id: true, profile: { name: true } }),
@@ -312,19 +318,124 @@ test.each(['012', '021', '102', '120', '201', '210', 'partial'])(
       accountView({ id: true, profile: { address: true } }),
     ].map((view) => client.request({ account: { view } }, { mode: 'network-only' }));
     await vi.waitFor(() => expect(pending).toHaveLength(3));
-    const values = [{ name: 'Old' }, replace ? null : { title: 'Title' }, { address: 'New' }];
-    for (const index of (replace ? order : '210').split('').map(Number)) {
-      pending[index]({ id: '1', profile: values[index] });
+    const values = [
+      { id: '1', profile: { name: 'Old' } },
+      profile === undefined ? { id: '1' } : { id: '1', profile },
+      { id: '1', profile: { address: 'New' } },
+    ];
+    for (const index of order.split('').map(Number)) {
+      pending[index](values[index]);
       await reads[index];
     }
     expect(
-      client.store.missingForSelection('Account:1', ['profile.address', 'profile.name']),
-    ).toEqual(new Set(replace ? ['profile.name'] : []));
+      client.store.missingForSelection('Account:1', [
+        'profile.address',
+        'profile.name',
+        'profile.title',
+      ]),
+    ).toEqual(new Set(profile ? [] : ['profile.name', 'profile.title']));
     expect(client.store.read('Account:1')?.profile).toEqual(
-      replace ? { address: 'New' } : { address: 'New', name: 'Old', title: 'Title' },
+      profile ? { address: 'New', name: 'Old', title: 'Title' } : { address: 'New' },
     );
   },
 );
+
+test.each([{ name: 'Old' }, { title: 'Old' }, undefined])(
+  'a late replacement preserves only newer embedded coverage (initial profile %j)',
+  async (profile) => {
+    const { client, pending } = accounts();
+    if (profile) {
+      client.write('Account', { id: '1', profile }, new Set(['profile']));
+    }
+    const title = accountView({ id: true, profile: { title: true } });
+    const older = client.request(
+      { account: { view: accountView({ id: true, profile: { name: true } }) } },
+      { mode: 'network-only' },
+    );
+    const newer = client.request({ account: { view: title } }, { mode: 'network-only' });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    pending[1]({ id: '1', profile: { title: 'New' } });
+    const { account } = await newer;
+    const snapshot = await client.readView(title, account);
+    const notify = vi.fn();
+    const unsubscribe = client.store.subscribe('Account:1', notify);
+    pending[0]({ id: '1', profile: null });
+    await older;
+    unsubscribe();
+    expect(client.store.read('Account:1')?.profile).toEqual({ title: 'New' });
+    expect(
+      client.store.missingForSelection('Account:1', ['profile.name', 'profile.title']),
+    ).toEqual(new Set(['profile.name']));
+    if (!profile) {
+      expect(notify).not.toHaveBeenCalled();
+      expect(await client.readView(title, account)).toBe(snapshot);
+    }
+  },
+);
+
+test('a late nested replacement preserves newer siblings covered by a whole ancestor', async () => {
+  const { client, pending } = accounts();
+  client.write(
+    'Account',
+    { id: '1', profile: { details: { title: 'Old' }, name: 'Old' } },
+    new Set(['profile']),
+  );
+  const older = client.request(
+    { account: { view: accountView({ id: true, profile: { details: { color: true } } }) } },
+    { mode: 'network-only' },
+  );
+  const newer = client.request(
+    {
+      account: {
+        view: accountView({ id: true, profile: { details: { title: true }, name: true } }),
+      },
+    },
+    { mode: 'network-only' },
+  );
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
+  const profile = { details: { title: 'New' }, name: 'New' };
+  pending[1]({ id: '1', profile });
+  await newer;
+  pending[0]({ id: '1', profile: { details: null } });
+  await older;
+  expect(client.store.read('Account:1')?.profile).toEqual(profile);
+  expect(
+    client.store.missingForSelection('Account:1', [
+      'profile.details.color',
+      'profile.details.title',
+      'profile.name',
+    ]),
+  ).toEqual(new Set(['profile.details.color']));
+});
+
+test('a late replacement retains only the selected paths of a newer array and sibling', async () => {
+  const { client, pending } = accounts();
+  client.write('Account', { id: '1', profile: { name: 'Old' } }, new Set(['profile']));
+  const reads = [
+    accountView({ id: true, profile: { name: true } }),
+    accountView({ id: true, profile: { address: true } }),
+    accountView({ id: true, profile: { rows: { unitId: true } } }),
+  ].map((view) => client.request({ account: { view } }, { mode: 'network-only' }));
+  await vi.waitFor(() => expect(pending).toHaveLength(3));
+  pending[1]({ id: '1', profile: { address: 'New' } });
+  await reads[1];
+  pending[2]({ id: '1', profile: { rows: [{ unitId: 42 }] } });
+  await reads[2];
+  pending[0]({ id: '1' });
+  await reads[0];
+  expect(client.store.read('Account:1')?.profile).toEqual({
+    address: 'New',
+    rows: [{ unitId: 42 }],
+  });
+  expect(
+    client.store.missingForSelection('Account:1', [
+      'profile.address',
+      'profile.name',
+      'profile.rows.color',
+      'profile.rows.unitId',
+    ]),
+  ).toEqual(new Set(['profile.name', 'profile.rows.color']));
+});
 
 test('one uncontended root list does not record per-row write versions', async () => {
   const client = createClient({
