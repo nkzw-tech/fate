@@ -850,7 +850,19 @@ export function createHTTPTransport<
               continue;
             }
             if (!result.ok) {
-              reportRegistrationFailure(subscription, result.error);
+              if (result.error.code === 'BAD_REQUEST') {
+                // A rejected registration has no server listener to remove.
+                // Retrying it on reconnect could displace an active view.
+                registering.delete(result.id);
+                detach(result.id);
+                try {
+                  reportRegistrationFailure(subscription, result.error);
+                } finally {
+                  subscription.handlers.onClose?.();
+                }
+              } else {
+                reportRegistrationFailure(subscription, result.error);
+              }
             } else if (isRecord(result.data) && result.data.missed === true) {
               // Native events already contain data. Only allocate a queue on a gap.
               const queue = (subscription.nativeQueue ??= createLiveEventQueue<FateLiveMessage>(
@@ -869,7 +881,11 @@ export function createHTTPTransport<
           }
         } finally {
           for (const id of signal.aborted ? [] : (registrations ?? [])) {
-            const remaining = registering.get(id)! - 1;
+            const count = registering.get(id);
+            if (!count) {
+              continue;
+            }
+            const remaining = count - 1;
             if (remaining) {
               registering.set(id, remaining);
               continue;
@@ -970,25 +986,33 @@ export function createHTTPTransport<
       };
       let source = openSource();
 
+      const detach = (id: string) => {
+        const subscription = liveSubscriptions.get(id);
+        if (!subscription) {
+          return false;
+        }
+        liveSubscriptions.delete(id);
+        subscription.nativeQueue?.reset();
+        operations.delete(id);
+        lastEventIds.delete(id);
+        if (operations.size === 0) {
+          closed = true;
+          resetControl();
+          source.close();
+          nativeLiveClient = undefined;
+          return false;
+        }
+
+        return true;
+      };
+
       nativeLiveClient = {
         add(operation) {
           operations.set(operation.id, operation);
           void control([operation]).catch(reportError);
         },
         remove(id) {
-          const subscription = liveSubscriptions.get(id);
-          if (!subscription) {
-            return;
-          }
-          liveSubscriptions.delete(id);
-          subscription.nativeQueue?.reset();
-          operations.delete(id);
-          lastEventIds.delete(id);
-          if (operations.size === 0) {
-            closed = true;
-            resetControl();
-            source.close();
-            nativeLiveClient = undefined;
+          if (!detach(id)) {
             return;
           }
 

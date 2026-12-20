@@ -298,6 +298,8 @@ type LiveConfig<Context> =
       /** Maximum number of simultaneous native streams on this server. */
       maxConnections?: number | undefined;
       maxQueueSize?: number | undefined;
+      /** Active or pending subscriptions per native stream. Defaults to 250. */
+      maxSubscriptions?: number | undefined;
     };
 
 type ContextOptions<AdapterContext> = {
@@ -943,6 +945,7 @@ export function createFateServer<
     bus: liveBus,
     maxConnections = Number.MAX_SAFE_INTEGER,
     maxQueueSize,
+    maxSubscriptions = 250,
   } = liveConfig || {};
   for (const [name, limit] of Object.entries({
     ...complexity,
@@ -950,6 +953,7 @@ export function createFateServer<
     maxConnections,
     maxIds,
     maxOperations,
+    maxSubscriptions,
   })) {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
       throw new Error(`fate: ${name} must be a positive safe integer.`);
@@ -1809,6 +1813,10 @@ export function createFateServer<
           }
           if (operation.kind === 'unsubscribe') {
             return { data: null, id, ok: true };
+          }
+
+          if (connection.subscriptions.size >= maxSubscriptions) {
+            throw new FateRequestError('BAD_REQUEST', 'Too many live subscriptions.');
           }
 
           // Reserve the ID before awaiting policy. A replacement, unsubscribe

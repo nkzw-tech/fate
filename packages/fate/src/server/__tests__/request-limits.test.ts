@@ -15,7 +15,7 @@ const viewerSource: SourceDefinition<Viewer> = { id: 'id', view: viewerView };
 
 const createServer = (
   limits: { maxBodyBytes?: number; maxIds?: number; maxOperations?: number } = {},
-  live: { maxConnections?: number } = {},
+  live: { maxConnections?: number; maxSubscriptions?: number } = {},
 ) => {
   const resolve = vi.fn(() => ({ __typename: 'Viewer' as const, id: 'v1' }));
   const context = vi.fn(() => ({}));
@@ -225,6 +225,7 @@ test.each([0, -1, 1.5, Infinity, Number.NaN])('rejects invalid limits (%s)', (li
   expect(() => createServer({ maxIds: limit })).toThrow('maxIds');
   expect(() => createServer({ maxOperations: limit })).toThrow('maxOperations');
   expect(() => createServer({}, { maxConnections: limit })).toThrow('maxConnections');
+  expect(() => createServer({}, { maxSubscriptions: limit })).toThrow('maxSubscriptions');
 });
 
 test('the native transport reports oversized requests as bad requests', async () => {
@@ -334,3 +335,35 @@ test.each([undefined, 3, 1001])(
     expect(context).toHaveBeenCalledOnce();
   },
 );
+
+test('subscriptions share stream capacity across controls, including replacements and releases', async () => {
+  const { fate } = createServer({}, { maxSubscriptions: 1 });
+  const first = await openLiveStream(fate);
+  const other = await openLiveStream(fate);
+  const entity = { entityId: 'v1', id: 'a', kind: 'subscribe', select: ['id'], type: 'Viewer' };
+  const connection = {
+    id: 'b',
+    kind: 'subscribeConnection',
+    procedure: 'viewers',
+    select: ['id'],
+    type: 'Viewer',
+  };
+  try {
+    expect(await (await first.control([entity, connection])).json()).toMatchObject({
+      results: [{ ok: true }, { error: { code: 'BAD_REQUEST' }, ok: false }],
+    });
+    expect(await (await first.control([entity])).json()).toMatchObject({ results: [{ ok: true }] });
+    expect(await (await first.control([connection])).json()).toMatchObject({
+      results: [{ ok: false }],
+    });
+    expect(await (await other.control([connection])).json()).toMatchObject({
+      results: [{ ok: true }],
+    });
+    expect(
+      await (await first.control([{ id: 'a', kind: 'unsubscribe' }, connection])).json(),
+    ).toMatchObject({ results: [{ ok: true }, { ok: true }] });
+  } finally {
+    await first.reader.cancel();
+    await other.reader.cancel();
+  }
+});

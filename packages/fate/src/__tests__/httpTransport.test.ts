@@ -1707,3 +1707,42 @@ test('a terminal native stream error retires the stream before the next subscrip
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   next!();
 });
+
+test('a refused subscription cannot take a working subscription’s slot on reconnect', async () => {
+  const fetch = liveControlFetch();
+  const transport = createHTTPTransport({
+    eventSource: resetMockEventSource(),
+    fetch,
+    url: '/fate',
+  });
+  const handlers = { onClose: vi.fn(), onData: vi.fn(), onError: vi.fn() };
+  const watch = (id: string) => transport.subscribeById!('Post', id, ['id'], undefined, handlers);
+  const first = watch('a');
+  const source = await openLiveStream();
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  fetch.mockResolvedValueOnce(
+    jsonResponse({
+      results: [
+        {
+          error: { code: 'BAD_REQUEST', message: 'Too many live subscriptions.' },
+          id: '2',
+          ok: false,
+        },
+      ],
+      version: 4,
+    }),
+  );
+  const rejected = watch('b');
+  await waitFor(() => expect(handlers.onError).toHaveBeenCalledOnce());
+  const last = watch('c');
+  first();
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+  source.ready('next');
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
+  expect(JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body)).operations).toMatchObject([
+    { entityId: 'c', resume: true },
+  ]);
+  expect(handlers.onClose).toHaveBeenCalledOnce();
+  rejected();
+  last();
+});
