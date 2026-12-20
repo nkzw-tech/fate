@@ -906,6 +906,7 @@ export class FateClient<
     if (!edits) {
       return list;
     }
+    const snapshot = list;
     for (const { action, generation: version, id } of edits) {
       if (version <= generation) {
         continue;
@@ -917,7 +918,14 @@ export class FateClient<
       } else if (typeof action === 'string') {
         list = this.applyListInsert(list, id, action).list;
       } else {
-        const next = this.insertConnectionEdge(list, id, action);
+        // If a transient anchor was added and removed during the read, a row
+        // already in the snapshot may be in its final position or still need
+        // moving. Only a fresh read can distinguish those orderings.
+        const ambiguous =
+          action.targetCursor &&
+          snapshot.ids.includes(id) &&
+          !snapshot.cursors?.includes(action.targetCursor);
+        const next = ambiguous ? undefined : this.insertConnectionEdge(list, id, action);
         if (!next) {
           // The incoming window no longer contains the insertion anchor.
           this.invalidateLiveConnection(action.view, action.connection);
@@ -4727,10 +4735,27 @@ export class FateClient<
       const complete =
         options.completeSnapshot ||
         (incomingPagination?.hasNext === false && incomingPagination.hasPrevious === false);
+      // Replay new mutation inserts in order with live events. Carrying them
+      // over now would move them ahead of every concurrent live append.
+      let replayed: Set<EntityId> | undefined;
+      const edits = this.newerListEdits(key, generation);
+      if (edits) {
+        for (const edit of edits) {
+          if (
+            edit.generation > generation &&
+            (edit.action === 'before' || edit.action === 'after')
+          ) {
+            (replayed ??= new Set()).add(edit.id);
+          }
+        }
+      }
       const retainInsertion = (id: EntityId) => {
         if (incomingSet.has(id)) {
           acknowledged.add(id);
           return true;
+        }
+        if (replayed?.has(id)) {
+          return false;
         }
         if (!acknowledged.has(id)) {
           return true;

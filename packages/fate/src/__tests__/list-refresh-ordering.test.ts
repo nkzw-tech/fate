@@ -302,6 +302,20 @@ describe.each([
     expect(await during(scenario, scenario.refresh, () => scenario.add('5'))).toEqual(withArrival);
   });
 
+  test('a live append followed by a confirmed mutation retains delivery order', async () => {
+    const scenario = await setup({ nested });
+    const result = await during(
+      scenario,
+      scenario.refresh,
+      async () => {
+        scenario.append('5');
+        await scenario.add('6');
+      },
+      'before',
+    );
+    expect(result).toEqual([...withArrival, '6']);
+  });
+
   test('a reconnect recovery applies when a live item arrives during it', async () => {
     const scenario = await setup({ nested });
     expect(await during(scenario, scenario.recover, () => scenario.append('5'))).toEqual(
@@ -342,6 +356,17 @@ describe.each([
       ),
     ).toEqual(['2', '6', '3', '4', '5']);
     expect(scenario.reads()).toBe(2);
+  });
+
+  test('a targeted insert cannot move a newer row ahead of a later prepend when its anchor disappears', async () => {
+    const scenario = await setup({ nested });
+    await during(scenario, scenario.refresh, () => {
+      scenario.prepend('5');
+      scenario.insertAfter('6', '5');
+      scenario.remove('5');
+      scenario.prepend('7');
+    });
+    await waitFor(async () => expect(await scenario.ids()).toEqual(['7', '6', ...complete]));
   });
 
   test('a missing destination cursor during replay triggers reconciliation', async () => {
