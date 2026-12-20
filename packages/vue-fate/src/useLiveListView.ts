@@ -1,5 +1,5 @@
 import type { ListInput } from '@nkzw/fate/list';
-import { computed, onScopeDispose, watch, type MaybeRefOrGetter } from 'vue';
+import { computed, onMounted, onScopeDispose, watch, type MaybeRefOrGetter } from 'vue';
 import { getFateClientSource, useFateClient } from './context.ts';
 import { getConnectionMetadata, getNodeView, type ConnectionSelection } from './listView.ts';
 import { useListViewResource, type ListViewState } from './useListView.ts';
@@ -19,35 +19,41 @@ export function useLiveListView<C extends ListInput>(
   let liveUnsubscribe: (() => void) | undefined;
   let disposed = false;
 
-  const stop = watch(
-    [
-      clientSource,
-      () => metadata.value?.key,
-      () => metadata.value?.windowKey,
-      () => metadata.value?.live?.append,
-      () => metadata.value?.live?.prepend,
-    ],
-    ([client]) => {
-      liveUnsubscribe?.();
-      liveUnsubscribe = undefined;
-      if (metadata.value) {
-        try {
-          liveUnsubscribe = client.subscribeLiveListView(nodeView, metadata.value);
-        } catch (error) {
-          listResource.error.value = error;
-          listResource.pending.value = false;
+  let stop: (() => void) | undefined;
+  onMounted(() => {
+    if (disposed) {
+      return;
+    }
+    stop = watch(
+      [
+        clientSource,
+        () => metadata.value?.key,
+        () => metadata.value?.windowKey,
+        () => metadata.value?.live?.append,
+        () => metadata.value?.live?.prepend,
+      ],
+      ([client]) => {
+        liveUnsubscribe?.();
+        liveUnsubscribe = undefined;
+        if (metadata.value) {
+          try {
+            liveUnsubscribe = client.subscribeLiveListView(nodeView, metadata.value);
+          } catch (error) {
+            listResource.error.value = error;
+            listResource.pending.value = false;
+          }
         }
-      }
-    },
-    { immediate: true },
-  );
+      },
+      { immediate: true },
+    );
+  });
 
   const dispose = () => {
     if (disposed) {
       return;
     }
     disposed = true;
-    stop();
+    stop?.();
     liveUnsubscribe?.();
     disposeResource();
   };

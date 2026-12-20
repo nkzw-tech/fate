@@ -10,7 +10,7 @@ import {
   type ViewSelection,
   isDeferred,
 } from '@nkzw/fate';
-import { onScopeDispose, toValue, watch, type MaybeRefOrGetter } from 'vue';
+import { onMounted, onScopeDispose, toValue, watch, type MaybeRefOrGetter } from 'vue';
 import { getFateClientSource, useFateClient } from './context.ts';
 import { isFulfilledThenable } from './thenable.ts';
 import { useView, type ViewResource } from './useView.ts';
@@ -162,17 +162,23 @@ export function useLiveView<V extends View<any, any>>(
     }
   };
 
-  const stop = watch(
-    () => [clientSource.value, toValue(ref)] as const,
-    () => {
-      cleanupDeferredSubscriptions();
-      cleanupLiveSubscription();
-      subscribedClient = undefined;
-      subscribedRef = undefined;
-      subscribe();
-    },
-    { immediate: true },
-  );
+  let stop: (() => void) | undefined;
+  onMounted(() => {
+    if (disposed) {
+      return;
+    }
+    stop = watch(
+      () => [clientSource.value, toValue(ref)] as const,
+      () => {
+        cleanupDeferredSubscriptions();
+        cleanupLiveSubscription();
+        subscribedClient = undefined;
+        subscribedRef = undefined;
+        subscribe();
+      },
+      { immediate: true },
+    );
+  });
 
   const dispose = () => {
     if (disposed) {
@@ -180,7 +186,7 @@ export function useLiveView<V extends View<any, any>>(
     }
     disposed = true;
     token++;
-    stop();
+    stop?.();
     cleanupDeferredSubscriptions();
     cleanupLiveSubscription();
     disposeResource();
