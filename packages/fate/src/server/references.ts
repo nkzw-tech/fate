@@ -5,7 +5,7 @@ import type { AnyRecord } from '../types.ts';
 import {
   cursorPlan,
   dynamicColumns,
-  filterToViewFields,
+  createProjection,
   referencePage,
   type ReferencePages,
   type ViewPlanNode,
@@ -220,16 +220,17 @@ export async function resolveReferences<Context>(
       (projections ??= []).push(() => read(path, selection, projection));
     }
     // A memo may require more fields than the client selected on this reference.
-    const mask = select.size !== selection.select.size;
+    const project =
+      !cursor && select.size !== selection.select.size
+        ? createProjection(field.view, selection.select, true)
+        : undefined;
     for (const record of records) {
       const target = targets.get(String(record.id))!;
       target.record = record;
       if (cursor) {
         continue;
       }
-      target.value = mask
-        ? filterToViewFields(record, field.view, selection.select, null, true)
-        : record;
+      target.value = project ? project(record) : record;
     }
   };
   for (const [path, selection] of root.references!) {

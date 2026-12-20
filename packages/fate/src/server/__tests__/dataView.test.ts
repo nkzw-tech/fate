@@ -41,6 +41,28 @@ test('server views filter unexposed fields from selections', async () => {
   expect(result).toEqual({ id: 'user-1', name: 'Jane' });
 });
 
+test('projecting many rows skips getters for unselected relations', async () => {
+  let reads = 0;
+  const user = dataView<UserItem>('User')({
+    id: true,
+    get manager() {
+      reads++;
+      return dataView<UserItem>('Manager')({ id: true });
+    },
+    name: true,
+  });
+  const plan = createResolver({ select: ['name'], view: user });
+  const rows = [
+    { id: '1', manager: { id: '2' }, name: 'Jane' },
+    { id: '2', manager: null, name: 'Kate' },
+  ];
+  expect(await plan.resolveMany(rows)).toEqual([
+    { id: '1', name: 'Jane' },
+    { id: '2', name: 'Kate' },
+  ]);
+  expect(reads).toBe(0);
+});
+
 type CategoryItem = {
   _count?: { posts: number };
   id: string;

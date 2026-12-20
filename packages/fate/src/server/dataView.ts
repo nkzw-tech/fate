@@ -54,6 +54,7 @@ type SelectedViewNode<Context> = {
   relations: Map<string, SelectedViewNode<Context>>;
   resolvers: Map<string, ResolverField<AnyRecord, any, Context>>;
   selectedFields: Set<string>;
+  storedColumns?: Array<string>;
   view: DataView<AnyRecord>;
   window?: ConnectionWindow;
 };
@@ -198,90 +199,83 @@ const getComputedDeps = <Context>(
   return deps;
 };
 
-export const filterToViewFields = (
-  item: unknown,
+type Project = (item: unknown) => AnyRecord;
+
+// Resolve the public shape once per plan. Only selected relations need their
+// getters evaluated, including for recursive views.
+export function createProjection(
   view: DataView<AnyRecord>,
   selectedPaths: ReadonlySet<string>,
-  prefix: string | null = null,
   maskReferences = false,
-): AnyRecord => {
-  if (!isRecord(item)) {
-    return item as AnyRecord;
-  }
-
-  const filtered: AnyRecord = {};
-  if (Object.hasOwn(item, optimisticSnapshotKey)) {
-    filtered[optimisticSnapshotKey] = item[optimisticSnapshotKey];
-  }
-
-  for (const [field, config] of Object.entries(view.fields)) {
-    const path = prefix ? `${prefix}.${field}` : field;
-
-    // The ID also belongs to nested records when masking memo-only dependencies.
-    let hasSelection =
-      (maskReferences && field === 'id' && config === true) || selectedPaths.has(path);
-
-    if (!hasSelection) {
+  prefix = '',
+): Project {
+  const fields: Array<{ field: string; project?: Project }> = [];
+  for (const field of Object.keys(view.fields)) {
+    const path = prefix + field;
+    if (
+      !selectedPaths.has(path) &&
+      !(maskReferences && field === 'id' && view.fields.id === true)
+    ) {
+      const start = path + '.';
+      let found = false;
       for (const selected of selectedPaths) {
-        if (selected.startsWith(`${path}.`)) {
-          hasSelection = true;
+        if (selected.startsWith(start)) {
+          found = true;
           break;
         }
       }
+      if (!found) {
+        continue;
+      }
     }
+    const config = view.fields[field];
+    // Embedded relations on a reference have already been projected by
+    // the target's plan. Only references can carry hidden dependencies here.
+    const child = maskReferences
+      ? isReference(config)
+        ? config.view
+        : undefined
+      : isDataViewField(config)
+        ? config
+        : undefined;
+    fields.push({
+      field,
+      project: child && createProjection(child, selectedPaths, maskReferences, path + '.'),
+    });
+  }
 
-    if (!hasSelection) {
-      continue;
+  return (item) => {
+    if (!isRecord(item)) {
+      return item as AnyRecord;
     }
-
-    if (!(field in item)) {
-      continue;
+    const filtered: AnyRecord = {};
+    if (Object.hasOwn(item, optimisticSnapshotKey)) {
+      filtered[optimisticSnapshotKey] = item[optimisticSnapshotKey];
     }
-
-    const value = item[field];
-
-    if (maskReferences) {
-      // Only references can carry hidden dependencies here. Embedded relations
-      // have already been projected by the target's own plan.
-      filtered[field] =
-        isReference(config) && isRecord(value)
-          ? filterToViewFields(value, config.view, selectedPaths, path, true)
-          : value;
-      continue;
-    }
-
-    if (isDataViewField(config)) {
-      if (isConnectionResult(value)) {
+    for (const { field, project } of fields) {
+      if (!(field in item)) {
+        continue;
+      }
+      const value = item[field];
+      if (!project) {
+        filtered[field] = value;
+      } else if (maskReferences) {
+        filtered[field] = project(value);
+      } else if (isConnectionResult(value)) {
         filtered[field] = {
           ...value,
           items: value.items.map((entry) => ({
             ...entry,
-            node: isRecord(entry.node)
-              ? (filterToViewFields(entry.node, config, selectedPaths, path) as AnyRecord)
-              : (entry.node as AnyRecord),
+            node: project(entry.node),
           })),
         } satisfies ConnectionResult<AnyRecord>;
-        continue;
-      }
-
-      if (Array.isArray(value)) {
-        filtered[field] = value.map((entry) =>
-          isRecord(entry) ? filterToViewFields(entry, config, selectedPaths, path) : entry,
-        );
-        continue;
-      }
-
-      if (isRecord(value)) {
-        filtered[field] = filterToViewFields(value, config, selectedPaths, path);
-        continue;
+      } else {
+        filtered[field] = Array.isArray(value) ? value.map(project) : project(value);
       }
     }
-
-    filtered[field] = value;
-  }
-
-  return filtered;
-};
+    return filtered;
+  };
+}
 
 export type FieldFailureHandler = (error: unknown, path: string) => unknown;
 
@@ -753,6 +747,19 @@ const checkResolverInputs = (item: unknown, select: AnyRecord, type: string, fie
   }
 };
 
+function storedColumns<Context>(node: SelectedViewNode<Context>) {
+  const columns: Array<string> = [];
+  for (const path of node.selectedFields) {
+    const dot = path.indexOf('.');
+    const key = dot < 0 ? path : path.slice(0, dot);
+    const config = node.view.fields[key];
+    if ((!config || config === true) && !node.policyOnly?.has(key)) {
+      columns.push(key);
+    }
+  }
+  return columns;
+}
+
 const resolveNode = async <Item extends AnyRecord, Context>(
   options: ResolveOptions<Item, Context>,
   cursor?: CursorInputs<Context>,
@@ -780,14 +787,9 @@ const resolveNode = async <Item extends AnyRecord, Context>(
   if (Object.hasOwn(item, optimisticSnapshotKey)) {
     result[optimisticSnapshotKey] = item[optimisticSnapshotKey];
   }
-  for (const path of node.selectedFields) {
-    const dot = path.indexOf('.');
-    const key = dot < 0 ? path : path.slice(0, dot);
-    const config = node.view.fields[key];
-    if ((!config || config === true) && !node.policyOnly?.has(key) && key in item) {
-      if (!options.prepared || !Object.hasOwn(options.prepared, key)) {
-        result[key] = item[key];
-      }
+  for (const key of (node.storedColumns ??= storedColumns(node))) {
+    if (key in item && (!options.prepared || !Object.hasOwn(options.prepared, key))) {
+      result[key] = item[key];
     }
   }
 
@@ -1060,6 +1062,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   if (projection) {
     projection.root = execution;
   }
+  let project: Project | undefined;
   const resolve = async (item: Item, references?: ReferenceValues): Promise<AnyRecord> => {
     const result = await resolveNode({
       item,
@@ -1068,7 +1071,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
       prepared: projection?.prior?.targets.get(String(item.id))?.prepared,
       prior,
     });
-    const record = filterToViewFields(result, root.view, selectedPaths);
+    const record = (project ??= createProjection(root.view, selectedPaths))(result);
     if (projection) {
       const target = projection.targets.get(String(item.id))!;
       // A source may return more columns than requested. Only reuse resolved
