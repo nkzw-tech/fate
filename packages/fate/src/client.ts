@@ -344,6 +344,22 @@ type EntityResolution = { id: EntityId; next?: EntityResolution };
 const isAccessRefusal = (error: FateRequestError) =>
   error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND';
 
+const maxPendingListEdits = 1000;
+
+type LiveInsert = {
+  connection: ConnectionMetadata;
+  cursor?: string;
+  targetCursor?: string;
+  type: Exclude<FateLiveConnectionEvent['type'], 'deleteEdge' | 'invalidate'>;
+  view: View<any, any>;
+};
+
+type ListEdit = {
+  action: InsertPosition | 'delete' | LiveInsert;
+  generation: number;
+  id: EntityId;
+};
+
 type ConnectionPageOptions = {
   direction?: 'forward' | 'backward';
   invalidation?: number;
@@ -849,6 +865,70 @@ export class FateClient<
   private uncontendedWriteGeneration: number | undefined;
   private readonly writeVersions = new Map<string, number>();
   private readonly fieldWriteVersions = new Map<EntityId, Map<string, FieldVersion>>();
+  private listEdits?: Map<string, Array<ListEdit>>;
+  private listEditCount = 0;
+
+  private recordListEdit(key: string, id: EntityId, action: ListEdit['action']) {
+    if (
+      !this.pendingNetworkRequests ||
+      this.store.isRecordingOptimistic ||
+      this.store.isPreviewing
+    ) {
+      return;
+    }
+    this.store.afterCommit(() => {
+      const edits = (this.listEdits ??= new Map());
+      if (this.listEditCount === maxPendingListEdits) {
+        // A long-running request cannot retain an unlimited stream of changes.
+        // Fall back to invalidation rather than replay an incomplete history.
+        const [oldest, changes] = edits.entries().next().value!;
+        this.listEditCount -= changes.length;
+        edits.delete(oldest);
+        const dependency = `list:${oldest}`;
+        this.acceptWrite(dependency, this.recordInvalidation(dependency));
+      }
+      this.listEditCount++;
+      let list = edits.get(key);
+      if (!list) {
+        edits.set(key, (list = []));
+      }
+      list.push({ action, generation: ++this.writeGeneration, id });
+    });
+  }
+
+  private newerListEdits(key: string, generation: number) {
+    const edits = this.listEdits?.get(key);
+    return edits && edits.at(-1)!.generation > generation ? edits : undefined;
+  }
+
+  private replayListEdits(key: string, generation: number, list: List) {
+    const edits = this.newerListEdits(key, generation);
+    if (!edits) {
+      return list;
+    }
+    for (const { action, generation: version, id } of edits) {
+      if (version <= generation) {
+        continue;
+      }
+      if (action === 'delete') {
+        list = withoutListMembers(list, id);
+      } else if (!this.store.read(id)) {
+        continue;
+      } else if (typeof action === 'string') {
+        list = this.applyListInsert(list, id, action).list;
+      } else {
+        const next = this.insertConnectionEdge(list, id, action);
+        if (!next) {
+          // The incoming window no longer contains the insertion anchor.
+          this.invalidateLiveConnection(action.view, action.connection);
+          return this.store.getListState(key) ?? list;
+        }
+        list = next;
+      }
+    }
+    return list;
+  }
+
   private undoPreviewResolution?: () => void;
 
   private acceptFieldWrite(
@@ -1270,12 +1350,16 @@ export class FateClient<
           }
           if (change.paths) {
             for (const path of change.paths) {
-              this.acceptFieldWrite(change.key, path.split('.')[0], generation, 'change');
+              // Removing an entity can update both an owner’s list and its
+              // singular relations. Only the list is an incremental edit.
+              if (!change.membership || !Array.isArray(this.store.read(change.key)?.[path])) {
+                this.acceptFieldWrite(change.key, path.split('.')[0], generation, 'change');
+              }
             }
           } else {
             this.acceptWrite(`record:${change.key}`, generation);
           }
-        } else {
+        } else if (!change.membership) {
           this.acceptWrite(`list:${change.key}`, generation);
         }
       }
@@ -2390,10 +2474,6 @@ export class FateClient<
   }
 
   private insertIntoRootLists(type: string, entityId: EntityId, insert: InsertPosition) {
-    if (insert === 'none') {
-      return;
-    }
-
     const listNames = this.rootLists.get(type);
     if (!listNames) {
       return;
@@ -2405,6 +2485,7 @@ export class FateClient<
         continue;
       }
 
+      this.recordListEdit(key, entityId, insert);
       const next = this.applyListInsert(listState, entityId, insert).list;
       if (next === listState) {
         continue;
@@ -2609,7 +2690,7 @@ export class FateClient<
   }
 
   /** @internal Apply membership changes in the caller's optimistic transaction. */
-  removeMutationTargets(targets: ReadonlyArray<ResolvedRemoval> | undefined, confirmed = false) {
+  removeMutationTargets(targets: ReadonlyArray<ResolvedRemoval> | undefined) {
     for (const { list, node } of targets ?? []) {
       const owner = list.root ? list.owner : this.resolveEntityId(list.owner);
       const target =
@@ -2617,13 +2698,7 @@ export class FateClient<
           ? list
           : { ...list, key: getListKey(owner, list.field, list.hash), owner };
       const entityId = this.resolveEntityId(node);
-      if (confirmed && !this.store.isPreviewing) {
-        const generation = this.recordInvalidation(`list:${target.key}`);
-        this.acceptWrite(`list:${target.key}`, generation);
-        this.withWriteGeneration(generation, () => this.deleteConnectionEdge(target, entityId));
-      } else {
-        this.deleteConnectionEdge(target, entityId);
-      }
+      this.deleteConnectionEdge(target, entityId);
     }
   }
 
@@ -2723,12 +2798,15 @@ export class FateClient<
         continue;
       }
       const previous = this.store.getListState(list.key) ?? { ids: [], unloaded: true };
+      this.recordListEdit(list.key, entityId, position);
       const { list: next } = this.applyListInsert(previous, entityId, position);
       if (next !== previous) {
-        this.store.setList(list.key, next);
-        if (!next.unloaded) {
-          this.syncNestedConnectionOwnerField(list, entityId, next, 'insert');
-        }
+        this.store.editList(() => {
+          this.store.setList(list.key, next);
+          if (!next.unloaded) {
+            this.syncNestedConnectionOwnerField(list, entityId, next, 'insert');
+          }
+        });
       }
     }
   }
@@ -3166,7 +3244,14 @@ export class FateClient<
         this.store.deleteRecord(entityId, next);
         deleted.add(entityId);
       }
-      this.store.removeReferencesToMany(deleted, this.viewDataCache);
+      if (this.pendingNetworkRequests && !this.store.isRecordingOptimistic) {
+        for (const id of deleted) {
+          for (const key of this.store.getListKeysForEntity(id)) {
+            this.recordListEdit(key, id, 'delete');
+          }
+        }
+      }
+      this.store.editList(() => this.store.removeReferencesToMany(deleted, this.viewDataCache));
       return deleted;
     });
   }
@@ -4221,15 +4306,26 @@ export class FateClient<
       if (!this.canReferenceEntity(entityId, nodeRecord)) {
         return;
       }
-      this.insertConnectionEdge(
-        connection.key,
-        entityId,
-        event.edge.cursor,
-        event.type,
-        event.targetCursor,
-        view,
+      const list = this.store.getListState(connection.key) ?? { ids: [] };
+      const action = {
         connection,
-      );
+        cursor: event.edge.cursor,
+        targetCursor: event.targetCursor,
+        type: event.type,
+        view,
+      };
+      const next = this.insertConnectionEdge(list, entityId, action);
+      if (!next) {
+        this.invalidateLiveConnection(view, connection);
+        return;
+      }
+      this.recordListEdit(connection.key, entityId, action);
+      this.store.editList(() => {
+        if (next !== list) {
+          this.store.setList(connection.key, next);
+        }
+        this.syncNestedConnectionOwnerField(connection, entityId, next, 'insert');
+      });
     });
   }
 
@@ -4263,29 +4359,22 @@ export class FateClient<
   }
 
   private deleteConnectionEdge(connection: ConnectionMetadata, entityId: EntityId) {
-    const listState = this.store.getListState(connection.key);
-    if (!listState) {
-      this.syncNestedConnectionOwnerField(connection, entityId, undefined, 'delete');
-      return;
-    }
-
-    const next = withoutListMembers(listState, entityId);
-    if (!areListStatesEqual(listState, next)) {
-      this.store.setList(connection.key, next);
-    }
-    this.syncNestedConnectionOwnerField(connection, entityId, next, 'delete');
+    this.recordListEdit(connection.key, entityId, 'delete');
+    this.store.editList(() => {
+      const listState = this.store.getListState(connection.key);
+      const next = listState && withoutListMembers(listState, entityId);
+      if (next && !areListStatesEqual(listState, next)) {
+        this.store.setList(connection.key, next);
+      }
+      this.syncNestedConnectionOwnerField(connection, entityId, next, 'delete');
+    });
   }
 
   private insertConnectionEdge(
-    key: string,
+    listState: List,
     entityId: EntityId,
-    cursor: string | undefined,
-    type: Exclude<FateLiveConnectionEvent['type'], 'deleteEdge' | 'invalidate'>,
-    targetCursor: string | undefined,
-    view: View<any, any>,
-    connection: ConnectionMetadata,
-  ) {
-    const listState = this.store.getListState(key) ?? { ids: [] };
+    { connection, cursor, targetCursor, type }: LiveInsert,
+  ): List | undefined {
     const isAppendEvent = type === 'appendEdge' || type === 'appendNode';
     const isPrependEvent = type === 'prependEdge' || type === 'prependNode';
 
@@ -4293,8 +4382,7 @@ export class FateClient<
       (isAppendEvent && listState.pendingAfterIds?.includes(entityId)) ||
       (isPrependEvent && listState.pendingBeforeIds?.includes(entityId))
     ) {
-      this.syncNestedConnectionOwnerField(connection, entityId, listState, 'insert');
-      return;
+      return listState;
     }
 
     // An append or prepend can echo a local insertion. Only a targeted
@@ -4321,11 +4409,7 @@ export class FateClient<
                 : listState.cursors,
             };
 
-      if (nextListState !== listState) {
-        this.store.setList(key, nextListState);
-      }
-      this.syncNestedConnectionOwnerField(connection, entityId, nextListState, 'insert');
-      return;
+      return nextListState;
     }
 
     const withoutExisting = withoutListMembers(listState, entityId);
@@ -4356,9 +4440,7 @@ export class FateClient<
           const nextListState = isAppendEvent
             ? { ...next, [after]: [...(next[after] ?? []), entityId] }
             : { ...next, [before]: [entityId, ...(next[before] ?? [])] };
-          this.store.setList(key, nextListState);
-          this.syncNestedConnectionOwnerField(connection, entityId, nextListState, 'insert');
-          return;
+          return nextListState;
         }
         visible = true;
       }
@@ -4366,7 +4448,6 @@ export class FateClient<
 
     const index = this.getConnectionInsertIndex(withoutExisting, type, targetCursor);
     if (index == null) {
-      this.invalidateLiveConnection(view, connection);
       return;
     }
     const ids = [...withoutExisting.ids];
@@ -4400,8 +4481,7 @@ export class FateClient<
       liveAfterIds: removeListId(withoutExisting.liveAfterIds, entityId),
       liveBeforeIds: removeListId(withoutExisting.liveBeforeIds, entityId),
     };
-    this.store.setList(key, nextListState);
-    this.syncNestedConnectionOwnerField(connection, entityId, nextListState, 'insert');
+    return nextListState;
   }
 
   private syncNestedConnectionOwnerField(
@@ -4496,6 +4576,8 @@ export class FateClient<
   }
 
   private mergeListState(
+    key: string,
+    generation: number,
     previous: List | undefined,
     incomingIds: ReadonlyArray<EntityId>,
     incomingCursors: ReadonlyArray<string | undefined>,
@@ -4735,7 +4817,7 @@ export class FateClient<
         initialPageSize = undefined;
       }
     }
-    return {
+    return this.replayListEdits(key, generation, {
       acknowledgedInsertions,
       afterCursor: keepLeading ? previousWindow?.afterCursor : options.after,
       backwardPageLimit:
@@ -4759,7 +4841,7 @@ export class FateClient<
       pendingBeforeIds: dropCanonicalListIds(previous?.pendingBeforeIds, ids),
       stale: previous?.stale,
       windows: previous?.windows,
-    };
+    });
   }
 
   registerPendingOptimisticMutation(
@@ -5083,6 +5165,8 @@ export class FateClient<
           receivedPage = { cursors: incomingCursors, ids: incomingIds, pagination };
           const previous = replacing ? undefined : this.store.getListState(connection.key);
           const nextListState = this.mergeListState(
+            connection.key,
+            generation,
             previous,
             incomingIds,
             incomingCursors,
@@ -5158,7 +5242,12 @@ export class FateClient<
         throwIfAborted(recoverySignal);
         this.assertPersistenceActive();
         if (!result?.items) {
-          if (result === null && replacing && acceptsList()) {
+          if (
+            result === null &&
+            replacing &&
+            acceptsList() &&
+            !this.newerListEdits(connection.key, generation)
+          ) {
             this.rootValues.set(listVersionKey, null);
             this.restoredRoots.delete(`value:${listVersionKey}`);
             applyResponse(() => this.store.restoreList(connection.key));
@@ -6698,6 +6787,10 @@ export class FateClient<
         return await this.withPersistenceLifecycle(request);
       } finally {
         this.pendingNetworkRequests -= 1;
+        if (!this.pendingNetworkRequests && this.listEdits) {
+          this.listEdits = undefined;
+          this.listEditCount = 0;
+        }
         this.clearWriteVersionsIfIdle();
         this.persistenceRuntime?.changed();
       }
@@ -7937,7 +8030,11 @@ export class FateClient<
       if (connection === null) {
         const acceptList = this.acceptWrite(listKey, generation);
         const stale = this.store.getListState(item.listKey)?.stale;
-        if (acceptList && !(stale && getPaginationArgsInfo(item.argsPayload).hasCursorArg)) {
+        if (
+          acceptList &&
+          !this.newerListEdits(item.listKey, generation) &&
+          !(stale && getPaginationArgsInfo(item.argsPayload).hasCursorArg)
+        ) {
           this.rootValues.set(listKey, null);
           this.restoredRoots.delete(`value:list:${item.listKey}`);
           if (stale) {
@@ -7986,7 +8083,7 @@ export class FateClient<
           const previous = this.store.getListState(item.listKey);
           this.store.setList(
             item.listKey,
-            this.mergeListState(previous, ids, cursors, pagination, {
+            this.mergeListState(item.listKey, generation, previous, ids, cursors, pagination, {
               ...getPaginationMergeInfo(item.argsPayload),
               refreshStale: true,
               replace: true,
@@ -8444,6 +8541,7 @@ export class FateClient<
         if (value === null) {
           if (
             acceptList &&
+            !this.newerListEdits(listKey, generation) &&
             !(refreshStale && getPaginationArgsInfo(fieldArgs?.value).hasCursorArg)
           ) {
             setRecordValue(result, storageKey, null);
@@ -8601,7 +8699,7 @@ export class FateClient<
           const nextListState =
             preserveWindow && previousList && !mergeWindowMetadata
               ? previousList
-              : this.mergeListState(previousList, ids, cursors, pagination, {
+              : this.mergeListState(listKey, generation, previousList, ids, cursors, pagination, {
                   ...mergeInfo,
                   // A versioned owner can supply the whole array without pagination flags.
                   completeSnapshot: snapshot !== undefined && array && mergeInfo.pageLimit == null,
@@ -8839,9 +8937,13 @@ export class FateClient<
         this.store.merge(entityId, result, coverage, replacedPaths),
       );
     }
-    this.linkParentLists(type, entityId, result, insert ?? 'none');
-    if (!pathPrefix && insert) {
-      this.insertIntoRootLists(type, entityId, insert);
+    if (insert && insert !== 'none') {
+      this.store.editList(() => {
+        this.linkParentLists(type, entityId, result, insert);
+        if (!pathPrefix) {
+          this.insertIntoRootLists(type, entityId, insert);
+        }
+      });
     }
     return entityId;
   }
@@ -8852,10 +8954,6 @@ export class FateClient<
     record: AnyRecord,
     insert: InsertPosition,
   ) {
-    if (insert === 'none') {
-      return;
-    }
-
     const parents = this.parentLists.get(type);
     if (!parents) {
       return;
@@ -8887,6 +8985,7 @@ export class FateClient<
       this.viewDataCache.invalidate(parentId);
 
       const defaultListKey = getListKey(parentId, parent.field);
+      this.recordListEdit(defaultListKey, entityId, insert);
       const defaultListState = this.store.getListState(defaultListKey);
       let nextField: typeof current;
       if (defaultListState) {
@@ -8919,6 +9018,7 @@ export class FateClient<
         .filter(([key]) => key !== defaultListKey);
 
       for (const [listKey, listState] of registeredLists) {
+        this.recordListEdit(listKey, entityId, insert);
         const nextListState = this.applyListInsert(listState, entityId, insert).list;
         if (nextListState === listState) {
           continue;

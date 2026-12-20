@@ -613,7 +613,7 @@ export function prepareMutation(
     return {
       commit: (_result: unknown) =>
         finish(() => {
-          client.removeMutationTargets(remove, true);
+          client.removeMutationTargets(remove);
           client.invalidateMutationTargets(command);
         }),
       entityId: null,
@@ -815,7 +815,7 @@ export function prepareMutation(
             if (deleteRecord && id != null && deletionRevision === undefined) {
               client.deleteRecord(entity, id);
             }
-            client.removeMutationTargets(remove, true);
+            client.removeMutationTargets(remove);
             client.invalidateMutationTargets(command);
           }),
         );

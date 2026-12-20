@@ -246,7 +246,7 @@ test.each([true, false])(
   },
 );
 
-test('a cursor page in flight cannot put a removed node back', async () => {
+test('a cursor page in flight adds other rows without putting a removed node back', async () => {
   const { client, fetchList, mutate } = setup();
   fetchList.mockResolvedValueOnce({
     ...page('1', '2'),
@@ -267,5 +267,8 @@ test('a cursor page in flight cannot put a removed node back', async () => {
   });
   older.resolve(page('1', '3'));
   await pending;
-  expect(client.getRequestResult(request).posts.items.map(({ node }) => node.id)).toEqual(['2']);
+  expect(client.getRequestResult(request).posts.items.map(({ node }) => node.id)).toEqual([
+    '2',
+    '3',
+  ]);
 });

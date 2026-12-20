@@ -120,6 +120,8 @@ export type StoreChange =
       referencesChanged: boolean;
     }>;
 
+type PublishedChange = StoreChange & { membership?: true };
+
 const listKeySeparator = ' __fate__ ';
 
 type ListKeyParts = Readonly<{ field: string; hash?: string; ownerId: EntityId }>;
@@ -596,7 +598,7 @@ export class Store {
 
   constructor(
     private readonly onRebase?: (ids: ReadonlySet<EntityId>, lists: ReadonlySet<string>) => void,
-    private readonly onChange?: (change: StoreChange, owner?: ListKeyParts | null) => void,
+    private readonly onChange?: (change: PublishedChange, owner?: ListKeyParts | null) => void,
   ) {}
 
   private transactionSnapshots: Snapshots | undefined;
@@ -794,7 +796,23 @@ export class Store {
     }
   }
 
-  private publishChange(change: StoreChange, owner?: ListKeyParts | null) {
+  private editingList = false;
+
+  /** @internal Record incremental edge changes even when a transaction defers notification. */
+  editList(apply: () => void) {
+    const previous = this.editingList;
+    this.editingList = true;
+    try {
+      apply();
+    } finally {
+      this.editingList = previous;
+    }
+  }
+
+  private publishChange(change: PublishedChange, owner?: ListKeyParts | null) {
+    if (this.editingList) {
+      change.membership = true;
+    }
     this.afterCommit(() => this.onChange?.(change, owner));
   }
 
