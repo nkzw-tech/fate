@@ -15,6 +15,7 @@ import {
   createTableRelationsHelpers,
   extractTablesRelationalConfig,
   getTableColumns,
+  getTableName,
   gt,
   inArray,
   is,
@@ -583,6 +584,23 @@ const createDrizzleViewConfigs = ({
   }));
 };
 
+const getJoinColumns = (
+  metadata: DrizzleSchemaMetadata,
+  relation: TableRelationalConfig['relations'][string],
+) => {
+  const { fields, references } = normalizeRelation(
+    metadata.schema,
+    metadata.tableNamesMap,
+    relation,
+  );
+  if (fields.length !== 1 || references.length !== 1) {
+    throw new Error(
+      `Drizzle relation ${getTableName(relation.sourceTable)}.${relation.fieldName} requires a single-column key. Use a custom source for composite keys.`,
+    );
+  }
+  return { field: fields[0], reference: references[0] };
+};
+
 const inferDirectRelation = ({
   field,
   metadata,
@@ -602,11 +620,10 @@ const inferDirectRelation = ({
     return null;
   }
 
-  const normalized = normalizeRelation(metadata.schema, metadata.tableNamesMap, relation);
-
+  const join = getJoinColumns(metadata, relation);
   return {
-    foreignKey: getColumnKey(targetTableConfig.columns, normalized.references[0] as AnyColumn),
-    localKey: getColumnKey(sourceTableConfig.columns, normalized.fields[0] as AnyColumn),
+    foreignKey: getColumnKey(targetTableConfig.columns, join.reference),
+    localKey: getColumnKey(sourceTableConfig.columns, join.field),
   };
 };
 
@@ -664,13 +681,7 @@ const inferHiddenCountRelation = ({
     return null;
   }
 
-  const normalized = normalizeRelation(metadata.schema, metadata.tableNamesMap, relation);
-  const localColumn = normalized.fields[0] as AnyColumn | undefined;
-  const foreignColumn = normalized.references[0] as AnyColumn | undefined;
-
-  if (!localColumn || !foreignColumn) {
-    return null;
-  }
+  const { field: localColumn, reference: foreignColumn } = getJoinColumns(metadata, relation);
 
   for (const [index, targetConfig] of viewConfigs.entries()) {
     const targetTableConfig = getTableConfigIfAvailable({ config: targetConfig, metadata });
@@ -710,33 +721,18 @@ const inferManyToManyRelation = ({
       continue;
     }
 
-    let sourceJoin: { field: AnyColumn; reference: AnyColumn } | null = null;
-    let targetJoin: { field: AnyColumn; reference: AnyColumn } | null = null;
-
-    for (const relation of Object.values(joinTableConfig.relations)) {
-      let normalized;
-      try {
-        normalized = normalizeRelation(metadata.schema, metadata.tableNamesMap, relation);
-      } catch {
-        continue;
-      }
-      const fieldColumn = normalized.fields[0] as AnyColumn | undefined;
-      const referenceColumn = normalized.references[0] as AnyColumn | undefined;
-
-      if (!fieldColumn || !referenceColumn) {
-        continue;
-      }
-
-      if (includesColumn(sourceTableConfig.columns, referenceColumn)) {
-        sourceJoin = { field: fieldColumn, reference: referenceColumn };
-      } else if (includesColumn(targetTableConfig.columns, referenceColumn)) {
-        targetJoin = { field: fieldColumn, reference: referenceColumn };
-      }
-    }
-
-    if (!sourceJoin || !targetJoin) {
+    const relations = Object.values(joinTableConfig.relations);
+    const source = relations.findLast(
+      (relation) => relation.referencedTable === sourceConfig.table,
+    );
+    const target = relations.findLast(
+      (relation) => relation.referencedTable === targetConfig.table,
+    );
+    if (!source || !target || source === target) {
       continue;
     }
+    const sourceJoin = getJoinColumns(metadata, source);
+    const targetJoin = getJoinColumns(metadata, target);
 
     const joinTable = metadata.fullSchema[joinTableConfig.tsName];
     if (!isTable(joinTable)) {

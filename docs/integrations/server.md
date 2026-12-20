@@ -693,6 +693,8 @@ export const fate = createDrizzleFate<AppContext, typeof procedure>({
 });
 ```
 
+Drizzle joins require one column on each side, including joins used for counts and both legs of a many-to-many relation. Registration fails if an inferred join uses a composite key. Use a custom source that matches all key columns for those relations.
+
 The Drizzle adapter loads the selected fields and relations for you. By default,
 nested pagination queries each parent separately. On databases that support
 window functions, set `nestedPaginationBatching: true` to group parents into
