@@ -36,6 +36,11 @@ app.use(
   trpcServer({
     createContext: (_, context) => createContext({ context }),
     maxBatchSize: 32,
+    onError({ error }) {
+      if (process.env.NODE_ENV === 'development' && error.code === 'INTERNAL_SERVER_ERROR') {
+        console.error(error);
+      }
+    },
     router: appRouter,
   }),
 );
