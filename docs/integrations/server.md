@@ -252,6 +252,8 @@ A server `memo` can select a field through a chain of references, such as `field
 
 When several components read individual records, the native client can send their operations in one HTTP request. Prisma and Drizzle combine matching `byId` operations into one `byIds` lookup per source, selection and set of arguments. Drizzle splits large SQLite lookups to stay within D1’s [parameter limit](https://developers.cloudflare.com/d1/platform/limits/). Each operation receives its rows in the requested order and runs its own field checks. Requests containing a mutation skip this optimization.
 
+Aliases on the same mixed-list member can also share a lookup when the source, selection, arguments and selected columns match. Each alias still runs its own field authorization and resolution. Dynamic selections with nested ORM filters run separately.
+
 Custom sources can opt in when their backend supports bulk lookups.
 
 ```ts
@@ -314,6 +316,10 @@ Native request batches and live control POSTs require `Content-Type: application
 
 By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The native client batches reads and mutations separately. Each batch has its own limits.
 
+A native or Void request can submit up to 1,000 IDs across all `byId` operations, including duplicates. Set `maxIds` on `createFateServer` to change this limit. The server rejects the whole request with HTTP 413 and `BAD_REQUEST` before creating context or running a resolver. Split larger reads at the call site. The server never truncates the list of IDs.
+
+Generated tRPC procedures enforce the same default per `byId` call. Set `maxIds` on `createPrismaFate`, `createDrizzleFate` or `createSourceProcedures` to adjust it. A tRPC HTTP batch can contain multiple calls.
+
 ### Validating query and list arguments
 
 On native and Void servers, add an optional `args` schema to a custom query or list in `createFateServer`. This uses the same validation as a mutation's `input`. You can use any Standard Schema validator or an object with a `parse(value)` method. Both can be asynchronous.
@@ -368,7 +374,7 @@ fate skips `FateRequestError` and `FateFieldError`. It doesn't log by default, w
 
 ### Limiting request complexity
 
-Even without a cost estimate, native requests and live controls allow at most 64 fields per path and 16,384 path segments per operation, counting repeated paths. Mixed lists enforce the same structural limits and allow at most 64 separate alias groups per member type. Split larger selections across requests.
+Even without a cost estimate, native requests and live controls allow at most 64 fields per path and 16,384 path segments per operation, counting repeated paths. Mixed lists enforce the same structural limits. Each read operation can use up to 64 alias groups across all mixed-list members and nested reads. A group contains fields that can be requested together without conflicting aliases. Selections without aliases don't use this budget. Split larger selections across requests.
 
 A page size limit applies to each list separately. A request for 100 posts with 100 comments each can still return 10,000 comments. Set `complexity` on `createFateServer` to limit the combined work of a native HTTP request, including requests through [Void](/integrations/void#server-setup).
 

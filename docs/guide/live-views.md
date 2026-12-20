@@ -77,12 +77,20 @@ app.all('/fate/*', createHonoFateHandler(fate));
 
 If a client falls behind, fate closes its connection after 1,000 queued events. You can change the limit with `maxQueueSize`. Set `maxConnections` to limit simultaneous native streams per server instance. When full, the server refuses additional streams with HTTP 503. By default there is no connection limit.
 
+Each stream allows 250 active or pending subscriptions by default. Set `maxSubscriptions` to change this limit. If a stream is full, fate rejects only the new subscription with `BAD_REQUEST`. Existing subscriptions keep receiving updates. The native client reports the refusal through `onLiveError` and leaves the last data in the store.
+
+A native server runs up to 16 live event reads at once across all streams. Set `maxConcurrentReads` to match the capacity of your data source. Each stream can use up to two slots. A slot stays occupied until the read settles, even if the client disconnects. Configure timeouts on the underlying data source.
+
+Independent updates can arrive out of order. Updates to the same record or list stay in order. Nested selections may touch other records, so they run in stream order and can delay later updates. Heartbeats continue while reads are pending. These settings apply to native HTTP streams. Void manages its own live connections.
+
 ```tsx
 export const fate = createFateServer<AppContext>({
   live: {
     bus: live,
+    maxConcurrentReads: 8,
     maxConnections: 1000,
     maxQueueSize: 500,
+    maxSubscriptions: 100,
   },
   roots: Root,
   sources,
