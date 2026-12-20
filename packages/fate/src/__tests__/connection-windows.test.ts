@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vite-plus/test';
+import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { alias } from '../alias.ts';
 import { createClient } from '../client.ts';
 import { defer, isDeferred } from '../defer.ts';
@@ -10,7 +10,12 @@ import { mutation } from '../mutation.ts';
 import { FateRequestError } from '../protocol.ts';
 import { clientRoot } from '../root.ts';
 import type { Transport } from '../transport.ts';
-import { ConnectionTag, type ConnectionMetadata, type ViewSelection } from '../types.ts';
+import {
+  ConnectionTag,
+  type ConnectionMetadata,
+  type Pagination,
+  type ViewSelection,
+} from '../types.ts';
 import { view } from '../view.ts';
 
 type Item = { __typename: 'Item'; id: string; name: string };
@@ -686,6 +691,136 @@ test.each([false, true])(
     const loaded = client.getRequestResult(selection(2)).items;
     expect(loaded.items.map(({ node }) => node.id)).toEqual(['1', '2', '3', '4']);
     expect(loaded.pagination).toMatchObject({ hasNext: false, hasPrevious: false });
+  },
+);
+
+const openLiveList = async (
+  args: { first: number } | { last: number },
+  initial: Array<string>,
+  pagination: Pagination = { hasNext: false, hasPrevious: false },
+) => {
+  const { client, fetchList, mutate, subscribeConnection } = setup();
+  fetchList.mockResolvedValueOnce({ items: page(initial).items, pagination });
+  const selection = { items: { args, list: Selection } };
+  const { items } = await client.request(selection);
+  const metadata = windowMetadata(items);
+  const reader = createConnectionReader(client, metadata);
+  onTestFinished(client.subscribeLiveListView(ItemView, metadata));
+  const { onEvent } = subscribeConnection.mock.calls[0][5];
+  return {
+    client,
+    fetchList,
+    ids: () => client.getRequestResult(selection).items.items.map(({ node }) => node.id),
+    items,
+    mutate,
+    publish: (id: string, prepend: boolean) =>
+      onEvent({
+        edge: { node: { __typename: 'Item', id, name: id } },
+        nodeType: 'Item',
+        type: prepend ? 'prependNode' : 'appendNode',
+      }),
+    reader,
+  };
+};
+
+test.each([true, false])(
+  'a full live list resumes at the nearest cursor across cursorless nodes (prepend: %s)',
+  async (prepend) => {
+    const args = prepend ? { first: 3 } : { last: 3 };
+    const { fetchList, ids, publish, reader } = await openLiveList(args, ['3', '4']);
+    fetchList.mockResolvedValueOnce(page(prepend ? ['1', '2'] : ['5', '6'], false));
+    publish(prepend ? '2' : '5', prepend);
+    publish(prepend ? '1' : '6', prepend);
+    expect(fetchList).toHaveBeenCalledOnce();
+    expect(ids()).toEqual(prepend ? ['2', '3', '4'] : ['3', '4', '5']);
+    await reader.load(ItemView, prepend ? 'backward' : 'forward');
+    expect(fetchList.mock.calls[1][2]).toMatchObject(prepend ? { before: '3' } : { after: '4' });
+    expect(ids()).toEqual(prepend ? ['1', '2', '3', '4'] : ['3', '4', '5', '6']);
+  },
+);
+
+test('a live append preserves the server cursor for an unloaded page', async () => {
+  const { publish, reader } = await openLiveList({ first: 2 }, ['1', '2'], {
+    hasNext: true,
+    hasPrevious: false,
+    nextCursor: 'opaque',
+  });
+  publish('4', false);
+  expect(reader.getSnapshot()?.pagination?.nextCursor).toBe('opaque');
+});
+
+test.each([true, false])(
+  'an empty live list can restart pagination in its original direction (backward: %s)',
+  async (backward) => {
+    const args = backward ? { last: 2 } : { first: 2 };
+    const { fetchList, ids, publish, reader } = await openLiveList(args, []);
+    const initial = page(backward ? ['2', '3'] : ['1', '2'], !backward);
+    initial.pagination.hasPrevious = backward;
+    fetchList
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(page([backward ? '1' : '3'], false));
+    for (const id of backward ? ['3', '2', '1'] : ['1', '2', '3']) {
+      publish(id, backward);
+    }
+    expect(fetchList).toHaveBeenCalledOnce();
+    expect(ids()).toEqual(backward ? ['2', '3'] : ['1', '2']);
+    const direction = backward ? 'backward' : 'forward';
+    await reader.load(ItemView, direction);
+    expect(fetchList.mock.calls[1][2]).toEqual(args);
+    await reader.load(ItemView, direction);
+    expect(ids()).toEqual(['1', '2', '3']);
+  },
+);
+
+test.each([true, false])(
+  'cursorless events opposite the load direction stay visible through a local insertion (prepend: %s)',
+  async (prepend) => {
+    const args = prepend ? { first: 2 } : { last: 2 };
+    const { client, fetchList, ids, items, mutate, publish } = await openLiveList(args, []);
+    for (const id of ['1', '2', '3']) {
+      publish(id, prepend);
+    }
+    mutate.mockResolvedValue({ __typename: 'Item', id: '4', name: 'Four' });
+    await client.mutations.add({
+      input: { name: 'Four' },
+      insert: { into: items, position: prepend ? 'before' : 'after' },
+      view: ItemView,
+    });
+    publish('4', prepend);
+    expect(fetchList).toHaveBeenCalledOnce();
+    expect(ids()).toEqual(prepend ? ['4', '3', '2', '1'] : ['1', '2', '3', '4']);
+  },
+);
+
+test.each([true, false])(
+  'a zero-sized live page stays empty with cursorless items (prepend: %s)',
+  async (prepend) => {
+    const { fetchList, ids, publish } = await openLiveList(
+      prepend ? { first: 0 } : { last: 0 },
+      [],
+    );
+    publish('1', prepend);
+    expect(ids()).toEqual([]);
+    expect(fetchList).toHaveBeenCalledOnce();
+  },
+);
+
+test.each(['before', 'after'] as const)(
+  'live echoes preserve a %s insertion and the order of existing rows',
+  async (position) => {
+    const { client, ids, items, mutate, publish } = await openLiveList({ first: 2 }, ['1', '2']);
+    mutate.mockResolvedValue({ __typename: 'Item', id: 'new', name: 'New' });
+    await client.mutations.add({
+      input: { name: 'New' },
+      insert: { into: items, position },
+      view: ItemView,
+    });
+    const prepend = position === 'before';
+    const expected = prepend ? ['new', '1', '2'] : ['1', '2', 'new'];
+    expect(ids()).toEqual(expected);
+    publish('new', prepend);
+    publish(prepend ? '2' : '1', prepend);
+    expect(ids()).toEqual(expected);
   },
 );
 

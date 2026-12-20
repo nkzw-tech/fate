@@ -202,7 +202,9 @@ export function PostCard({ post: postRef }: { post: ViewRef<'Post'> }) {
 
 The hook returns the same tuple as `useListView`: items, `loadNext`, and `loadPrevious`. Live events append, prepend, insert, or delete edges from one connection without deleting the underlying records.
 
-By default, new items at an unloaded end of a list wait for pagination. For a chat or activity feed, use `append: 'visible'` to show new messages immediately:
+By default, new items at an unloaded end of a list wait for pagination. If a live item has no cursor, fate resumes from the nearest available cursor. If the list has no cursor and can't load in that direction, fate shows the item immediately. Appending or prepending an item already on screen keeps it in place, including items added by a mutation.
+
+For a chat or activity feed, use `append: 'visible'` to show new messages immediately.
 
 ```tsx
 const MessageConnectionView = {

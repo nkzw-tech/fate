@@ -562,15 +562,6 @@ const getConnectionPageLimit = (args: AnyRecord | undefined, direction: 'forward
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 };
 
-const isConnectionWindowFull = (
-  listState: List,
-  connection: ConnectionMetadata,
-  direction: 'forward' | 'backward',
-) => {
-  const limit = getConnectionPageLimit(connection.args, direction);
-  return limit != null && listState.ids.length >= limit;
-};
-
 const hasConnectionCursorCoverage = (
   listState: List,
   args: AnyRecord | undefined,
@@ -650,32 +641,27 @@ const getPaginationMergeInfo = (args: AnyRecord | undefined, continuation = fals
   };
 };
 
-const getConnectionBoundaryCursor = (
-  listState: List,
-  direction: 'forward' | 'backward',
-): string | undefined => {
-  if (!listState.cursors || listState.cursors.length === 0) {
-    return undefined;
-  }
-
-  return direction === 'forward' ? listState.cursors.at(-1) : listState.cursors[0];
-};
-
-const markConnectionPageAvailable = (listState: List, direction: 'forward' | 'backward'): List => {
+const markConnectionPageAvailable = (listState: List, direction: 'forward' | 'backward') => {
   const pagination = {
     hasNext: Boolean(listState.pagination?.hasNext),
     hasPrevious: Boolean(listState.pagination?.hasPrevious),
     nextCursor: listState.pagination?.nextCursor,
     previousCursor: listState.pagination?.previousCursor,
   };
-  const cursor = getConnectionBoundaryCursor(listState, direction);
-
+  // Live nodes can lack cursors. Resume at the nearest known edge and
+  // let the page merge reconcile any overlap with those nodes.
   if (direction === 'forward') {
+    if (!pagination.hasNext || pagination.nextCursor === undefined) {
+      pagination.nextCursor =
+        listState.cursors?.findLast((cursor) => cursor !== undefined) ?? pagination.nextCursor;
+    }
     pagination.hasNext = true;
-    pagination.nextCursor = cursor ?? pagination.nextCursor;
   } else {
+    if (!pagination.hasPrevious || pagination.previousCursor === undefined) {
+      pagination.previousCursor =
+        listState.cursors?.find((cursor) => cursor !== undefined) ?? pagination.previousCursor;
+    }
     pagination.hasPrevious = true;
-    pagination.previousCursor = cursor ?? pagination.previousCursor;
   }
 
   return {
@@ -4302,8 +4288,6 @@ export class FateClient<
     const listState = this.store.getListState(key) ?? { ids: [] };
     const isAppendEvent = type === 'appendEdge' || type === 'appendNode';
     const isPrependEvent = type === 'prependEdge' || type === 'prependNode';
-    const appendMode = connection.live?.append ?? 'edge';
-    const prependMode = connection.live?.prepend ?? 'edge';
 
     if (
       (isAppendEvent && listState.pendingAfterIds?.includes(entityId)) ||
@@ -4313,28 +4297,28 @@ export class FateClient<
       return;
     }
 
-    const visibleIndex = listState.ids.indexOf(entityId);
-    const isVisibleAppendEvent = isAppendEvent && appendMode === 'visible';
-    const isVisiblePrependEvent = isPrependEvent && prependMode === 'visible';
-    if (visibleIndex >= 0 && (isVisibleAppendEvent || isVisiblePrependEvent)) {
+    // An append or prepend can echo a local insertion. Only a targeted
+    // insert should move an existing row.
+    const visibleIndex = isAppendEvent || isPrependEvent ? listState.ids.indexOf(entityId) : -1;
+    if (visibleIndex >= 0) {
       const acknowledge =
         !listState.acknowledgedInsertions?.includes(entityId) &&
         (listState.insertedBeforeIds?.includes(entityId) ||
           listState.insertedAfterIds?.includes(entityId));
+      const updateCursor = cursor !== undefined && cursor !== listState.cursors?.[visibleIndex];
       const nextListState =
-        cursor === undefined && !acknowledge
+        !updateCursor && !acknowledge
           ? listState
           : {
               ...listState,
               acknowledgedInsertions: acknowledge
                 ? [...(listState.acknowledgedInsertions ?? []), entityId]
                 : listState.acknowledgedInsertions,
-              cursors:
-                cursor === undefined
-                  ? listState.cursors
-                  : listState.ids.map((_, index) =>
-                      index === visibleIndex ? cursor : listState.cursors?.[index],
-                    ),
+              cursors: updateCursor
+                ? listState.ids.map((_, index) =>
+                    index === visibleIndex ? cursor : listState.cursors?.[index],
+                  )
+                : listState.cursors,
             };
 
       if (nextListState !== listState) {
@@ -4345,71 +4329,39 @@ export class FateClient<
     }
 
     const withoutExisting = withoutListMembers(listState, entityId);
-    const keepLiveBeforeHidden =
-      isPrependEvent &&
-      prependMode !== 'visible' &&
-      (Boolean(withoutExisting.pagination?.hasPrevious) ||
-        isConnectionWindowFull(withoutExisting, connection, 'backward'));
-    const keepLiveAfterHidden =
-      isAppendEvent &&
-      appendMode !== 'visible' &&
-      (Boolean(withoutExisting.pagination?.hasNext) ||
-        isConnectionWindowFull(withoutExisting, connection, 'forward'));
-    const keepVisibleBeforePending =
-      isPrependEvent &&
-      prependMode === 'visible' &&
-      (withoutExisting.pagination?.hasPrevious === true ||
-        (withoutExisting.pagination?.hasPrevious === undefined &&
-          isConnectionWindowFull(withoutExisting, connection, 'backward')));
-    const keepVisibleAfterPending =
-      isAppendEvent &&
-      appendMode === 'visible' &&
-      (withoutExisting.pagination?.hasNext === true ||
-        (withoutExisting.pagination?.hasNext === undefined &&
-          isConnectionWindowFull(withoutExisting, connection, 'forward')));
-
-    if (keepLiveBeforeHidden) {
-      const nextList = markConnectionPageAvailable(withoutExisting, 'backward');
-      const nextListState = {
-        ...nextList,
-        liveBeforeIds: [entityId, ...(nextList.liveBeforeIds ?? [])],
-      };
-      this.store.setList(key, nextListState);
-      this.syncNestedConnectionOwnerField(connection, entityId, nextListState, 'insert');
-      return;
-    }
-
-    if (keepLiveAfterHidden) {
-      const nextList = markConnectionPageAvailable(withoutExisting, 'forward');
-      const nextListState = {
-        ...nextList,
-        liveAfterIds: [...(nextList.liveAfterIds ?? []), entityId],
-      };
-      this.store.setList(key, nextListState);
-      this.syncNestedConnectionOwnerField(connection, entityId, nextListState, 'insert');
-      return;
-    }
-
-    if (keepVisibleBeforePending) {
-      const nextList = markConnectionPageAvailable(withoutExisting, 'backward');
-      const nextListState = {
-        ...nextList,
-        pendingBeforeIds: [entityId, ...(nextList.pendingBeforeIds ?? [])],
-      };
-      this.store.setList(key, nextListState);
-      this.syncNestedConnectionOwnerField(connection, entityId, nextListState, 'insert');
-      return;
-    }
-
-    if (keepVisibleAfterPending) {
-      const nextList = markConnectionPageAvailable(withoutExisting, 'forward');
-      const nextListState = {
-        ...nextList,
-        pendingAfterIds: [...(nextList.pendingAfterIds ?? []), entityId],
-      };
-      this.store.setList(key, nextListState);
-      this.syncNestedConnectionOwnerField(connection, entityId, nextListState, 'insert');
-      return;
+    let visible = false;
+    if (isAppendEvent || isPrependEvent) {
+      const direction = isAppendEvent ? 'forward' : 'backward';
+      const limit = getConnectionPageLimit(connection.args, direction);
+      const full = limit !== null && withoutExisting.ids.length >= limit;
+      const hasMore = isAppendEvent
+        ? withoutExisting.pagination?.hasNext
+        : withoutExisting.pagination?.hasPrevious;
+      visible = (isAppendEvent ? connection.live?.append : connection.live?.prepend) === 'visible';
+      if (hasMore || (full && (!visible || hasMore === undefined))) {
+        const next = markConnectionPageAvailable(withoutExisting, direction);
+        const pageCursor = isAppendEvent
+          ? next.pagination.nextCursor
+          : next.pagination.previousCursor;
+        // With no cursor a reader can restart only in its original direction.
+        // Show the row if hiding it would leave no way to load it.
+        if (
+          visible ||
+          pageCursor !== undefined ||
+          limit === 0 ||
+          getPaginationArgsInfo(connection.args).direction === direction
+        ) {
+          const after = visible ? 'pendingAfterIds' : 'liveAfterIds';
+          const before = visible ? 'pendingBeforeIds' : 'liveBeforeIds';
+          const nextListState = isAppendEvent
+            ? { ...next, [after]: [...(next[after] ?? []), entityId] }
+            : { ...next, [before]: [entityId, ...(next[before] ?? [])] };
+          this.store.setList(key, nextListState);
+          this.syncNestedConnectionOwnerField(connection, entityId, nextListState, 'insert');
+          return;
+        }
+        visible = true;
+      }
     }
 
     const index = this.getConnectionInsertIndex(withoutExisting, type, targetCursor);
@@ -4429,24 +4381,22 @@ export class FateClient<
       cursors.splice(index, 0, cursor);
     }
 
+    const inserted = visible || type === 'insertEdgeAfter' || type === 'insertEdgeBefore';
     const nextListState = {
       ...withoutExisting,
-      acknowledgedInsertions:
-        isVisibleAppendEvent ||
-        isVisiblePrependEvent ||
-        type === 'insertEdgeAfter' ||
-        type === 'insertEdgeBefore'
-          ? [...(withoutExisting.acknowledgedInsertions ?? []), entityId]
-          : withoutExisting.acknowledgedInsertions,
+      acknowledgedInsertions: inserted
+        ? [...(withoutExisting.acknowledgedInsertions ?? []), entityId]
+        : withoutExisting.acknowledgedInsertions,
       cursors,
       ids,
       insertedAfterIds:
-        isVisibleAppendEvent || type === 'insertEdgeAfter' || type === 'insertEdgeBefore'
+        inserted && !isPrependEvent
           ? [...(withoutExisting.insertedAfterIds ?? []), entityId]
           : withoutExisting.insertedAfterIds,
-      insertedBeforeIds: isVisiblePrependEvent
-        ? [entityId, ...(withoutExisting.insertedBeforeIds ?? [])]
-        : withoutExisting.insertedBeforeIds,
+      insertedBeforeIds:
+        inserted && isPrependEvent
+          ? [entityId, ...(withoutExisting.insertedBeforeIds ?? [])]
+          : withoutExisting.insertedBeforeIds,
       liveAfterIds: removeListId(withoutExisting.liveAfterIds, entityId),
       liveBeforeIds: removeListId(withoutExisting.liveBeforeIds, entityId),
     };
