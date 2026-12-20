@@ -112,6 +112,7 @@ const createServer = (
   options: {
     liveMaxQueueSize?: number;
     maxPageSize?: number;
+    onError?: (error: unknown) => void;
     postByIds?: SourceByIdsHandler<TestContext, unknown, Post>;
   } = {},
 ) => {
@@ -192,6 +193,7 @@ const createServer = (
         type: 'Post',
       },
     },
+    onError: options.onError,
     queries: {
       viewer: {
         resolve: ({ ctx }: { ctx: unknown }) => (ctx as TestContext).user,
@@ -642,6 +644,38 @@ test('streams live updates over SSE', async () => {
   expect(chunk).toContain('"id":"sub-1"');
   expect(chunk).toContain('"event":{"data":{"id":"1","title":"One"}}');
   await reader.cancel();
+});
+
+test('live frames reset the stream ID when an update has no usable replay position', async () => {
+  const errors: Array<unknown> = [];
+  const { fate, live } = createServer({
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+  const { control, reader } = await openLiveStream(fate);
+  try {
+    await control([
+      { entityId: '1', id: 'post', kind: 'subscribe', select: ['id'], type: 'Post' },
+      { id: 'list', kind: 'subscribeConnection', procedure: 'posts', select: ['id'], type: 'Post' },
+    ]);
+    const read = async () => new TextDecoder().decode((await reader.read()).value);
+    live.update('Post', '1', { eventId: 'opaque: 42' });
+    expect(await read()).toMatch(/^id: opaque: 42\nevent: next\n/);
+    live.connection('posts').invalidate();
+    expect(await read()).toMatch(/^id:\nevent: connection\n/);
+    for (const eventId of ['a\nb', 'a\rb', 'a\0b']) {
+      live.update('Post', '1', { eventId });
+      expect(await read()).toMatch(/^id:\nevent: next\ndata: [^\n]+\n\n$/);
+      live.connection('posts').invalidate({ eventId });
+      expect(await read()).toMatch(/^id:\nevent: connection\ndata: [^\n]+\n\n$/);
+    }
+    expect(errors).toEqual(
+      Array.from({ length: 6 }, () => new Error('fate: Invalid live event ID.')),
+    );
+  } finally {
+    await reader.cancel();
+  }
 });
 
 test('refetches supplied live update data for the subscription selection', async () => {

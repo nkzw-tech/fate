@@ -801,13 +801,14 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
   return value as FateLiveControlRequest;
 };
 
-const sse = (message: FateLiveMessage, eventId?: string): string => {
-  const lines = [];
-  if (eventId) {
-    lines.push(`id: ${eventId}`);
+const sse = (message: FateLiveMessage, report: ReportError, eventId?: string): string => {
+  if (eventId !== undefined && (typeof eventId !== 'string' || /[\0\r\n]/.test(eventId))) {
+    report(new Error('fate: Invalid live event ID.'));
+    eventId = undefined;
   }
-  lines.push(`event: ${message.kind}`, `data: ${JSON.stringify(message)}`);
-  return `${lines.join('\n')}\n\n`;
+  // EventSource otherwise inherits the last ID, even across unrelated subscriptions.
+  const id = eventId ? `id: ${eventId}` : 'id:';
+  return `${id}\nevent: ${message.kind}\ndata: ${JSON.stringify(message)}\n\n`;
 };
 
 const sseComment = (message: string): string => `: ${message}\n\n`;
@@ -1398,7 +1399,7 @@ export function createFateServer<
       return;
     }
     try {
-      connection.controller.enqueue(encoder.encode(sse(message, eventId)));
+      connection.controller.enqueue(encoder.encode(sse(message, report, eventId)));
     } catch {
       cleanupLiveConnection(connection.id);
     }
