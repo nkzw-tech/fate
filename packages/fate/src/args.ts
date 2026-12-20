@@ -102,12 +102,15 @@ export const hashArgs = (
   return stableSerialize(keys);
 };
 
+export const isBackwardPage = (args: AnyRecord | undefined) =>
+  args?.before != null || args?.last != null;
+
 export const hashConnectionArgs = (
   args: AnyRecord,
   ignoreKeys: ReadonlySet<string> = getConnectionWindowIgnoreKeys(args),
 ): string => {
   const hash = hashArgs(args, { ignoreKeys });
-  return args.before != null || args.last != null ? `${hash}:backward` : hash;
+  return isBackwardPage(args) ? `${hash}:backward` : hash;
 };
 
 export const filterConnectionArgs = (

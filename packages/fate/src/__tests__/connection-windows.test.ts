@@ -46,6 +46,31 @@ test('list page size works as a map callback and excludes inserted rows', () => 
   expect(lists.map(getListPageSize)).toEqual([1, 2]);
 });
 
+test.each(['first', 'last'])('a %s page before a cursor stays anchored to that cursor', (key) => {
+  const ids = ['6', '7', '8', '9'];
+  const list = { beforeCursor: '10', cursors: ids, ids };
+  expect(getListWindow(list, { before: '10', [key]: 2 })?.ids).toEqual(['8', '9']);
+  expect(getListWindow(list, { before: '9', [key]: 2 })?.ids).toEqual(['7', '8']);
+});
+
+test.each(['first', 'last'])(
+  'a %s preview before a cursor keeps its start after loading forward',
+  async (key) => {
+    const { client, fetchList } = setup();
+    fetchList
+      .mockResolvedValueOnce(middlePage(['6', '7', '8', '9']))
+      .mockResolvedValueOnce(middlePage(['10', '11']));
+    const read = (n: number) =>
+      client.request({ items: { args: { before: '10', [key]: n }, list: Selection } });
+    await read(4);
+    const { items } = await read(2);
+    const reader = createConnectionReader(client, windowMetadata(items));
+    await reader.load(ItemView, 'forward');
+    client.deleteRecord('Item', '9');
+    expect(reader.getSnapshot()?.ids).toEqual(['Item:8', 'Item:10', 'Item:11']);
+  },
+);
+
 test('window projections distinguish missing, empty and delimited cursors', () => {
   const list = {
     cursors: ['a:b', 'c', 'a', 'b:c', ''],

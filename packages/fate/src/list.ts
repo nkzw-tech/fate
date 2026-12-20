@@ -1,4 +1,4 @@
-import { getAbsentCursorKeys, hashArgs } from './args.ts';
+import { getAbsentCursorKeys, hashArgs, isBackwardPage } from './args.ts';
 import type { FateClient } from './client.ts';
 import { getDeferredMetadata } from './defer.ts';
 import { boundaryMode, isBoundary, type FieldResult } from './error-boundary.ts';
@@ -189,7 +189,7 @@ export const getListWindow = (
     end = windowEnd + 1;
   }
   if (limit !== undefined) {
-    if (last !== undefined && first === undefined) {
+    if (isBackwardPage(args)) {
       if (windowStart < 0) {
         start = Math.max(start, end - limit);
       }
@@ -255,12 +255,12 @@ export const extendListWindow = (
     end:
       direction === 'forward'
         ? (lastCursor(page) ?? window?.end)
-        : (window?.end ?? (args?.last === undefined ? lastCursor(previous) : undefined)),
+        : (window?.end ?? (isBackwardPage(args) ? undefined : lastCursor(previous))),
     size,
     start:
       direction === 'backward'
         ? (firstCursor(page) ?? window?.start)
-        : (window?.start ?? (args?.first === undefined ? firstCursor(previous) : undefined)),
+        : (window?.start ?? (isBackwardPage(args) ? firstCursor(previous) : undefined)),
   };
 };
 

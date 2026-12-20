@@ -1,5 +1,11 @@
 import { aliasedField, isAliasedSelection } from './alias.ts';
-import { combineArgsPayload, hashConnectionArgs, hashArgs, resolvedArgsFromPlan } from './args.ts';
+import {
+  combineArgsPayload,
+  hashConnectionArgs,
+  hashArgs,
+  isBackwardPage,
+  resolvedArgsFromPlan,
+} from './args.ts';
 import { isBoundary } from './error-boundary.ts';
 import { keyPart, keyParts } from './key.ts';
 import { getListWindowKey } from './list.ts';
@@ -153,7 +159,7 @@ export type RequestDescriptor = Readonly<{
 
 export const getPaginationArgsInfo = (argsPayload: ResolvedArgsPayload | undefined) =>
   ({
-    direction: argsPayload?.before != null || argsPayload?.last != null ? 'backward' : 'forward',
+    direction: isBackwardPage(argsPayload) ? 'backward' : 'forward',
     hasCursorArg: hasCursorArgs(argsPayload),
   }) as const;
 
