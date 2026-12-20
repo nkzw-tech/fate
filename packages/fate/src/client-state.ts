@@ -796,6 +796,11 @@ export default class ClientState {
       const remote = kind === 'remote';
       const previous = patches.get(entityId);
       const existing = this.client.store.confirmedRecord(entityId);
+      // A relationship replacement can create or update client records too.
+      // Capture that intent before another tab changes the target during mutateRemote.
+      if (kind === 'nested' && this.localTypes.has(type)) {
+        kind = (previous ? previous.data : existing) ? 'update' : 'create';
+      }
       const initial =
         !previous?.data && !existing && this.definitions.has(type)
           ? { ...this.initial(type, id), ...this.savedRecords.get(entityId) }

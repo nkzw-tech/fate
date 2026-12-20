@@ -15,7 +15,7 @@ const roots = { post: clientRoot('Post') };
 const mutations = { 'post.like': mutation<Post, { id: string }, Post>('Post') };
 const PostView = view<Post>()({ id: true, likes: true });
 const schema = clientSchema({
-  roots: { draft: { id: 'main', type: 'Draft' } },
+  roots: { draft: { id: 'main', type: 'Draft' }, editor: { id: 'main', type: 'Editor' } },
   typeExtensions: {
     Post: {
       defaults: () => ({ bookmarked: false, note: '' }),
@@ -30,11 +30,21 @@ const schema = clientSchema({
       defaults: (id) => ({ body: '', id }),
       view: dataView<{ body: string; id: string }>('Draft')({ body: true, id: true }),
     },
+    Editor: {
+      defaults: (id) => ({ draft: null, id }),
+      view: dataView<{ draft: { body: string; id: string } | null; id: string }>('Editor')({
+        draft: dataView<{ body: string; id: string }>('Draft')({ body: true, id: true }),
+        id: true,
+      }),
+    },
   },
 });
 
 /** Bookmarks a post in one tab, where the server doesn't answer the like until `respond()`. */
-const startLike = async (persist: boolean, change?: 'update' | 'create') => {
+const startLike = async (
+  persist: boolean,
+  change?: 'update' | 'create' | 'nested update' | 'nested create',
+) => {
   const { subscribe: _, ...storage } = memoryStorage();
   const response = Promise.withResolvers<void>();
   const like = vi.fn(async (): Promise<any> => {
@@ -72,6 +82,11 @@ const startLike = async (persist: boolean, change?: 'update' | 'create') => {
           }
           if (change === 'create') {
             store.create('Draft', { body: 'Late', id: 'other' });
+          }
+          if (change === 'nested update' || change === 'nested create') {
+            store.patch('Editor', 'main', {
+              draft: { body: 'Late', id: change === 'nested update' ? 'main' : 'other' },
+            });
           }
           await mutateRemote('post.like', input);
         },
@@ -171,24 +186,23 @@ test('erasing the account during mutateRemote prevents a late commit', async () 
   await expect(like.liked).rejects.toThrow(/disposed|erased/);
 });
 
-test.each(['update', 'create'] as const)(
+test.each(['update', 'create', 'nested update', 'nested create'] as const)(
   'rechecks a pending %s when a different tab changes record existence',
   async (change) => {
+    const updating = change === 'update' || change === 'nested update';
     await using like = await startLike(true, change);
     const other = like.openTab();
-    if (change === 'update') {
+    if (updating) {
       await other.mutations.deleteDraft();
     } else {
       await other.mutations.createDraft();
     }
     like.respond();
-    await expect(like.liked).rejects.toThrow(
-      change === 'update' ? /missing client record/ : /already exists/,
-    );
+    await expect(like.liked).rejects.toThrow(updating ? /missing client record/ : /already exists/);
     const reopened = like.openTab();
     await reopened.request({ post: { id: '1', view: PostView } });
     expect(reopened.store.read('Post:1')?.bookmarked).toBe(false);
-    if (change === 'update') {
+    if (updating) {
       expect(reopened.store.read('Draft:main')).toBeUndefined();
     } else {
       expect(reopened.store.read('Draft:other')?.body).toBe('Keep me');
