@@ -11,12 +11,5 @@ export default defineAuth(({ defaults }) => ({
     minPasswordLength: 8,
   },
   plugins: [admin(), username()],
-  session: {
-    ...defaults.session,
-    cookieCache: {
-      enabled: true,
-      maxAge: 15 * 24 * 60 * 60,
-    },
-  },
   telemetry: { enabled: false },
 }));
