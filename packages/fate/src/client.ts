@@ -2000,11 +2000,17 @@ export class FateClient<
     }
   }
 
+  // Older tabs can encounter links to types introduced by a newer client.
+  private isKnownServerReference(id: EntityId) {
+    const { type } = parseEntityId(id);
+    return this.types.has(type) && !this.isClientOwnedType(type);
+  }
+
   /** @internal */
   clientReferenceIds(record: AnyRecord) {
     const ids = new Set<EntityId>();
     this.markRecordReferences(record, (id) => {
-      if (!this.clientState.localTypes.has(parseEntityId(id).type)) {
+      if (this.isKnownServerReference(id)) {
         ids.add(id);
       }
     });
@@ -2014,7 +2020,7 @@ export class FateClient<
   /** @internal */
   hasClientReference(id: EntityId) {
     return (
-      !this.isClientOwnedType(parseEntityId(id).type) &&
+      this.isKnownServerReference(id) &&
       this.store.hasConfirmedRecordReference(id, (owner, field) =>
         this.isPersistedClientField(owner, field),
       )
