@@ -3,6 +3,7 @@ import {
   type IdempotencyStore,
   type MutationIdempotency,
   type MutationReceipt,
+  type MutationReceiptKey,
 } from '@nkzw/fate/persistence/server';
 import { FateRequestError } from '@nkzw/fate/server';
 // Void serves its Drizzle operators from void/db, so apps need not install drizzle-orm.
@@ -54,6 +55,8 @@ export type VoidMutationIdempotencyOptions<
   Readonly<{
     allowLegacyIdentities?: boolean | undefined;
     maxAge?: number | undefined;
+    /** The first key signs new receipts. Retain previous keys until their receipts expire. */
+    receiptKeys?: ReadonlyArray<MutationReceiptKey> | undefined;
     /**
      * The authenticated persistence scope. Must equal the client's persistence
      * key, for example `getVoidFatePersistenceKey(ctx.user.id)`. Return an empty
@@ -292,12 +295,14 @@ export function createVoidMutationIdempotency<
 >({
   allowLegacyIdentities,
   maxAge,
+  receiptKeys,
   scope,
   ...options
 }: VoidMutationIdempotencyOptions<Context, TransactionContext>): MutationIdempotency<Context> {
   return createMutationIdempotency<Context, TransactionContext>({
     allowLegacyIdentities,
     maxAge,
+    receiptKeys,
     scope,
     store: createVoidIdempotencyStore(options),
   });

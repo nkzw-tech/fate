@@ -105,6 +105,7 @@ describe.each(['D1', 'PostgreSQL'] as const)('%s', (dialect) => {
     createVoidMutationIdempotency<Context>({
       db: harness.db,
       pruneProbability: 0,
+      receiptKeys: [{ id: 'test', key: 's'.repeat(32) }],
       scope: (ctx) => (ctx.user ? getVoidFatePersistenceKey(ctx.user.id) : ''),
       table: harness.table,
     });
@@ -137,6 +138,7 @@ describe.each(['D1', 'PostgreSQL'] as const)('%s', (dialect) => {
     expect(runs).toBe(1);
     const [row] = await rows();
     expect(row).toMatchObject({ id, scope, status: 'done' });
+    expect(row.fingerprint).toMatch(/^h1:test:/);
     expect(row.expiresAt).toBe(Number(id.split(':')[3]));
   });
 
