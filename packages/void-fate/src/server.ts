@@ -41,6 +41,7 @@ type UpdateOptions = { changed?: ReadonlyArray<string>; eventId?: string };
 type EntityPayload = Readonly<{
   changed?: ReadonlyArray<string>;
   id: string | number;
+  revision?: number;
 }>;
 
 type ConnectionPayload = Readonly<{
@@ -81,13 +82,14 @@ function createPublisher<T>(
   const publishEntity = (
     type: string,
     id: string | number,
-    options: UpdateOptions & { type?: LiveEventType } = {},
+    options: UpdateOptions & { revision?: number; type?: LiveEventType } = {},
   ) =>
     publish(
       liveEntityTopic(type, id),
       {
         changed: options.changed,
         id,
+        revision: options.revision,
       },
       {
         eventId: options.eventId,
@@ -167,7 +169,7 @@ function createPublisher<T>(
         },
       };
     },
-    delete(type, id, options?: { eventId?: string }) {
+    delete(type, id, options?: Parameters<LiveEventBus['delete']>[2]) {
       return publishEntity(type, id, { ...options, type: 'delete' });
     },
     emit: publishEntity,
