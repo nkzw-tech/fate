@@ -9,9 +9,9 @@ import { pathToFileURL, URL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { chromium, expect } from '@playwright/test';
 
-const [target, framework] = process.argv.slice(2);
+const [target, framework, template] = process.argv.slice(2);
 if (!target || !['react', 'vue'].includes(framework)) {
-  throw new Error('Usage: test-fate-template-browser.mjs <project> <react|vue>');
+  throw new Error('Usage: test-fate-template-browser.mjs <project> <react|vue> <template>');
 }
 
 const portServer = createServer();
@@ -89,9 +89,17 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(url, { waitUntil: 'networkidle' });
-  await expect(page.getByText('Latest posts', { exact: true })).toBeVisible({ timeout: 30_000 });
-
-  if (framework === 'react') {
+  if (template === 'client-only') {
+    const task = page.getByRole('checkbox', { name: 'Add your first task' });
+    await expect(page.getByText('0 of 1 complete')).toBeVisible();
+    await task.click();
+    await expect(page.getByText('1 of 1 complete')).toBeVisible();
+    await expect(task).toBeEnabled();
+    await page.reload();
+    await expect(task).toBeChecked();
+    await expect(page.getByText('1 of 1 complete')).toBeVisible();
+  } else if (framework === 'react') {
+    await expect(page.getByText('Latest posts', { exact: true })).toBeVisible({ timeout: 30_000 });
     const documentRequests = [];
     const liveControlErrors = [];
     if (!hasBackend) {
@@ -171,6 +179,7 @@ try {
       expect(liveControlErrors).toEqual([]);
     }
   } else {
+    await expect(page.getByText('Latest posts', { exact: true })).toBeVisible({ timeout: 30_000 });
     const posts = page.locator('article');
     await expect(posts).toHaveCount(10);
     await page.getByRole('button', { exact: true, name: 'Load more posts' }).click();

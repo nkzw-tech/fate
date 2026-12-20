@@ -25,31 +25,36 @@ vp run --filter react-fate build
 if [[ "${framework}" == "vue" ]]; then
   vp run --filter vue-fate build
 fi
-if [[ "${template}" == "void" ]]; then
+if [[ "${template}" == "void" || "${template}" == "client-only" ]]; then
   vp run --filter '@nkzw/fate-indexeddb' build
+fi
+if [[ "${template}" == "void" ]]; then
   vp run --filter void-fate build
 fi
 
 rm -rf "${target_dir}"
-mkdir -p "${work_root}"
-node "${repo_root}/packages/create-fate/bin/create-fate.mjs" "${target_dir}" --template "${template}" --framework "${framework}" --no-setup
+mkdir -p "${package_dir}"
+vp pm pack --filter create-fate --out "${package_dir}/create-fate.tgz"
+vp dlx -p "file:${package_dir}/create-fate.tgz" create-fate "${target_dir}" --template "${template}" --framework "${framework}" --no-setup
 
 # Isolate generated-project checks from the repository ignore rules.
 git init -q "${target_dir}"
 
 # Install release artifacts so the template resolves its own peer dependencies.
-mkdir -p "${package_dir}"
 vp pm pack --filter '@nkzw/fate' --out "${package_dir}/fate.tgz"
 vp pm pack --filter react-fate --out "${package_dir}/react-fate.tgz"
 if [[ "${framework}" == "vue" ]]; then
   vp pm pack --filter vue-fate --out "${package_dir}/vue-fate.tgz"
 fi
-if [[ "${template}" == "void" ]]; then
+if [[ "${template}" == "void" || "${template}" == "client-only" ]]; then
   vp pm pack --filter '@nkzw/fate-indexeddb' --out "${package_dir}/fate-indexeddb.tgz"
+fi
+if [[ "${template}" == "void" ]]; then
   vp pm pack --filter void-fate --out "${package_dir}/void-fate.tgz"
 fi
 
 if [[ -d "${target_dir}/server" ]]; then
+  cmp "${templates_root}/_shared/local-seed.ts" "${target_dir}/server/src/lib/local-seed.ts"
   test -f "${target_dir}/server/.env"
   git -C "${target_dir}" check-ignore -q server/.env
 
@@ -87,11 +92,11 @@ const overrides = [
   ...(process.env.FRAMEWORK === 'vue'
     ? [`  vue-fate: ${quoteYaml(process.env.VUE_FATE_PACKAGE)}`]
     : []),
+  ...(['client-only', 'void'].includes(process.env.TEMPLATE)
+    ? [`  '@nkzw/fate-indexeddb': ${quoteYaml(process.env.FATE_INDEXEDDB_PACKAGE)}`]
+    : []),
   ...(process.env.TEMPLATE === 'void'
-    ? [
-        `  '@nkzw/fate-indexeddb': ${quoteYaml(process.env.FATE_INDEXEDDB_PACKAGE)}`,
-        `  void-fate: ${quoteYaml(process.env.VOID_FATE_PACKAGE)}`,
-      ]
+    ? [`  void-fate: ${quoteYaml(process.env.VOID_FATE_PACKAGE)}`]
     : []),
 ].join('\n');
 
@@ -114,17 +119,21 @@ fi
 cd "${target_dir}"
 vp install --no-frozen-lockfile
 vp run dev:setup
-vp run fate:generate
+if [[ "${template}" != "client-only" ]]; then
+  vp run fate:generate
+fi
 node "${repo_root}/scripts/check-template-routes.mjs" "${target_dir}" "${framework}"
 if [[ "${template}" == "prisma" || "${template}" == "graphql" ]]; then
   vp run --filter '@app/server' prisma db push
   vp run --filter '@app/server' prisma db seed
 fi
 vp check
-vp test
+if [[ "${template}" != "client-only" ]]; then
+  vp test
+fi
 vp run build
 vp check
 
 if [[ "${template}" != "graphql-client" ]]; then
-  node "${repo_root}/scripts/test-fate-template-browser.mjs" "${target_dir}" "${framework}"
+  node "${repo_root}/scripts/test-fate-template-browser.mjs" "${target_dir}" "${framework}" "${template}"
 fi
