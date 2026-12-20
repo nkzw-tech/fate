@@ -475,7 +475,7 @@ test('uses pagination from list state when not selected', async () => {
   expect(renders.at(-1)).toEqual(['comment-1', 'comment-2']);
 });
 
-test('updates root list items after loading the next page', async () => {
+test.each([false, true])('loads more rows (delete first page: %s)', async (deleted) => {
   type Project = { __typename: 'Project'; id: string; name: string };
 
   const fetchList = vi
@@ -558,16 +558,22 @@ test('updates root list items after loading the next page', async () => {
   expect(loadNextRef).not.toBeNull();
   expect(renders.at(-1)).toEqual(['project-1']);
 
+  if (deleted) {
+    await act(async () => {
+      client.deleteRecord('Project', 'project-1');
+    });
+    expect(loadNextRef).not.toBeNull();
+  }
   await act(async () => {
     await loadNextRef?.();
   });
 
   expect(fetchList).toHaveBeenLastCalledWith('projects', new Set(['id', 'name']), {
-    after: 'cursor-1',
+    ...(deleted ? null : { after: 'cursor-1' }),
     first: 3,
   });
 
-  expect(renders.at(-1)).toEqual(['project-1', 'project-2']);
+  expect(renders.at(-1)).toEqual(deleted ? ['project-2'] : ['project-1', 'project-2']);
 });
 
 test('root list optimistic pending edges roll back after failed mutations', async () => {

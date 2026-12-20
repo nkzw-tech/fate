@@ -270,6 +270,7 @@ export const getConnectionReaderKey = (metadata: ConnectionMetadata | undefined 
     : '';
 
 type ConnectionReader = {
+  canLoad: (pagination: Pagination | undefined, direction: 'forward' | 'backward') => boolean;
   getSnapshot: () => (List & { rows?: ReadonlyArray<unknown> }) | undefined;
   load: (view: View<any, any>, direction: 'forward' | 'backward') => Promise<void>;
   subscribe: (listener: () => void) => () => void;
@@ -302,7 +303,20 @@ export function createConnectionReader(
     }
     return projection?.snapshot;
   };
+  const canLoad: ConnectionReader['canLoad'] = (pagination, direction) => {
+    const forward = direction === 'forward';
+    if (!(forward ? pagination?.hasNext : pagination?.hasPrevious)) {
+      return false;
+    }
+    const cursor = forward ? pagination?.nextCursor : pagination?.previousCursor;
+    return (
+      cursor !== undefined ||
+      (forward !== isBackwardPage(metadata.args) &&
+        (metadata.args?.first ?? metadata.args?.last) !== 0)
+    );
+  };
   return {
+    canLoad,
     getSnapshot,
     load(view: View<any, any>, direction: 'forward' | 'backward') {
       const existing = pending.get(direction);
@@ -310,16 +324,13 @@ export function createConnectionReader(
         return existing;
       }
       const pagination = getSnapshot()?.pagination;
+      if (!canLoad(pagination, direction)) {
+        return Promise.resolve();
+      }
       const forward = direction === 'forward';
       const cursor = forward ? pagination?.nextCursor : pagination?.previousCursor;
-      if (!(forward ? pagination?.hasNext : pagination?.hasPrevious)) {
-        return Promise.resolve();
-      }
       const { after: _after, before: _before, first, last, ...values } = metadata.args ?? {};
       const size = forward ? (first ?? last) : (last ?? first);
-      if (cursor === undefined && size === 0) {
-        return Promise.resolve();
-      }
       // With no surviving boundary, recover the original page before continuing.
       const args =
         cursor === undefined

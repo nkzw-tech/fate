@@ -1200,6 +1200,32 @@ test('live recovery follows fresh backward cursors on a nested connection', asyn
   }
 });
 
+test.each([true, false])(
+  'an empty result cannot restart across its origin (backward: %s)',
+  async (backward) => {
+    const { client, fetchList } = setup();
+    const empty = page([], backward);
+    empty.pagination.hasPrevious = !backward;
+    fetchList.mockResolvedValue(empty);
+    const { items } = await client.request(cursorRequest(backward, 2));
+    const reader = createConnectionReader(client, windowMetadata(items));
+    const direction = backward ? 'forward' : 'backward';
+    expect(reader.canLoad(reader.getSnapshot()?.pagination, direction)).toBe(false);
+    await reader.load(ItemView, direction);
+    expect(fetchList).toHaveBeenCalledOnce();
+  },
+);
+
+test('a zero-sized page without a cursor cannot restart pagination', async () => {
+  const { client, fetchList } = setup();
+  fetchList.mockResolvedValue(page([]));
+  const { items } = await client.request(request(0));
+  const reader = createConnectionReader(client, windowMetadata(items));
+  expect(reader.canLoad(reader.getSnapshot()?.pagination, 'forward')).toBe(false);
+  await reader.load(ItemView, 'forward');
+  expect(fetchList).toHaveBeenCalledOnce();
+});
+
 test('a zero-size live preview cannot clear another reader’s loaded rows on recovery', async () => {
   const { client, fetchList, ids, read, subscribeConnection } = setup();
   fetchList.mockImplementation(async (_field, _select, args) =>
@@ -1828,6 +1854,7 @@ for (const backward of [false, true]) {
             type: 'deleteEdge',
           });
         }
+        expect(reader.canLoad(reader.getSnapshot()?.pagination, direction)).toBe(true);
         await reader.load(ItemView, direction);
         const cursor = mode === 'one' ? survivor : mode === 'head' ? undefined : 'origin';
         expect(fetchList).toHaveBeenCalledTimes(2);

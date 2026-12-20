@@ -550,7 +550,7 @@ test('only updates components that match the selection', async () => {
   expect(renders).toEqual(['renderA']);
 });
 
-test('subscribes to list pagination and exposes load-more helpers', async () => {
+test.each([false, true])('loads more rows (delete first page: %s)', async (deleted) => {
   const fetchList = vi
     .fn()
     .mockResolvedValueOnce({
@@ -615,12 +615,16 @@ test('subscribes to list pagination and exposes load-more helpers', async () => 
   await flushAsync();
 
   expect(container.textContent).toBe('project-1');
+  if (deleted) {
+    client.deleteRecord('Project', 'project-1');
+    await flushAsync();
+  }
   expect((loadNextRef as ShallowRef<(() => Promise<void>) | null> | null)?.value).not.toBeNull();
 
   await (loadNextRef as ShallowRef<(() => Promise<void>) | null> | null)?.value?.();
   await flushAsync();
 
-  expect(container.textContent).toBe('project-1,project-2');
+  expect(container.textContent).toBe(deleted ? 'project-2' : 'project-1,project-2');
   expect((loadNextRef as ShallowRef<(() => Promise<void>) | null> | null)?.value).toBeNull();
 });
 

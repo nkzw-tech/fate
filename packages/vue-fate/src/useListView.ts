@@ -91,14 +91,12 @@ export function useListViewResource<C extends ListInput>(
   const setLoadMore = () => {
     const pagination = reader?.getSnapshot()?.pagination ?? resolvedConnection.value?.pagination;
     const currentReader = reader;
-    loadNext.value =
-      currentReader && pagination?.hasNext && pagination.nextCursor
-        ? () => currentReader.load(nodeView, 'forward')
-        : null;
-    loadPrevious.value =
-      currentReader && pagination?.hasPrevious && pagination.previousCursor
-        ? () => currentReader.load(nodeView, 'backward')
-        : null;
+    loadNext.value = currentReader?.canLoad(pagination, 'forward')
+      ? () => currentReader.load(nodeView, 'forward')
+      : null;
+    loadPrevious.value = currentReader?.canLoad(pagination, 'backward')
+      ? () => currentReader.load(nodeView, 'backward')
+      : null;
   };
 
   const updateItemsFromStore = () => {

@@ -63,10 +63,8 @@ export function useListView<C extends ListInput>(
       ? current
       : deferred.state;
   const pagination = listState?.pagination ?? resolvedConnection?.pagination;
-  const hasNext = Boolean(pagination?.hasNext);
-  const hasPrevious = Boolean(pagination?.hasPrevious);
-  const nextCursor = pagination?.nextCursor;
-  const previousCursor = pagination?.previousCursor;
+  const hasNext = reader?.canLoad(pagination, 'forward');
+  const hasPrevious = reader?.canLoad(pagination, 'backward');
 
   const items = useMemo(() => {
     const current =
@@ -81,13 +79,12 @@ export function useListView<C extends ListInput>(
   }, [client, input, resolvedConnection?.items, listState, metadata, nodeView]);
 
   const loadNext = useMemo(
-    () => (reader && hasNext && nextCursor ? () => reader.load(nodeView, 'forward') : null),
-    [reader, hasNext, nextCursor, nodeView],
+    () => (reader && hasNext ? () => reader.load(nodeView, 'forward') : null),
+    [reader, hasNext, nodeView],
   );
   const loadPrevious = useMemo(
-    () =>
-      reader && hasPrevious && previousCursor ? () => reader.load(nodeView, 'backward') : null,
-    [reader, hasPrevious, previousCursor, nodeView],
+    () => (reader && hasPrevious ? () => reader.load(nodeView, 'backward') : null),
+    [reader, hasPrevious, nodeView],
   );
 
   return [items as ConnectionItems<C>, loadNext, loadPrevious];
