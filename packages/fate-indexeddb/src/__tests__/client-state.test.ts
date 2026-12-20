@@ -323,3 +323,22 @@ test('a later save starts from the latest committed state after a failed graph c
     second.persistence!.dispose();
   }
 });
+
+test('erase skips value scans and retires an idle tab after committing', async () => {
+  const name = crypto.randomUUID();
+  const storage = createIndexedDBStorage({ name });
+  const owner = app(storage);
+  const observer = app(createIndexedDBStorage({ name }));
+  try {
+    await observer.persistence!.ready;
+    await owner.mutations.add();
+    const scan = vi.spyOn(storage, 'scan');
+    await owner.persistence!.erase();
+    expect(scan).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(observer.persistence!.getSnapshot().status).toBe('disposed'));
+    expect(await storage.scan('')).toEqual([]);
+  } finally {
+    owner.persistence!.dispose();
+    observer.persistence!.dispose();
+  }
+});

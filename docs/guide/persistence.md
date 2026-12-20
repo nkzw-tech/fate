@@ -403,6 +403,10 @@ To use storage other than IndexedDB, implement `PersistenceStorage`:
 
 ```ts
 interface PersistenceStorage {
+  deleteRanges?(ranges: {
+    keys: ReadonlyArray<string>;
+    prefixes: ReadonlyArray<string>;
+  }): Promise<void>;
   read(key: string): Promise<unknown>;
   readMany?(keys: ReadonlyArray<string>): Promise<Array<unknown>>;
   scan(
@@ -417,6 +421,8 @@ interface PersistenceStorage {
 ```
 
 Values can be stored as JSON. `scan` returns keys in ascending order after the optional cursor, up to the limit (64 by default). `writeBatch` must commit all entries atomically; `undefined` deletes a key.
+
+`deleteRanges` lets `erase()` skip reading the values it deletes. Remove the exact keys and all keys starting with any supplied prefix in one transaction, then notify subscribers to the exact keys. Without this method, fate scans each prefix in pages and submits one atomic `writeBatch` with all the keys.
 
 `readMany` is optional. Return one value per input key in the same order, including `undefined` for missing keys. fate requests bounded batches; adapters without this method use bounded concurrent `read` calls. The IndexedDB adapter reads each batch in one transaction.
 

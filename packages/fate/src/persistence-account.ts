@@ -50,6 +50,10 @@ export class PersistenceAccount {
 
   async erase(clientHeader: string, prefixes: ReadonlyArray<string>) {
     const keys = [this.key, clientHeader, this.generationKey];
+    if (this.storage.deleteRanges) {
+      this.assertActive();
+      return this.storage.deleteRanges({ keys, prefixes });
+    }
     const writes: Array<PersistenceStorageWrite> = keys.map((key) => [key, undefined]);
     for (const prefix of prefixes) {
       let after: string | undefined;

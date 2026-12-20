@@ -1,4 +1,4 @@
-import type { PersistenceStorage } from '@nkzw/fate/persistence';
+import type { PersistenceStorage, PersistenceStorageWrite } from '@nkzw/fate/persistence';
 import { openDB } from 'idb';
 
 export type IndexedDBStorageOptions = Readonly<{ name?: string | undefined }>;
@@ -13,6 +13,13 @@ const prefixEnd = (prefix: string) => {
       return prefix.slice(0, index) + String.fromCharCode(unit + 1);
     }
   }
+};
+
+const prefixRange = (prefix: string, lower = prefix, lowerOpen = false) => {
+  const upper = prefixEnd(prefix);
+  return upper === undefined
+    ? IDBKeyRange.lowerBound(lower, lowerOpen)
+    : IDBKeyRange.bound(lower, upper, lowerOpen, true);
 };
 
 export function createIndexedDBStorage({
@@ -78,7 +85,45 @@ export function createIndexedDBStorage({
       notify(key);
     }
   };
+  const commit = async (
+    entries: ReadonlyArray<PersistenceStorageWrite>,
+    prefixes?: ReadonlyArray<string>,
+  ) => {
+    const db = await acquireDatabase();
+    try {
+      const transaction = db.transaction('fate', 'readwrite');
+      try {
+        const writes = entries.map(async ([key, value]) =>
+          value === undefined ? transaction.store.delete(key) : transaction.store.put(value, key),
+        );
+        if (prefixes) {
+          writes.push(
+            ...prefixes.map(async (prefix) => transaction.store.delete(prefixRange(prefix))),
+          );
+        }
+        await Promise.all(writes);
+        await transaction.done;
+      } catch (error) {
+        try {
+          transaction.abort();
+        } catch {
+          /* Already aborted. */
+        }
+        await transaction.done.catch(() => {});
+        throw error;
+      }
+    } finally {
+      releaseDatabase();
+    }
+    broadcast([...new Set(entries.map(([key]) => key))]);
+  };
   return {
+    deleteRanges({ keys, prefixes }) {
+      return commit(
+        keys.map((key) => [key, undefined]),
+        prefixes,
+      );
+    },
     exclusive(key, run) {
       const lockName = `fate:${JSON.stringify([name, key])}`;
       const withConnection = async () => {
@@ -143,11 +188,7 @@ export function createIndexedDBStorage({
       if (!(limit > 0) || !lower.startsWith(prefix)) {
         return [];
       }
-      const upper = prefixEnd(prefix);
-      const range =
-        upper === undefined
-          ? IDBKeyRange.lowerBound(lower, lowerOpen)
-          : IDBKeyRange.bound(lower, upper, lowerOpen, true);
+      const range = prefixRange(prefix, lower, lowerOpen);
       const count = Math.min(Math.ceil(limit), 0xff_ff_ff_ff);
       const db = await acquireDatabase();
       try {
@@ -190,32 +231,8 @@ export function createIndexedDBStorage({
         }
       };
     },
-    async writeBatch(entries) {
-      const db = await acquireDatabase();
-      try {
-        const transaction = db.transaction('fate', 'readwrite');
-        try {
-          await Promise.all(
-            entries.map(async ([key, value]) =>
-              value === undefined
-                ? transaction.store.delete(key)
-                : transaction.store.put(value, key),
-            ),
-          );
-          await transaction.done;
-        } catch (error) {
-          try {
-            transaction.abort();
-          } catch {
-            /* Already aborted. */
-          }
-          await transaction.done.catch(() => {});
-          throw error;
-        }
-      } finally {
-        releaseDatabase();
-      }
-      broadcast([...new Set(entries.map(([key]) => key))]);
+    writeBatch(entries) {
+      return commit(entries);
     },
   };
 }

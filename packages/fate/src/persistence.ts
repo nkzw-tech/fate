@@ -101,6 +101,11 @@ export type PersistenceStorageEntry = Readonly<{ key: string; value: unknown }>;
 export type PersistenceStorageWrite = readonly [key: string, value: unknown];
 
 export interface PersistenceStorage {
+  /** Atomically remove exact keys and all rows under the prefixes. Notify the exact keys. */
+  deleteRanges?(ranges: {
+    keys: ReadonlyArray<string>;
+    prefixes: ReadonlyArray<string>;
+  }): Promise<void>;
   exclusive<T>(key: string, run: () => Promise<T>): Promise<T>;
   read(key: string): Promise<unknown>;
   /** Read a bounded batch in input order, including undefined for absent keys. */

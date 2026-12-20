@@ -251,3 +251,34 @@ test('observer exceptions do not reject a successfully committed write', async (
     stop();
   }
 });
+
+test('deletes exact keys and prefix ranges atomically, notifying only after commit', async () => {
+  const storage = createIndexedDBStorage({ name: crypto.randomUUID() });
+  const keys = ['a', 'aa', 'a:', 'a:\uffffx', 'a;', 'b:', '\uffff', '\uffffx'];
+  await storage.writeBatch(keys.map((key) => [key, key]));
+  const listener = vi.fn();
+  const stop = storage.subscribe!('a', listener);
+  try {
+    const remove = () => storage.deleteRanges!({ keys: ['a'], prefixes: ['a:', '\uffff'] });
+    const original = IDBObjectStore.prototype.delete;
+    const failure = vi.spyOn(IDBObjectStore.prototype, 'delete');
+    failure.mockImplementation(function (this: IDBObjectStore, key) {
+      if (typeof key !== 'string') {
+        throw new Error('Range deletion failed');
+      }
+      return original.call(this, key);
+    });
+    try {
+      await expect(remove()).rejects.toThrow('Range deletion failed');
+    } finally {
+      failure.mockRestore();
+    }
+    expect(listener).not.toHaveBeenCalled();
+    expect(await storage.readMany!(keys)).toEqual(keys);
+    await remove();
+    expect(listener).toHaveBeenCalledOnce();
+    expect((await storage.scan('')).map(({ key }) => key)).toEqual(['a;', 'aa', 'b:']);
+  } finally {
+    stop();
+  }
+});
