@@ -17,6 +17,7 @@ dist/
 docs/api
 example/client/dist/
 example/persistence/.data/
+example/server-*/.env
 example/server-graphql/src/graphql/schemaImportMap.tsx
 example/server-graphql/src/prisma/pothos-types.ts
 example/server-graphql/src/prisma/prisma-client/

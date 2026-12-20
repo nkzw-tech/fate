@@ -51,10 +51,10 @@ fi
 
 if [[ -d "${target_dir}/server" ]]; then
   test -f "${target_dir}/server/.env"
-  cmp -s "${target_dir}/server/.env.example" "${target_dir}/server/.env"
+  git -C "${target_dir}" check-ignore -q server/.env
 
   database_url="${DATABASE_URL:-postgresql://fate:echo@localhost:5432/fate}"
-  better_auth_secret="${BETTER_AUTH_SECRET:-local-template-ci-secret-with-enough-entropy}"
+  better_auth_secret="$(node --env-file="${target_dir}/server/.env" -p 'process.env.BETTER_AUTH_SECRET')"
   better_auth_url="${BETTER_AUTH_URL:-http://localhost:9000}"
   client_domain="${CLIENT_DOMAIN:-http://localhost:5173}"
   vite_server_url="${VITE_SERVER_URL:-http://localhost:9000}"

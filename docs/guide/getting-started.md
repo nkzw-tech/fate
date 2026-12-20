@@ -16,6 +16,14 @@ Choose a backend in the template selector: Void, tRPC with Drizzle or Prisma, Gr
 
 If you want to build an app entirely with client state, choose **Client Only** or pass `--template client-only`. This template includes Void Pages Routing and a task list saved in IndexedDB. Try editing a task and reloading the page to see persistence in action. See [Client State](/guide/client-state).
 
+### Deploying a starter
+
+The HTTP, Drizzle, Prisma and GraphQL starters generate a private `BETTER_AUTH_SECRET` in `server/.env` for local development. Configure a separate secret for each deployment and set `CLIENT_DOMAIN` to the exact origin of your frontend.
+
+If you generated an app with an older template, upgrading fate leaves your server files unchanged. Check your deployed configuration. If you kept a shared example secret, replace it across all server instances, retire the old key and revoke existing sessions. Users will need to sign in again.
+
+For private data, review [row access](/integrations/server#row-level-read-access) and [live subscriptions](/guide/live-views#authorizing-subscriptions) together.
+
 ## Manual Installation
 
 For a React client, install `react-fate`. It requires React 19.2+:

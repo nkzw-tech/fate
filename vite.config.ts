@@ -165,6 +165,7 @@ export default defineConfig({
       },
       'dev:setup': {
         command: [
+          'node packages/create-fate/bin/create-server-env.mjs example/server-drizzle example/server-prisma',
           "vp run --filter '@nkzw/fate' build",
           'vp run --filter react-fate build',
           'vp run --filter vue-fate build',

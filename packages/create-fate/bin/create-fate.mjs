@@ -5,6 +5,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { URL } from 'node:url';
 import { cancel, intro, isCancel, outro, select, text } from '@clack/prompts';
+import createServerEnv from './create-server-env.mjs';
 
 const variants = {
   'client-only': {
@@ -917,25 +918,6 @@ dotenv.config({
   });
 };
 
-const copyExampleEnvFiles = (dir) => {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const entryPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      copyExampleEnvFiles(entryPath);
-      continue;
-    }
-
-    if (!entry.name.endsWith('.env.example')) {
-      continue;
-    }
-
-    const envPath = path.join(dir, entry.name.slice(0, -'.example'.length));
-    if (!fs.existsSync(envPath)) {
-      fs.copyFileSync(entryPath, envPath);
-    }
-  }
-};
-
 const runCommand = (command, args, cwd) => {
   const result = spawnSync(command, args, {
     cwd,
@@ -1045,7 +1027,7 @@ const main = async () => {
   if (selectedFramework === 'vue') {
     configureVueReadme(targetPath, selectedVariant);
   }
-  copyExampleEnvFiles(targetPath);
+  createServerEnv(path.join(targetPath, 'server'));
   const fateDependencyVersions = await resolveFateDependencyVersions(targetPath);
   updatePackageJsonFiles(
     targetPath,

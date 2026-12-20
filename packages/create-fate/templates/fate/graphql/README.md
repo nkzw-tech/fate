@@ -69,7 +69,9 @@ Install dependencies:
 vp install
 ```
 
-Review `server/.env`, which is copied from `server/.env.example` when the app is created. The default local values expect:
+The generator creates `server/.env` with a random development value for `BETTER_AUTH_SECRET`. After cloning, copy `server/.env.example` to `server/.env` if it is missing and set the secret to a fresh value from `openssl rand -base64 32`. Keep this file out of git. Use a separate secret for each deployment.
+
+The default local values expect:
 
 - Postgres at `postgresql://fate:echo@localhost:5432/fate`.
 - The server at `http://localhost:9000`.

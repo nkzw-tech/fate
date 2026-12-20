@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { promisify } from 'node:util';
+import { parseEnv, promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, test } from 'vite-plus/test';
 
 const execFileAsync = promisify(execFile);
@@ -175,6 +175,38 @@ describe.concurrent('create-fate templates', () => {
       }
     } finally {
       rmSync(tempRoot, { force: true, recursive: true });
+    }
+  });
+
+  test('generates a private development secret for each server', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'create-fate-auth-'));
+    const secrets = new Set<string>();
+    try {
+      for (const [index, template] of ['http', 'http', 'drizzle', 'graphql', 'prisma'].entries()) {
+        const target = join(root, String(index));
+        const { stderr, stdout } = await execFileAsync(
+          process.execPath,
+          [join(packageRoot, 'bin/create-fate.mjs'), target, '--template', template, '--no-setup'],
+          { env: { ...process.env, npm_config_registry: registryURL } },
+        );
+        const env = join(target, 'server/.env');
+        const secret = parseEnv(readFileSync(env, 'utf8')).BETTER_AUTH_SECRET!;
+        expect(parseEnv(readFileSync(`${env}.example`, 'utf8')).BETTER_AUTH_SECRET).toBe('');
+        expect(secret.length).toBeGreaterThanOrEqual(32);
+        expect(secrets.has(secret)).toBe(false);
+        expect((stdout + stderr).includes(secret)).toBe(false);
+        secrets.add(secret);
+      }
+
+      const server = join(root, '0/server');
+      const original = readFileSync(join(server, '.env'), 'utf8');
+      await execFileAsync(process.execPath, [
+        join(packageRoot, 'bin/create-server-env.mjs'),
+        server,
+      ]);
+      expect(readFileSync(join(server, '.env'), 'utf8') === original).toBe(true);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
     }
   });
 

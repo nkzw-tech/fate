@@ -55,7 +55,11 @@ export default defineConfig({
         command: 'prisma generate',
       },
       'dev:setup': {
-        command: ['vp run db:generate', 'vp run generate-graphql'],
+        command: [
+          'node ../../packages/create-fate/bin/create-server-env.mjs .',
+          'vp run db:generate',
+          'vp run generate-graphql',
+        ],
       },
       'generate-graphql': {
         cache: {
