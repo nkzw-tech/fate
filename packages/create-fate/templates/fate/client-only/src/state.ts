@@ -36,7 +36,10 @@ const createTaskClient = () =>
     'task.add': builder.mutation('Task', {
       input: z.object({ title: z.string().trim().min(1) }),
       resolve: ({ input, store }) => {
-        const task = store.create('Task', { id: crypto.randomUUID(), title: input.title });
+        const task = store.create('Task', {
+          id: crypto.getRandomValues(new Uint32Array(4)).join('-'),
+          title: input.title,
+        });
         store.update('Workspace', 'main', {
           tasks: [...(store.get('Workspace', 'main')?.tasks ?? []), task],
         });

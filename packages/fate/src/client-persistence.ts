@@ -10,6 +10,7 @@ import {
   yieldPersistenceTask,
 } from './persistence-utils.ts';
 import type { PersistenceStorage, PersistenceStorageWrite } from './persistence.ts';
+import { randomUUID } from './randomUUID.ts';
 import { isRecord, setRecordValue } from './record.ts';
 import { parseEntityId } from './ref.ts';
 import {
@@ -584,7 +585,7 @@ export class ClientPersistence {
     }
     const header: Header = {
       format: 2 as const,
-      revision: crypto.randomUUID(),
+      revision: randomUUID(),
       version: this.options.version,
     };
     if (this.header && this.header.version === header.version) {

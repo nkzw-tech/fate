@@ -4,6 +4,7 @@ import {
   readPersistenceBatch,
 } from './persistence-utils.ts';
 import type { PersistenceStorage, PersistenceStorageWrite } from './persistence.ts';
+import { randomUUID } from './randomUUID.ts';
 
 // A session binds once, under the same lock used to erase and commit data.
 // Notifications alone cannot fence a suspended tab or a backend without subscribe.
@@ -44,8 +45,7 @@ export class PersistenceAccount {
         if (current !== undefined && typeof current !== 'string') {
           throw new Error('fate: Invalid persistence generation.');
         }
-        const generation =
-          current ?? crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+        const generation = current ?? randomUUID();
         if (current === undefined) {
           await this.storage.writeBatch([[this.generationKey, generation]]);
         }

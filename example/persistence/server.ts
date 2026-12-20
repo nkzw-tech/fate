@@ -115,7 +115,10 @@ export function createBackend(filename: string) {
         type: 'Note',
       },
       save: {
-        input: z.object({ id: z.uuid(), title: z.string().trim().min(1).max(100) }),
+        input: z.object({
+          id: z.string().min(1).max(64),
+          title: z.string().trim().min(1).max(100),
+        }),
         resolve: ({ ctx, input }: { ctx: Context; input: { id: string; title: string } }) => {
           ctx.db
             .prepare(

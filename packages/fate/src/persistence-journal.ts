@@ -6,6 +6,7 @@ import {
 } from './persistence-utils.ts';
 import type { PersistenceStorage } from './persistence.ts';
 import type { FateProtocolErrorCode } from './protocol.ts';
+import { randomUUID } from './randomUUID.ts';
 
 type Encoded = ReturnType<typeof encodeHydrationValue>;
 type JournalError = { code?: FateProtocolErrorCode; message: string; status?: number };
@@ -151,7 +152,7 @@ export class PersistenceJournal {
     this.assertActive();
     const header: Header = {
       nextSequence: this.header?.nextSequence ?? 0,
-      revision: crypto.randomUUID(),
+      revision: randomUUID(),
       version: 2,
     };
     const entries = new Map<string, StoredJournalEntry>();

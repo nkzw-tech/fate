@@ -262,7 +262,10 @@ function App() {
                     event.preventDefault();
                     const form = event.currentTarget;
                     const data = new FormData(form);
-                    const input = { id: crypto.randomUUID(), title: String(data.get('title')) };
+                    const input = {
+                      id: crypto.getRandomValues(new Uint32Array(4)).join('-'),
+                      title: String(data.get('title')),
+                    };
                     void client.mutations
                       .save({
                         input,

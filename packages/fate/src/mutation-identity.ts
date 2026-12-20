@@ -1,4 +1,5 @@
 import { FateRequestError } from './protocol.ts';
+import { randomUUID } from './randomUUID.ts';
 
 export const defaultMutationMaxAge = 30 * 24 * 60 * 60 * 1000;
 export const mutationClockSkew = 5 * 60 * 1000;
@@ -11,7 +12,7 @@ export const validateMutationMaxAge = (value: number) => {
 
 export const createMutationId = (maxAge: number) => {
   const createdAt = Date.now();
-  return `fate:1:${createdAt}:${createdAt + maxAge}:${crypto.randomUUID()}`;
+  return `fate:1:${createdAt}:${createdAt + maxAge}:${randomUUID()}`;
 };
 
 export const readMutationLifetime = (id: string) => {
