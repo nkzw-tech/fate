@@ -67,7 +67,7 @@ import { Root } from './views.ts';
 export const live = createLiveEventBus();
 
 export const fate = createFateServer<AppContext>({
-  live,
+  live, // All topics in this example are public.
   roots: Root,
   sources,
 });
@@ -97,7 +97,7 @@ Each native HTTP stream receives a fresh secret in its initial `ready` event. Th
 
 ## Authorizing subscriptions
 
-Even when a viewer cannot read a row, a live event can reveal that it changed or that an ID left a list. Use `live.authorize` to decide who may receive those events. Passing a bare bus leaves access unrestricted.
+Even when a viewer cannot read a row, a live event can reveal that it changed or that an ID left a list. Use `live.authorize` to decide who may receive those events. Passing a bare bus leaves access unrestricted. For a complete example covering comments, counts, writes and topics, see [private posts](/integrations/server#row-level-read-access).
 
 ```ts
 export const fate = createFateServer({

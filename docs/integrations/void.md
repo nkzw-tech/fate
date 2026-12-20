@@ -147,7 +147,7 @@ export const fateStream = defineLiveStream({
 });
 ```
 
-Void handles subscriptions separately from fate RPCs. Install `onSubscribe` to enforce `live.authorize` on the stream. Without a policy the hook denies every topic. The example checks that the viewer can read the post before subscribing to it or its comments. It refuses procedure-wide broadcasts. Only enable `allowAnonymousControl` for public streams. See [Authorizing subscriptions](/guide/live-views#authorizing-subscriptions) for root lists and broadcasts.
+Void handles subscriptions separately from fate RPCs. Install `onSubscribe` to enforce `live.authorize` on the stream. Without a policy the hook denies every topic. The starter makes posts and comments public. For private posts, [scope the source and restrict live topics](/integrations/server#row-level-read-access) together. Only enable `allowAnonymousControl` for public streams. See [Authorizing subscriptions](/guide/live-views#authorizing-subscriptions) for root lists and broadcasts.
 
 Add one route for fate RPC requests:
 

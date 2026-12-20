@@ -501,16 +501,35 @@ const source = createDrizzleSourceAdapter<AppContext>({
     const visiblePosts = db
       .$with('Post', {})
       .as(sql`select * from main."Post" where "authorId" = ${sessionUser?.id ?? null}`);
-    return db.with(visiblePosts);
+    const visibleComments = db.$with('Comment', {}).as(sql`
+      select * from main."Comment" where "postId" in (select "id" from "Post")
+    `);
+    return db.with(visiblePosts, visibleComments);
   },
   schema,
   views: Root,
 });
 ```
 
-The SQLite `WITH` clause gives each adapter query a filtered set of rows named `Post`. Inside that clause, `main."Post"` refers to the underlying table. The adapter reads the filtered rows for ID lookups, pagination, nested relations, and counts like `Category.postCount`. When the viewer is signed out, the comparison with `NULL` matches no posts.
+The SQLite `WITH` clause scopes both tables for each adapter query. `main."Post"` names the stored rows. `"Post"` in the comment query names the posts visible to this viewer. A signed-out viewer matches neither. The same filters apply to direct IDs, `Category.posts`, comment search, nested lists and counts. Filtering posts alone would leave a separate query for comments unrestricted.
 
-If a custom resolver reads directly from `db`, apply the ownership filter in that query too. To restrict a field on a row the viewer can already read, such as a user's email, use [`memo.authorize`](#data-view-resolvers).
+Use that same rule outside the adapter.
+
+- **Writes** should check ownership in the write itself. For example, update likes with `where "id" = ? and "authorId" = ?` using the post ID and the authenticated viewer ID. For a comment insert, select its parent with both conditions in the same statement. Only publish a change if the write succeeded.
+- **Live events** need their own permission check, including events that carry only IDs. In the Void starter, replace the public `live.authorize` callback with the following policy and remove `allowAnonymousControl: true` from the [stream configuration](/integrations/void#routes). Keep the `onSubscribe` hook.
+
+```ts
+authorize({ canRead, topic }) {
+  if (topic.kind === 'entity') {
+    return topic.type === 'Post' && canRead();
+  }
+  return topic.kind === 'connection' && topic.procedure === 'Post.comments' && canRead();
+}
+```
+
+Here `canRead()` checks the post through the scoped source for either topic. Root lists and broadcasts are denied. Publish changes to `live.connection('Post.comments', { id: postId })` for that post only. If access changes, close affected streams. See [Authorizing subscriptions](/guide/live-views#authorizing-subscriptions).
+
+Test with two authors. The second author should see no match for the first author's post or comments, no increase in their counts, no successful write and no live notification. For an individual field on a visible row, such as a user's email, use [`memo.authorize`](#data-view-resolvers).
 
 ### Custom Mutations
 
