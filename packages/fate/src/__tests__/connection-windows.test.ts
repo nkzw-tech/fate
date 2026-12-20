@@ -1973,3 +1973,37 @@ test.each(['name first', 'title first', 'live update', 'delete'])(
     }
   },
 );
+
+test('recovery groups readers by cursor origin without rescanning unrelated windows', async () => {
+  const { client, fetchList, subscribeConnection } = setup();
+  const stops: Array<() => void> = [];
+  let visits = 0;
+  fetchList.mockResolvedValue(page(['a'], false));
+  try {
+    for (let i = 0; i < 32; i++) {
+      const args = { after: String(i), first: 1 };
+      const { items } = await client.request({ items: { args, list: Selection } });
+      const metadata = windowMetadata(items);
+      stops.push(
+        client.subscribeLiveListView(ItemView, {
+          ...metadata,
+          get key() {
+            visits++;
+            return metadata.key;
+          },
+        }),
+      );
+    }
+    expect(subscribeConnection).toHaveBeenCalledOnce();
+    fetchList.mockClear();
+    visits = 0;
+    await subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal);
+    expect(fetchList).toHaveBeenCalledTimes(stops.length);
+    // Allow normal cache access, but rule out even half a full scan per window.
+    expect(visits).toBeLessThan(stops.length ** 2 / 2);
+  } finally {
+    for (const stop of stops) {
+      stop();
+    }
+  }
+});

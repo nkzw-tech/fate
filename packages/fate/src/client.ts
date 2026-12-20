@@ -3975,24 +3975,19 @@ export class FateClient<
       return dispose;
     }
 
+    // Page sizes share a cache entry. Only compare explicit sizes since
+    // the server determines the size when no limit is provided.
+    const wider = (a: LiveConnectionTarget, b: LiveConnectionTarget) =>
+      a.pageLimit !== null && b.pageLimit !== null && b.pageLimit > a.pageLimit ? b : a;
     const getTargets = () => {
       if (connections.size <= 1) {
         return connections;
       }
-      // Page sizes share a cache entry. Compare explicit sizes since the
-      // server determines the size when no limit is provided.
       const widest = new Map<string, LiveConnectionTarget>();
       for (const target of connections) {
         const { key } = target.connection;
         const current = widest.get(key);
-        if (
-          !current ||
-          (target.pageLimit !== null &&
-            current.pageLimit !== null &&
-            target.pageLimit > current.pageLimit)
-        ) {
-          widest.set(key, target);
-        }
+        widest.set(key, current ? wider(current, target) : target);
       }
       return widest.values();
     };
@@ -4052,10 +4047,12 @@ export class FateClient<
             }
           },
           onRecover: async (signal) => {
+            const groups = Map.groupBy(connections, ({ connection }) => connection.key);
             await Promise.all(
-              Array.from(getTargets(), ({ connection, view }) =>
-                this.refreshLiveConnection(view, connection, { readers: connections, signal }),
-              ),
+              Array.from(groups.values(), (readers) => {
+                const { connection, view } = readers.reduce(wider);
+                return this.refreshLiveConnection(view, connection, { readers, signal });
+              }),
             );
           },
         },
@@ -5149,14 +5146,7 @@ export class FateClient<
       applyPages([page]);
     };
     if (recovering) {
-      const result = await recoverConnection(
-        recovering,
-        initialArgs,
-        backward,
-        readPage,
-        recovery,
-        connection.key,
-      );
+      const result = await recoverConnection(recovering, initialArgs, backward, readPage, recovery);
       throwIfAborted(recoverySignal);
       this.assertPersistenceActive();
       // Different live selections share list membership. Normalize every

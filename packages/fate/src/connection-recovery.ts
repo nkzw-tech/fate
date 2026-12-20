@@ -71,7 +71,7 @@ export function restoreWindows(
 }
 
 export type LiveRecovery = {
-  readers: ReadonlySet<{ connection: ConnectionMetadata; pageLimit: number | null }>;
+  readers: ReadonlyArray<{ connection: ConnectionMetadata; pageLimit: number | null }>;
   signal: AbortSignal;
 };
 
@@ -81,7 +81,6 @@ export async function recoverConnection(
   backward: boolean,
   read: (args: AnyRecord | undefined, isolated: boolean) => Promise<ConnectionPage | undefined>,
   { readers, signal }: LiveRecovery,
-  key: string,
 ) {
   const opposite = oppositeSize(list, args, backward);
   const depth = countPageRows(list) - opposite;
@@ -100,7 +99,7 @@ export async function recoverConnection(
   const mainCuts: Array<number> = [];
   const oppositeCuts: Array<number> = [];
   for (const { connection, pageLimit } of readers) {
-    if (connection.key === key && pageLimit) {
+    if (pageLimit) {
       // Even when both readers hit the old cap, a larger response must
       // not cross the smaller reader's boundary if the cap has changed.
       if (limit !== undefined && pageLimit < limit) {
