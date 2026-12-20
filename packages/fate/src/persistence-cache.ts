@@ -455,7 +455,7 @@ const applyListUpdate = (latest: List, before: List, after: List): List => {
   if (before.beforeCursor !== after.beforeCursor) {
     result.beforeCursor = after.beforeCursor;
   }
-  for (const field of ['backwardPageLimit', 'forwardPageLimit'] as const) {
+  for (const field of ['backwardPageLimit', 'forwardPageLimit', 'initialPageSize'] as const) {
     if (before[field] !== after[field]) {
       result[field] = after[field];
     }

@@ -154,6 +154,152 @@ test('cursor requests reuse their own cached window and fetch missing continuati
   expect(fetchList).toHaveBeenCalledTimes(3);
 });
 
+const middlePage = (ids: Array<string>) => {
+  const result = page(ids);
+  result.pagination.hasPrevious = true;
+  return result;
+};
+
+test.each(['forward', 'backward'] as const)(
+  'a capped %s page covers only the size requested at its starting cursor',
+  async (direction) => {
+    const { client, fetchList } = setup();
+    const forward = direction === 'forward';
+    const args = (size: number, cursor: string) =>
+      forward ? { after: cursor, first: size } : { before: cursor, last: size };
+    const origin = (size: number) => ({ items: { args: args(size, 'origin'), list: Selection } });
+    const first = middlePage(['3', '4']);
+    const next = middlePage(forward ? ['5', '6'] : ['1', '2']);
+    fetchList.mockResolvedValueOnce(first).mockResolvedValueOnce(next).mockResolvedValue(first);
+    const { items } = await client.request(origin(5));
+    await client.request(origin(5));
+    expect(fetchList).toHaveBeenCalledOnce();
+    await client.loadConnection(ItemView, windowMetadata(items), args(10, forward ? '4' : '3'), {
+      direction,
+    });
+    const loaded = await client.request(origin(5));
+    expect(loaded.items.items.map(({ node }) => node.id)).toEqual(
+      forward ? ['3', '4', '5', '6'] : ['1', '2', '3', '4'],
+    );
+    expect(fetchList).toHaveBeenCalledTimes(2);
+    await client.request(origin(10));
+    await client.request(origin(10));
+    expect(fetchList).toHaveBeenCalledTimes(3);
+  },
+);
+
+const cursorRequest = (backward: boolean, size?: number) => ({
+  items: {
+    args: backward ? { before: 'origin', last: size } : { after: 'origin', first: size },
+    list: Selection,
+  },
+});
+
+test.each([
+  [false, 2],
+  [true, 2],
+  [false, undefined],
+  [true, undefined],
+] as const)(
+  'a smaller refresh that loses rows invalidates the old page size (backward: %s, size: %s)',
+  async (backward, size) => {
+    const { client, fetchList } = setup();
+    fetchList
+      .mockResolvedValueOnce(middlePage(['3', '4', '5', '6', '7', '8']))
+      .mockResolvedValueOnce(middlePage(['5', '6']))
+      .mockResolvedValueOnce(
+        middlePage(backward ? ['1', '2', '3', '4', '5', '6'] : ['5', '6', '7', '8', '9', '10']),
+      );
+    await client.request(cursorRequest(backward, 6));
+    await client.request(cursorRequest(backward, size), { mode: 'network-only' });
+    const refreshed = await client.request(cursorRequest(backward, 6));
+    expect(refreshed.items.items).toHaveLength(6);
+    expect(refreshed.items.pagination).toMatchObject(
+      backward ? { nextCursor: '6' } : { previousCursor: '5' },
+    );
+    expect(fetchList).toHaveBeenCalledTimes(3);
+  },
+);
+
+const withoutCursors = (ids: Array<string>) => {
+  const { items, pagination } = middlePage(ids);
+  return { items: items.map(({ node }) => ({ node })), pagination };
+};
+
+test.each([false, true])(
+  'a capped cursor preview needs a usable page boundary (backward: %s)',
+  async (backward) => {
+    const { client, fetchList } = setup();
+    fetchList
+      .mockResolvedValueOnce(withoutCursors(['1', '2', '3', '4']))
+      .mockResolvedValueOnce(withoutCursors(backward ? ['3', '4'] : ['1', '2']));
+    await client.request(cursorRequest(backward, 8));
+    const { items } = await client.request(cursorRequest(backward, 2));
+    expect(items.pagination).toMatchObject(
+      backward ? { previousCursor: '3' } : { nextCursor: '2' },
+    );
+    expect(fetchList).toHaveBeenCalledTimes(2);
+  },
+);
+
+test('a capped mutation result can paginate and recover without refetching its first page', async () => {
+  type Owner = { __typename: 'Owner'; id: string; items: Array<Item> };
+  const OwnerView = view<Owner>()({
+    id: true,
+    items: { ...Selection, args: { after: '1', first: 5 } },
+  });
+  const mutations = { save: mutation<Owner, { id: string }, Owner>('Owner') };
+  const roots = {};
+  const initial = { id: 'owner', items: page(['2']) };
+  const next = { id: 'owner', items: page(['3']) };
+  const fetchById = vi
+    .fn()
+    .mockResolvedValueOnce([next])
+    .mockResolvedValueOnce([initial])
+    .mockResolvedValue([next]);
+  const subscribeConnection = vi.fn<NonNullable<Transport['subscribeConnection']>>(() => () => {});
+  const client = createClient<[typeof roots, typeof mutations]>({
+    mutations,
+    roots,
+    transport: { fetchById, mutate: vi.fn().mockResolvedValue(initial), subscribeConnection },
+    types: [{ fields: { items: { listOf: 'Item' } }, type: 'Owner' }, { type: 'Item' }],
+  });
+  await client.mutations.save({ input: { id: 'owner' }, view: OwnerView });
+  const ref = client.ref<Owner>('Owner', 'owner', OwnerView);
+  const read = async () => (await client.readView(OwnerView, ref)).data.items;
+  const metadata = windowMetadata(await read());
+  expect(fetchById).not.toHaveBeenCalled();
+  const reader = createConnectionReader(client, metadata);
+  await reader.load(ItemView, 'forward');
+  const stop = client.subscribeLiveListView(ItemView, metadata);
+  try {
+    await subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal);
+    expect((await read()).items.map(({ node }) => node.id)).toEqual(['2', '3']);
+    expect(fetchById.mock.calls.map((call) => call[3].items.after)).toEqual(['2', '1', '2']);
+  } finally {
+    stop();
+  }
+});
+
+test('loading rows before a capped cursor page keeps its original request covered', async () => {
+  const { client, fetchList } = setup();
+  const initial = middlePage(['3', '4']);
+  fetchList
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce(page(['1', '2']))
+    .mockResolvedValue(initial);
+  const selection = { items: { args: { after: '2', first: 5 }, list: Selection } };
+  const { items } = await client.request(selection);
+  await createConnectionReader(client, windowMetadata(items)).load(ItemView, 'backward');
+  expect((await client.request(selection)).items.items.map(({ node }) => node.id)).toEqual([
+    '1',
+    '2',
+    '3',
+    '4',
+  ]);
+  expect(fetchList).toHaveBeenCalledTimes(2);
+});
+
 test('nested views keep bounded windows while sharing entity updates', async () => {
   type Owner = { __typename: 'Owner'; id: string; items: Array<Item> };
   const OwnerView = view<Owner>()(({ first }: { first: number }) => ({
@@ -1064,7 +1210,8 @@ test('recovery keeps the previous window when the last page repeats its cursor',
   }
 });
 
-const livePages = (backward: boolean, sparse = false, strict = false, cap = Infinity) => {
+const livePages = (backward: boolean, sparse = false, strict = false, initialCap = Infinity) => {
+  let cap = initialCap;
   const { client, fetchList, subscribeConnection } = setup();
   const all = Array.from({ length: 12 }, (_, i) => String(i + 1));
   fetchList.mockImplementation(async (_field, _select, { after, before, first, last }) => {
@@ -1102,6 +1249,9 @@ const livePages = (backward: boolean, sparse = false, strict = false, cap = Infi
       }),
     open,
     recover: () => subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal),
+    setCap: (size: number) => {
+      cap = size;
+    },
   };
 };
 
@@ -1382,3 +1532,179 @@ test.each([false, true])(
     }
   },
 );
+
+test.each(['open', 'capped', 'rejected'] as const)(
+  'implicit pagination recovers the loaded range (%s)',
+  async (policy) => {
+    const { client, fetchList, subscribeConnection } = setup();
+    fetchList.mockResolvedValueOnce(page(['1'], false));
+    fetchList.mockImplementation(async (_field, _select, args) => {
+      if (policy === 'rejected' && args?.first !== undefined) {
+        throw new FateRequestError('BAD_REQUEST', 'Use default');
+      }
+      const count = Math.min(args?.first ?? 20, policy === 'capped' ? 80 : 120);
+      return page(
+        Array.from({ length: count }, (_, i) => String(Number(args?.after ?? 0) + i + 1)),
+      );
+    });
+    const { items } = await client.request({ items: { list: Selection } });
+    const metadata = windowMetadata(items);
+    const reader = createConnectionReader(client, metadata);
+    const stop = client.subscribeLiveListView(ItemView, metadata);
+    const recover = () =>
+      subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal);
+    try {
+      await recover();
+      expect(fetchList.mock.calls.map((call) => call[2])).toEqual([undefined, undefined]);
+      for (let i = 0; i < 5; i++) {
+        await reader.load(ItemView, 'forward');
+      }
+      expect(reader.getSnapshot()?.ids).toHaveLength(120);
+      for (let i = 0; i < 2; i++) {
+        fetchList.mockClear();
+        await recover();
+        expect(reader.getSnapshot()?.ids).toHaveLength(120);
+        expect(fetchList.mock.calls.map((call) => call[2])).toEqual([
+          { first: 120 },
+          ...(policy === 'capped'
+            ? [{ after: '80', first: 40 }]
+            : policy === 'rejected'
+              ? [undefined, ...[20, 40, 60, 80, 100].map((offset) => ({ after: String(offset) }))]
+              : []),
+        ]);
+      }
+    } finally {
+      stop();
+    }
+  },
+);
+
+test.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+])(
+  'capped readers keep their own window (backward: %s, cached preview: %s)',
+  async (backward, cached) => {
+    const { fetchList, open, recover } = livePages(backward, true, false, 3);
+    const first = await open(cached ? 10 : 5);
+    const second = await open(cached ? 5 : 10);
+    const [small, large] = cached ? [second, first] : [first, second];
+    try {
+      const initial = small.ids();
+      expect(initial).toHaveLength(3);
+      expect(fetchList).toHaveBeenCalledTimes(cached ? 1 : 2);
+      await large.load(backward);
+      expect(large.ids()).toHaveLength(6);
+      expect(small.ids()).toEqual(initial);
+      await recover();
+      expect(large.ids()).toHaveLength(6);
+      expect(small.ids()).toEqual(initial);
+      await small.load(backward);
+      expect(small.ids()).toEqual(large.ids());
+      expect(fetchList.mock.calls.at(-1)?.[2]).toMatchObject(
+        backward ? { before: '5', last: 5 } : { after: '8', first: 5 },
+      );
+    } finally {
+      small.stop();
+      large.stop();
+    }
+  },
+);
+
+test('a capped preview keeps its page after hydration and adopts a new limit on refresh', async () => {
+  const { client, fetchList, read } = setup();
+  fetchList.mockResolvedValueOnce(page(['1', '2'])).mockResolvedValueOnce(page(['3', '4']));
+  await client.request(request(8));
+  await client.request(request(5));
+  await createConnectionReader(client, windowMetadata(read(8))).load(ItemView, 'forward');
+  const restored = setup();
+  const snapshot = JSON.stringify(client.dehydrate());
+  restored.client.hydrate(JSON.parse(snapshot));
+  expect(restored.ids(8)).toEqual(['1', '2', '3', '4']);
+  expect(restored.ids(5)).toEqual(['1', '2']);
+  restored.fetchList.mockResolvedValueOnce(page(['1', '2', '3', '4', '5']));
+  await restored.client.request(request(5), { mode: 'network-only' });
+  expect(restored.ids(5)).toEqual(['1', '2', '3', '4', '5']);
+});
+
+test('implicit pagination leaves live edges visible', async () => {
+  const { client, fetchList, subscribeConnection } = setup();
+  fetchList.mockResolvedValueOnce(page(['1', '2'])).mockResolvedValueOnce(page(['3', '4'], false));
+  const { items } = await client.request({ items: { list: Selection } });
+  const metadata = windowMetadata(items);
+  const reader = createConnectionReader(client, metadata);
+  const stop = client.subscribeLiveListView(ItemView, metadata);
+  try {
+    await reader.load(ItemView, 'forward');
+    for (const type of ['appendEdge', 'prependEdge'] as const) {
+      const id = type === 'appendEdge' ? '5' : '0';
+      subscribeConnection.mock.calls[0][5].onEvent({
+        edge: { cursor: id, node: { __typename: 'Item', id, name: id } },
+        nodeType: 'Item',
+        type,
+      });
+    }
+    expect(reader.getSnapshot()?.ids).toEqual([
+      'Item:0',
+      'Item:1',
+      'Item:2',
+      'Item:3',
+      'Item:4',
+      'Item:5',
+    ]);
+  } finally {
+    stop();
+  }
+});
+
+test('an implicit default does not limit an explicit cache read', async () => {
+  const { client, fetchList } = setup();
+  fetchList.mockResolvedValueOnce(page(['1', '2'])).mockResolvedValueOnce(page(['3', '4']));
+  const args = { filter: 'active' };
+  const { items } = await client.request({ items: { args, list: Selection } });
+  await createConnectionReader(client, windowMetadata(items)).load(ItemView, 'forward');
+  const explicit = await client.request({
+    items: { args: { ...args, first: 4 }, list: Selection },
+  });
+  expect(explicit.items.items).toHaveLength(4);
+  expect(fetchList).toHaveBeenCalledTimes(2);
+});
+
+test.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+])(
+  'a larger server cap keeps readers pageable (backward: %s, shared: %s)',
+  async (backward, shared) => {
+    const { open, recover, setCap } = livePages(backward, true, false, 2);
+    const large = await open(10);
+    const small = shared ? await open(5) : undefined;
+    try {
+      setCap(6);
+      await recover();
+      const reader = small ?? large;
+      expect(reader.ids()).toHaveLength(shared ? 2 : 6);
+      await reader.load(backward);
+      expect(reader.ids()).toHaveLength(7);
+    } finally {
+      large.stop();
+      small?.stop();
+    }
+  },
+);
+
+test('an implicit cursor refresh preserves explicit coverage', async () => {
+  const { client, fetchList } = setup();
+  fetchList
+    .mockResolvedValueOnce(middlePage(['3', '4', '5', '6', '7']))
+    .mockResolvedValueOnce(middlePage(['3', '4']));
+  const explicit = cursorRequest(false, 5);
+  await client.request(explicit);
+  await client.request(cursorRequest(false), { mode: 'network-only' });
+  expect((await client.request(explicit)).items.items).toHaveLength(5);
+  expect(fetchList).toHaveBeenCalledTimes(2);
+});

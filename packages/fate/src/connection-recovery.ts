@@ -1,5 +1,5 @@
 import { filterConnectionArgs } from './args.ts';
-import { getListPageSize, getListWindowKey, type ListWindow } from './list.ts';
+import { getListPageSize, getListWindowKey, initialWindowSize, type ListWindow } from './list.ts';
 import { getErrorStatusCode } from './mutation.ts';
 import type { NormalizationInput } from './normalization-input.ts';
 import { FateRequestError } from './protocol.ts';
@@ -43,9 +43,19 @@ export function restoreWindows(
   next: List,
   args: AnyRecord | undefined,
   backward: boolean,
+  pageCount: number,
 ): List {
+  // Only a fresh origin page can establish a different page size. An
+  // enlarged implicit request does not tell us the server's default.
+  const initialPageSize =
+    pageCount > 1 ||
+    (args?.first === undefined &&
+      args?.last === undefined &&
+      previous.initialPageSize !== undefined)
+      ? previous.initialPageSize
+      : next.initialPageSize;
   if (!previous.windows) {
-    return next;
+    return initialPageSize === next.initialPageSize ? next : { ...next, initialPageSize };
   }
   const offset = oppositeSize(previous, args, backward);
   const fresh = oppositeSize(next, args, backward);
@@ -60,7 +70,7 @@ export function restoreWindows(
         ? { size: window.size }
         : { [backward ? 'end' : 'start']: bound, size: window.size };
   }
-  return { ...next, windows };
+  return { ...next, initialPageSize, windows };
 }
 
 export type LiveRecovery = {
@@ -82,20 +92,27 @@ export async function recoverConnection(
   const filters = filterConnectionArgs(args);
   const requested = args?.first ?? args?.last;
   const limit = typeof requested === 'number' ? requested : undefined;
-  const isolated = Math.max(depth, opposite) > (limit ?? 0);
+  const originalSize = limit ?? list.initialPageSize ?? Infinity;
+  const isolated = Math.max(depth, opposite) > originalSize;
   // Grow a short terminal page when new rows arrive. A capped page already
   // has more rows available, so stop at its existing depth.
   const more = backward ? list.pagination?.hasPrevious : list.pagination?.hasNext;
   const mainSize = more && depth ? depth : Math.max(depth, limit ?? 0);
   // A transport may only provide cursors at page boundaries. End a page
   // at each smaller live preview so that reader can still load more.
+  let useOriginal = mainSize <= originalSize;
   const mainCuts: Array<number> = [];
   const oppositeCuts: Array<number> = [];
   for (const { connection, pageLimit } of readers) {
     if (connection.key === key && pageLimit) {
+      // Even when both readers hit the old cap, a larger response must
+      // not cross the smaller reader's boundary if the cap has changed.
+      if (limit !== undefined && pageLimit < limit) {
+        useOriginal = false;
+      }
       const window = list.windows?.[connection.windowKey ?? getListWindowKey(connection.args)];
       const span = window ? windowSpan(list, window, opposite, backward) : 0;
-      const size = (window?.size ?? pageLimit) - span;
+      const size = (window?.size ?? initialWindowSize(list, pageLimit)) - span;
       if (size > 0 && size < mainSize) {
         mainCuts.push(size);
       }
@@ -105,6 +122,7 @@ export async function recoverConnection(
     }
   }
   let cap = Infinity;
+  let useDefault = false;
   const readSide = async (reverse: boolean, cursor: unknown, size: number) => {
     const pages: Array<ConnectionPage> = [];
     const key = reverse ? 'before' : 'after';
@@ -128,12 +146,11 @@ export async function recoverConnection(
         ...(cursor != null ? { [key]: cursor } : null),
         ...(n !== undefined ? { [count]: n } : null),
       });
-      const original =
-        initial && end === target && (limit === undefined ? !list.windows : take <= limit);
-      const widened = !original && take > (limit ?? 0);
+      const original = initial && end === target && useOriginal;
+      const widened = !original && !useDefault && take > (limit ?? 0);
       let page;
       try {
-        page = await read(original ? args : pageArgs(take), isolated);
+        page = await read(original ? args : pageArgs(useDefault ? undefined : take), isolated);
       } catch (error) {
         // One bounded retry when an upstream server rejects the larger read.
         const status = error instanceof Error && getErrorStatusCode(error);
@@ -147,7 +164,8 @@ export async function recoverConnection(
         }
         throwIfAborted(signal);
         page = await read(initial ? args : pageArgs(limit), isolated);
-        cap = limit ?? (page?.items.length || Infinity);
+        useDefault = limit === undefined;
+        cap = limit ?? Infinity;
       }
       if (!page || !current()) {
         return;

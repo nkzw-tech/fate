@@ -512,6 +512,7 @@ const listKeys = new Set([
   'backwardPageLimit',
   'cursors',
   'forwardPageLimit',
+  'initialPageSize',
   'ids',
   'insertedAfterIds',
   'insertedBeforeIds',
@@ -569,6 +570,7 @@ const isList = (value: unknown): value is List => {
     (value.liveBeforeIds === undefined || isUniqueStringArray(value.liveBeforeIds)) &&
     isOptionalLimit(value.backwardPageLimit) &&
     isOptionalLimit(value.forwardPageLimit) &&
+    isOptionalLimit(value.initialPageSize) &&
     isPagination(value.pagination) &&
     (value.pendingAfterIds === undefined || isUniqueStringArray(value.pendingAfterIds)) &&
     (value.pendingBeforeIds === undefined || isUniqueStringArray(value.pendingBeforeIds)) &&

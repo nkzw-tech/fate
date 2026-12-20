@@ -513,6 +513,7 @@ const areListStatesEqual = (left: List | undefined, right: List) =>
   areArraysEqual(left?.pendingBeforeIds, right.pendingBeforeIds) &&
   left?.backwardPageLimit === right.backwardPageLimit &&
   left?.forwardPageLimit === right.forwardPageLimit &&
+  left?.initialPageSize === right.initialPageSize &&
   left?.unloaded === right.unloaded &&
   arePaginationStatesEqual(left?.pagination, right.pagination);
 
@@ -600,7 +601,7 @@ const hasConnectionPageSize = (
   }
   const forward = direction === 'forward';
   const fetchedLimit = forward ? listState.forwardPageLimit : listState.backwardPageLimit;
-  if (!cursorPage && fetchedLimit != null && fetchedLimit >= limit) {
+  if (fetchedLimit != null && fetchedLimit >= limit) {
     return true;
   }
   const page = cursorPage ? getListWindow(listState, args) : listState;
@@ -618,6 +619,7 @@ const hasConnectionPageCoverage = (list: List, args?: AnyRecord) => {
     const origin = args?.after != null ? list.afterCursor : list.beforeCursor;
     return (
       (cursor === origin || list.cursors?.includes(cursor as string)) &&
+      hasConnectionCursorCoverage(list, args, direction) &&
       hasConnectionPageSize(list, args, direction, true)
     );
   }
@@ -630,13 +632,15 @@ const hasConnectionPageCoverage = (list: List, args?: AnyRecord) => {
   );
 };
 
-const getPaginationMergeInfo = (args: AnyRecord | undefined) => {
+const getPaginationMergeInfo = (args: AnyRecord | undefined, continuation = false) => {
   const paginationArgs = getPaginationArgsInfo(args);
   return {
     ...paginationArgs,
     after: typeof args?.after === 'string' ? args.after : undefined,
     before: typeof args?.before === 'string' ? args.before : undefined,
-    pageLimit: getConnectionPageLimit(args, paginationArgs.direction),
+    // Only origin reads establish coverage. A null limit asks the server
+    // for its default, whereas a continuation leaves that coverage alone.
+    pageLimit: continuation ? undefined : getConnectionPageLimit(args, paginationArgs.direction),
   };
 };
 
@@ -4129,7 +4133,7 @@ export class FateClient<
     this.liveConnectionInvalidations.set(connection.key, token);
     try {
       await this.loadConnectionPage(view, connection, args, {
-        direction: recovery ? direction : undefined,
+        direction,
         invalidation: token,
         recovery,
       });
@@ -4640,18 +4644,15 @@ export class FateClient<
 
     const previousPagination = previousWindow?.pagination;
     const newPagination = incomingPagination;
-    // Cursor pages extend one edge of the accumulated list. Keep the other
-    // edge's flag and cursor instead of replacing them with the new page's.
-    const keepLeading =
+    // A continuation preserves the opposite edge. A refresh starting at
+    // the original cursor replaces that edge, including its cursor.
+    const keepOrigin =
       existingIds.length > 0 &&
-      (options.hasCursorArg
-        ? !isBackward || preserveCursorContinuation
-        : preserveTail && isBackward);
-    const keepTrailing =
-      existingIds.length > 0 &&
-      (options.hasCursorArg
-        ? isBackward || preserveCursorContinuation
-        : preserveTail && !isBackward);
+      options.hasCursorArg &&
+      cursorAnchor !== (isBackward ? existingIds.length : -1);
+    const keepContinuation = options.hasCursorArg ? preserveCursorContinuation : preserveTail;
+    const keepLeading = isBackward ? keepContinuation : keepOrigin;
+    const keepTrailing = isBackward ? keepOrigin : keepContinuation;
     const leadingPagination = keepLeading ? (previousPagination ?? newPagination) : newPagination;
     const trailingPagination = keepTrailing ? (previousPagination ?? newPagination) : newPagination;
 
@@ -4665,20 +4666,36 @@ export class FateClient<
           }
         : undefined;
 
+    // A smaller preview can reuse a larger page until a refresh removes rows.
+    const coverage = ids.length < existingIds.length ? undefined : previousWindow;
+    // Continuations expand one reader. Keep the original page boundary for
+    // other readers of the same connection, including cache-only previews.
+    let initialPageSize = previousWindow?.initialPageSize;
+    const limit = options.pageLimit;
+    const covered = isBackward ? coverage?.backwardPageLimit : coverage?.forwardPageLimit;
+    if (limit !== undefined && (limit !== null || !covered)) {
+      const more = isBackward ? incomingPagination?.hasPrevious : incomingPagination?.hasNext;
+      if (more && incomingIds.length && (limit === null || incomingIds.length < limit)) {
+        initialPageSize = incomingIds.length;
+      } else if (!more || (initialPageSize !== undefined && incomingIds.length > initialPageSize)) {
+        initialPageSize = undefined;
+      }
+    }
     return {
       acknowledgedInsertions,
       afterCursor: keepLeading ? previousWindow?.afterCursor : options.after,
       backwardPageLimit:
-        !options.hasCursorArg && isBackward && options.pageLimit != null
-          ? Math.max(previousWindow?.backwardPageLimit ?? 0, options.pageLimit)
-          : previousWindow?.backwardPageLimit,
+        isBackward && options.pageLimit != null
+          ? Math.max(coverage?.backwardPageLimit ?? 0, options.pageLimit)
+          : coverage?.backwardPageLimit,
       beforeCursor: keepTrailing ? previousWindow?.beforeCursor : options.before,
       cursors,
       forwardPageLimit:
-        !options.hasCursorArg && !isBackward && options.pageLimit != null
-          ? Math.max(previousWindow?.forwardPageLimit ?? 0, options.pageLimit)
-          : previousWindow?.forwardPageLimit,
+        !isBackward && options.pageLimit != null
+          ? Math.max(coverage?.forwardPageLimit ?? 0, options.pageLimit)
+          : coverage?.forwardPageLimit,
       ids,
+      initialPageSize,
       insertedAfterIds,
       insertedBeforeIds,
       liveAfterIds: dropCanonicalListIds(previous?.liveAfterIds, ids),
@@ -4910,7 +4927,7 @@ export class FateClient<
     const recoverySignal = recovery?.signal;
     throwIfAborted(recoverySignal);
     const replacing = invalidation !== undefined;
-    const isPage = !replacing && getPaginationMergeInfo(requestArgs).hasCursorArg;
+    const isPage = !replacing && getPaginationArgsInfo(requestArgs).hasCursorArg;
     const listVersionKey = `list:${connection.key}`;
     const refreshVersionKey = `refresh:${listVersionKey}`;
     const refreshVersion = this.writeVersions.get(refreshVersionKey);
@@ -5000,13 +5017,13 @@ export class FateClient<
             pagination,
             owner
               ? {
-                  ...getPaginationMergeInfo(initialArgs),
+                  ...getPaginationMergeInfo(initialArgs, isPage),
                   direction,
                   hasCursorArg: true,
                   replace: true,
                 }
               : {
-                  ...getPaginationMergeInfo(recoverySignal ? initialArgs : requestArgs),
+                  ...getPaginationMergeInfo(recoverySignal ? initialArgs : requestArgs, isPage),
                   refreshStale: true,
                   replace: true,
                 },
@@ -5020,7 +5037,7 @@ export class FateClient<
           this.store.setList(
             connection.key,
             recovering
-              ? restoreWindows(recovering, nextListState, initialArgs, backward)
+              ? restoreWindows(recovering, nextListState, initialArgs, backward, pages.length)
               : nextListState,
           );
           if (owner) {

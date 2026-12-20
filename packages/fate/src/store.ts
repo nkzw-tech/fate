@@ -48,6 +48,8 @@ export type List = Readonly<{
   cursors?: ReadonlyArray<string | undefined>;
   forwardPageLimit?: number;
   ids: ReadonlyArray<EntityId>;
+  /** Size returned at the origin when the server chose or capped the page. */
+  initialPageSize?: number;
   insertedAfterIds?: ReadonlyArray<EntityId>;
   insertedBeforeIds?: ReadonlyArray<EntityId>;
   liveAfterIds?: ReadonlyArray<EntityId>;
@@ -435,6 +437,7 @@ export function withoutListMembers(list: List, targetIds: ReadonlySet<EntityId>)
     cursors,
     forwardPageLimit: list.forwardPageLimit,
     ids: entityIds,
+    initialPageSize: list.initialPageSize,
     insertedAfterIds: list.insertedAfterIds?.filter((id) => !targetIds.has(id)),
     insertedBeforeIds: list.insertedBeforeIds?.filter((id) => !targetIds.has(id)),
     liveAfterIds: list.liveAfterIds?.filter((id) => !targetIds.has(id)),
@@ -2130,6 +2133,7 @@ export class Store {
           cursors,
           forwardPageLimit: list.forwardPageLimit,
           ids,
+          initialPageSize: list.initialPageSize,
           insertedAfterIds,
           insertedBeforeIds,
           liveAfterIds: liveAfterIds?.filter((id) => !canonicalIds.has(id)),

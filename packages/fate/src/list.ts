@@ -136,6 +136,14 @@ export const getListPageSize = (list: List, start = 0, end = list.ids.length): n
   return size;
 };
 
+export const initialWindowSize = (list: List, requested: number) => {
+  // A default page is not evidence that an explicit request was capped.
+  const size = list.initialPageSize;
+  return size !== undefined && (list.forwardPageLimit ?? list.backwardPageLimit ?? 0) > size
+    ? Math.min(requested, size)
+    : requested;
+};
+
 export const getListWindow = (
   list: List | undefined,
   args: Record<string, unknown> | undefined,
@@ -153,17 +161,12 @@ export const getListWindow = (
     typeof args?.last === 'number' && Number.isFinite(args.last) && args.last >= 0
       ? Math.trunc(args.last)
       : undefined;
+  const requested = first ?? last;
+  const limit =
+    window?.size ?? (requested === undefined ? undefined : initialWindowSize(list, requested));
   const after = args?.after;
   const before = args?.before;
-  if (first === undefined && last === undefined && after == null && before == null && !window) {
-    return list;
-  }
-  if (
-    after == null &&
-    before == null &&
-    !window &&
-    (first ?? last ?? Infinity) >= list.ids.length
-  ) {
+  if (after == null && before == null && !window && (limit ?? Infinity) >= list.ids.length) {
     return list;
   }
   const argsKey = getListWindowKey(args);
@@ -208,7 +211,6 @@ export const getListWindow = (
   if (windowEnd >= 0) {
     end = windowEnd + 1;
   }
-  const limit = window?.size ?? first ?? last;
   if (limit !== undefined) {
     if (last !== undefined && first === undefined) {
       if (windowStart < 0) {
