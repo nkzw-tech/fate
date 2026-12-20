@@ -288,12 +288,14 @@ test('starts every missing read together without duplicating references', async 
     expect(resource.pending.value).toBe(true);
     expect(fetchById.mock.calls.flatMap(([, ids]) => ids)).toEqual(['1', '2']);
     const ready = resource.ready();
-    expect(resource.refresh()).toBe(ready);
+    const refresh = resource.refresh();
+    expect(resource.refresh()).toBe(refresh);
     pending.resolve([
       { id: '1', name: 'Apple' },
       { id: '2', name: 'Kiwi' },
     ]);
     const values = await ready;
+    expect(await refresh).toBe(values);
     expect(resource.pending.value).toBe(false);
     expect(values).toBe(resource.value);
     expect(values.map((user) => user.name)).toEqual(['Apple', 'Kiwi', 'Apple']);
@@ -326,6 +328,8 @@ test.each([false, true])(
     fetchById.mockImplementation(() => second.promise);
     refs.value = [client.ref('User', 'unmounted', UserView)];
     const unmounted = resource.ready().catch(() => undefined);
+    await nextTick();
+    expect(resource.pending.value).toBe(true);
     app.unmount();
     const after = subscribe.mock.calls.length;
     if (rejection) {

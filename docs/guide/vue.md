@@ -59,14 +59,13 @@ import AppRoutes from './AppRoutes.vue';
 
 const token = ref<string | null>(null);
 
-const fate = computed(() =>
-  createFateClient({
-    headers: () => ({
-      authorization: token.value ? `Bearer ${token.value}` : '',
-    }),
+const fate = computed(() => {
+  const currentToken = token.value;
+  return createFateClient({
+    headers: () => ({ authorization: currentToken ? `Bearer ${currentToken}` : '' }),
     url: '/fate',
-  }),
-);
+  });
+});
 </script>
 
 <template>
@@ -78,7 +77,7 @@ const fate = computed(() =>
 </template>
 ```
 
-The `client` prop accepts a plain client, a ref, a computed value, or a getter. Descendants always read the current client, so switching credentials, endpoints, or transports does not require remounting the provider.
+The `client` prop accepts a plain client, a ref, a computed value, or a getter. When you switch clients, Vue updates the provider and its descendants together. Calling a resource's `ready()` after the switch waits for Vue to apply pending prop changes before reading the result. Pass a getter for inputs that can change, such as `() => request.data.value?.posts`. Passing the connection itself keeps that snapshot even after a switch.
 
 You can also install the client as a Vue plugin:
 

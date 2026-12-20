@@ -162,7 +162,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     dispose,
     error: errorState,
     pending,
-    ready: () => (activeClient === clientSource.value ? ready() : nextTick(ready)),
+    ready: () => nextTick(ready),
     refresh: () => execute(true),
   };
 }

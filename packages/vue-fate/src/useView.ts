@@ -284,8 +284,6 @@ export function useView<V extends View<any, any>>(
     return currentPromise;
   }
 
-  const ready = () => currentPromise ?? refresh();
-
   const stop = watch(
     () => [clientSource.value, toValue(ref)] as const,
     () => {
@@ -311,7 +309,7 @@ export function useView<V extends View<any, any>>(
     dispose,
     error: errorState,
     pending,
-    ready: () => (activeClient === clientSource.value ? ready() : nextTick(ready)),
+    ready: () => nextTick(() => currentPromise ?? refresh()),
     refresh,
   }) as ViewResource<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined>;
 }

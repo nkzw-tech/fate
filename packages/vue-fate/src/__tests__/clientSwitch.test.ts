@@ -191,15 +191,18 @@ test('live views release the old client before the next viewer loads', async () 
   }
 });
 
-test('ready follows a client switch before Vue flushes its watchers', async () => {
+test.each(['ref', 'prop'])('ready follows a client %s switch', async (source) => {
   let viewer!: () => Promise<string | number | undefined>;
   let name!: () => Promise<string | undefined>;
+  let names!: () => Promise<ReadonlyArray<User>>;
   const Component = defineComponent({
     setup() {
       const resource = useRequest<typeof request, typeof roots>(request);
       const user = useView(UserView, profile);
+      const users = useViews(UserView, [profile]);
       viewer = async () => (await resource.ready()).viewer?.id;
       name = async () => (await user.ready())?.name;
+      names = users.ready;
       return () => h('p');
     },
   });
@@ -207,17 +210,25 @@ test('ready follows a client switch before Vue flushes its watchers', async () =
   first.write('User', ada, new Set(['id', 'name']));
   const client = shallowRef(first);
   const app = createApp({
-    render: () => h(FateClient, { client }, { default: () => h(Component) }),
+    // Vue templates unwrap refs before passing them to the provider.
+    render: () =>
+      h(
+        FateClient,
+        { client: source === 'prop' ? client.value : client },
+        { default: () => h(Component) },
+      ),
   });
   app.mount(document.createElement('div'));
   try {
     expect(await viewer()).toBe(ada.id);
     expect(await name()).toBe(ada.name);
+    expect((await names())[0].name).toBe(ada.name);
     client.value = createUserClient(Promise.resolve(grace));
-    const nextViewer = viewer();
-    const nextName = name();
-    await expect(nextName).rejects.toThrow('Forbidden');
-    expect(await nextViewer).toBe(grace.id);
+    await Promise.all([
+      expect(viewer()).resolves.toBe(grace.id),
+      expect(name()).rejects.toThrow('Forbidden'),
+      expect(names()).rejects.toThrow('Forbidden'),
+    ]);
   } finally {
     app.unmount();
   }

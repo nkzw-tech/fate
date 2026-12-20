@@ -211,8 +211,6 @@ export function useListViewResource<C extends ListInput>(
     return currentPromise;
   };
 
-  const ready = () => currentPromise ?? refresh();
-
   const stop = watch(
     () => [clientSource.value, toValue(connection)] as const,
     () => {
@@ -240,7 +238,7 @@ export function useListViewResource<C extends ListInput>(
     dispose,
     error: errorState,
     pending,
-    ready: () => (activeClient === clientSource.value ? ready() : nextTick(ready)),
+    ready: () => nextTick(() => currentPromise ?? refresh()),
     refresh,
   }) as ListViewState<C>;
   return { resolvedConnection, resource };

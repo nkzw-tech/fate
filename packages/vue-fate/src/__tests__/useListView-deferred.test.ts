@@ -7,7 +7,7 @@ import { FateClient } from '../index.ts';
 const mount = (Component: any, client: any) => {
   const container = document.createElement('div');
   const app = createApp({
-    render: () => h(FateClient, { client }, { default: () => h(Component) }),
+    render: () => h(FateClient, { client: client.value }, { default: () => h(Component) }),
   });
   app.mount(container);
   return { app, container };

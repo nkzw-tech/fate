@@ -11,7 +11,15 @@ import {
   isDeferred,
   resolveView,
 } from '@nkzw/fate';
-import { markRaw, onScopeDispose, shallowRef, toValue, watch, type MaybeRefOrGetter } from 'vue';
+import {
+  markRaw,
+  nextTick,
+  onScopeDispose,
+  shallowRef,
+  toValue,
+  watch,
+  type MaybeRefOrGetter,
+} from 'vue';
 import { getFateClientSource, useFateClient } from './context.ts';
 import { fulfilledThenable, isFulfilledThenable } from './thenable.ts';
 import type { ViewResource } from './useView.ts';
@@ -248,7 +256,8 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
     dispose,
     error: errorState,
     pending,
-    ready: () => (scheduled || inputsChanged() ? refresh() : (currentPromise ?? refresh())),
+    ready: () =>
+      nextTick(() => (scheduled || inputsChanged() ? refresh() : (currentPromise ?? refresh()))),
     refresh,
   }) as ViewResource<Results<V, R>>;
 }
