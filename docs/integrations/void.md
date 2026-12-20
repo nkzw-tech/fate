@@ -198,7 +198,7 @@ provides the fate client through the matching adapter.
 
 ```tsx [React]
 import { useShared } from '@void/react';
-import type { ReactNode } from 'react';
+import { Suspense, type ReactNode } from 'react';
 import { VoidFateClient } from 'void-fate/react';
 import type { SharedData } from '../src/lib/shared.ts';
 
@@ -209,7 +209,7 @@ export default function Layout({ children }: { children: ReactNode }) {
 
   return (
     <VoidFateClient origin={origin} userId={userId}>
-      {children}
+      <Suspense fallback="Loading…">{children}</Suspense>
     </VoidFateClient>
   );
 }
@@ -245,6 +245,8 @@ const fate = computed(() =>
 `userId` is optional, but passing it lets the client be recreated when the
 signed-in user changes. Browser requests include credentials when a `userId` is
 present.
+
+In React, put the page's `Suspense` boundary inside `VoidFateClient`. This lets React commit an account change and disconnect the previous user's live stream and mutation queue while the new page loads. If the boundary wraps the provider, React can keep the previous session active until the new page is ready. When the boundary must wrap the provider, key that boundary by account.
 
 ## Client State
 
@@ -321,7 +323,7 @@ onUnmounted(() => fate.value.persistence?.dispose());
 
 :::
 
-The client saves data in IndexedDB for the signed-in user, under the key `void-fate:user:<userId>`. Nothing is saved without a `userId` or during server rendering. When the user changes, the previous session stops delivering mutations. That user's saved data and queued mutations stay on the device for their next sign-in.
+The client saves data in IndexedDB for the signed-in user, under the key `void-fate:user:<userId>`. Nothing is saved without a `userId` or during server rendering. When the [layout](#layout) commits a user change, the previous session stops delivering mutations. That user's saved data and queued mutations stay on the device for their next sign-in.
 
 To keep drafts and cached reads on disk while sending all server mutations immediately, pass `durableMutations={[]}`. This requires no receipts table. To queue only certain mutations, list their generated names, such as `durableMutations={['post.like']}`. In Vue, set the same option on `createFateClient`. Omitting the list keeps all server mutations eligible for persistence.
 

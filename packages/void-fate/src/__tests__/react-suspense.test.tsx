@@ -170,6 +170,36 @@ test('switching users closes the previous stream before its views unsubscribe', 
   expect(text('h1')).toBe('Second');
 });
 
+test('a session change disconnects the old queue and stream while the next page loads', async () => {
+  const persistence = { online: () => false, storage: memoryStorage() };
+  const render = (userId: string) =>
+    act(async () =>
+      root.render(
+        <VoidFateClient persistence={persistence} userId={userId}>
+          <Suspense fallback="Loading">{userId === '1' ? <LivePost /> : <Details />}</Suspense>
+        </VoidFateClient>,
+      ),
+    );
+
+  await render('1');
+  const disconnected = vi.fn();
+  await act(async () => {
+    const pending = client.mutations.edit({ input: { id: 'live' } });
+    void pending.catch(disconnected);
+    await pending.locallyPersisted;
+  });
+  expect(disconnected).not.toHaveBeenCalled();
+  await render('2');
+  expect(container.textContent).toContain('Loading');
+  expect(liveEvents).toContain('close stream of user 1');
+  expect(listeners.size).toBe(0);
+  expect(disconnected.mock.calls[0]?.[0]).toMatchObject({
+    message: expect.stringContaining('disconnected'),
+  });
+  await act(async () => details.resolve([{ id: 'details', title: 'Details' }]));
+  expect(text('p')).toBe('Details');
+});
+
 const renderActivity = (mode: 'hidden' | 'visible') =>
   act(async () =>
     root.render(
