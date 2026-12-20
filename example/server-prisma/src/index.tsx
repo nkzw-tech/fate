@@ -33,6 +33,8 @@ const {
   },
 });
 
+const hostname =
+  process.env.SERVER_HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 const port = (portArg && parseInteger(portArg)) || 9020;
 const app = new Hono();
 
@@ -59,7 +61,7 @@ app.on(['POST', 'GET'], '/api/auth/*', ({ req }) => auth.handler(req.raw));
 
 app.all('/*', (context) => context.redirect(clientOrigin));
 
-serve({ fetch: app.fetch, port }, () =>
+serve({ fetch: app.fetch, hostname, port }, () =>
   console.log(
     `${styleText(['green', 'bold'], ` ➜`)} Server running on port ${styleText('bold', String(port))}.\n`,
   ),

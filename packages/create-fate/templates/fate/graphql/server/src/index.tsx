@@ -18,6 +18,8 @@ const {
   },
 });
 
+const hostname =
+  process.env.SERVER_HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 const port = (portArg && parseInteger(portArg)) || 9000;
 
 // See https://github.com/honojs/node-server/issues/233
@@ -30,7 +32,7 @@ process.on('uncaughtException', (error) => {
   }
 });
 
-serve({ fetch: app.fetch, port }, () =>
+serve({ fetch: app.fetch, hostname, port }, () =>
   console.log(
     `${styleText(['green', 'bold'], `${name}\n  ➜`)}  Server running on port ${styleText('bold', String(port))}.\n`,
   ),
