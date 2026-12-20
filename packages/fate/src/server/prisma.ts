@@ -34,7 +34,6 @@ import {
   type SourceRelationConfig,
 } from './source.ts';
 import { bindViewProcedures } from './sourceRouter.ts';
-import { stableStringify } from './stableStringify.ts';
 
 type Source = SourceDefinition<AnyRecord, unknown>;
 
@@ -236,13 +235,6 @@ const inferPrismaRelation = ({
   };
 };
 
-type CountRequest = {
-  field: string;
-  needName: string;
-  relation: string;
-  where?: unknown;
-};
-
 const resolveSourceReference = (source: Source | (() => Source)) =>
   typeof source === 'function' ? source() : source;
 
@@ -275,45 +267,6 @@ export const prismaConnectionArgs = ({
   orderBy: toPrismaOrderBy(node.orderBy),
   take: direction === 'forward' ? take : -take,
 });
-
-const getConflictingCountRequests = <Context>(
-  node: SourcePlanNode<Context>,
-): Map<string, Array<CountRequest>> => {
-  const signaturesByRelation = new Map<string, Set<string>>();
-  const requestsByRelation = new Map<string, Array<CountRequest>>();
-
-  for (const [field, computed] of node.computeds) {
-    if (!computed.select) {
-      continue;
-    }
-
-    for (const [selectionName, selection] of Object.entries(computed.select)) {
-      if (selection.kind !== 'count') {
-        continue;
-      }
-
-      const signature = stableStringify(selection.where ?? null);
-      const signatures = signaturesByRelation.get(selection.relation) ?? new Set<string>();
-      signatures.add(signature);
-      signaturesByRelation.set(selection.relation, signatures);
-
-      const requests = requestsByRelation.get(selection.relation) ?? [];
-      requests.push({
-        field,
-        needName: selectionName,
-        relation: selection.relation,
-        where: selection.where,
-      });
-      requestsByRelation.set(selection.relation, requests);
-    }
-  }
-
-  return new Map(
-    [...requestsByRelation.entries()].filter(
-      ([relation]) => (signaturesByRelation.get(relation)?.size ?? 0) > 1,
-    ),
-  );
-};
 
 export function createPrismaSourceAdapter<Context>({
   maxPageSize,
@@ -412,9 +365,10 @@ export function createPrismaSourceAdapter<Context>({
       return items;
     }
 
-    const conflictingRequests = getConflictingCountRequests(node);
-
-    for (const [relationName, requests] of conflictingRequests) {
+    for (const [relationName, groups] of node.counts?.groups ?? []) {
+      if (groups.size === 1) {
+        continue;
+      }
       const relation = source.relations?.[relationName];
 
       if (!relation || relation.kind !== 'many') {
@@ -431,22 +385,7 @@ export function createPrismaSourceAdapter<Context>({
             .filter((value) => value !== null && value !== undefined),
         ),
       ];
-      const assignmentsBySignature = new Map<
-        string,
-        { requests: Array<CountRequest>; where?: unknown }
-      >();
-
-      for (const request of requests) {
-        const signature = stableStringify(request.where ?? null);
-        const assignment = assignmentsBySignature.get(signature) ?? {
-          requests: [],
-          where: request.where,
-        };
-        assignment.requests.push(request);
-        assignmentsBySignature.set(signature, assignment);
-      }
-
-      for (const { requests: signatureRequests, where } of assignmentsBySignature.values()) {
+      for (const { requests, where } of groups.values()) {
         const counts = await countChildrenByParentKey({
           ctx,
           foreignKey: relation.foreignKey,
@@ -459,7 +398,7 @@ export function createPrismaSourceAdapter<Context>({
           const parentKey = item[relation.localKey];
           const count = counts.get(parentKey) ?? 0;
 
-          for (const request of signatureRequests) {
+          for (const request of requests) {
             attachComputedState(item, request.field, {
               [request.needName]: count,
             });

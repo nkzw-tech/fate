@@ -1,4 +1,6 @@
+import { isRecord } from '../record.ts';
 import type { ViewPlan, ViewPlanNode } from './dataView.ts';
+import type { SourcePlanNode } from './source.ts';
 import { stableStringify } from './stableStringify.ts';
 
 type AnyRecord = Record<string, unknown>;
@@ -6,136 +8,140 @@ type AnyRecord = Record<string, unknown>;
 const toPrismaOrderBy = (orderBy: Array<{ direction: 'asc' | 'desc'; field: string }>) =>
   orderBy.map((entry) => ({ [entry.field]: entry.direction }));
 
-const mergeObject = (target: AnyRecord, source: AnyRecord) => {
-  for (const [key, value] of Object.entries(source)) {
-    const existing = target[key];
-    if (
-      existing &&
-      value &&
-      typeof existing === 'object' &&
-      typeof value === 'object' &&
-      !Array.isArray(existing) &&
-      !Array.isArray(value)
-    ) {
-      mergeObject(existing as AnyRecord, value as AnyRecord);
+// Only columns can be combined. Prisma options may contain opaque values, so
+// two independent filters are not interchangeable even when they look alike.
+const matchesOptions = (a: AnyRecord, b: AnyRecord, implicitOrder = false) =>
+  Object.keys(a).every(
+    (key) => key === 'select' || (implicitOrder && key === 'orderBy') || Object.is(a[key], b[key]),
+  );
+
+const conflict = (path: string) => new Error(`fate: Conflicting Prisma selections for '${path}'.`);
+
+const mergeSelect = <Context>(
+  target: AnyRecord,
+  addition: AnyRecord,
+  path: string,
+  node?: SourcePlanNode<Context>,
+) => {
+  for (const [key, value] of Object.entries(addition)) {
+    if (!value) {
       continue;
     }
-    target[key] = value;
+    const previous = Object.hasOwn(target, key) ? target[key] : undefined;
+    if (previous === value) {
+      continue;
+    }
+    const field = path + '.' + key;
+    if (!previous) {
+      if (isRecord(value) && isRecord(value.select)) {
+        // Later resolvers may extend this projection. Never mutate a declaration.
+        const select = {};
+        mergeSelect(select, value.select, field);
+        target[key] = { ...value, select };
+      } else {
+        target[key] = value;
+      }
+      continue;
+    }
+    // The adapter adds an ID tie-breaker even to unordered lists. A resolver
+    // asking only for columns can use that order, but cannot replace it.
+    const child = node?.relations.get(key);
+    const relation = child && sourceNode(child);
+    const implicitOrder =
+      !!relation &&
+      !relation.window &&
+      !relation.source.orderBy?.length &&
+      !node?.source.relations?.[key]?.orderBy?.length;
+    if (
+      !isRecord(previous) ||
+      !isRecord(value) ||
+      !matchesOptions(previous, value, implicitOrder) ||
+      !matchesOptions(value, previous) ||
+      isRecord(previous.select) !== isRecord(value.select)
+    ) {
+      throw conflict(field);
+    }
+    if (isRecord(previous.select) && isRecord(value.select)) {
+      mergeSelect(previous.select, value.select, field, relation);
+    }
   }
 };
 
-const getConflictingCountRelations = <Context>(node: ViewPlanNode<Context>): Set<string> => {
-  const signaturesByRelation = new Map<string, Set<string>>();
+type CountGroup = {
+  requests: Array<{ field: string; needName: string }>;
+  where?: unknown;
+};
+export type CountGroups = Map<string, Map<string, CountGroup>>;
 
-  for (const computed of node.computeds.values()) {
-    if (!computed.select) {
-      continue;
-    }
-
-    for (const selection of Object.values(computed.select)) {
+// Build once for both projection and grouped hydration. A single filter fits
+// in Prisma's _count. Multiple filters need separate grouped reads.
+const groupCounts = <Context>(node: ViewPlanNode<Context>): CountGroups => {
+  const counts: CountGroups = new Map();
+  for (const [field, computed] of node.computeds) {
+    for (const [needName, selection] of Object.entries(computed.select ?? {})) {
       if (selection.kind !== 'count') {
         continue;
       }
-
-      const signatures = signaturesByRelation.get(selection.relation) ?? new Set<string>();
-      signatures.add(stableStringify(selection.where ?? null));
-      signaturesByRelation.set(selection.relation, signatures);
-    }
-  }
-
-  return new Set(
-    signaturesByRelation
-      .entries()
-      .filter(([, signatures]) => signatures.size > 1)
-      .map(([relation]) => relation),
-  );
-};
-
-const ensureRelationSelect = (select: AnyRecord, path: string | null): AnyRecord => {
-  if (!path) {
-    return select;
-  }
-
-  const segments = path.split('.');
-  let current = select;
-
-  for (const segment of segments) {
-    const existing = current[segment];
-
-    if (existing && typeof existing === 'object' && 'select' in (existing as AnyRecord)) {
-      const relation = existing as AnyRecord & { select?: AnyRecord };
-      if (
-        !relation.select ||
-        typeof relation.select !== 'object' ||
-        Array.isArray(relation.select)
-      ) {
-        relation.select = {};
+      const { relation, where } = selection;
+      let groups = counts.get(relation);
+      if (!groups) {
+        groups = new Map();
+        counts.set(relation, groups);
       }
-      current = relation.select;
-      continue;
+      const signature = stableStringify(where ?? null);
+      let group = groups.get(signature);
+      if (!group) {
+        group = { requests: [], where };
+        groups.set(signature, group);
+      }
+      group.requests.push({ field, needName });
     }
-
-    const relation = { select: {} as AnyRecord };
-    current[segment] = relation;
-    current = relation.select;
   }
-
-  return current;
+  return counts;
 };
 
 const assignDependencyPath = (select: AnyRecord, path: string) => {
   const segments = path.split('.');
   let current = select;
-
-  for (const [index, segment] of segments.entries()) {
-    if (index === segments.length - 1) {
-      current[segment] = true;
-      continue;
+  const last = segments.pop()!;
+  for (const segment of segments) {
+    const relation = (current[segment] ??= { select: {} });
+    if (!isRecord(relation) || !isRecord(relation.select)) {
+      throw conflict(path);
     }
-
-    current = ensureRelationSelect(current, segment);
+    current = relation.select;
   }
+  if (isRecord(current[last])) {
+    throw conflict(path);
+  }
+  current[last] = true;
 };
+
+const sourceNode = <Context>(node: ViewPlanNode<Context>) =>
+  'source' in node ? (node as SourcePlanNode<Context>) : undefined;
 
 const applyComputedSelections = <Context>(node: ViewPlanNode<Context>, select: AnyRecord) => {
-  const conflictingCountRelations = getConflictingCountRelations(node);
-
-  for (const computed of node.computeds.values()) {
-    if (!computed.select) {
+  if (!node.counts) {
+    return;
+  }
+  const counts = (node.counts.groups ??= groupCounts(node));
+  for (const [name, groups] of counts) {
+    if (groups.size > 1) {
+      const relation = sourceNode(node)?.source.relations?.[name];
+      if (relation?.kind === 'many') {
+        select[relation.localKey] = true;
+      }
       continue;
     }
-
-    for (const selection of Object.values(computed.select)) {
-      if (selection.kind === 'count') {
-        if (conflictingCountRelations.has(selection.relation)) {
-          continue;
-        }
-
-        const target = ensureRelationSelect(select, node.path);
-        const existing = (target._count as AnyRecord | undefined) ?? { select: {} };
-        target._count = existing;
-        const countSelect = (existing.select as AnyRecord | undefined) ?? {};
-        existing.select = countSelect;
-        countSelect[selection.relation] = selection.where ? { where: selection.where } : true;
-      }
+    const count = (select._count ??= { select: {} });
+    if (!isRecord(count) || !isRecord(count.select)) {
+      throw conflict('_count');
     }
-  }
-
-  for (const relation of node.relations.values()) {
-    applyComputedSelections(relation, select);
-  }
-};
-
-const collectResolverSelections = <Context>(node: ViewPlanNode<Context>, select: AnyRecord) => {
-  for (const { select: addition } of node.resolvers.values()) {
-    if (addition && typeof addition === 'object' && !Array.isArray(addition)) {
-      const target = ensureRelationSelect(select, node.path);
-      mergeObject(target, addition as AnyRecord);
+    const { where } = groups.values().next().value!;
+    if (where && count.select[name] === true) {
+      throw conflict('_count.' + name);
     }
-  }
-
-  for (const relation of node.relations.values()) {
-    collectResolverSelections(relation, select);
+    count.select[name] = where ? { where } : true;
   }
 };
 
@@ -148,6 +154,8 @@ const buildNodeSelect = <Context>(node: ViewPlanNode<Context>) => {
     }
     if (field.includes('.')) {
       assignDependencyPath(select, field);
+    } else if (isRecord(select[field])) {
+      throw conflict(field);
     } else {
       select[field] = true;
     }
@@ -156,28 +164,10 @@ const buildNodeSelect = <Context>(node: ViewPlanNode<Context>) => {
   for (const [field, relation] of node.relations) {
     const relationSelect = buildNodeSelect(relation);
     const { window } = relation;
-    const relationConfig =
-      'source' in node
-        ? (
-            node as AnyRecord & {
-              source?: {
-                relations?: Record<string, { kind?: 'many' | 'manyToMany' | 'one' }>;
-              };
-            }
-          ).source?.relations?.[field]
-        : undefined;
-    const isCollectionRelation = relationConfig
-      ? relationConfig.kind === 'many' || relationConfig.kind === 'manyToMany'
-      : false;
+    const kind = sourceNode(node)?.source.relations?.[field]?.kind;
     const orderBy =
-      isCollectionRelation && 'orderBy' in relation
-        ? toPrismaOrderBy(
-            ((
-              relation as AnyRecord & {
-                orderBy?: Array<{ direction: 'asc' | 'desc'; field: string }>;
-              }
-            ).orderBy ?? []) as Array<{ direction: 'asc' | 'desc'; field: string }>,
-          )
+      kind === 'many' || kind === 'manyToMany'
+        ? toPrismaOrderBy(sourceNode(relation)?.orderBy ?? [])
         : [];
     select[field] = {
       ...(window && { take: window.direction === 'backward' ? -window.take : window.take }),
@@ -187,14 +177,17 @@ const buildNodeSelect = <Context>(node: ViewPlanNode<Context>) => {
     };
   }
 
+  applyComputedSelections(node, select);
+  for (const resolver of node.resolvers.values()) {
+    if (isRecord(resolver.select)) {
+      mergeSelect(select, resolver.select, node.path ?? node.view.typeName, sourceNode(node));
+    }
+  }
   return select;
 };
 
 export function toPrismaSelect<Item extends AnyRecord, Context = unknown>(
   plan: ViewPlan<Item, Context>,
 ): AnyRecord {
-  const select = buildNodeSelect(plan.root);
-  applyComputedSelections(plan.root, select);
-  collectResolverSelections(plan.root, select);
-  return select;
+  return buildNodeSelect(plan.root);
 }

@@ -13,7 +13,7 @@ import {
   type ConnectionWindow,
 } from './connection.ts';
 import { fieldBatches, type FieldBatch, type MemoInput } from './fieldBatches.ts';
-import { toPrismaSelect } from './prismaSelect.ts';
+import { toPrismaSelect, type CountGroups } from './prismaSelect.ts';
 import { getScopedArgs } from './queryArgs.ts';
 import type { ReferenceSelection, ReferenceValues } from './references.ts';
 export * from '../data-view.ts';
@@ -24,6 +24,7 @@ type SelectedViewNode<Context> = {
   args?: AnyRecord;
   batches?: Array<FieldBatch<Context>>;
   computeds: Map<string, MemoField<AnyRecord, any, Context>>;
+  counts?: { groups?: CountGroups };
   fieldArgs?: Record<string, AnyRecord>;
   ownerLists?: Map<string, { list: OwnerList; select: Set<string> }>;
   path: string | null;
@@ -119,7 +120,14 @@ const getComputedDeps = <Context>(
   const deps: AnyRecord = {};
   for (const { kind, name, path } of inputs) {
     if (kind === 'count') {
-      deps[name] = getComputedState(item)?.[field]?.[name] ?? readPath(item, path) ?? 0;
+      const attached = getComputedState(item)?.[field]?.[name];
+      // A single _count value cannot satisfy separate filters on one relation.
+      if (attached == null && (node.counts?.groups?.get(path[1])?.size ?? 0) > 1) {
+        throw new Error(
+          `fate: Missing filtered count for '${node.view.typeName}.${path[1]}' in '${field}'.`,
+        );
+      }
+      deps[name] = attached ?? readPath(item, path) ?? 0;
     } else if (kind === 'stored') {
       deps[name] = readPath(item, path);
     } else {
@@ -383,7 +391,9 @@ const assignPath = <Context>(
     const chain = ancestors ?? [];
     enterMemo(chain, view, segment);
     for (const dep of Object.values(field.select ?? {})) {
-      if (dep.kind !== 'field') {
+      if (dep.kind === 'count') {
+        // The source and view plans share the adapter's count requirements.
+        node.counts ??= {};
         continue;
       }
       if (dep.args) {

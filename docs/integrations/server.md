@@ -609,6 +609,10 @@ Pass the `Root` export from `views.ts` to the ORM helper in your tRPC `init.ts` 
 
 ### Prisma
 
+fate combines columns from two selections of the same relation only when their filters, ordering and pagination agree. Reuse the same object for shared options such as `where`. Separate objects are treated as independent requirements. Check membership separately when a view also displays a filtered or paginated member list.
+
+Use the Prisma adapter when two memos count the same relation with different filters. The adapter fetches separate counts. A manual `createResolver` read cannot satisfy both from one Prisma `_count` value and will throw.
+
 Use `createPrismaFate` from `@nkzw/fate/server/prisma` next to your tRPC helpers. By default, fate reads Prisma delegates from `ctx.prisma` using each data view's type name:
 
 ```tsx
