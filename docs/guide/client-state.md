@@ -439,7 +439,9 @@ const schema = clientSchema({
 
 The clock starts when fate saves a change to that record. Reads, migrations and memory-only edits leave the clock alone. When you enable expiration, existing records without a timestamp get a full lifetime from their first restore.
 
-A new client removes expired records and their references during restoration. Fixed roots return to their defaults. Other tabs pick up the changes like any saved mutation. An open tab has no expiration timer, and reaching `clientState.maxBytes` still fails the write. A `maxAge` of `0` expires saved records on the next restore. Use `persist: false` to keep a mutation in memory only.
+A new client removes expired records and their references during restoration. Fixed roots return to their defaults. Other tabs pick up the changes like any saved mutation. An open tab has no expiration timer. A `maxAge` of `0` expires saved records on the next restore. Use `persist: false` to keep a mutation in memory only.
+
+A full store can still add timestamps when it restores the same schema version. If the saved graph exceeds `clientState.maxBytes`, you can still shrink it or delete records. Writes and migrations that grow the graph beyond the limit fail. Migrations count new timestamps toward that limit.
 
 This option applies to `types` only. Fields added to server records through `typeExtensions` keep their existing lifetime.
 

@@ -390,7 +390,7 @@ export class ClientPersistence {
     changes = this.filterReferences(next, changes);
     this.header = header;
     if (changes) {
-      await this.write(changes, savedAt);
+      await this.write(changes, { savedAt });
     }
     this.publish(next);
   }
@@ -556,7 +556,10 @@ export class ClientPersistence {
     return true;
   }
 
-  private async write(changes: ClientStatePatch, timestamps?: ReadonlyMap<EntityId, number>) {
+  private async write(
+    changes: ClientStatePatch,
+    restore?: { savedAt?: ReadonlyMap<EntityId, number> },
+  ) {
     const writes: Array<PersistenceStorageWrite> = [];
     let now: number | undefined;
     const changed: Array<ChangedEntry> = [];
@@ -571,7 +574,7 @@ export class ClientPersistence {
           const data = encodeHydrationValue(value, this.options.limits);
           // Preserve the original age across migrations and relationship cleanup.
           if (kind === 'records' && value && this.client.getClientRecordMaxAge(id) !== undefined) {
-            const savedAt = timestamps?.get(id) ?? (now ??= Date.now());
+            const savedAt = restore?.savedAt?.get(id) ?? (now ??= Date.now());
             entry = { bytes: persistenceEntrySize(key, { data, savedAt }), data, savedAt };
           } else {
             entry = { bytes: persistenceEntrySize(key, data), data };
@@ -608,7 +611,14 @@ export class ClientPersistence {
         delete header.history;
       }
     }
-    if (bytes + persistenceEntrySize(this.storageKey, header) > this.options.maxBytes) {
+    // Same-version restores only timestamp existing records and clean up stale data.
+    // A full store must still open and allow writes that free space.
+    const maintenance = restore && this.header?.version === header.version;
+    if (
+      !maintenance &&
+      bytes > this.bytes &&
+      bytes + persistenceEntrySize(this.storageKey, header) > this.options.maxBytes
+    ) {
       throw new Error('fate: Persisted client state exceeds the storage size limit.');
     }
     this.client.assertPersistenceActive();
