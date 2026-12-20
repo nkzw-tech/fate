@@ -264,8 +264,6 @@ const importGraphQLSSE = async (): Promise<GraphQLSSEModule> => {
   }
 };
 
-const normalizeEndpoint = (url: string | URL): string => String(url).replace(/\/$/, '');
-
 const resolveHeaders = async (headers: HeadersFactory | undefined): Promise<HeadersInit> =>
   typeof headers === 'function' ? await headers() : (headers ?? {});
 
@@ -878,7 +876,7 @@ export function createGraphQLTransport<
   url,
 }: GraphQLTransportOptions<Mutations>): Transport<Mutations> {
   validateGraphQLRefetchMappings(byId, schema);
-  const endpoint = normalizeEndpoint(url);
+  const endpoint = String(url);
   const types = new Map<string, TypeConfig>(
     graphQLOutputRelations(schema).map((type) => [
       type.type,
@@ -1344,7 +1342,7 @@ export function createGraphQLTransport<
   if (live !== false) {
     const liveOptions = typeof live === 'object' ? live : {};
     const errorSelection = liveOptions.fieldErrors ? ' fieldErrors' : '';
-    const liveUrl = liveOptions.url ?? `${endpoint}/stream`;
+    const liveUrl = liveOptions.url ?? `${endpoint.replace(/\/$/, '')}/stream`;
     const getLiveClient = async () => {
       if (graphQLLiveClient) {
         return graphQLLiveClient;
