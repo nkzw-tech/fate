@@ -22,6 +22,12 @@ import {
 } from './client-schema.ts';
 import ClientState, { recordPaths, type ClientStateWrite } from './client-state.ts';
 import {
+  recoverConnection,
+  restoreWindows,
+  type ConnectionPage,
+  type LiveRecovery,
+} from './connection-recovery.ts';
+import {
   createDeferred,
   getDeferredMetadata,
   getDeferredSelection,
@@ -184,7 +190,7 @@ import {
   Store,
   type StorePreview,
 } from './store.ts';
-import { LiveAliasPaths, type Transport } from './transport.ts';
+import { IsolatedRead, LiveAliasPaths, type Transport } from './transport.ts';
 import {
   SelectionArgs,
   ConnectionMetadata,
@@ -336,6 +342,12 @@ type EntityResolution = { id: EntityId; next?: EntityResolution };
 
 const isAccessRefusal = (error: FateRequestError) =>
   error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND';
+
+type ConnectionPageOptions = {
+  direction?: 'forward' | 'backward';
+  invalidation?: number;
+  recovery?: LiveRecovery;
+};
 
 type LiveConnectionTarget = {
   connection: ConnectionMetadata;
@@ -4029,7 +4041,7 @@ export class FateClient<
           onRecover: async (signal) => {
             await Promise.all(
               Array.from(getTargets(), ({ connection, view }) =>
-                this.refreshLiveConnection(view, connection, signal),
+                this.refreshLiveConnection(view, connection, { readers: connections, signal }),
               ),
             );
           },
@@ -4109,25 +4121,17 @@ export class FateClient<
   private async refreshLiveConnection<V extends View<any, any>>(
     view: V,
     connection: ConnectionMetadata,
-    recoverySignal?: AbortSignal,
+    recovery?: LiveRecovery,
   ) {
-    const args = { ...connection.args };
+    const args = connection.args ?? {};
     const { direction } = getPaginationArgsInfo(args);
-    const list = recoverySignal && this.store.getListState(connection.key);
-    if (list) {
-      const limit = direction === 'backward' ? 'last' : 'first';
-      const size = Math.max(getListPageSize(list), getConnectionPageLimit(args, direction) ?? 0);
-      if (size > 0) {
-        args[limit] = size;
-      }
-    }
     const token = ++this.liveConnectionInvalidationToken;
     this.liveConnectionInvalidations.set(connection.key, token);
     try {
       await this.loadConnectionPage(view, connection, args, {
-        direction: recoverySignal ? direction : undefined,
+        direction: recovery ? direction : undefined,
         invalidation: token,
-        recoverySignal,
+        recovery,
       });
     } finally {
       if (this.liveConnectionInvalidations.get(connection.key) === token) {
@@ -4823,11 +4827,7 @@ export class FateClient<
     view: V,
     connection: ConnectionMetadata,
     args: Record<string, unknown>,
-    options: {
-      direction?: 'forward' | 'backward';
-      invalidation?: number;
-      recoverySignal?: AbortSignal;
-    } = {},
+    options: ConnectionPageOptions = {},
   ) {
     const requestArgs = omitUndefinedValues({ ...connection.args, ...args });
     const selection = resolveSelectionPlan(view, requestArgs);
@@ -4862,36 +4862,54 @@ export class FateClient<
     }
   }
 
+  private prepareConnectionRead(
+    connection: ConnectionMetadata,
+    plan: SelectionPlan,
+    signal?: AbortSignal,
+  ) {
+    if (connection.root) {
+      if (!this.transport.fetchList) {
+        throw new Error(
+          `fate: transport does not support list fetching. Please add support for 'fetchList' in your transport.`,
+        );
+      }
+      return { ...this.prepareRead(connection.type, plan, signal), nodeSelection: plan.paths };
+    }
+    const owner = parseEntityId(connection.owner);
+    const nodeSelection = this.clientState.expand(connection.type, plan.paths, false, plan);
+    const parentSelection = new Set<string>();
+    for (const path of nodeSelection) {
+      parentSelection.add(connection.field + '.' + path);
+    }
+    const boundaries =
+      plan.boundaries || connection.boundary ? new Map<string, BoundaryMode>() : undefined;
+    if (boundaries) {
+      if (connection.boundary) {
+        boundaries.set(connection.field, connection.boundary);
+      }
+      for (const [path, mode] of plan.boundaries ?? []) {
+        boundaries.set(connection.field + '.' + path, mode);
+      }
+    }
+    const parentPlan = boundaries
+      ? { ...plan, args: new Map(), boundaries, paths: parentSelection }
+      : undefined;
+    return { nodeSelection, owner, parentPlan, parentSelection };
+  }
+
   private async loadConnectionInternal(
     connection: ConnectionMetadata,
     requestArgs: Record<string, unknown>,
     { argsPayload, plan }: ReturnType<typeof resolveSelectionPlan>,
-    options: {
-      direction?: 'forward' | 'backward';
-      invalidation?: number;
-      recoverySignal?: AbortSignal;
-    } = {},
+    options: ConnectionPageOptions = {},
   ) {
     let receivedPage: List | undefined;
     let generation = ++this.writeGeneration;
     const direction = options.direction ?? 'forward';
-    const { invalidation, recoverySignal } = options;
+    const { invalidation, recovery } = options;
+    const recoverySignal = recovery?.signal;
     throwIfAborted(recoverySignal);
     const replacing = invalidation !== undefined;
-    const withRecoveredWindows = (next: List): List => {
-      const windows = recoverySignal && this.store.getListState(connection.key)?.windows;
-      if (!windows) {
-        return next;
-      }
-      // Cursors in a loaded window describe the old ordering. Project the
-      // refreshed data at each reader's existing depth.
-      return {
-        ...next,
-        windows: Object.fromEntries(
-          Object.entries(windows).map(([key, { size }]) => [key, { size }]),
-        ),
-      };
-    };
     const isPage = !replacing && getPaginationMergeInfo(requestArgs).hasCursorArg;
     const listVersionKey = `list:${connection.key}`;
     const refreshVersionKey = `refresh:${listVersionKey}`;
@@ -4906,225 +4924,236 @@ export class FateClient<
       this.withResponseWrite(generation, () =>
         isPage ? this.withPaginationWrite(connection.key, generation, apply) : apply(),
       );
-    if (connection.root) {
-      if (!this.transport.fetchList) {
-        throw new Error(
-          `fate: transport does not support list fetching. Please add support for 'fetchList' in your transport.`,
-        );
+    const target = this.prepareConnectionRead(connection, plan, recoverySignal);
+    const { nodeSelection, owner } = target;
+    const current = () => ({ list: this.store.getListState(connection.key), page: receivedPage });
+    const recovering = recovery && this.store.getListState(connection.key);
+    const backward = direction === 'backward';
+    let args = argsPayload;
+    // A zero-row preview can share a connection with a paginated reader.
+    if (recovering?.ids.length && getConnectionPageLimit(args, direction) === 0) {
+      const limit = backward ? recovering.backwardPageLimit : recovering.forwardPageLimit;
+      args = { ...args, [backward ? 'last' : 'first']: limit || 1 };
+    }
+    const initialArgs = args;
+    const applyPages = (pages: Array<ConnectionPage>) => {
+      let pagination = pages[0].pagination;
+      if (pages.length > 1) {
+        const first = pages[0].pagination;
+        const last = pages.at(-1)!.pagination;
+        pagination = {
+          hasNext: !!last?.hasNext,
+          hasPrevious: !!first?.hasPrevious,
+          nextCursor: last?.nextCursor,
+          previousCursor: first?.previousCursor,
+        };
       }
-
-      const { context, selection } = this.prepareRead(connection.type, plan, recoverySignal);
-      let connectionResult;
-      try {
-        connectionResult = await this.dispatch.fetchList!(
-          connection.field,
-          selection,
-          argsPayload,
-          ...(context ? [context] : []),
-        );
-      } catch (error) {
-        connectionResult = this.recoverResponse<
-          Awaited<ReturnType<NonNullable<typeof this.transport.fetchList>>>
-        >(error, plan, connection.type);
-      }
-      throwIfAborted(recoverySignal);
-      this.assertPersistenceActive();
-
-      if (connectionResult === null) {
-        if (replacing && acceptsList()) {
-          this.rootValues.set(listVersionKey, null);
-          this.restoredRoots.delete(`value:${listVersionKey}`);
-          applyResponse(() => this.store.restoreList(connection.key));
-        }
-        return { list: this.store.getListState(connection.key), page: receivedPage };
-      }
-      const { items, pagination } = connectionResult;
-      const input = normalizationInput(connectionResult);
-
-      if (!items) {
-        return { list: this.store.getListState(connection.key), page: receivedPage };
-      }
-
       applyResponse(() =>
         this.store.update(() => {
           const incomingIds: Array<EntityId> = [];
           const incomingCursors: Array<string | undefined> = [];
-
-          for (const entry of items) {
-            const id = this.writeEntity(
-              connection.type,
-              entry.node as AnyRecord,
-              plan.paths,
-              plan,
-              null,
-              'none',
-              undefined,
-              input,
-            );
-            if (!this.store.read(id) || !this.canReferenceEntity(id, entry.node as AnyRecord)) {
-              continue;
+          const nodeType = owner
+            ? this.getListNodeType(owner.type, connection.field)
+            : connection.type;
+          const seen = pages.length > 1 ? new Set<EntityId>() : undefined;
+          for (const { input, items, pagination: info } of pages) {
+            for (let index = 0; index < items.length; index++) {
+              const { cursor, node } = items[index];
+              const id = this.writeEntity(
+                nodeType,
+                node as AnyRecord,
+                nodeSelection,
+                plan,
+                null,
+                'none',
+                undefined,
+                input,
+              );
+              if (
+                !this.store.read(id) ||
+                !this.canReferenceEntity(id, node as AnyRecord) ||
+                seen?.has(id)
+              ) {
+                continue;
+              }
+              seen?.add(id);
+              incomingIds.push(id);
+              incomingCursors.push(
+                cursor ??
+                  (index === 0 ? info?.previousCursor : undefined) ??
+                  (index === items.length - 1 ? info?.nextCursor : undefined),
+              );
             }
-            incomingIds.push(id);
-            incomingCursors.push(entry.cursor);
           }
-
-          // A refresh replaces the page window; independent page loads can still merge.
-          if (!acceptsList()) {
+          if (
+            !acceptsList() ||
+            (owner && (this.writeVersions.get(`record:${connection.owner}`) ?? 0) > generation)
+          ) {
             return;
           }
-          this.rootValues.delete(listVersionKey);
           receivedPage = { cursors: incomingCursors, ids: incomingIds, pagination };
           const previous = replacing ? undefined : this.store.getListState(connection.key);
-
           const nextListState = this.mergeListState(
             previous,
             incomingIds,
             incomingCursors,
             pagination,
-            { ...getPaginationMergeInfo(requestArgs), refreshStale: true, replace: true },
+            owner
+              ? {
+                  ...getPaginationMergeInfo(initialArgs),
+                  direction,
+                  hasCursorArg: true,
+                  replace: true,
+                }
+              : {
+                  ...getPaginationMergeInfo(recoverySignal ? initialArgs : requestArgs),
+                  refreshStale: true,
+                  replace: true,
+                },
           );
-
-          if (!filterConnectionArgs(connection.args)) {
-            this.registerRootList(connection.type, connection.key);
+          if (!owner) {
+            this.rootValues.delete(listVersionKey);
+            if (!filterConnectionArgs(connection.args)) {
+              this.registerRootList(connection.type, connection.key);
+            }
           }
-          this.store.setList(connection.key, withRecoveredWindows(nextListState));
+          this.store.setList(
+            connection.key,
+            recovering
+              ? restoreWindows(recovering, nextListState, initialArgs, backward)
+              : nextListState,
+          );
+          if (owner) {
+            const key = argumentFieldKey(connection.field, connection.hash);
+            const nextField = createNodeRefsForIds(
+              nextListState.pendingBeforeIds?.length || nextListState.pendingAfterIds?.length
+                ? getListEntries(nextListState).map(({ id }) => id)
+                : nextListState.ids,
+              this.store.read(connection.owner)?.[key],
+            );
+            this.viewDataCache.invalidate(connection.owner);
+            this.store.merge(connection.owner, { [key]: nextField }, [key]);
+          }
         }),
       );
-      return { list: this.store.getListState(connection.key), page: receivedPage };
-    }
-
-    const owner = parseEntityId(connection.owner);
-    const nodeSelection = this.clientState.expand(connection.type, plan.paths, false, plan);
-    const scopedArgsPayload = scopeArgsPayload(argsPayload, connection.field, plan);
-    const parentSelection = new Set<string>();
-    for (const path of nodeSelection) {
-      parentSelection.add(`${connection.field}.${path}`);
-    }
-
-    const boundaries =
-      plan.boundaries || connection.boundary ? new Map<string, BoundaryMode>() : undefined;
-    if (boundaries) {
-      if (connection.boundary) {
-        boundaries.set(connection.field, connection.boundary);
-      }
-      for (const [path, mode] of plan.boundaries ?? []) {
-        boundaries.set(connection.field + '.' + path, mode);
-      }
-    }
-    const [response] = await this.fetchEntities(
-      owner.type,
-      [owner.id],
-      parentSelection,
-      generation,
-      recoverySignal,
-      boundaries ? { ...plan, args: new Map(), boundaries, paths: parentSelection } : undefined,
-      scopedArgsPayload,
-    );
-    throwIfAborted(recoverySignal);
-    this.assertPersistenceActive();
-
-    generation = response?.generation ?? generation;
-    const parentRecord = response?.record;
-    if (!parentRecord || typeof parentRecord !== 'object') {
-      return { list: this.store.getListState(connection.key), page: receivedPage };
-    }
-
-    const parentInput = normalizationInput(parentRecord);
-    const listValue = parentInput
-      ? parentInput.get(parentRecord as AnyRecord, connection.field)
-      : (parentRecord as AnyRecord)[connection.field];
-    if (isFieldFailure(listValue)) {
-      const key = argumentFieldKey(connection.field, connection.hash);
-      if (
-        acceptsList() &&
-        (this.writeVersions.get(`record:${connection.owner}`) ?? 0) <= generation &&
-        this.acceptFieldWrite(connection.owner, key, generation)
-      ) {
-        applyResponse(() => this.store.merge(connection.owner, { [key]: listValue }, [key]));
-      }
-      return { list: this.store.getListState(connection.key), page: receivedPage };
-    }
-    const listInput = parentInput?.child(parentRecord as AnyRecord, connection.field);
-    const list = (listInput ? listInput.connection(listValue) : listValue) as {
-      items: Array<{ cursor: string | undefined; node: unknown }>;
-      pagination: Pagination;
     };
-    const connectionPayload = Array.isArray(list)
-      ? {
-          items: list.map((node) => ({ cursor: undefined, node })),
-          pagination: undefined,
-        }
-      : list;
-
-    if (!connectionPayload) {
-      return { list: this.store.getListState(connection.key), page: receivedPage };
-    }
-
-    applyResponse(() =>
-      this.store.update(() => {
-        const incomingIds: Array<EntityId> = [];
-        const incomingCursors: Array<string | undefined> = [];
-
-        const nodeType = this.getListNodeType(owner.type, connection.field);
-
-        for (const entry of connectionPayload.items) {
-          const { node } = entry;
-          const id = this.writeEntity(
-            nodeType,
-            node,
-            nodeSelection,
-            plan,
-            null,
-            'none',
-            undefined,
-            listInput,
+    const readPage = async (
+      args: typeof argsPayload,
+      isolated = false,
+    ): Promise<ConnectionPage | undefined> => {
+      let page: ConnectionPage;
+      if (!owner) {
+        const { selection } = target;
+        const context = isolated
+          ? normalizationReadContext(this.transport, {
+              ...target.context,
+              [IsolatedRead]: true,
+              signal: recoverySignal,
+            })
+          : target.context;
+        let result;
+        try {
+          result = await this.dispatch.fetchList!(
+            connection.field,
+            selection,
+            args,
+            ...(context ? [context] : []),
           );
-          if (!this.store.read(id) || !this.canReferenceEntity(id, node)) {
-            continue;
-          }
-          incomingIds.push(id);
-          incomingCursors.push(entry.cursor);
+        } catch (error) {
+          result = this.recoverResponse<Awaited<ReturnType<NonNullable<Transport['fetchList']>>>>(
+            error,
+            plan,
+            connection.type,
+          );
         }
-
-        if (
-          !acceptsList() ||
-          (this.writeVersions.get(`record:${connection.owner}`) ?? 0) > generation
-        ) {
+        throwIfAborted(recoverySignal);
+        this.assertPersistenceActive();
+        if (!result?.items) {
+          if (result === null && replacing && acceptsList()) {
+            this.rootValues.set(listVersionKey, null);
+            this.restoredRoots.delete(`value:${listVersionKey}`);
+            applyResponse(() => this.store.restoreList(connection.key));
+          }
           return;
         }
-        receivedPage = {
-          cursors: incomingCursors,
-          ids: incomingIds,
-          pagination: connectionPayload.pagination,
+        page = {
+          input: normalizationInput(result),
+          items: result.items,
+          pagination: result.pagination,
         };
-        const previous = replacing ? undefined : this.store.getListState(connection.key);
-        const nextListState = this.mergeListState(
-          previous,
-          incomingIds,
-          incomingCursors,
-          connectionPayload.pagination,
-          { ...getPaginationMergeInfo(argsPayload), direction, hasCursorArg: true, replace: true },
+      } else {
+        const [response] = await this.fetchEntities(
+          owner.type,
+          [owner.id],
+          target.parentSelection,
+          generation,
+          recoverySignal,
+          target.parentPlan,
+          scopeArgsPayload(args, connection.field, plan),
+          isolated,
         );
-
-        this.store.setList(connection.key, withRecoveredWindows(nextListState));
-
-        const current = this.store.read(connection.owner);
-        const nextField = createNodeRefsForIds(
-          nextListState.pendingBeforeIds?.length || nextListState.pendingAfterIds?.length
-            ? getListEntries(nextListState).map(({ id }) => id)
-            : nextListState.ids,
-          current?.[argumentFieldKey(connection.field, connection.hash)],
-        );
-
-        this.viewDataCache.invalidate(connection.owner);
-        this.store.merge(
-          connection.owner,
-          { [argumentFieldKey(connection.field, connection.hash)]: nextField },
-          [argumentFieldKey(connection.field, connection.hash)],
-        );
-      }),
-    );
-    return { list: this.store.getListState(connection.key), page: receivedPage };
+        throwIfAborted(recoverySignal);
+        this.assertPersistenceActive();
+        generation = response?.generation ?? generation;
+        const record = response?.record;
+        if (!record || typeof record !== 'object') {
+          return;
+        }
+        const parentInput = normalizationInput(record);
+        const value = parentInput
+          ? parentInput.get(record as AnyRecord, connection.field)
+          : (record as AnyRecord)[connection.field];
+        if (isFieldFailure(value)) {
+          const key = argumentFieldKey(connection.field, connection.hash);
+          if (
+            acceptsList() &&
+            (this.writeVersions.get(`record:${connection.owner}`) ?? 0) <= generation &&
+            this.acceptFieldWrite(connection.owner, key, generation)
+          ) {
+            applyResponse(() => this.store.merge(connection.owner, { [key]: value }, [key]));
+          }
+          return;
+        }
+        const input = parentInput?.child(record as AnyRecord, connection.field);
+        const list = (input ? input.connection(value) : value) as Pick<
+          ConnectionPage,
+          'items' | 'pagination'
+        >;
+        if (!list) {
+          return;
+        }
+        page = Array.isArray(list)
+          ? {
+              input,
+              items: list.map((node) => ({ cursor: undefined, node })),
+              pagination: undefined,
+            }
+          : { input, items: list.items, pagination: list.pagination };
+      }
+      if (recovering) {
+        return page;
+      }
+      applyPages([page]);
+    };
+    if (recovering) {
+      const result = await recoverConnection(
+        recovering,
+        initialArgs,
+        backward,
+        readPage,
+        acceptsList,
+        recovery,
+        connection.key,
+      );
+      throwIfAborted(recoverySignal);
+      this.assertPersistenceActive();
+      if (result && acceptsList()) {
+        applyPages(result);
+      }
+    } else {
+      await readPage(args);
+    }
+    return current();
   }
 
   private resolveClientQuery(item: QueryRequestDescriptor) {
@@ -7288,6 +7317,7 @@ export class FateClient<
     signal?: AbortSignal,
     plan?: SelectionPlan,
     scopedArgs?: SelectionArgs,
+    isolated = false,
   ): Promise<Array<EntityFetchResult>> {
     const config = this.getTypeConfig(type);
     const selection = this.remoteSelection(type, select, plan);
@@ -7297,7 +7327,10 @@ export class FateClient<
       plan,
     );
     if (!config.refetch) {
-      const context = normalizationReadContext(this.transport, signal ? { signal } : undefined);
+      const context = normalizationReadContext(
+        this.transport,
+        isolated ? { [IsolatedRead]: true, signal } : signal ? { signal } : undefined,
+      );
       let records: Array<unknown>;
       try {
         records = await abortable(
@@ -7339,6 +7372,7 @@ export class FateClient<
                   selection,
                   locator,
                   normalizationReadContext(this.transport, {
+                    ...(isolated && { [IsolatedRead]: true }),
                     refetch: type,
                     selectionArgs: fieldArgs,
                     signal,

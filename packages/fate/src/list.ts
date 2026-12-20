@@ -123,11 +123,17 @@ const getInsertedIds = (list: List) =>
     ? new Set([...(list.insertedBeforeIds ?? []), ...(list.insertedAfterIds ?? [])])
     : null;
 
-export const getListPageSize = (list: List): number => {
+export const getListPageSize = (list: List, start = 0, end = list.ids.length): number => {
   const inserted = getInsertedIds(list);
-  return inserted
-    ? list.ids.reduce((size, id) => size + (inserted.has(id) ? 0 : 1), 0)
-    : list.ids.length;
+  let size = end - start;
+  if (inserted) {
+    for (let i = start; i < end; i++) {
+      if (inserted.has(list.ids[i])) {
+        size--;
+      }
+    }
+  }
+  return size;
 };
 
 export const getListWindow = (

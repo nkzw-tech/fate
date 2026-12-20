@@ -384,7 +384,9 @@ With `maxPageSize`, each native or Void mutation needs a registered data view fo
 
 Forward the resolver's `input` when reading through a source. With a maximum configured, custom native list resolvers, `withConnection` queries and mixed list queries receive the effective `first` or `last` in their arguments, even if the caller omitted the size. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
 
-Live recovery currently refreshes the entire loaded window in one request. A maximum below the number of loaded items can prevent that refresh. Account for how far readers paginate before enabling the limit on live lists.
+After a gap in live events, fate refreshes the rows loaded on each side of the list’s starting cursor. It requests the loaded range together where possible and follows fresh cursors if the server caps a page. Shared previews may need separate pages to preserve their pagination cursors. Readers keep the previous rows until the refresh completes.
+
+The native HTTP transport sends enlarged recovery reads separately so they cannot consume another request’s complexity budget. If the server rejects a larger read with HTTP 400 or 413, fate retries at the original page size and uses that size for the rest of the recovery.
 
 Configure the Vite plugin with the native transport:
 

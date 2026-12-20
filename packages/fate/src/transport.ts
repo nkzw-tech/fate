@@ -9,6 +9,9 @@ import { SelectionArgs, AnyRecord, Pagination, type MutationShape } from './type
  */
 export type ResolvedArgsPayload = AnyRecord;
 
+/** @internal A speculative read must not consume another operation's batch budget. */
+export const IsolatedRead = Symbol('fate.isolatedRead');
+
 export type ReadContext = Readonly<{
   refetch?: string;
   /** Arguments for each selected field, keyed by its full path in select. */

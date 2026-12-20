@@ -4,8 +4,10 @@ import { createClient } from '../client.ts';
 import { defer, isDeferred } from '../defer.ts';
 import { errorBoundary } from '../error-boundary.ts';
 import { FieldFailure, partialError } from '../field-errors.ts';
+import { createHTTPTransport } from '../httpTransport.ts';
 import { createConnectionReader, getListWindow, getNodeView } from '../list.ts';
 import { mutation } from '../mutation.ts';
+import { FateRequestError } from '../protocol.ts';
 import { clientRoot } from '../root.ts';
 import type { Transport } from '../transport.ts';
 import { ConnectionTag, type ConnectionMetadata, type ViewSelection } from '../types.ts';
@@ -862,9 +864,8 @@ test('connector recovery refreshes the full loaded window', async () => {
   fetchList
     .mockResolvedValueOnce(page(['1']))
     .mockResolvedValueOnce(page(['2'], false))
-    .mockImplementation(async (_field, _select, args) =>
-      args.first === 2 ? page(['3', '1']) : page(['3']),
-    );
+    .mockResolvedValueOnce(page(['3']))
+    .mockResolvedValueOnce(page(['1']));
   await client.request(request(1));
   const metadata = windowMetadata(read(1));
   await client.loadConnection(ItemView, metadata, { after: '1', first: 1 });
@@ -874,7 +875,10 @@ test('connector recovery refreshes the full loaded window', async () => {
     const handlers = subscribeConnection.mock.calls[0][5];
     await handlers.onRecover?.(new AbortController().signal);
     expect(ids(1)).toEqual(['3', '1']);
-    expect(fetchList.mock.calls[2]?.[2]).toMatchObject({ first: 2 });
+    expect(fetchList.mock.calls.slice(2).map((call) => call[2])).toEqual([
+      { first: 2 },
+      { after: '3', first: 1 },
+    ]);
   } finally {
     dispose();
   }
@@ -958,3 +962,423 @@ test('rolling back an optimistic deletion restores the record after a page loads
   rollback();
   expect(ids(2)).toEqual(['1', '2', '3', '4']);
 });
+
+test('a failed continuation leaves the original live window intact', async () => {
+  const { client, fetchList, ids, read, subscribeConnection } = setup();
+  fetchList
+    .mockResolvedValueOnce(page(['1']))
+    .mockResolvedValueOnce(page(['2']))
+    .mockResolvedValueOnce(page(['3']))
+    .mockRejectedValueOnce(new Error('offline'));
+  await client.request(request(1));
+  const metadata = windowMetadata(read(1));
+  await client.loadConnection(ItemView, metadata, { after: '1', first: 1 });
+  const dispose = client.subscribeLiveListView(ItemView, metadata);
+  try {
+    await expect(
+      subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal),
+    ).rejects.toThrow('offline');
+    expect(ids(1)).toEqual(['1', '2']);
+  } finally {
+    dispose();
+  }
+});
+
+const row = (id: string) => [
+  {
+    id: 'owner',
+    items: { ...page([id]), pagination: { hasNext: false, hasPrevious: true, previousCursor: id } },
+  },
+];
+
+test('live recovery follows fresh backward cursors on a nested connection', async () => {
+  type Owner = { __typename: 'Owner'; id: string; items: Array<Item> };
+  const OwnerView = view<Owner>()({ id: true, items: { ...Selection, args: { last: 1 } } });
+  const fetchById = vi
+    .fn()
+    .mockResolvedValueOnce(row('2'))
+    .mockResolvedValueOnce(row('1'))
+    .mockResolvedValueOnce(row('4'))
+    .mockResolvedValueOnce(row('3'));
+  const subscribeConnection = vi.fn<NonNullable<Transport['subscribeConnection']>>(() => () => {});
+  const client = createClient({
+    roots: {},
+    transport: { fetchById, subscribeConnection },
+    types: [{ fields: { items: { listOf: 'Item' } }, type: 'Owner' }, { type: 'Item' }],
+  });
+  const ref = client.ref<Owner>('Owner', 'owner', OwnerView);
+  const metadata = windowMetadata((await client.readView(OwnerView, ref)).data.items);
+  const reader = createConnectionReader(client, metadata);
+  await reader.load(ItemView, 'backward');
+  expect(reader.getSnapshot()?.ids).toEqual(['Item:1', 'Item:2']);
+  const dispose = client.subscribeLiveListView(ItemView, metadata);
+  try {
+    await subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal);
+    expect(fetchById.mock.calls.slice(2).map((call) => call[3].items)).toEqual([
+      { last: 2 },
+      { before: '4', last: 1 },
+    ]);
+    expect(reader.getSnapshot()?.ids).toEqual(['Item:3', 'Item:4']);
+  } finally {
+    dispose();
+  }
+});
+
+test('a zero-size live preview cannot clear another reader’s loaded rows on recovery', async () => {
+  const { client, fetchList, ids, read, subscribeConnection } = setup();
+  fetchList.mockImplementation(async (_field, _select, args) =>
+    page(['1', '2', '3'].slice(0, args.first)),
+  );
+  await client.request(request(3));
+  await client.request(request(0));
+  const dispose = client.subscribeLiveListView(ItemView, windowMetadata(read(0)));
+  try {
+    const recover = subscribeConnection.mock.calls[0][5].onRecover!;
+    await recover(new AbortController().signal);
+    await recover(new AbortController().signal);
+    expect(fetchList.mock.calls.at(-1)?.[2]?.first).toBe(3);
+    expect(ids(3)).toEqual(['1', '2', '3']);
+    expect(ids(0)).toEqual([]);
+  } finally {
+    dispose();
+  }
+});
+
+test('recovery keeps the previous window when the last page repeats its cursor', async () => {
+  const { client, fetchList, ids, read, subscribeConnection } = setup();
+  fetchList
+    .mockResolvedValueOnce(page(['1']))
+    .mockResolvedValueOnce(page(['2']))
+    .mockResolvedValue(page(['3']));
+  await client.request(request(1));
+  const metadata = windowMetadata(read(1));
+  await client.loadConnection(ItemView, metadata, { after: '1', first: 1 });
+  const dispose = client.subscribeLiveListView(ItemView, metadata);
+  try {
+    await expect(
+      subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal),
+    ).rejects.toThrow(/cursor/);
+    expect(ids(1)).toEqual(['1', '2']);
+  } finally {
+    dispose();
+  }
+});
+
+const livePages = (backward: boolean, sparse = false, strict = false, cap = Infinity) => {
+  const { client, fetchList, subscribeConnection } = setup();
+  const all = Array.from({ length: 12 }, (_, i) => String(i + 1));
+  fetchList.mockImplementation(async (_field, _select, { after, before, first, last }) => {
+    if (strict && (first ?? last) > 2) {
+      throw new FateRequestError('BAD_REQUEST', 'Too large');
+    }
+    const take = Math.min(first ?? last, cap);
+    const end = before ? all.indexOf(before) : all.length;
+    const start = after ? all.indexOf(after) + 1 : 0;
+    const ids = last ? all.slice(Math.max(0, end - take), end) : all.slice(start, start + take);
+    const result = page(ids, last ? end < all.length : start + ids.length < all.length);
+    result.pagination.hasPrevious = last ? end > ids.length : start > 0;
+    return sparse ? { ...result, items: result.items.map(({ node }) => ({ node })) } : result;
+  });
+  const open = async (size: number) => {
+    const args = backward ? { before: '8', last: size } : { after: '5', first: size };
+    const { items } = await client.request({ items: { args, list: Selection } });
+    const metadata = windowMetadata(items);
+    const reader = createConnectionReader(client, metadata);
+    return {
+      ids: () => reader.getSnapshot()?.ids.map((id) => id.slice(5)),
+      load: (back: boolean) => reader.load(ItemView, back ? 'backward' : 'forward'),
+      stop: client.subscribeLiveListView(ItemView, metadata),
+    };
+  };
+  return {
+    all,
+    fetchList,
+    insert: (backward: boolean) =>
+      subscribeConnection.mock.calls[0][5].onEvent({
+        edge: { cursor: 'new', node: { __typename: 'Item', id: 'new', name: 'new' } },
+        nodeType: 'Item',
+        targetCursor: backward ? '9' : '4',
+        type: backward ? 'insertEdgeAfter' : 'insertEdgeBefore',
+      }),
+    open,
+    recover: () => subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal),
+  };
+};
+
+test.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true],
+])('recovery restores both sides (backward: %s, sparse: %s)', async (backward, sparse) => {
+  const { all, fetchList, open, recover } = livePages(backward, sparse);
+  const reader = await open(2);
+  try {
+    await reader.load(true);
+    await reader.load(false);
+    expect(reader.ids()).toEqual(all.slice(3, 9));
+    for (let i = 0; i < 2; i++) {
+      await recover();
+      expect(reader.ids()).toEqual(all.slice(3, 9));
+    }
+    expect(fetchList).toHaveBeenCalledTimes(7);
+    await reader.load(!backward);
+    expect(reader.ids()).toEqual(backward ? all.slice(3, 11) : all.slice(1, 9));
+  } finally {
+    reader.stop();
+  }
+});
+
+test.each([
+  [false, true],
+  [true, true],
+  [false, false],
+  [true, false],
+])(
+  'a smaller live preview retains its page cursor (backward: %s, both live: %s)',
+  async (backward, both) => {
+    const { open, recover } = livePages(backward, true);
+    const large = await open(3);
+    const small = await open(2);
+    if (!both) {
+      large.stop();
+    }
+    try {
+      await recover();
+      await small.load(backward);
+      expect(small.ids()).toEqual(backward ? ['4', '5', '6', '7'] : ['6', '7', '8', '9']);
+      expect(large.ids()).toHaveLength(3);
+    } finally {
+      large.stop();
+      small.stop();
+    }
+  },
+);
+
+test.each([false, true])(
+  'recovery can shrink either side to the accepted page size (backward: %s)',
+  async (backward) => {
+    const { all, open, recover } = livePages(backward, false, true);
+    const reader = await open(2);
+    try {
+      await reader.load(!backward);
+      await reader.load(!backward);
+      await recover();
+      expect(reader.ids()).toEqual(backward ? all.slice(5, 11) : all.slice(1, 7));
+      if (backward) {
+        all.splice(0, 7);
+      } else {
+        all.splice(5);
+      }
+      await recover();
+      expect(reader.ids()).toEqual(backward ? all.slice(0, 4) : all.slice(-4));
+    } finally {
+      reader.stop();
+    }
+  },
+);
+
+test.each([120, 200])(
+  'recovery requests the loaded window, then only the remainder (cap: %i)',
+  async (cap) => {
+    const { client, fetchList, ids, read, subscribeConnection } = setup();
+    fetchList.mockImplementation(async (_field, _select, { after, first }) =>
+      page(
+        Array.from({ length: Math.min(first, cap) }, (_, i) => String(Number(after ?? 0) + i + 1)),
+      ),
+    );
+    await client.request(request(3));
+    const metadata = windowMetadata(read(3));
+    const reader = createConnectionReader(client, metadata);
+    for (let i = 0; i < 40; i++) {
+      await reader.load(ItemView, 'forward');
+    }
+    const expected = ids(3);
+    expect(expected).toHaveLength(123);
+    fetchList.mockClear();
+    const stop = client.subscribeLiveListView(ItemView, metadata);
+    try {
+      await subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal);
+      expect(ids(3)).toEqual(expected);
+      expect(fetchList.mock.calls.map((call) => call[2])).toEqual(
+        cap === 120 ? [{ first: 123 }, { after: '120', first: 3 }] : [{ first: 123 }],
+      );
+    } finally {
+      stop();
+    }
+  },
+);
+
+test.each(['BAD_REQUEST', 'FORBIDDEN', 'VALIDATION_ERROR'] as const)(
+  'only a rejected larger page can fall back to the original size (%s)',
+  async (code) => {
+    const { client, fetchList, ids, read, subscribeConnection } = setup();
+    const error = new FateRequestError(code, 'Rejected');
+    fetchList
+      .mockResolvedValueOnce(page(['1']))
+      .mockResolvedValueOnce(page(['2']))
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(page(['3']))
+      .mockResolvedValueOnce(page(['4']));
+    await client.request(request(1));
+    const metadata = windowMetadata(read(1));
+    await createConnectionReader(client, metadata).load(ItemView, 'forward');
+    const stop = client.subscribeLiveListView(ItemView, metadata);
+    try {
+      const recovery = subscribeConnection.mock.calls[0][5].onRecover!(
+        new AbortController().signal,
+      );
+      if (code !== 'BAD_REQUEST') {
+        await expect(recovery).rejects.toBe(error);
+        expect(fetchList).toHaveBeenCalledTimes(3);
+        expect(ids(1)).toEqual(['1', '2']);
+      } else {
+        await recovery;
+        expect(fetchList.mock.calls.slice(2).map((call) => call[2])).toEqual([
+          { first: 2 },
+          { first: 1 },
+          { after: '3', first: 1 },
+        ]);
+        expect(ids(1)).toEqual(['3', '4']);
+      }
+    } finally {
+      stop();
+    }
+  },
+);
+
+test.each([false, true])(
+  'overlapping previews keep both page boundaries (backward: %s)',
+  async (backward) => {
+    const { open, recover } = livePages(backward, true);
+    const large = await open(3);
+    const small = await open(2);
+    try {
+      await large.load(backward);
+      await large.load(!backward);
+      await small.load(!backward);
+      const before = [large.ids(), small.ids()];
+      expect(before.map((ids) => ids?.length)).toEqual([9, 4]);
+      await recover();
+      expect([large.ids(), small.ids()]).toEqual(before);
+      await small.load(backward);
+      expect(small.ids()).toHaveLength(6);
+    } finally {
+      large.stop();
+      small.stop();
+    }
+  },
+);
+
+test.each([false, true])(
+  'a shared live preview can grow after a short page (backward: %s)',
+  async (backward) => {
+    const { all, open, recover } = livePages(backward, true);
+    const missing = backward ? all.splice(0, 5) : all.splice(7);
+    const large = await open(10);
+    const small = await open(1);
+    try {
+      expect(large.ids()).toHaveLength(2);
+      if (backward) {
+        all.unshift(...missing);
+      } else {
+        all.push(...missing);
+      }
+      await recover();
+      expect(large.ids()).toEqual(backward ? all.slice(0, 7) : all.slice(5));
+      expect(small.ids()).toEqual([backward ? '7' : '6']);
+    } finally {
+      large.stop();
+      small.stop();
+    }
+  },
+);
+
+test.each([false, true])(
+  'a shared capped preview retains its loaded depth (backward: %s)',
+  async (backward) => {
+    const { open, recover } = livePages(backward, true, false, 3);
+    const large = await open(5);
+    const small = await open(1);
+    try {
+      await large.load(!backward);
+      const before = large.ids();
+      expect(before).toHaveLength(6);
+      await recover();
+      expect(large.ids()).toEqual(before);
+      await large.load(backward);
+      expect(large.ids()).toHaveLength(9);
+    } finally {
+      large.stop();
+      small.stop();
+    }
+  },
+);
+
+test('native recovery and its retries cannot consume another read’s budget', async () => {
+  const transport = createHTTPTransport({
+    fetch: async (_, init) => {
+      const { operations } = JSON.parse(String(init?.body));
+      const results = [];
+      for (const { args, id, kind } of operations) {
+        if (operations.length > 1 || args?.first > 1) {
+          return Response.json({ code: 'BAD_REQUEST', message: 'Over budget' }, { status: 400 });
+        }
+        const data = kind === 'query' ? { id: 'ok' } : page([args.after ? '4' : '3']);
+        results.push({ data, id, ok: true });
+      }
+      return Response.json({ results, version: 4 });
+    },
+    url: '/fate',
+  });
+  const prepare = async () => {
+    const { client, fetchList, ids, read, subscribeConnection } = setup();
+    fetchList
+      .mockResolvedValueOnce(page(['1']))
+      .mockResolvedValueOnce(page(['2']))
+      .mockImplementation(transport.fetchList!);
+    await client.request(request(1));
+    const metadata = windowMetadata(read(1));
+    await createConnectionReader(client, metadata).load(ItemView, 'forward');
+    const stop = client.subscribeLiveListView(ItemView, metadata);
+    return {
+      ids,
+      recover: () => subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal),
+      stop,
+    };
+  };
+  const first = await prepare();
+  const second = await prepare();
+  try {
+    const [, , query] = await Promise.all([
+      first.recover(),
+      second.recover(),
+      transport.fetchQuery!('other', new Set(['id'])),
+    ]);
+    expect(query).toEqual({ id: 'ok' });
+    expect(first.ids(1)).toEqual(['3', '4']);
+    expect(second.ids(1)).toEqual(['3', '4']);
+  } finally {
+    first.stop();
+    second.stop();
+  }
+});
+
+test.each([false, true])(
+  'live insertions do not move the recovery origin (backward: %s)',
+  async (backward) => {
+    const { insert, open, recover } = livePages(backward);
+    const reader = await open(2);
+    try {
+      await reader.load(!backward);
+      await reader.load(backward);
+      const before = reader.ids();
+      insert(backward);
+      expect(reader.ids()).toContain('new');
+      await recover();
+      expect(reader.ids()).toEqual(before);
+    } finally {
+      reader.stop();
+    }
+  },
+);

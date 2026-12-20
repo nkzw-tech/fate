@@ -24,7 +24,7 @@ import {
 } from './protocol.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isRecord } from './record.ts';
-import type { Transport } from './transport.ts';
+import { IsolatedRead, type ReadContext, type Transport } from './transport.ts';
 import type { SelectionArgs, MutationShape, Pagination } from './types.ts';
 
 type TransportMutations = Record<string, MutationShape>;
@@ -419,12 +419,15 @@ export function createHTTPTransport<
   const liveConnector = typeof live === 'function' ? live : undefined;
   const liveEnabled = live !== false;
   let nextId = 0;
-  let pending: Array<PendingOperation> = [];
-  let scheduled = false;
+  const operations: Array<PendingOperation> = [];
 
-  const enqueue = (operation: Omit<FateOperation, 'id'>, signal?: AbortSignal) =>
+  const enqueue = (
+    operation: Omit<FateOperation, 'id'>,
+    { [IsolatedRead]: isolated, signal }: ReadContext & { [IsolatedRead]?: boolean } = {},
+  ) =>
     abortable(
       new Promise<unknown>((resolve, reject) => {
+        const pending = isolated ? [] : operations;
         pending.push({
           operation: {
             ...operation,
@@ -435,16 +438,14 @@ export function createHTTPTransport<
           signal,
         });
 
-        if (!scheduled) {
-          scheduled = true;
-          queueMicrotask(flush);
+        if (pending.length === 1) {
+          queueMicrotask(() => flush(pending));
         }
       }),
       signal,
     );
 
-  const flush = async () => {
-    scheduled = false;
+  const flush = async (pending: Array<PendingOperation>) => {
     const batch = pending.filter((entry) => {
       if (entry.signal?.aborted) {
         entry.reject(getAbortReason(entry.signal));
@@ -452,7 +453,7 @@ export function createHTTPTransport<
       }
       return true;
     });
-    pending = [];
+    pending.length = 0;
 
     if (!batch.length) {
       return;
@@ -519,7 +520,7 @@ export function createHTTPTransport<
           selectionArgs: args,
           type,
         },
-        context?.signal,
+        context,
       ) as Promise<Array<unknown>>;
     },
     fetchList(name, select, args, context) {
@@ -531,7 +532,7 @@ export function createHTTPTransport<
           select: [...select],
           selectionArgs: context?.selectionArgs,
         },
-        context?.signal,
+        context,
       ) as Promise<{
         items: Array<{ cursor: string | undefined; node: unknown }>;
         pagination: Pagination;
@@ -546,7 +547,7 @@ export function createHTTPTransport<
           select: [...select],
           selectionArgs: context?.selectionArgs,
         },
-        context?.signal,
+        context,
       );
     },
     mixedLists,
