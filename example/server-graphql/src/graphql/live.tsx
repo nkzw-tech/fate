@@ -43,6 +43,8 @@ const asViewType = (type: string): ViewType => {
   return type as ViewType;
 };
 
+// Topic metadata (including deletions) is public here. Private apps must also
+// authorize the topic before subscribing. Always read rows as the subscriber.
 async function* entityEvents(type: string, id: string) {
   for await (const [event] of live.subscribe(type, id)) {
     yield event;
@@ -78,17 +80,15 @@ const resolveNodePayload = async ({
   const viewType = asViewType(type);
   const eventSelect = event.changed?.filter((path) => select.includes(path));
   const liveSelect = eventSelect?.length ? eventSelect : select;
-  const data =
-    event.data ??
-    (await fate.resolveById({
-      ctx: context,
-      id: String(event.id),
-      input: {
-        select: liveSelect,
-        selectionArgs: args,
-      },
-      view: viewsByType[viewType] as never,
-    }));
+  const data = await fate.resolveById({
+    ctx: context,
+    id: String(event.id),
+    input: {
+      select: liveSelect,
+      selectionArgs: args,
+    },
+    view: viewsByType[viewType] as never,
+  });
 
   return {
     data,
@@ -111,7 +111,7 @@ const resolveConnectionPayload = async ({
   selectionArgs?: SelectionArgs;
   type: string;
 }): Promise<LiveConnectionPayload> => {
-  if (type === 'SearchResult' || event.type === 'invalidate') {
+  if (type === 'SearchResult' || event.type === 'invalidate' || event.id == null) {
     return { type: 'invalidate' };
   }
 
@@ -124,19 +124,15 @@ const resolveConnectionPayload = async ({
   }
 
   const nodeType = asViewType(event.nodeType ?? type);
-  const node =
-    event.node ??
-    (event.id == null
-      ? null
-      : await fate.resolveById({
-          ctx: context,
-          id: String(event.id),
-          input: {
-            select,
-            selectionArgs,
-          },
-          view: viewsByType[nodeType] as never,
-        }));
+  const node = await fate.resolveById({
+    ctx: context,
+    id: String(event.id),
+    input: {
+      select,
+      selectionArgs,
+    },
+    view: viewsByType[nodeType] as never,
+  });
 
   return {
     cursor: event.cursor,
