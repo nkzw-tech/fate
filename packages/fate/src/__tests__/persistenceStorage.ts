@@ -1,6 +1,6 @@
 import type { PersistenceStorage } from '../persistence.ts';
 
-export function memoryStorage() {
+export function memoryStorage(ready?: Promise<void>) {
   const values = new Map<string, unknown>();
   const locks = new Map<string, Promise<unknown>>();
   const listeners = new Map<string, Set<() => void>>();
@@ -11,9 +11,15 @@ export function memoryStorage() {
       return promise;
     },
     async read(key) {
+      if (ready) {
+        await ready;
+      }
       return structuredClone(values.get(key));
     },
     async scan(prefix, after, limit = 64) {
+      if (ready) {
+        await ready;
+      }
       return [...values.keys()]
         .filter((key) => key.startsWith(prefix) && (!after || key > after))
         .sort()

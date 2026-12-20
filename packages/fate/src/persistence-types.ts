@@ -41,6 +41,8 @@ export interface PersistenceSession {
   clearCache(): Promise<void>;
   discard(id: string): Promise<void>;
   dispose(): void;
+  /** Atomically erase saved data for this key and dispose the session. */
+  erase(options?: { discardPending?: boolean | undefined }): Promise<void>;
   flush(): Promise<void>;
   getSnapshot(): PersistenceSnapshot;
   readonly ready: Promise<void>;

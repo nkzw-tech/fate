@@ -1,8 +1,9 @@
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
-import { createPersistence, type PersistenceStorage } from '../persistence.ts';
+import { createPersistence } from '../persistence.ts';
 import { clientRoot } from '../root.ts';
 import { view } from '../view.ts';
+import { memoryStorage } from './persistenceStorage.ts';
 
 type Person = { __typename: 'Person'; color: string; id: string };
 
@@ -14,12 +15,7 @@ const request = { person: { id: 'ada', view: PersonView } };
 test('a complete cache-only request result reads synchronously while persistence restores', async () => {
   // Disk reads stay pending, so persistence stays `restoring`.
   const restore = Promise.withResolvers<void>();
-  const storage: PersistenceStorage = {
-    exclusive: (_key, run) => run(),
-    read: () => restore.promise.then(() => undefined),
-    scan: () => restore.promise.then(() => []),
-    writeBatch: async () => {},
-  };
+  const storage = memoryStorage(restore.promise);
   const client = createClient({
     persistence: createPersistence({ key: 'viewer', storage }),
     roots,

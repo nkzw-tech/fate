@@ -25,6 +25,7 @@ import {
   prepareMutation,
   type MutationCommand,
 } from './mutation.ts';
+import { PersistenceAccount } from './persistence-account.ts';
 import { PersistenceCache, PersistenceScopeError } from './persistence-cache.ts';
 import { deserializePlan, serializePlan } from './persistence-codec.ts';
 import {
@@ -64,6 +65,14 @@ type PreparedOperation = Omit<ReturnType<typeof prepareMutation>, 'commit' | 'ro
 
 const isPendingMutation = (entry: JournalEntry): entry is PendingJournalEntry =>
   entry.status === 'queued' || entry.status === 'sending';
+
+function assertDiscardable(entry: JournalEntry) {
+  if (entry.attempts > 0 && isPendingMutation(entry)) {
+    throw new Error(
+      'fate: An attempted mutation may have committed remotely and cannot be discarded until its outcome is known.',
+    );
+  }
+}
 
 const replaceMutation = (
   data: Data,
@@ -239,6 +248,7 @@ class Session implements PersistenceRuntime {
   private unsubscribeClientState?: () => void;
   private refreshRequested = false;
   private refreshing?: Promise<void>;
+  private readonly account: PersistenceAccount;
   private readonly cache: PersistenceCache;
   private readonly clientState: ClientPersistence;
   private readonly journal: PersistenceJournal;
@@ -261,8 +271,20 @@ class Session implements PersistenceRuntime {
     this.journal = new PersistenceJournal(storage, key, (entry) => {
       decodeCommand(entry.command);
     });
-    this.cache = new PersistenceCache(client, storage, key, maxAge, maxBytes, filter);
-    this.clientState = new ClientPersistence(client, storage, key, clientStateOptions, this.cache);
+    this.account = new PersistenceAccount(
+      storage,
+      key,
+      () => this.assertActive(),
+      () => this.retire(true),
+    );
+    this.cache = new PersistenceCache(client, storage, this.account, maxAge, maxBytes, filter);
+    this.clientState = new ClientPersistence(
+      client,
+      storage,
+      this.account,
+      clientStateOptions,
+      this.cache,
+    );
     try {
       client.validatePersistence();
     } catch (error) {
@@ -324,7 +346,7 @@ class Session implements PersistenceRuntime {
     }
   }
 
-  private disconnect() {
+  private disconnect(erased = false) {
     this.connection = 'disconnected';
     this.flushRequested ||= this.saveTimer !== undefined;
     clearTimeout(this.saveTimer);
@@ -342,9 +364,11 @@ class Session implements PersistenceRuntime {
     this.operations.clear();
     for (const waiter of this.waiters.values()) {
       waiter.reject(
-        new Error(
-          `fate: Persistence ${this.disposed ? 'was disposed' : 'disconnected'}; pending mutations remain stored.`,
-        ),
+        erased
+          ? new Error('fate: Saved data for this account was erased.')
+          : new Error(
+              `fate: Persistence ${this.disposed ? 'was disposed' : 'disconnected'}; pending mutations remain stored.`,
+            ),
       );
     }
     this.waiters.clear();
@@ -447,7 +471,7 @@ class Session implements PersistenceRuntime {
   }
 
   private loadJournal = (initialize = false) =>
-    this.storage.exclusive(`${this.key}:write`, async () => {
+    this.account.exclusive(async () => {
       const data = await this.journal.load();
       if (initialize && this.cache.excluded && data.mutations.length) {
         // Keep offline commands across policy changes, dropping excluded rollback data.
@@ -462,8 +486,7 @@ class Session implements PersistenceRuntime {
     });
 
   private updateJournal = <T>(apply: (data: Data) => T | Promise<T>, admit = false): Promise<T> =>
-    this.storage.exclusive(`${this.key}:write`, async () => {
-      this.assertActive();
+    this.account.exclusive(async () => {
       await this.cache.assertCurrent();
       const data = await this.journal.load();
       const result = await apply(data);
@@ -945,8 +968,7 @@ class Session implements PersistenceRuntime {
   }
 
   private async flushCacheOnce() {
-    await this.storage.exclusive(`${this.key}:write`, async () => {
-      this.assertActive();
+    await this.account.exclusive(async () => {
       if (!(await this.cache.active())) {
         this.cache.reset();
         return;
@@ -1277,15 +1299,8 @@ class Session implements PersistenceRuntime {
     await this.ready;
     const outcome = await this.updateJournal((data) => {
       const entry = data.mutations.find((entry) => entry.id === id);
-      if (
-        entry &&
-        entry.attempts > 0 &&
-        entry.status !== 'failed' &&
-        entry.status !== 'confirmed'
-      ) {
-        throw new Error(
-          'fate: An attempted mutation may have committed remotely and cannot be discarded until its outcome is known.',
-        );
+      if (entry) {
+        assertDiscardable(entry);
       }
       if (entry?.status === 'confirmed') {
         return 'confirmed' as const;
@@ -1316,7 +1331,31 @@ class Session implements PersistenceRuntime {
     this.clearError();
   }
 
+  async erase({ discardPending = false } = {}) {
+    await this.ready;
+    this.assertActive();
+    await this.account.exclusive(async () => {
+      const { mutations } = await this.journal.load();
+      for (const entry of mutations) {
+        assertDiscardable(entry);
+        if (discardPending !== true && entry.status !== 'confirmed') {
+          throw new Error('fate: Cannot erase pending mutations without discardPending.');
+        }
+      }
+      await this.account.erase(this.clientState.storageKey, [
+        this.cache.prefix,
+        this.journal.prefix,
+        this.clientState.prefix,
+      ]);
+      this.retire(true);
+    });
+  }
+
   dispose() {
+    this.retire(false);
+  }
+
+  private retire(erased: boolean) {
     if (this.disposed) {
       return;
     }
@@ -1324,9 +1363,11 @@ class Session implements PersistenceRuntime {
     this.client.disposePersistence();
     this.cache.dispose();
     this.journal.dispose();
-    this.disconnect();
+    this.disconnect(erased);
     this.commands.clear();
-    this.snapshot = { ...this.snapshot, status: 'disposed' };
+    this.snapshot = erased
+      ? { mutations: [], status: 'disposed' }
+      : { ...this.snapshot, status: 'disposed' };
     this.publish();
   }
 }

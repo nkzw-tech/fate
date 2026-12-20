@@ -148,7 +148,7 @@ test('appends typed local records in the same durable transaction and preserves 
   }
 });
 
-test('saving a small record in a large graph only reads the header and writes that record', async () => {
+test('saving a small record in a large graph only reads metadata and writes that record', async () => {
   const storage = memoryStorage();
   const read = vi.spyOn(storage, 'read');
   const scan = vi.spyOn(storage, 'scan');
@@ -193,7 +193,8 @@ test('saving a small record in a large graph only reads the header and writes th
     await client.mutations.enable();
 
     const header = JSON.stringify(['library', 'client-state-v2']);
-    expect(read.mock.calls).toEqual([[header]]);
+    const generation = JSON.stringify(['library', 'generation']);
+    expect(read.mock.calls).toEqual([[generation], [header], [generation]]);
     expect(scan).not.toHaveBeenCalled();
     expect(snapshot).not.toHaveBeenCalled();
     expect(write).toHaveBeenCalledOnce();
@@ -1075,5 +1076,54 @@ test('a cache hit renews claims after a persisted client relationship changes', 
       session.dispose();
     }
     clock.mockRestore();
+  }
+});
+
+test('erase clears client state without waiting for or accepting a late client commit', async () => {
+  const storage = memoryStorage();
+  delete storage.subscribe;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const schema = clientSchema({
+    roots: { note: { id: 'main', type: 'Note' } },
+    types: {
+      Note: {
+        defaults: (id) => ({ id, title: 'Default' }),
+        view: dataView<{ id: string; title: string }>('Note')({ id: true, title: true }),
+      },
+    },
+  });
+  const open = () =>
+    createClient({
+      persistence: createPersistence({ key: 'notes', storage }),
+    }).registerClientSchema(schema, ({ mutation }) => ({
+      edit: mutation('Note', {
+        input: z.object({ title: z.string() }),
+        resolve: async ({ input: { title }, store }) => {
+          store.update('Note', 'main', { title });
+          if (title === 'Late') {
+            entered.resolve();
+            await resume.promise;
+          }
+        },
+      }),
+    }));
+  const owner = open();
+  const writer = open();
+  try {
+    await owner.mutations.edit({ input: { title: 'Saved' } });
+    await writer.persistence!.ready;
+    const late = writer.mutations.edit({ input: { title: 'Late' } });
+    await entered.promise;
+    await owner.persistence!.erase();
+    expect(await storage.scan('')).toEqual([]);
+    resume.resolve();
+    await expect(late).rejects.toThrow(/disposed|erased/);
+    expect(writer.persistence!.getSnapshot().status).toBe('disposed');
+    expect(await storage.scan('')).toEqual([]);
+  } finally {
+    resume.resolve();
+    owner.persistence!.dispose();
+    writer.persistence!.dispose();
   }
 });

@@ -2143,6 +2143,9 @@ test('a disabled mutation with an unknown outcome stays protected until a capabl
   await restored.session.flush();
   expect(restored.session.getSnapshot().error?.message).toMatch(/idempotency/i);
   await expect(restored.session.discard(entry.id)).rejects.toThrow(/may have committed/);
+  await expect(restored.session.erase({ discardPending: true })).rejects.toThrow(
+    /may have committed/,
+  );
   restored.session.dispose();
   const repaired = setup({ online: () => true, storage: original.storage });
   await waitFor(() => expect(repaired.mutate).toHaveBeenCalledOnce());
@@ -2334,6 +2337,7 @@ test('expired mutations survive reload as inspectable failures without getting a
     status: 'failed',
   });
   expect(again.mutate).not.toHaveBeenCalled();
+  await expect(again.session.erase()).rejects.toThrow('pending mutations');
   await again.session.discard(saved.id);
   expect(again.session.getSnapshot().mutations).toEqual([]);
 });
@@ -2418,4 +2422,78 @@ test('an offline edit of a confirmed record allows missing fields to load after 
   await vi.waitFor(() => expect(next.fetchById).toHaveBeenCalledTimes(1), { timeout: 500 });
   expect((await read).data?.title).toBe('Server');
   expect(next.session.getSnapshot().mutations).toHaveLength(1);
+});
+
+test('erase checks the stored queue, then removes only this account in one commit', async () => {
+  const storage = memoryStorage();
+  delete storage.subscribe;
+  const other = setup({ key: 'account:10', storage });
+  await other.session.ready;
+  const keep = await storage.scan('');
+  const { session } = setup({ storage });
+  const writer = setup({ storage });
+  await Promise.all([session.ready, writer.session.ready]);
+  const pending = writer.client.mutations.edit({ input: { id: '1', title: 'Edit' } });
+  void pending.catch(() => {});
+  await pending.locallyPersisted;
+  expect(session.getSnapshot().mutations).toEqual([]);
+  await expect(session.erase()).rejects.toThrow('pending mutations');
+  expect(session.getSnapshot().status).toBe('ready');
+  await storage.writeBatch(
+    Array.from({ length: 130 }, (_, i) => [`["account:1","cache-v2"]:entry:${i}`, i]),
+  );
+  const write = vi.spyOn(storage, 'writeBatch');
+  await session.erase({ discardPending: true });
+  expect(write).toHaveBeenCalledOnce();
+  expect(await storage.scan('')).toEqual(keep);
+  expect(session.getSnapshot()).toEqual({ mutations: [], status: 'disposed' });
+
+  const reopened = setup({ storage });
+  await reopened.session.ready;
+  const fresh = await storage.scan('');
+  await expect(writer.session.erase({ discardPending: true })).rejects.toThrow('erased');
+  expect(writer.session.getSnapshot()).toEqual({ mutations: [], status: 'disposed' });
+  expect(await storage.scan('')).toEqual(fresh);
+});
+
+test('erase cannot discard a mutation awaiting a server response', async () => {
+  const response = Promise.withResolvers<Note>();
+  const { client, mutate, session } = setup({ mutate: () => response.promise, online: () => true });
+  const pending = client.mutations.edit({ input: { id: '1', title: 'Sent' } });
+  await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+  try {
+    await expect(session.erase({ discardPending: true })).rejects.toThrow('may have committed');
+  } finally {
+    response.resolve({ __typename: 'Note', id: '1', title: 'Sent' });
+    await pending;
+  }
+});
+
+test('failed erase leaves the session and its queued work usable', async () => {
+  const { client, session, storage } = setup();
+  const pending = client.mutations.edit({ input: { id: '1', title: 'Edit' } });
+  void pending.catch(() => {});
+  await pending.locallyPersisted;
+  const before = await storage.scan('');
+  vi.spyOn(storage, 'writeBatch').mockRejectedValueOnce(new Error('aborted'));
+  await expect(session.erase({ discardPending: true })).rejects.toThrow('aborted');
+  expect(await storage.scan('')).toEqual(before);
+  expect(session.getSnapshot().status).toBe('ready');
+  await session.erase({ discardPending: true });
+  await expect(pending).rejects.toThrow('disposed');
+  expect(await storage.scan('')).toEqual([]);
+});
+
+test('other tabs retire on erase and a missed notification cannot resurrect saved data', async () => {
+  const { session, storage } = setup();
+  const observer = setup({ storage });
+  const silent = { ...storage };
+  delete silent.subscribe;
+  const stale = setup({ storage: silent });
+  await Promise.all([observer.session.ready, stale.session.ready]);
+  await session.erase();
+  await waitFor(() => expect(observer.session.getSnapshot().status).toBe('disposed'));
+  await expect(stale.session.clearCache()).rejects.toThrow('erased');
+  expect(stale.session.getSnapshot().status).toBe('disposed');
+  expect(await storage.scan('')).toEqual([]);
 });

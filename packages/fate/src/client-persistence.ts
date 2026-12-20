@@ -1,6 +1,7 @@
 import { migrateClientState, type resolveClientStateOptions } from './client-state-migration.ts';
 import type { FateClient } from './client.ts';
 import { decodeHydrationValue, encodeHydrationValue } from './hydration.ts';
+import type { PersistenceAccount } from './persistence-account.ts';
 import type { PersistenceCache } from './persistence-cache.ts';
 import {
   persistenceEntrySize,
@@ -201,8 +202,8 @@ const decodeEntry = (
 
 /** The confirmed client graph has its own lifetime, independent of the read cache. */
 export class ClientPersistence {
-  private readonly storageKey: string;
-  private readonly prefix: string;
+  readonly storageKey: string;
+  readonly prefix: string;
   private header?: Header;
   private bytes = 0;
   private sizes = new Map<string, number>();
@@ -215,11 +216,11 @@ export class ClientPersistence {
   constructor(
     private readonly client: FateClient<any, any, any>,
     private readonly storage: PersistenceStorage,
-    key: string,
+    private readonly account: PersistenceAccount,
     private readonly options: ReturnType<typeof resolveClientStateOptions>,
     private readonly cache: PersistenceCache,
   ) {
-    this.storageKey = JSON.stringify([key, 'client-state-v2']);
+    this.storageKey = JSON.stringify([account.key, 'client-state-v2']);
     this.prefix = `${this.storageKey}:`;
   }
 
@@ -288,7 +289,7 @@ export class ClientPersistence {
   }
 
   private async load(now?: number) {
-    const header = await this.storage.read(this.storageKey);
+    const header = await this.account.readHeader(this.storageKey);
     this.client.assertPersistenceActive();
     if (header === undefined) {
       if (this.header) {
@@ -555,9 +556,6 @@ export class ClientPersistence {
   }
 
   private async write(changes: ClientStatePatch, timestamps?: ReadonlyMap<EntityId, number>) {
-    if (changes.references.size) {
-      await this.cache.assertCurrent();
-    }
     const writes: Array<PersistenceStorageWrite> = [];
     let now: number | undefined;
     const changed: Array<ChangedEntry> = [];
@@ -615,7 +613,14 @@ export class ClientPersistence {
     this.client.assertPersistenceActive();
     this.writing = true;
     try {
-      await this.storage.writeBatch([...writes, [this.storageKey, header]]);
+      // Never hold the account lock while application code or a remote mutation runs.
+      await this.account.exclusive(async () => {
+        if (changes.references.size) {
+          await this.cache.assertCurrent();
+        }
+        this.client.assertPersistenceActive();
+        await this.storage.writeBatch([...writes, [this.storageKey, header]]);
+      });
     } finally {
       this.writing = false;
     }

@@ -569,3 +569,11 @@ test('hydrating an empty list cannot reuse the saved page’s age', async () => 
   await request.revalidation;
   expect(next.fetchList).toHaveBeenCalledOnce();
 });
+
+test('disposal before opening cannot recreate an erased account', async () => {
+  const storage = memoryStorage();
+  const { session } = setup(storage, false, false);
+  session.dispose();
+  await expect(session.erase()).rejects.toThrow('disposed');
+  expect(await storage.scan('')).toEqual([]);
+});

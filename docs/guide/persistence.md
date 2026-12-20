@@ -383,6 +383,18 @@ await fate.persistence!.clearCache();
 
 This leaves in-memory data, queued mutations, and saved client state intact. For example, clearing cached posts keeps the bookmarks defined in your client schema.
 
+To forget this account on the device, erase its saved reads, client state, and mutation journal together. Use a distinct key such as `account:42:workspace:7` for each account and workspace. Keep application keys outside the JSON array namespace fate uses internally.
+
+```tsx
+await session.erase();
+```
+
+Erasing disposes the session after the storage transaction commits. Drop the old client and create a new one for the next sign-in. Erasing local storage does not sign the user out, clear server data, or wipe references your app still holds in memory.
+
+By default, queued or failed edits block erasure. After the user confirms that they want to lose those edits, call `await session.erase({ discardPending: true })`. If an attempted mutation could still have committed on the server, both calls reject. Reconnect and resolve its outcome first.
+
+Other initialized sessions for the same key retire when they observe the erase or next check storage, even if the account has reopened. This requires a shared lock across tabs and a version of fate that supports erasure in each tab. Close older clients before relying on this guarantee.
+
 Change `hydrationScope` when deploying incompatible data models or mutation inputs. Incompatible saved reads are discarded; incompatible queued mutations remain visible as failures so the app can handle them.
 
 ## Other Storage Backends

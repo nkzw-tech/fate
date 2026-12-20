@@ -3,12 +3,13 @@
  */
 
 import { clientRoot, createClient, view } from '@nkzw/fate';
-import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
+import { createPersistence } from '@nkzw/fate/persistence';
 import { act, type ReactNode, Suspense, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { FateClient, useLiveView, useRequest, useView } from '../index.tsx';
 import renderHydrated from './renderHydrated.tsx';
+import { slowStorage } from './slowStorage.ts';
 
 // @ts-expect-error React 🤷‍♂️
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -23,15 +24,10 @@ const request = { person: { id: 'ada', view: PersonView } };
 // Persistence whose disk reads stay pending until the test resolves them, so
 // the client stays in its `restoring` state for as long as the test needs.
 const setup = () => {
-  const restore = Promise.withResolvers<void>();
-  const storage: PersistenceStorage = {
-    exclusive: (_key, run) => run(),
-    read: () => restore.promise.then(() => undefined),
-    scan: () => restore.promise.then(() => []),
-    writeBatch: async () => {},
-  };
+  const disk = slowStorage();
+  disk.hold();
   const client = createClient({
-    persistence: createPersistence({ key: 'viewer', storage }),
+    persistence: createPersistence({ key: 'viewer', storage: disk.storage }),
     roots,
     transport: { fetchById: vi.fn(), subscribeById: vi.fn(() => () => {}) },
     types,
@@ -40,7 +36,7 @@ const setup = () => {
   const root = createRoot(container);
   const finishRestore = () =>
     act(async () => {
-      restore.resolve();
+      disk.release();
       await client.persistence!.ready;
     });
   onTestFinished(async () => {

@@ -24,6 +24,7 @@ import {
   readOptimisticField,
   reconcileOptimisticDeletion,
 } from './optimistic-snapshot.ts';
+import type { PersistenceAccount } from './persistence-account.ts';
 import { decodeRequests, encodeRequests } from './persistence-codec.ts';
 import {
   persistenceEntrySize,
@@ -530,7 +531,7 @@ export class PersistenceCache {
     return decodeHydrationValue(value, undefined, true);
   }
 
-  private readonly prefix: string;
+  readonly prefix: string;
   private readonly scope: string | readonly [string, 'include', string];
   private readonly scopeBytes: number;
   readonly canStoreScope: boolean;
@@ -573,7 +574,7 @@ export class PersistenceCache {
   constructor(
     private readonly client: FateClient<any, any, any>,
     private readonly storage: PersistenceStorage,
-    private readonly key: string,
+    private readonly account: PersistenceAccount,
     private readonly maxAge: number,
     private readonly maxBytes: number,
     filter?: PersistenceOptions['filter'],
@@ -597,13 +598,13 @@ export class PersistenceCache {
         this.scope = [this.scope, 'include', keyParts(included.sort())];
       }
     }
-    this.prefix = `${JSON.stringify([key, 'cache-v2'])}:`;
+    this.prefix = `${JSON.stringify([account.key, 'cache-v2'])}:`;
     this.scopeBytes = withStoredSize(`${this.prefix}scope`, this.scope).bytes;
     this.canStoreScope = this.fitsWithoutEviction(0);
   }
 
   async initialize(mode: 'open' | 'clear' = 'open') {
-    await this.storage.exclusive(`${this.key}:write`, async () => {
+    await this.account.exclusive(async () => {
       const active = await this.active();
       // An older tab clearing its cache must not reinstall its own policy.
       if (mode === 'clear' ? active : !active) {
@@ -1638,8 +1639,8 @@ export class PersistenceCache {
     if (!reads) {
       const ready = Promise.withResolvers<boolean>();
       const done = Promise.withResolvers<void>();
-      void this.storage
-        .exclusive(`${this.key}:write`, async () => {
+      void this.account
+        .exclusive(async () => {
           ready.resolve(await this.active());
           await done.promise;
         })

@@ -3,11 +3,12 @@
  */
 
 import { clientRoot, createClient, view } from '@nkzw/fate';
-import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
+import { createPersistence } from '@nkzw/fate/persistence';
 import { act, Suspense, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { FateClient, useRequest, useView } from '../index.tsx';
+import { slowStorage } from './slowStorage.ts';
 
 // @ts-expect-error React test environment.
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -19,48 +20,6 @@ const roots = { post: clientRoot<Post, 'Post'>('Post') };
 const types = [{ fields: { content: 'scalar' as const }, type: 'Post' }];
 const request = { post: { id: 'post-1', view: PostView } };
 const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-// In-memory storage whose reads can be held, like a slow IndexedDB, until the
-// test releases them.
-const slowStorage = () => {
-  const values = new Map<string, unknown>();
-  let held: PromiseWithResolvers<void> | undefined;
-  const wait = () => held?.promise;
-  const storage: PersistenceStorage = {
-    exclusive: (_key, run) => run(),
-    async read(key) {
-      await wait();
-      return structuredClone(values.get(key));
-    },
-    async scan(prefix, after, limit = 64) {
-      await wait();
-      return [...values.keys()]
-        .filter((key) => key.startsWith(prefix) && (!after || key > after))
-        .sort()
-        .slice(0, limit)
-        .map((key) => ({ key, value: structuredClone(values.get(key)) }));
-    },
-    async writeBatch(entries) {
-      for (const [key, value] of structuredClone(entries)) {
-        if (value === undefined) {
-          values.delete(key);
-        } else {
-          values.set(key, value);
-        }
-      }
-    },
-  };
-  return {
-    hold: () => {
-      held = Promise.withResolvers<void>();
-    },
-    release: () => {
-      held?.resolve();
-      held = undefined;
-    },
-    storage,
-  };
-};
 
 const setup = (persistence: 'none' | 'ready' | 'restoring', retention?: 'mounted') => {
   const disk = slowStorage();

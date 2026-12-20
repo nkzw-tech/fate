@@ -79,7 +79,7 @@ export class PersistenceJournal {
   private disposed = false;
   private header?: Header;
   private entries = new Map<string, StoredJournalEntry>();
-  private readonly prefix: string;
+  readonly prefix: string;
 
   constructor(
     private readonly storage: PersistenceStorage,

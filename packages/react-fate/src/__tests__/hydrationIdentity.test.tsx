@@ -3,11 +3,12 @@
  */
 
 import { clientRoot, clientValueRoot, createClient, view, type ViewRef } from '@nkzw/fate';
-import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
+import { createPersistence } from '@nkzw/fate/persistence';
 import { act, createContext, memo, type ReactNode, Suspense, use } from 'react';
 import { describe, expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { FateClient, useListView, useRequest, useView, useViews } from '../index.tsx';
 import renderHydrated from './renderHydrated.tsx';
+import { slowStorage } from './slowStorage.ts';
 
 // Only the browser waits for the nested boundary and tracks the inputs it receives.
 const Hydration = createContext<{ identities: Set<object>; ready: Promise<void> } | null>(null);
@@ -555,28 +556,23 @@ describe('live reads that change before nested boundaries hydrate', () => {
 
   const hydrateWhileRestoring = async () => {
     const server = await createServer();
-    const restore = Promise.withResolvers<void>();
-    const storage: PersistenceStorage = {
-      exclusive: (_key, run) => run(),
-      read: () => restore.promise.then(() => undefined),
-      scan: () => restore.promise.then(() => []),
-      writeBatch: async () => {},
-    };
+    const disk = slowStorage();
+    disk.hold();
     const browser = createClient({
-      persistence: createPersistence({ key: 'viewer', storage }),
+      persistence: createPersistence({ key: 'viewer', storage: disk.storage }),
       roots,
       transport: { fetchById: vi.fn(), fetchQuery: vi.fn() },
       types,
     });
 
     onTestFinished(() => {
-      restore.resolve();
+      disk.release();
       browser.persistence?.dispose();
     });
     const page = await hydrateBoundaries(server, browser, <Page />);
     const finishRestore = () =>
       act(async () => {
-        restore.resolve();
+        disk.release();
         await browser.persistence!.ready;
       });
     return { ...page, browser, finishRestore };

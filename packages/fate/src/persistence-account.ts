@@ -1,0 +1,70 @@
+import { persistencePageSize, readPersistenceBatch } from './persistence-utils.ts';
+import type { PersistenceStorage, PersistenceStorageWrite } from './persistence.ts';
+
+// A session binds once, under the same lock used to erase and commit data.
+// Notifications alone cannot fence a suspended tab or a backend without subscribe.
+export class PersistenceAccount {
+  private readonly generationKey: string;
+  private generation?: string;
+
+  constructor(
+    private readonly storage: PersistenceStorage,
+    readonly key: string,
+    private readonly assertActive: () => void,
+    private readonly onErased: () => void,
+  ) {
+    this.generationKey = JSON.stringify([key, 'generation']);
+  }
+
+  private check(current: unknown) {
+    if (current !== this.generation) {
+      this.onErased();
+      throw new Error('fate: Saved data for this account was erased.');
+    }
+  }
+
+  async readHeader(key: string) {
+    const [current, header] = await readPersistenceBatch(this.storage, [this.generationKey, key]);
+    this.check(current);
+    return header;
+  }
+
+  exclusive<T>(run: () => Promise<T>) {
+    return this.storage.exclusive(`${this.key}:write`, async () => {
+      const current = await this.storage.read(this.generationKey);
+      this.assertActive();
+      if (this.generation !== undefined) {
+        this.check(current);
+      } else if (current === undefined) {
+        this.generation =
+          crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+        await this.storage.writeBatch([[this.generationKey, this.generation]]);
+      } else if (typeof current === 'string') {
+        this.generation = current;
+      } else {
+        throw new Error('fate: Invalid persistence generation.');
+      }
+      return run();
+    });
+  }
+
+  async erase(clientHeader: string, prefixes: ReadonlyArray<string>) {
+    const keys = [this.key, clientHeader, this.generationKey];
+    const writes: Array<PersistenceStorageWrite> = keys.map((key) => [key, undefined]);
+    for (const prefix of prefixes) {
+      let after: string | undefined;
+      while (true) {
+        const entries = await this.storage.scan(prefix, after, persistencePageSize);
+        if (!entries.length) {
+          break;
+        }
+        for (const { key } of entries) {
+          writes.push([key, undefined]);
+          after = key;
+        }
+      }
+    }
+    this.assertActive();
+    await this.storage.writeBatch(writes);
+  }
+}
