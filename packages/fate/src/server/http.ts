@@ -336,6 +336,7 @@ const abortSubscription = <Context>(
 };
 
 type LiveConnection<Context> = {
+  admission?: Promise<void>;
   closed: boolean;
   controller?: ReadableStreamDefaultController<Uint8Array>;
   ctx: Context;
@@ -1741,8 +1742,23 @@ export function createFateServer<
     checkComplexity?.(body.operations, body.operations.length > 1 ? 413 : 400);
     let ctx = connection.ctx;
     if (connection.session) {
-      ctx = await getContext(request, adapterContext);
-      getLiveSession(ctx, connection);
+      // Order controls on this stream through session validation. The map
+      // below reserves all IDs synchronously before the next control resumes.
+      const previous = connection.admission;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      connection.admission = promise;
+      try {
+        if (previous) {
+          await previous;
+        }
+        ctx = await getContext(request, adapterContext);
+        getLiveSession(ctx, connection);
+      } finally {
+        if (connection.admission === promise) {
+          connection.admission = undefined;
+        }
+        resolve();
+      }
     }
     const check = policy?.(ctx);
     const waitUntil = getWaitUntil(adapterContext);

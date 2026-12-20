@@ -272,3 +272,29 @@ test('revocation during a reconnect batch cancels recovery for the whole stream'
   });
   expect((await reader.read()).done).toBe(true);
 });
+
+test('an unsubscribe during session setup wins over the pending subscription', async () => {
+  const { bus, byIds, context, server, session } = setup();
+  const { control, reader } = await openLiveStream(server);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  context.mockImplementationOnce(async () => {
+    started.resolve();
+    await resume.promise;
+    return { method: 'POST', session };
+  });
+  try {
+    const subscribe = control([entity]);
+    await started.promise;
+    const cancel = control([{ id: entity.id, kind: 'unsubscribe' }]);
+    await vi.advanceTimersByTimeAsync(0);
+    resume.resolve();
+    expect((await subscribe).ok).toBe(true);
+    expect((await cancel).ok).toBe(true);
+    bus.update('Post', '1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(byIds).not.toHaveBeenCalled();
+  } finally {
+    await reader.cancel();
+  }
+});
