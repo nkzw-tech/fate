@@ -49,7 +49,7 @@ export type ViewPlan<Item extends AnyRecord = AnyRecord, Context = unknown> = {
   view: DataView<Item>;
 };
 
-const isResolverField = <Item extends AnyRecord, Context>(
+export const isResolverField = <Item extends AnyRecord, Context>(
   field: DataField<Item>,
 ): field is ResolverField<Item, unknown, Context> =>
   Boolean(field) && typeof field === 'object' && 'kind' in field && field.kind === 'resolver';
@@ -404,7 +404,10 @@ const assignPath = <Context>(
     if (isResolverField(field)) {
       const select =
         typeof field.select === 'function' ? field.select({ args, context: ctx }) : field.select;
-      if (select) {
+      if (select !== undefined) {
+        if (!isRecord(select)) {
+          throw new Error(`fate: Expected an input selection for '${view.typeName}.${segment}'.`);
+        }
         for (const key of Object.keys(select)) {
           if (select[key] === true) {
             node.selectedFields.add(key);
@@ -513,6 +516,33 @@ const assignPath = <Context>(
 const needsResolution = <Context>(node: SelectedViewNode<Context>) =>
   !!(node.computeds.size || node.resolvers.size || node.relations.size || node.referenceFields);
 
+// A nullable relation can be absent, but a source must supply every requested
+// key before the resolver or its access check sees the record.
+const checkResolverInputs = (item: unknown, select: AnyRecord, type: string, field: string) => {
+  if (Array.isArray(item)) {
+    for (const row of item) {
+      checkResolverInputs(row, select, type, field);
+    }
+    return;
+  }
+  for (const key in select) {
+    const requirement = select[key];
+    if (!requirement) {
+      continue;
+    }
+    const value = isRecord(item) && Object.hasOwn(item, key) ? item[key] : undefined;
+    if (value === undefined) {
+      throw new Error(`fate: Resolver '${type}.${field}' requires source field '${key}'.`);
+    }
+    if (value !== null && isRecord(requirement)) {
+      const nested = requirement.select ?? requirement.include;
+      if (isRecord(nested)) {
+        checkResolverInputs(value, nested, type, field);
+      }
+    }
+  }
+};
+
 const resolveNode = async <Item extends AnyRecord, Context>(
   options: ResolveOptions<Item, Context>,
 ): Promise<AnyRecord> => {
@@ -604,6 +634,9 @@ const resolveNode = async <Item extends AnyRecord, Context>(
     let source: AnyRecord = item;
     const resolveField = async ([field, definition, inputs]: FieldBatch<Context>[number]) => {
       const args = node.fieldArgs?.[field];
+      if (definition.kind === 'resolver' && isRecord(definition.select)) {
+        checkResolverInputs(item, definition.select, node.view.typeName, field);
+      }
       if (definition.authorize && !(await definition.authorize(source, context, args))) {
         return { field, value: null };
       }

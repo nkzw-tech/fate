@@ -44,7 +44,7 @@ import {
   type ConnectionWindow,
 } from './connection.ts';
 import type { ConnectionResult } from './connection.ts';
-import { attachComputedState, isDataView, type DataView } from './dataView.ts';
+import { attachComputedState, isDataView, isResolverField, type DataView } from './dataView.ts';
 import {
   createSourceRegistry,
   resolveSourceById,
@@ -441,10 +441,31 @@ const readKeyBatches = async <Key>(
   return items;
 };
 
-const toRegisteredConfig = (config: DrizzleViewConfig<AnyRecord>): RegisteredSourceConfig => ({
-  ...config,
-  columns: config.columns ?? getTableColumns(config.table),
-});
+const checkResolverColumns = (
+  columns: ColumnMap,
+  type: string,
+  name: string,
+  select: AnyRecord,
+) => {
+  for (const key in select) {
+    const value = select[key];
+    if (value && (value !== true || key === 'cursor' || !Object.hasOwn(columns, key))) {
+      throw new Error(
+        `fate: Drizzle resolver '${type}.${name}' must select a stored column for '${key}'. Use a memo for related fields or counts.`,
+      );
+    }
+  }
+};
+
+const toRegisteredConfig = (config: DrizzleViewConfig<AnyRecord>): RegisteredSourceConfig => {
+  const columns = config.columns ?? getTableColumns(config.table);
+  for (const [name, field] of Object.entries(config.view.fields)) {
+    if (isResolverField(field) && isRecord(field.select)) {
+      checkResolverColumns(columns, config.view.typeName, name, field.select);
+    }
+  }
+  return { ...config, columns };
+};
 
 const lowerFirst = (value: string) => `${value.slice(0, 1).toLowerCase()}${value.slice(1)}`;
 
@@ -970,6 +991,12 @@ export function createDrizzleSourceAdapter<Context>({
     const config = getSourceConfig(node.source);
     const selection: Record<string, any> = {};
 
+    // Only dynamic selections differ from their registered field definition.
+    for (const [name, resolver] of node.resolvers) {
+      if (resolver !== node.view.fields[name] && isRecord(resolver.select)) {
+        checkResolverColumns(config.columns, node.view.typeName, name, resolver.select);
+      }
+    }
     for (const field of getRequiredFields(node, extraFields)) {
       selection[field] = getColumn(config.columns, field);
     }
