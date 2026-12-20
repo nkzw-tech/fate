@@ -419,6 +419,82 @@ test('maps native mutation validation errors to protocol validation errors', asy
   });
 });
 
+test('mutations only receive the successful output of their declared schema', async () => {
+  // Standard Schema failures can themselves be the issues array (ArkType).
+  const issues = [{ message: 'private detail' }];
+  const failure = Object.assign(issues, { issues });
+  const writes: Array<unknown> = [];
+  const save = {
+    resolve: ({ input }: { input: unknown }) => {
+      writes.push(input);
+      return { id: '1' };
+    },
+    type: 'Post',
+  };
+  const mutations = {
+    arrayFailure: {
+      ...save,
+      input: {
+        '~standard': { validate: async () => failure },
+        parse: () => 'ignored',
+      },
+    },
+    invalidResult: { ...save, input: { '~standard': { validate: () => ({}) } } },
+    invalidSchema: { ...save, input: {} },
+    parse: { ...save, input: { parse: async () => 'parsed' } },
+    rejection: { ...save, input: { parse: () => Promise.reject(new Error('private detail')) } },
+    standardRejection: {
+      ...save,
+      input: {
+        '~standard': {
+          validate: async () => {
+            throw new Error('private detail');
+          },
+        },
+      },
+    },
+    transform: { ...save, input: z.string().transform(async (value) => value.trim()) },
+    undefined: {
+      ...save,
+      input: { '~standard': { validate: () => ({ issues: undefined, value: undefined }) } },
+    },
+  };
+  const fate = createFateServer({
+    mutations,
+    roots: {},
+    sources: { getSource: singleSource(postSource), registry: new Map() },
+  });
+  const response = await fate.handleRequest(
+    postJSON('http://local/fate', {
+      operations: Object.keys(mutations).map((name) => ({
+        id: name,
+        input: ' raw ',
+        kind: 'mutation',
+        name,
+        select: ['id'],
+      })),
+      version: 4,
+    }),
+  );
+  const invalid = { code: 'VALIDATION_ERROR', message: 'Validation failed.' };
+  const malformed = { code: 'INTERNAL_ERROR', message: 'Internal server error.' };
+  expect(await response.json()).toEqual({
+    results: [
+      { error: invalid, id: 'arrayFailure', ok: false },
+      { error: malformed, id: 'invalidResult', ok: false },
+      { error: malformed, id: 'invalidSchema', ok: false },
+      { data: { id: '1' }, id: 'parse', ok: true },
+      { error: invalid, id: 'rejection', ok: false },
+      { error: invalid, id: 'standardRejection', ok: false },
+      { data: { id: '1' }, id: 'transform', ok: true },
+      { data: { id: '1' }, id: 'undefined', ok: true },
+    ],
+    version: 4,
+  });
+  expect(writes).toHaveLength(3);
+  expect(writes).toEqual(expect.arrayContaining(['parsed', 'raw', undefined]));
+});
+
 test('preserves explicit native operation protocol errors', async () => {
   const { fate } = createServer();
   const response = await fate.handleRequest(

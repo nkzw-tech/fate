@@ -620,37 +620,45 @@ const validationError = (issues?: unknown) =>
   new FateRequestError('VALIDATION_ERROR', 'Validation failed.', { issues });
 
 const parseInput = async (schema: SchemaLike | undefined, value: unknown): Promise<unknown> => {
-  if (!schema) {
+  if (schema === undefined) {
     return value;
   }
 
   const standard = schema['~standard'];
-  if (standard) {
+  if (standard !== undefined) {
+    let result: unknown;
     try {
-      const result = await standard.validate(value);
-      if (isRecord(result) && 'issues' in result) {
-        throw validationError(result.issues);
-      }
-
-      return isRecord(result) && 'value' in result ? result.value : value;
+      result = await standard.validate(value);
     } catch (error) {
       if (error instanceof FateRequestError) {
         throw error;
       }
-
       throw validationError(isRecord(error) ? error.issues : undefined);
     }
+    if (
+      result &&
+      typeof result === 'object' &&
+      'issues' in result &&
+      Array.isArray(result.issues)
+    ) {
+      // An issues array can itself be the failure object, complete with validator internals.
+      throw validationError(Array.isArray(result) ? undefined : result.issues);
+    }
+    if (isRecord(result) && result.issues === undefined && 'value' in result) {
+      return result.value;
+    }
+    throw new Error('fate: Invalid Standard Schema validation result.');
   }
 
   if (schema.parse) {
     try {
-      return schema.parse(value);
+      return await schema.parse(value);
     } catch (error) {
       throw validationError(isRecord(error) ? error.issues : undefined);
     }
   }
 
-  return value;
+  throw new Error('fate: Expected a mutation input schema with ~standard.validate or parse.');
 };
 
 const isStringArray = (value: unknown): value is Array<string> =>
