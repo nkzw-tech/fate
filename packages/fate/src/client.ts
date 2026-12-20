@@ -1141,7 +1141,7 @@ export class FateClient<
   private readonly pendingDeferred = new Map<string, PromiseLike<DeferredSnapshot<any>>>();
   private readonly pendingOptimisticMutations = new Map<
     EntityId,
-    Map<Promise<unknown>, (() => boolean) | undefined>
+    Map<Promise<unknown>, 'durable' | 'immediate'>
   >();
   // Live refs own redirect cells. The ID index must not keep those cells alive.
   private readonly optimisticEntityResolutions = new Map<EntityId, WeakRef<EntityResolution>>();
@@ -3791,9 +3791,10 @@ export class FateClient<
           return pending as PromiseLike<DeferredSnapshot<T>>;
         }
 
+        // Release the wait before re-reading. A client-assigned ID can keep the same key.
         const promise = Promise.all(pendingOptimistic)
-          .then(() => this.readDeferred(deferred))
-          .finally(() => this.pendingDeferred.delete(key));
+          .finally(() => this.pendingDeferred.delete(key))
+          .then(() => this.readDeferred(deferred));
 
         this.pendingDeferred.set(key, promise);
         return promise as PromiseLike<DeferredSnapshot<T>>;
@@ -4813,7 +4814,7 @@ export class FateClient<
   registerPendingOptimisticMutation(
     entityId: EntityId,
     promise: Promise<unknown>,
-    online?: () => boolean,
+    delivery: 'durable' | 'immediate' = 'immediate',
   ) {
     let entries = this.pendingOptimisticMutations.get(entityId);
     if (!entries) {
@@ -4822,7 +4823,7 @@ export class FateClient<
     }
 
     const trackedPromise = promise.catch(() => undefined);
-    entries.set(trackedPromise, online);
+    entries.set(trackedPromise, delivery);
 
     void trackedPromise.then(() => {
       const current = this.pendingOptimisticMutations.get(entityId);
@@ -4906,12 +4907,15 @@ export class FateClient<
     if (!pending) {
       return null;
     }
-    // Temporary IDs need confirmation before a read can target the server.
-    // Confirmed records can restore or fetch missing fields beneath offline edits.
     const waits = [];
-    for (const [promise, online] of pending) {
-      if (!online || online() || !this.store.confirmedRecord(entityId)) {
+    const confirmed = this.store.confirmedRecord(entityId);
+    for (const [promise, delivery] of pending) {
+      if (delivery === 'immediate') {
         waits.push(promise);
+      } else if (!confirmed) {
+        // Durable writes are ordered. Recheck identity after the first one
+        // settles so a later edit cannot block a read after creation.
+        return [promise];
       }
     }
     return waits.length ? waits : null;

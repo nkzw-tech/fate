@@ -152,6 +152,8 @@ Upgrade servers before clients. Older versions of `createMutationIdempotency` re
 
 The mutation promise stays pending until confirmation, which can take until the user is back online. [`useFateAction`](/guide/actions) lets users navigate away, but later calls queued on the same hook wait in memory. To save several edits offline, call `fate.mutations` directly for each edit and [wait for local persistence](#waiting-for-local-persistence). After a reload, use [Persistence State](#persistence-state) to show pending or failed changes.
 
+Views can load missing fields while an edit to an existing record is queued. For a new record, they wait for the server to confirm its ID. Later queued edits do not delay that read.
+
 For offline recovery, fate saves the previous values needed by the mutation's selection and optimistic patch, plus fields from saved reads of the edited record. Editing a single row does not save the entire list. Changes to list membership also retain the affected lists for rollback.
 
 A field loaded only with `persist: { maxAge: 0 }` can still be saved if the mutation selects or changes it. After a restart, a wider view may need to fetch missing fields. Include the fields a registered optimistic updater needs in its mutation view. Use `persist: false` to keep the mutation itself out of storage.

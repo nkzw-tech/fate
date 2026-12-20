@@ -658,7 +658,7 @@ class Session implements PersistenceRuntime {
     let commitFailed = false;
     const trackPendingReads = () => {
       if (operation.entityId) {
-        this.client.registerPendingOptimisticMutation(operation.entityId, promise, this.online);
+        this.client.registerPendingOptimisticMutation(operation.entityId, promise, 'durable');
       }
     };
     // A read for missing fields can suspend the provider before its first commit.
