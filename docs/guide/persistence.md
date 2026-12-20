@@ -146,9 +146,9 @@ fate saves the mutation before applying the optimistic update or sending it to t
 
 By default, fate pauses delivery only when `navigator.onLine` is `false`. If your runtime doesn't provide that signal, fate tries to send queued mutations. To use your own connectivity check, pass `online: () => isConnected()` to `createPersistence`. If your runtime doesn't emit an `online` event, call `fate.persistence?.retry()` when connectivity returns.
 
-Mutations are delivered in the order they were saved, one at a time per persistence key. Tabs sharing a key coordinate delivery. Temporary failures are retried. Authentication failures wait for the user to sign in again. A terminal client error rolls back the optimistic update.
+Mutations are delivered in the order they were saved, one at a time per persistence key. Tabs sharing a key coordinate delivery. fate retries temporary failures, including HTTP 401, 408 and 429. A failure of the entire request, such as a proxy returning a 404 page during a deploy, also pauses delivery. HTTP 400 and 413 are final because each retry would send the same invalid or oversized body.
 
-For native HTTP and Void, throw `FateRequestError` with `UNAUTHORIZED` when the user needs to sign in again. Use `FORBIDDEN` in a mutation resolver to refuse that write. fate rolls back the optimistic update, keeps the failed input for inspection and continues with the next saved mutation. A 401 or 403 for the entire HTTP request still pauses delivery.
+For native HTTP and Void, throw `FateRequestError` with `UNAUTHORIZED` when the user needs to sign in again. Use `FORBIDDEN` in a mutation resolver to refuse that write. fate rolls back the optimistic update, keeps the failed input for inspection and continues with the next saved mutation.
 
 Upgrade servers before clients. Older versions of `createMutationIdempotency` report a missing or mismatched account as `FORBIDDEN`, which newer clients treat as a final refusal. The updated helper returns `UNAUTHORIZED` so delivery can resume with the original account. Custom idempotency adapters must do the same.
 
@@ -340,11 +340,13 @@ return idempotency.execute({
 });
 ```
 
-Forward the entire identity on every attempt. When `identity.replayOnly` is true, the endpoint must return the saved result or a 404 without running the mutation. `createMutationIdempotency` handles this for you.
+Forward the entire identity on every attempt. When `identity.replayOnly` is true, the endpoint must return the saved result or a `NOT_FOUND` error for that mutation without running it again. `createMutationIdempotency` handles this for you.
+
+For tRPC, throw `UNAUTHORIZED` when the user needs to sign in again. A `FORBIDDEN` error from `createContext` looks the same as one from the procedure, so both permanently refuse the mutation. If the tRPC link cannot parse a response and drops its HTTP status, fate retries the request.
 
 We can also send saved mutations through an existing GraphQL route. Set `durableMutations` to the supported mutation names without passing a custom `mutateDurably` adapter. fate sends each listed mutation separately, adding `@fateDurable` to the operation and its identity to `extensions.fateMutation`.
 
-Set up the server before enabling this option. Declare `directive @fateDurable on MUTATION`, then wrap the single mutation with `createMutationIdempotency` in your execution middleware. For requests with `identity.replayOnly`, return the saved GraphQL result or a 404 without running the mutation. A server without the directive rejects the operation during GraphQL validation.
+Set up the server before enabling this option. Declare `directive @fateDurable on MUTATION`, then wrap the single mutation with `createMutationIdempotency` in your execution middleware. For requests with `identity.replayOnly`, return the saved GraphQL result or a GraphQL error with `extensions.code: 'NOT_FOUND'` without running the mutation. A server without the directive rejects the operation during GraphQL validation.
 
 For a custom GraphQL adapter that supports only some mutations, pass `durableMutations: ['setLocale', 'updateSettings']` alongside `mutateDurably`. Other mutations send immediately. Explicit `persist: true` fails for an unsupported mutation, and previously queued calls remain saved if the adapter stops supporting them. Omitting the list means the adapter supports every mutation.
 

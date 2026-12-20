@@ -183,6 +183,9 @@ export class FateRequestError extends Error {
   }
 }
 
+// The HTTP request failed before the transport received any operation results.
+export class FateHTTPError extends FateRequestError {}
+
 // A by-ID result or entity event, never a shared HTTP or live control failure.
 export class FateEntityError extends FateRequestError {}
 

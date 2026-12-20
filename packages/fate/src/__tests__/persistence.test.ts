@@ -9,7 +9,7 @@ import { mutation } from '../mutation.ts';
 import type { MutationIdentity, PersistenceSession } from '../persistence-types.ts';
 import { persistenceEntrySize } from '../persistence-utils.ts';
 import { createPersistence, type PersistenceStorage } from '../persistence.ts';
-import { FateRequestError } from '../protocol.ts';
+import { FateHTTPError, FateRequestError } from '../protocol.ts';
 import { toEntityId } from '../ref.ts';
 import { clientRoot } from '../root.ts';
 import { view } from '../view.ts';
@@ -1889,6 +1889,34 @@ test('confirmed history releases capacity without an account reset', async () =>
   expect(current.mutate).toHaveBeenCalledTimes(100);
   expect(await current.storage.scan(`${JSON.stringify(['account:1', 'journal'])}:`)).toEqual([]);
   expect(JSON.stringify(await current.storage.read('account:1')).length).toBeLessThan(150);
+});
+
+test.each([
+  new FateHTTPError('NOT_FOUND', 'Route missing'),
+  new GraphQLRequestError([], { status: 410 }),
+])('a failed request during receipt lookup keeps the mutation pending ($status)', async (error) => {
+  const storage = memoryStorage();
+  let online = false;
+  const first = setup({
+    online: () => online,
+    storage: { ...storage, subscribe: undefined },
+  });
+  const pending = first.client.mutations.edit({ input: { id: '1', title: 'Edit' } });
+  await pending.locallyPersisted;
+  const second = setup({ online: () => true, storage });
+  await second.session.ready;
+  await queued(second.session, 0);
+  await second.session.flush();
+  second.session.dispose();
+
+  first.mutate.mockRejectedValueOnce(error);
+  online = true;
+  first.session.retry();
+  await expect(pending).resolves.toMatchObject({ result: { title: 'Edit' } });
+  expect(first.mutate).toHaveBeenCalledTimes(2);
+  for (const call of first.mutate.mock.calls) {
+    expect(call[3]).toMatchObject({ replayOnly: true });
+  }
 });
 
 test.each(['confirm', 'discard'] as const)(

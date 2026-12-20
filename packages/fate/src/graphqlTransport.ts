@@ -309,7 +309,14 @@ const defaultDecodeNodeId = (type: string, id: string | number): string | number
 
 const responseError = async (response: Response): Promise<Error> => {
   const { message, payload } = await readErrorResponse(response);
-  return new GraphQLRequestError(Array.isArray(payload?.errors) ? payload.errors : [], {
+  const errors = payload?.errors;
+  // Proxies can also return an "errors" array without answering the GraphQL operation.
+  const graphQLErrors =
+    Array.isArray(errors) &&
+    errors.every((error) => isRecord(error) && typeof error.message === 'string')
+      ? errors
+      : [];
+  return new GraphQLRequestError(graphQLErrors, {
     data: payload?.data,
     message,
     status: response.status,

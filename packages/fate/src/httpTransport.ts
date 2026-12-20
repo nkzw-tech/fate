@@ -18,6 +18,7 @@ import type {
 import {
   errorCodeFromStatus,
   FateEntityError,
+  FateHTTPError,
   FateLiveListError,
   FateMutationError,
   FateRequestError,
@@ -337,7 +338,7 @@ const responseError = async (response: Response): Promise<Error> => {
   const { message, payload } = await readErrorResponse(response);
   const result = Array.isArray(payload?.results) ? payload.results[0] : undefined;
   const error = isRecord(result) ? result.error : undefined;
-  return new FateRequestError(
+  return new FateHTTPError(
     errorCodeFromStatus(response.status),
     isRecord(error) && typeof error.message === 'string' ? error.message : message,
     { status: response.status },

@@ -1,3 +1,5 @@
+import type { TRPCClientError } from '@trpc/client';
+import type { AnyRouter } from '@trpc/server';
 import { UnsupportedSelectionError } from './alias-transport.ts';
 import { ClientPersistence } from './client-persistence.ts';
 import {
@@ -6,7 +8,7 @@ import {
 } from './client-state-migration.ts';
 import type { FateClient } from './client.ts';
 import { getPartial } from './field-errors.ts';
-import { isGraphQLMutationRefusal } from './graphql-error.ts';
+import { GraphQLRequestError, isGraphQLMutationRefusal } from './graphql-error.ts';
 import {
   decodeClientHydrationState,
   decodeHydrationValue,
@@ -38,7 +40,13 @@ import {
 } from './persistence-journal.ts';
 import type { Persistence, PersistenceRuntime, PersistenceSnapshot } from './persistence-types.ts';
 import { persistencePageSize, yieldPersistenceTask } from './persistence-utils.ts';
-import { errorCodeFromStatus, FateMutationError, FateRequestError } from './protocol.ts';
+import {
+  errorCodeFromStatus,
+  FateHTTPError,
+  FateMutationError,
+  FateRequestError,
+} from './protocol.ts';
+import { isRecord } from './record.ts';
 import type { RequestDescriptor } from './request-descriptor.ts';
 import type { StoreChange } from './store.ts';
 import type { AnyRecord, EntityId, ServerTypeName } from './types.ts';
@@ -86,10 +94,38 @@ const replaceMutation = (
   }
 };
 
+// The adapter may use a different copy of @trpc/client with its own error constructor.
+const isTRPCClientError = (error: unknown): error is TRPCClientError<AnyRouter> =>
+  error instanceof Error && error.name === 'TRPCClientError' && 'shape' in error && 'data' in error;
+
+const isMutationResponse = (error: unknown, status: number) => {
+  if (error instanceof GraphQLRequestError) {
+    return status === 403 ? isGraphQLMutationRefusal(error) : error.errors.length > 0;
+  }
+  if (isTRPCClientError(error)) {
+    return !!error.data;
+  }
+  // Custom adapters can also throw FateRequestError for a rejected mutation.
+  return status === 403 ? error instanceof FateMutationError : !(error instanceof FateHTTPError);
+};
+
+const getDeliveryStatus = (error: unknown) => {
+  if (isTRPCClientError(error) && !error.data) {
+    const response = error.meta?.response;
+    return isRecord(response) && typeof response.status === 'number' ? response.status : undefined;
+  }
+  return error instanceof Error ? getErrorStatusCode(error) : undefined;
+};
+
 const isTerminalDeliveryError = (error: unknown, status?: number) =>
-  status === 403
-    ? error instanceof FateMutationError || isGraphQLMutationRefusal(error)
-    : status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
+  // Retrying the same malformed or oversized request body won't help.
+  status === 400 ||
+  status === 413 ||
+  (status !== undefined &&
+    status >= 400 &&
+    status < 500 &&
+    ![401, 408, 429].includes(status) &&
+    isMutationResponse(error, status));
 
 const mutationDiscardedError = () => new Error('fate: Mutation was discarded.');
 
@@ -434,7 +470,8 @@ class Session implements PersistenceRuntime {
           .map((entry) => ({
             error: entry.error?.message,
             expiresAt: readMutationLifetime(entry.id)?.expiresAt,
-            ...(entry.error?.status === 410 && { failureReason: 'expired' as const }),
+            ...(entry.status === 'failed' &&
+              entry.error.status === 410 && { failureReason: 'expired' as const }),
             id: entry.id,
             input: this.commands.get(entry.id)!.input,
             name: this.command(entry).key,
@@ -1076,14 +1113,17 @@ class Session implements PersistenceRuntime {
       if (this.operations.get(id) !== operation) {
         return;
       }
-      if (!(error instanceof Error) || ![404, 410].includes(getErrorStatusCode(error) ?? 0)) {
+      const status = getDeliveryStatus(error);
+      if (
+        !(error instanceof Error) ||
+        (status !== 404 && status !== 410) ||
+        !isMutationResponse(error, status)
+      ) {
         throw error;
       }
       operation.rollback(false);
-      this.waiters
-        .get(id)
-        ?.reject(getErrorStatusCode(error) === 410 ? error : mutationDiscardedError());
-      if (getErrorStatusCode(error) === 410) {
+      this.waiters.get(id)?.reject(status === 410 ? error : mutationDiscardedError());
+      if (status === 410) {
         this.report(error);
       }
     }
@@ -1167,13 +1207,13 @@ class Session implements PersistenceRuntime {
       if (this.operations.get(entry.id) !== operation) {
         return this.connected;
       }
-      const status = error instanceof Error ? getErrorStatusCode(error) : undefined;
+      const status = getDeliveryStatus(error);
       if (
         error instanceof UnsupportedSelectionError ||
         getPartial(error)?.committed ||
         isTerminalDeliveryError(error, status)
       ) {
-        await this.fail(entry.id, error);
+        await this.fail(entry.id, error, status);
         return true;
       }
       await this.queueRetry(entry.id, error, status);
