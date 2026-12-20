@@ -7317,6 +7317,15 @@ export class FateClient<
     const previous = cache.requestResults.get(request);
     let result: AnyRecord = previous ?? {};
     for (const item of request.items) {
+      // Keep the mounted view's ref through deletion. A recreated record
+      // gets a fresh ref so live readers can subscribe again.
+      if (
+        previous &&
+        item.kind === 'node' &&
+        this.isViewRefDeleted(previous[item.name] as ViewRef<string>)
+      ) {
+        continue;
+      }
       const value = this.getRequestItemResult(item, cache);
       if (!previous || !Object.is(previous[item.name], value)) {
         if (result === previous) {

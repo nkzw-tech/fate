@@ -172,6 +172,22 @@ test('drops stable refs when records are deleted', () => {
   expect(client.ref<Post>('Post', 'post-1', PostView)).not.toBe(ref);
 });
 
+test('a repeated by-ID request gets a fresh ref after the record is recreated', async () => {
+  const roots = { post: clientRoot<Post, 'Post'>('Post') };
+  const client = createClient<[typeof roots, Record<never, never>]>({
+    roots,
+    transport: { fetchById: async () => [{ __typename: 'Post', id: '1' }] },
+    types: [{ type: 'Post' }],
+  });
+  const PostView = view<Post>()({ id: true });
+  const request = { post: { id: '1', view: PostView } };
+  const first = await client.request(request);
+  client.deleteRecord('Post', '1');
+  const next = await client.request(request);
+  expect(next.post).not.toBe(first.post);
+  expect(next.post).toBe(client.ref<Post>('Post', '1', PostView));
+});
+
 test('live view subscriptions merge pushed records into the cache', () => {
   let handlers: any;
   const subscribeById = vi.fn((_type, _id, _select, _args, nextHandlers) => {
