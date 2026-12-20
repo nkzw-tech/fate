@@ -1021,7 +1021,10 @@ export class FateClient<
     Promise<{ list: List | undefined; page?: List }>
   >();
   private readonly pendingDeferred = new Map<string, PromiseLike<DeferredSnapshot<any>>>();
-  private readonly pendingOptimisticMutations = new Map<EntityId, Set<Promise<unknown>>>();
+  private readonly pendingOptimisticMutations = new Map<
+    EntityId,
+    Map<Promise<unknown>, (() => boolean) | undefined>
+  >();
   // Live refs own redirect cells. The ID index must not keep those cells alive.
   private readonly optimisticEntityResolutions = new Map<EntityId, WeakRef<EntityResolution>>();
   private readonly optimisticRefResolutions = new WeakMap<object, EntityResolution>();
@@ -4676,15 +4679,19 @@ export class FateClient<
     };
   }
 
-  registerPendingOptimisticMutation(entityId: EntityId, promise: Promise<unknown>) {
+  registerPendingOptimisticMutation(
+    entityId: EntityId,
+    promise: Promise<unknown>,
+    online?: () => boolean,
+  ) {
     let entries = this.pendingOptimisticMutations.get(entityId);
     if (!entries) {
-      entries = new Set();
+      entries = new Map();
       this.pendingOptimisticMutations.set(entityId, entries);
     }
 
     const trackedPromise = promise.catch(() => undefined);
-    entries.add(trackedPromise);
+    entries.set(trackedPromise, online);
 
     void trackedPromise.then(() => {
       const current = this.pendingOptimisticMutations.get(entityId);
@@ -4765,7 +4772,18 @@ export class FateClient<
     entityId: EntityId,
   ): ReadonlyArray<Promise<unknown>> | null {
     const pending = this.pendingOptimisticMutations.get(entityId);
-    return pending && pending.size > 0 ? [...pending] : null;
+    if (!pending) {
+      return null;
+    }
+    // Temporary IDs need confirmation before a read can target the server.
+    // Confirmed records can restore or fetch missing fields beneath offline edits.
+    const waits = [];
+    for (const [promise, online] of pending) {
+      if (!online || online() || !this.store.confirmedRecord(entityId)) {
+        waits.push(promise);
+      }
+    }
+    return waits.length ? waits : null;
   }
 
   async loadConnection<V extends View<any, any>>(

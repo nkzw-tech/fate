@@ -2399,3 +2399,23 @@ test.each([true, false])(
     expect(writes.some((value) => value.includes('Private field'))).toBe(false);
   },
 );
+
+test('an offline edit of a confirmed record allows missing fields to load after restart', async () => {
+  const first = setup();
+  await first.client.request({ note: { id: '1', view: NoteView } }, { persist: { maxAge: 0 } });
+  const pending = first.client.mutations.edit({
+    input: { id: '1', title: 'Pending' },
+    optimistic: { id: '1' },
+  });
+  pending.catch(() => {});
+  await pending.locallyPersisted;
+  first.session.dispose();
+
+  const next = setup({ storage: first.storage });
+  await next.session.ready;
+  expect(next.client.store.read(noteId)?.title).toBeUndefined();
+  const read = next.client.readView(NoteView, next.client.ref('Note', '1', NoteView));
+  await vi.waitFor(() => expect(next.fetchById).toHaveBeenCalledTimes(1), { timeout: 500 });
+  expect((await read).data?.title).toBe('Server');
+  expect(next.session.getSnapshot().mutations).toHaveLength(1);
+});
