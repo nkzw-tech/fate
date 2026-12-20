@@ -191,7 +191,12 @@ import {
   type StorePreview,
   withoutListMembers,
 } from './store.ts';
-import { IsolatedRead, LiveAliasPaths, type Transport } from './transport.ts';
+import {
+  IsolatedRead,
+  LiveAliasPaths,
+  ReconcilesLiveUpdates,
+  type Transport,
+} from './transport.ts';
 import {
   SelectionArgs,
   ConnectionMetadata,
@@ -4050,6 +4055,7 @@ export class FateClient<
         this.clientState.remoteArgs(type, args, plan),
         {
           [LiveAliasPaths]: paths,
+          [ReconcilesLiveUpdates]: true,
           ...(plan.boundaries && { fieldErrors: true }),
           onClose: close,
           onData: (record, liveSelect, errors) => {
@@ -4247,6 +4253,7 @@ export class FateClient<
               }
             }
           },
+          [ReconcilesLiveUpdates]: true,
           ...(plan.boundaries && { fieldErrors: true }),
           onEvent: (event) => {
             if (this.persistenceDisposal?.signal.aborted) {

@@ -30,7 +30,12 @@ import type { MutationIdentity } from './persistence-types.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isDate, isRecord } from './record.ts';
 import { encodeRefetchArgs, getRefetchFields } from './refetch.ts';
-import type { LiveHandlers, ReadContext, Transport } from './transport.ts';
+import {
+  ReconcilesLiveUpdates,
+  type LiveHandlers,
+  type ReadContext,
+  type Transport,
+} from './transport.ts';
 import type {
   SelectionArgs,
   AnyRecord,
@@ -1511,13 +1516,13 @@ export function createGraphQLTransport<
                       finish();
                     }
                   } else if (isRecord(event)) {
-                    if (queue?.busy) {
-                      if ('delete' in event && event.delete) {
-                        queue.reset();
-                      } else {
-                        queue.push(event);
-                        return;
-                      }
+                    // The client reconciles snapshots. Queuing by subscription would
+                    // reorder updates to the same record across lists and entities.
+                    if (queue && 'delete' in event && event.delete) {
+                      queue.reset();
+                    } else if (queue?.busy && !handlers[ReconcilesLiveUpdates]) {
+                      queue.push(event);
+                      return;
                     }
                     try {
                       deliver(event);

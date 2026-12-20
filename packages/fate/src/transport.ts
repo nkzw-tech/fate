@@ -35,6 +35,9 @@ type TRPCListResult = {
 /** @internal Fields requested by a live view before adding implicit refetch locators. */
 export const LiveAliasPaths = Symbol('fate.liveAliasPaths');
 
+/** @internal The reader orders incoming writes against pending recovery snapshots. */
+export const ReconcilesLiveUpdates = Symbol('fate.reconcilesLiveUpdates');
+
 export type LiveHandlers = Readonly<{
   fieldErrors?: boolean;
   [LiveAliasPaths]?: ReadonlySet<string>;
@@ -43,6 +46,7 @@ export type LiveHandlers = Readonly<{
   onError?: (error: unknown) => void;
   /** Refresh the selected record or loaded list after a gap in live events. */
   onRecover?: (signal: AbortSignal) => Promise<void>;
+  [ReconcilesLiveUpdates]?: boolean;
 }>;
 
 type LiveEventHandlers = LiveHandlers &

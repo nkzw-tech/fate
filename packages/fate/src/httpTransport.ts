@@ -27,7 +27,12 @@ import {
 } from './protocol.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isRecord } from './record.ts';
-import { IsolatedRead, type ReadContext, type Transport } from './transport.ts';
+import {
+  IsolatedRead,
+  ReconcilesLiveUpdates,
+  type ReadContext,
+  type Transport,
+} from './transport.ts';
 import type { SelectionArgs, MutationShape, Pagination } from './types.ts';
 
 type TransportMutations = Record<string, MutationShape>;
@@ -976,13 +981,15 @@ export function createHTTPTransport<
         }
 
         const queue = subscription.nativeQueue;
-        if (queue?.busy) {
-          if (message.kind === 'next' && message.event.delete) {
-            queue.reset();
-          } else if (message.kind !== 'error') {
-            queue.push(message);
-            return;
-          }
+        if (queue && message.kind === 'next' && message.event.delete) {
+          queue.reset();
+        } else if (
+          queue?.busy &&
+          message.kind !== 'error' &&
+          !subscription.handlers[ReconcilesLiveUpdates]
+        ) {
+          queue.push(message);
+          return;
         }
         try {
           deliverNativeMessage(subscription, message);

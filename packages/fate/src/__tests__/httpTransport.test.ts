@@ -3,6 +3,7 @@ import { createClient } from '../client.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
 import { FateEntityError } from '../protocol.ts';
+import { ReconcilesLiveUpdates } from '../transport.ts';
 import { view } from '../view.ts';
 import waitFor from './waitFor.ts';
 
@@ -2078,3 +2079,121 @@ test.each([0, -1, Number.NaN])(
     }
   },
 );
+
+test.each([true, false])(
+  'live delivery during catch-up respects reader reconciliation (%s)',
+  async (reconciles) => {
+    const fetch = liveControlFetch();
+    fetch.mockResolvedValueOnce(
+      jsonResponse({
+        results: ['1', '2'].map((id) => ({ data: { missed: true }, id, ok: true })),
+        version: 4,
+      }),
+    );
+    const transport = createHTTPTransport({
+      eventSource: resetMockEventSource(),
+      fetch,
+      url: 'http://local/fate',
+    });
+    const calls: Array<string> = [];
+    const held = Promise.withResolvers<void>();
+    const onRecover = vi.fn(() => held.promise);
+    const first = transport.subscribeById!('Post', 'a', ['title'], undefined, {
+      onData: () => calls.push('record'),
+      onRecover,
+      [ReconcilesLiveUpdates]: reconciles,
+    });
+    const second = transport.subscribeConnection!(
+      'posts',
+      'Post',
+      undefined,
+      ['title'],
+      undefined,
+      {
+        onEvent: () => calls.push('list'),
+        onRecover,
+        [ReconcilesLiveUpdates]: reconciles,
+      },
+    );
+    try {
+      const source = await openLiveStream();
+      await waitFor(() => expect(onRecover).toHaveBeenCalledTimes(2));
+      source.message({
+        event: { edge: { node: { id: 'a', title: 'Old' } }, nodeType: 'Post', type: 'appendNode' },
+        id: '2',
+        kind: 'connection',
+      });
+      source.message({ event: { data: { id: 'a', title: 'New' } }, id: '1', kind: 'next' });
+      expect(calls).toEqual(reconciles ? ['list', 'record'] : []);
+      held.resolve();
+      await waitFor(() => expect(calls).toHaveLength(2));
+    } finally {
+      held.resolve();
+      first();
+      second();
+    }
+  },
+);
+
+test('a native delete cancels a scheduled catch-up retry', async () => {
+  const fetch = liveControlFetch();
+  fetch.mockResolvedValueOnce(
+    jsonResponse({ results: [{ data: { missed: true }, id: '1', ok: true }], version: 4 }),
+  );
+  fetch.mockResolvedValueOnce(new Response('Bad gateway', { status: 502 }));
+  const transport = createHTTPTransport({
+    eventSource: resetMockEventSource(),
+    fetch,
+    liveRetryMs: 100,
+    url: 'http://local/fate',
+  });
+  const onError = vi.fn();
+  const onDelete = vi.fn();
+  const first = transport.subscribeById!('Post', 'a', ['title'], undefined, {
+    onData: vi.fn(),
+    onDelete,
+    onError,
+  });
+  vi.useFakeTimers();
+  try {
+    const source = await openLiveStream();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onError).toHaveBeenCalledOnce();
+    source.message({ event: { delete: true }, id: '1', kind: 'next' });
+    expect(onDelete).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    first();
+    vi.useRealTimers();
+  }
+});
+
+test('an unclassified catch-up TypeError only retries once per gap', async () => {
+  const fetch = liveControlFetch();
+  fetch.mockResolvedValue(
+    jsonResponse({ results: [{ data: { missed: true }, id: '1', ok: true }], version: 4 }),
+  );
+  const transport = createHTTPTransport({
+    eventSource: resetMockEventSource(),
+    fetch,
+    liveRetryMs: 100,
+    url: 'http://local/fate',
+  });
+  const onRecover = vi.fn(async () => {
+    throw new TypeError('Read failed');
+  });
+  const dispose = transport.subscribeById!('Post', 'a', ['title'], undefined, {
+    onData: vi.fn(),
+    onRecover,
+  });
+  vi.useFakeTimers();
+  try {
+    await openLiveStream();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(onRecover).toHaveBeenCalledTimes(2);
+  } finally {
+    dispose();
+    vi.useRealTimers();
+  }
+});

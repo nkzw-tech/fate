@@ -271,3 +271,15 @@ test('removing all readers during recovery cancels its request', async () => {
   expect(app.stats().aborted).toBe(1);
   expect(app.listed()).toEqual(['1']);
 });
+
+test('a later entity update wins over an earlier list event during a shared catch-up', async () => {
+  const app = await createPostApp('read');
+  await app.reconnect();
+  await waitFor(() => expect(app.stats().reads).toBe(2));
+  app.addPost('1');
+  app.rename('Newest');
+  await vi.advanceTimersByTimeAsync(50);
+  app.release();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(app.title()).toBe('Newest');
+});
