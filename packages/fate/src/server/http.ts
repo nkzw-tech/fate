@@ -56,7 +56,12 @@ import { parseLiveTopic, type LiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import { referenceScope, type ReferenceScope } from './reference-reads.ts';
-import { aliasBudget, createAliasBudget, validSelection } from './selection-limits.ts';
+import {
+  aliasBudget,
+  createAliasBudget,
+  defaultMaxIds,
+  validSelection,
+} from './selection-limits.ts';
 import {
   getDataViewSourceConfig,
   type SourceDefinition,
@@ -438,6 +443,8 @@ type FateServerOptions<
   live?: false | LiveConfig<Context> | undefined;
   /** Maximum bytes per native HTTP or live control POST. Defaults to 1 MiB. */
   maxBodyBytes?: number | undefined;
+  /** Maximum submitted by-ID lookups across one native POST, including duplicates. Defaults to 1,000. */
+  maxIds?: number | undefined;
   /** Maximum operations per native HTTP or live control POST. Defaults to 250. */
   maxOperations?: number | undefined;
   /** Limit the number of items on each page, including nested connections. */
@@ -675,7 +682,8 @@ function validSelectionArgs(value: unknown) {
 
 const operationKinds = new Set(['byId', 'list', 'mutation', 'query']);
 
-const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
+const assertProtocolRequest = (value: unknown, maxIds: number): FateProtocolRequest => {
+  let remainingIds = maxIds;
   if (!isRecord(value) || value.version !== 4 || !Array.isArray(value.operations)) {
     throw new FateRequestError('BAD_REQUEST', 'Invalid fate protocol request.');
   }
@@ -719,13 +727,17 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
       throw new FateRequestError('BAD_REQUEST', 'Invalid durable mutation metadata.');
     }
 
-    if (
-      operation.kind === 'byId' &&
-      (typeof operation.type !== 'string' ||
-        !Array.isArray(operation.ids) ||
-        !operation.ids.every(isProtocolId))
-    ) {
-      throw new FateRequestError('BAD_REQUEST', 'Invalid fate byId operation.');
+    if (operation.kind === 'byId') {
+      if (typeof operation.type !== 'string' || !Array.isArray(operation.ids)) {
+        throw new FateRequestError('BAD_REQUEST', 'Invalid fate byId operation.');
+      }
+      remainingIds -= operation.ids.length;
+      if (remainingIds < 0) {
+        throw tooLarge('Too many IDs in request.');
+      }
+      if (!operation.ids.every(isProtocolId)) {
+        throw new FateRequestError('BAD_REQUEST', 'Invalid fate byId operation.');
+      }
     }
 
     if (
@@ -904,6 +916,7 @@ export function createFateServer<
   lists,
   live,
   maxBodyBytes = 1024 * 1024,
+  maxIds = defaultMaxIds,
   maxOperations = 250,
   maxPageSize: limitPerPage,
   mutations,
@@ -935,6 +948,7 @@ export function createFateServer<
     ...complexity,
     maxBodyBytes,
     maxConnections,
+    maxIds,
     maxOperations,
   })) {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
@@ -1981,7 +1995,10 @@ export function createFateServer<
     },
     async handleRequest(request, adapterContext) {
       try {
-        const body = assertProtocolRequest(await parseJSON(request, maxBodyBytes, maxOperations));
+        const body = assertProtocolRequest(
+          await parseJSON(request, maxBodyBytes, maxOperations),
+          maxIds,
+        );
         checkComplexity?.(body.operations);
         const ctx = await getContext(request, adapterContext);
         const scope = !body.operations.some((op) => op.kind === 'mutation')

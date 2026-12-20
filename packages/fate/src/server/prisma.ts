@@ -659,9 +659,11 @@ export const createPrismaSourceRegistry = <Context>(
 ) => createPrismaSourceAdapter<Context>(options).registry;
 
 export function createPrismaFate<Context, Procedure extends ProcedureLike>({
+  maxIds,
   procedure,
   ...options
 }: Parameters<typeof createPrismaSourceAdapter<Context>>[0] & {
+  maxIds?: number | undefined;
   procedure: Procedure;
 }) {
   const adapter = createPrismaSourceAdapter<Context>(options);
@@ -669,6 +671,7 @@ export function createPrismaFate<Context, Procedure extends ProcedureLike>({
   const procedures = bindViewProcedures<Context, Procedure, typeof connection>({
     createConnectionProcedure: connection,
     getSource: adapter.getSource,
+    maxIds,
     maxPageSize: options.maxPageSize,
     procedure,
     registry: adapter.registry,

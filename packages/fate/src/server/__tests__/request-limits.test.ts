@@ -14,7 +14,7 @@ const viewerView = dataView<Viewer>('Viewer')({ id: true });
 const viewerSource: SourceDefinition<Viewer> = { id: 'id', view: viewerView };
 
 const createServer = (
-  limits: { maxBodyBytes?: number; maxOperations?: number } = {},
+  limits: { maxBodyBytes?: number; maxIds?: number; maxOperations?: number } = {},
   live: { maxConnections?: number } = {},
 ) => {
   const resolve = vi.fn(() => ({ __typename: 'Viewer' as const, id: 'v1' }));
@@ -222,6 +222,7 @@ test('live control POSTs enforce both limits before looking up a connection', as
 
 test.each([0, -1, 1.5, Infinity, Number.NaN])('rejects invalid limits (%s)', (limit) => {
   expect(() => createServer({ maxBodyBytes: limit })).toThrow('maxBodyBytes');
+  expect(() => createServer({ maxIds: limit })).toThrow('maxIds');
   expect(() => createServer({ maxOperations: limit })).toThrow('maxOperations');
   expect(() => createServer({}, { maxConnections: limit })).toThrow('maxConnections');
 });
@@ -302,3 +303,34 @@ test('selection shape is checked before creating a request context', async () =>
   expect(context).not.toHaveBeenCalled();
   expect((await read(Array.from({ length: 256 }, () => deep))).status).toBe(200);
 });
+
+test.each([undefined, 3, 1001])(
+  'limits all submitted IDs before context creation (maxIds %s)',
+  async (maxIds) => {
+    const { context, fate } = createServer({ maxIds });
+    const read = (n: number) =>
+      fate.handleRequest(
+        post(
+          JSON.stringify({
+            operations: [
+              {
+                ...operation(1),
+                ids: Array.from({ length: n }, () => 1),
+                kind: 'byId',
+                type: 'Viewer',
+              },
+              { ...operation(2), ids: ['1'], kind: 'byId', type: 'Viewer' },
+            ],
+            version: 4,
+          }),
+        ),
+      );
+    const limit = maxIds ?? 1000;
+    const refused = await read(limit);
+    expect(refused.status).toBe(413);
+    expect(await refused.json()).toMatchObject({ results: [{ error: { code: 'BAD_REQUEST' } }] });
+    expect(context).not.toHaveBeenCalled();
+    expect((await read(limit - 1)).status).toBe(200);
+    expect(context).toHaveBeenCalledOnce();
+  },
+);

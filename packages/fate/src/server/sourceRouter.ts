@@ -9,7 +9,7 @@ import {
 import type { DataView, ListViews, PolymorphicList } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveSourceByIds, resolveSourcePage } from './executor.ts';
-import { byIdInput, type ByIdInput } from './input.ts';
+import { byIdInput, createByIdInput, type ByIdInput } from './input.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import { aliasBudget, createAliasBudget } from './selection-limits.ts';
 import { getDataViewSourceConfig, type SourceDefinition, type SourceOrder } from './source.ts';
@@ -47,6 +47,7 @@ type SourceProcedureOptions<
   byId?: boolean;
   createConnectionProcedure?: ConnectionProcedure;
   list?: boolean | ListConfig;
+  maxIds?: number | undefined;
   orderBy?: SourceOrder;
   procedure: Procedure;
   registry: SourceRegistry<Context>;
@@ -76,6 +77,7 @@ type SourceProcedureFactoryDefaults<
   ConnectionProcedure extends ConnectionProcedureLike | undefined,
 > = {
   createConnectionProcedure?: ConnectionProcedure;
+  maxIds?: number | undefined;
   procedure: Procedure;
   registry: SourceRegistry<Context>;
 };
@@ -125,6 +127,7 @@ export function createSourceProcedures<
   byId,
   createConnectionProcedure,
   list,
+  maxIds,
   orderBy,
   procedure,
   registry,
@@ -137,7 +140,7 @@ export function createSourceProcedures<
 
   if (byId !== false) {
     procedures.byId = procedure
-      .input(byIdInput)
+      .input(maxIds === undefined ? byIdInput : createByIdInput(maxIds))
       .query(async ({ ctx, input }: { ctx: Context; input: ByIdInput }) =>
         resolveSourceByIds({
           ctx,

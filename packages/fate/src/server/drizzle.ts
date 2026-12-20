@@ -1940,9 +1940,11 @@ export const createDrizzleSourceRegistry = <Context>(
 ) => createDrizzleSourceAdapter<Context>(options).registry;
 
 export function createDrizzleFate<Context, Procedure extends ProcedureLike>({
+  maxIds,
   procedure,
   ...options
 }: Parameters<typeof createDrizzleSourceAdapter<Context>>[0] & {
+  maxIds?: number | undefined;
   procedure: Procedure;
 }) {
   const adapter = createDrizzleSourceAdapter<Context>(options);
@@ -1950,6 +1952,7 @@ export function createDrizzleFate<Context, Procedure extends ProcedureLike>({
   const procedures = bindViewProcedures<Context, Procedure, typeof connection>({
     createConnectionProcedure: connection,
     getSource: adapter.getSource,
+    maxIds,
     maxPageSize: options.maxPageSize,
     procedure,
     registry: adapter.registry,

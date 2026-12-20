@@ -1,5 +1,6 @@
 // Structural ceilings apply before an optional work estimate. Count raw
 // segments, including duplicates, before building any selection trees.
+export const defaultMaxIds = 1000;
 export const maxPathDepth = 64;
 export const maxSelectionSegments = 16_384;
 

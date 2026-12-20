@@ -158,3 +158,22 @@ test('custom native lists receive bounded defaults and cannot overread through a
   ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   expect(findMany).toHaveBeenCalledOnce();
 });
+
+test.each([undefined, 2, 1001])(
+  'generated tRPC byId procedures limit IDs per call (maxIds %s)',
+  async (maxIds) => {
+    const t = initTRPC.create();
+    const findMany = vi.fn(async () => [{ id: 'post' }]);
+    const fate = createPrismaFate({ maxIds, procedure: t.procedure, views });
+    const caller = t
+      .router({ posts: fate.procedures(views.ascending).byId })
+      .createCaller({ prisma: { post: { findMany } } });
+    const ids = Array.from({ length: maxIds ?? 1000 }, () => 'post');
+    await expect(caller.posts({ ...input, ids: [...ids, 'extra'] })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(findMany).not.toHaveBeenCalled();
+    await caller.posts({ ...input, ids });
+    expect(findMany).toHaveBeenCalledOnce();
+  },
+);
