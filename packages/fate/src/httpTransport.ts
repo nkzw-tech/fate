@@ -1,6 +1,7 @@
 import type { FieldError } from './error-boundary.ts';
 import { readErrorResponse } from './error-response.ts';
 import { getPartial, isFieldError, partialError } from './field-errors.ts';
+import { createLiveSelection } from './liveSelection.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
 import type {
   FateOperation,
@@ -276,46 +277,6 @@ const notifyLiveData = (
   }
 
   handlers.onData(record);
-};
-
-const pathsIntersect = (left: string, right: string): boolean =>
-  left === right || left.startsWith(`${right}.`) || right.startsWith(`${left}.`);
-
-const filterLiveSelection = (
-  select: ReadonlyArray<string>,
-  changed?: ReadonlyArray<string>,
-): Array<string> | null => {
-  if (!changed) {
-    return null;
-  }
-
-  const changedPaths = changed.filter((path) => path.length > 0);
-  if (changedPaths.length === 0) {
-    return [];
-  }
-
-  const selected = select.filter((path) =>
-    changedPaths.some((changedPath) => pathsIntersect(path, changedPath)),
-  );
-  if (selected.length === 0) {
-    return [];
-  }
-
-  const result = new Set(selected);
-  result.add('id');
-
-  for (const path of select) {
-    if (!path.endsWith('.id')) {
-      continue;
-    }
-
-    const parentPath = path.slice(0, -'.id'.length);
-    if (selected.some((selectedPath) => pathsIntersect(selectedPath, parentPath))) {
-      result.add(path);
-    }
-  }
-
-  return [...result];
 };
 
 const hasSelectedDataPath = (value: unknown, segments: Array<string>): boolean => {
@@ -1138,6 +1099,7 @@ export function createHTTPTransport<
         subscription.recover,
         (error) => reportSubscriptionError(subscription, error),
       );
+      const filter = createLiveSelection(subscription.select);
       return subscribeTopics<LiveEntityPayload>(
         liveId,
         subscription,
@@ -1157,8 +1119,7 @@ export function createHTTPTransport<
           }
 
           const explicitSelect = Array.isArray(event.data.select) ? event.data.select : null;
-          const liveSelect =
-            explicitSelect ?? filterLiveSelection(subscription.select, event.data.changed);
+          const liveSelect = explicitSelect ?? filter(event.data.changed);
           if (liveSelect?.length === 0) {
             return;
           }

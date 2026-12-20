@@ -1,5 +1,6 @@
 import type { FieldError } from '../error-boundary.ts';
 import { isFieldError, publicFieldError } from '../field-errors.ts';
+import { createLiveSelection } from '../liveSelection.ts';
 import { normalizeConnectionArgs } from '../liveTopics.ts';
 import type {
   FateLiveControlOperation,
@@ -320,6 +321,7 @@ type LiveConnection<Context> = {
 type LiveQueueItem =
   | {
       event: LiveSourceEvent;
+      filter: ReturnType<typeof createLiveSelection>;
       kind: 'entity';
       operation: FateLiveSubscribeOperation;
       source: SourceDefinition<AnyRecord>;
@@ -829,47 +831,6 @@ const livePayload = (
         ...(isPartial(data) ? { data: data.data, fieldErrors: data.fieldErrors } : { data }),
         ...(select ? { select: [...select] } : undefined),
       };
-
-const pathsIntersect = (left: string, right: string): boolean =>
-  left === right || left.startsWith(`${right}.`) || right.startsWith(`${left}.`);
-
-const filterLiveSelection = (
-  source: SourceDefinition<AnyRecord>,
-  select: ReadonlyArray<string>,
-  changed?: ReadonlyArray<string>,
-): Array<string> | null => {
-  if (!changed) {
-    return null;
-  }
-
-  const changedPaths = changed.filter((path) => path.length > 0);
-  if (changedPaths.length === 0) {
-    return [];
-  }
-
-  const selected = select.filter((path) =>
-    changedPaths.some((changedPath) => pathsIntersect(path, changedPath)),
-  );
-  if (selected.length === 0) {
-    return [];
-  }
-
-  const result = new Set(selected);
-  result.add(source.id);
-
-  for (const path of select) {
-    if (!path.endsWith('.id')) {
-      continue;
-    }
-
-    const parentPath = path.slice(0, -'.id'.length);
-    if (selected.some((selectedPath) => pathsIntersect(selectedPath, parentPath))) {
-      result.add(path);
-    }
-  }
-
-  return [...result];
-};
 
 const resolveLiveSourceData = async <Context>({
   ctx,
@@ -1473,7 +1434,7 @@ export function createFateServer<
 
           if (item.kind === 'entity') {
             const { event, operation, source } = item;
-            const select = filterLiveSelection(source, operation.select, event.changed);
+            const select = item.filter(event.changed);
             if (select?.length === 0) {
               continue;
             }
@@ -1617,24 +1578,25 @@ export function createFateServer<
   ) => {
     const entityId = policy ? String(operation.entityId) : operation.entityId;
     const source = sourcesByType.get(operation.type)!;
+    const unique = new Set(operation.select);
+    if (unique.size !== operation.select.length) {
+      operation = { ...operation, select: [...unique] };
+    }
+    const filter = createLiveSelection(operation.select, source.id);
+    const enqueue = (event: LiveSourceEvent) =>
+      enqueueLiveItem(connection, {
+        event,
+        filter,
+        kind: 'entity',
+        operation,
+        source,
+        subscription,
+      });
     if (liveBus!.listen) {
-      subscription.unsubscribe = liveBus!.listen(
-        operation.type,
-        entityId,
-        (event) => {
-          enqueueLiveItem(connection, {
-            event,
-            kind: 'entity',
-            operation,
-            source,
-            subscription,
-          });
-        },
-        {
-          lastEventId: operation.lastEventId,
-          signal: subscription.controller.signal,
-        },
-      );
+      subscription.unsubscribe = liveBus!.listen(operation.type, entityId, enqueue, {
+        lastEventId: operation.lastEventId,
+        signal: subscription.controller.signal,
+      });
       return;
     }
 
@@ -1646,7 +1608,7 @@ export function createFateServer<
         });
 
         for await (const [event] of iterable) {
-          enqueueLiveItem(connection, { event, kind: 'entity', operation, source, subscription });
+          enqueue(event);
         }
       } catch (error) {
         if (!subscription.controller.signal.aborted) {

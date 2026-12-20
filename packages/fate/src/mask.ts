@@ -122,14 +122,14 @@ export function toPaths(mask: FieldMask): Array<string> {
   return paths;
 }
 
-export function isCovered(mask: FieldMask, path: string): boolean {
+export function isCovered(mask: FieldMask, path: string, partial = false): boolean {
   if (mask.all) {
     return true;
   }
 
   if (!path.includes('.')) {
     const child = mask.children.get(path);
-    return !!child && (child.all || child.children.size === 0);
+    return !!child && (partial || child.all || child.children.size === 0);
   }
 
   const parts = path.split('.');
@@ -146,7 +146,7 @@ export function isCovered(mask: FieldMask, path: string): boolean {
     current = current.children.get(parts[i]);
   }
 
-  return !!current && (current.all || current.children.size === 0);
+  return !!current && (partial || current.all || current.children.size === 0);
 }
 
 export function diffPaths(paths: Iterable<string>, mask: FieldMask): Set<string> {
