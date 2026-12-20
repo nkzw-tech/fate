@@ -81,3 +81,16 @@ test('a custom source must fulfill nested resolver inputs on every returned chil
     { id: '2', visible: true },
   ]);
 });
+
+test('Drizzle checks authorization columns when registering a view', () => {
+  const view = dataView<User & { teamId: string }>('User')({
+    id: true,
+    visible: resolver({
+      authorize: { check: () => true, select: { teamId: true } },
+      resolve: () => true,
+    }),
+  });
+  expect(() => createDrizzleSourceAdapter({ db, views: [{ table, view }] })).toThrow(
+    /Drizzle.*User.visible.*teamId/,
+  );
+});

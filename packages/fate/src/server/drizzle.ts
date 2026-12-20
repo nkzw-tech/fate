@@ -33,6 +33,7 @@ import {
 import type { AnyColumn, SQLWrapper, Table, TableRelationalConfig } from 'drizzle-orm';
 import { PgColumn, PgTimestamp } from 'drizzle-orm/pg-core';
 import { SQLiteSyncDialect, SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { policyKeys } from '../field-authorization.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import {
@@ -474,6 +475,15 @@ const checkResolverColumns = (
 const toRegisteredConfig = (config: DrizzleViewConfig<AnyRecord>): RegisteredSourceConfig => {
   const columns = config.columns ?? getTableColumns(config.table);
   for (const [name, field] of Object.entries(config.view.fields)) {
+    if (field !== true && policyKeys in field && field[policyKeys]) {
+      for (const key of field[policyKeys]) {
+        if (!Object.hasOwn(columns, key)) {
+          throw new Error(
+            `fate: Drizzle authorization for '${config.view.typeName}.${name}' requires a stored column for '${key}'.`,
+          );
+        }
+      }
+    }
     if (isResolverField(field) && isRecord(field.select)) {
       checkResolverColumns(columns, config.view.typeName, name, field.select);
     }

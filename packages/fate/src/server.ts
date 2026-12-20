@@ -7,6 +7,7 @@
  * @module @nkzw/fate/server
  */
 
+export type { BoundMemoConfig, BoundResolverConfig } from './server/context.ts';
 // Name the helper types so that apps can emit declarations for exported views.
 export type {
   DefinedDataView,

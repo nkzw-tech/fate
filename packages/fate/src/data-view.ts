@@ -1,3 +1,4 @@
+import { fieldAuthorization, policyKeys, type Authorization } from './field-authorization.ts';
 import { isRecord } from './record.ts';
 import type { AnyRecord } from './types.ts';
 
@@ -100,6 +101,8 @@ type MemoResolve<
 export type ResolverField<Item extends AnyRecord, Result, Context> = {
   authorize?: ResolverAuthorize<Item, Context> | undefined;
   kind: 'resolver';
+  /** @hidden */
+  [policyKeys]?: ReadonlyArray<string>;
   resolve: ResolverResolve<Item, Result, Context>;
   select?: ResolverSelect<Context> | undefined;
 };
@@ -113,6 +116,8 @@ export type MemoField<
   authorize?: ResolverAuthorize<Item, Context> | undefined;
   /** @hidden */
   kind: 'computed';
+  /** @hidden */
+  [policyKeys]?: ReadonlyArray<string>;
   resolve: MemoResolve<Item, Result, Select, Context>;
   select?: Select | undefined;
 };
@@ -205,6 +210,18 @@ export const getDataViewListOptions = <Item extends AnyRecord>(
  */
 export function dataView<Item extends AnyRecord>(typeName: string) {
   return <Fields extends DataViewConfig<Item>>(fields: Fields): DefinedDataView<Item, Fields> => {
+    if (typeof process !== 'undefined' && process.env.NODE_ENV === 'development') {
+      for (const name of Object.keys(fields)) {
+        // Recursive views use getters to refer to fields declared later.
+        const field = Object.getOwnPropertyDescriptor(fields, name)?.value;
+        if (field?.authorize && !field[policyKeys]) {
+          // oxlint-disable-next-line no-console -- Warn once when the field is declared, never per row.
+          console.warn(
+            `fate: '${typeName}.${name}' uses a deprecated authorize callback. Use authorize: { select, check } instead.`,
+          );
+        }
+      }
+    }
     return {
       [dataViewFieldsKey]: fields,
       fields,
@@ -344,18 +361,46 @@ export function list(
     : { ...base, query: options.query };
 }
 
-/**
- * Declares a resolver field inside a data view, optionally providing a
- * selection for any data dependencies.
- */
-export function resolver<Item extends AnyRecord, Result = unknown, Context = unknown>(config: {
-  authorize?: ResolverAuthorize<Item, Context> | undefined;
+type ResolverConfig<
+  Item extends AnyRecord,
+  Result = unknown,
+  Context = unknown,
+  Key extends keyof NoInfer<Item> & string = never,
+> = Authorization<Item, Context | undefined, Key> & {
   resolve: ResolverResolve<Item, Result, Context>;
   select?: ResolverSelect<Context> | undefined;
-}): ResolverField<Item, Result, Context> {
+};
+
+/**
+ * Declares a resolver field inside a data view, optionally providing a
+ * selection for any data dependencies. Use `authorize: { select, check }` to
+ * check stored columns before resolving. A denied field returns `null`.
+ */
+export function resolver<
+  Item extends AnyRecord,
+  Result = unknown,
+  Context = unknown,
+  Key extends keyof NoInfer<Item> & string = never,
+>(
+  config: ResolverConfig<Item, Result, Context, Key> & { authorize: { check: unknown } },
+): ResolverField<Item, Result | null, Context>;
+export function resolver<
+  Item extends AnyRecord,
+  Result = unknown,
+  Context = unknown,
+  Key extends keyof NoInfer<Item> & string = never,
+>(config: ResolverConfig<Item, Result, Context, Key>): ResolverField<Item, Result, Context>;
+export function resolver<
+  Item extends AnyRecord,
+  Result = unknown,
+  Context = unknown,
+  Key extends keyof NoInfer<Item> & string = never,
+>(config: ResolverConfig<Item, Result, Context, Key>): ResolverField<Item, Result, Context> {
   return {
     kind: 'resolver' as const,
-    ...config,
+    ...fieldAuthorization<Item, Context | undefined, Key>(config.authorize),
+    resolve: config.resolve,
+    select: config.select,
   };
 }
 
@@ -374,24 +419,55 @@ export const count = (relation: string, options?: { where?: CountWhere }): Count
   where: options?.where,
 });
 
+type MemoConfig<
+  Item extends AnyRecord,
+  Result = unknown,
+  Context = unknown,
+  Select extends MemoSelectInput | undefined = MemoSelectInput,
+  Key extends keyof NoInfer<Item> & string = never,
+> = Authorization<Item, Context | undefined, Key> & {
+  resolve: MemoResolve<Item, Result, NormalizeMemoSelect<Select>, Context>;
+  select?: Select | undefined;
+};
+
 /**
  * Defines a field from selected dependencies. Client views share its result until
- * a dependency changes; server data views resolve it from the selected source data.
+ * a dependency changes. Server data views resolve it from the selected source data.
+ * Use `authorize: { select, check }` on the server to check stored columns
+ * before resolving. A denied field returns `null`.
  */
 export function memo<
   Item extends AnyRecord,
   Result = unknown,
   Context = unknown,
   const Select extends MemoSelectInput | undefined = MemoSelectInput,
->(config: {
-  authorize?: ResolverAuthorize<Item, Context> | undefined;
-  resolve: MemoResolve<Item, Result, NormalizeMemoSelect<Select>, Context>;
-  select?: Select | undefined;
-}): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>> {
-  const { select, ...definition } = config;
+  Key extends keyof NoInfer<Item> & string = never,
+>(
+  config: MemoConfig<Item, Result, Context, Select, Key> & { authorize: { check: unknown } },
+): MemoField<Item, Result | null, Context, NormalizeMemoSelect<Select>>;
+export function memo<
+  Item extends AnyRecord,
+  Result = unknown,
+  Context = unknown,
+  const Select extends MemoSelectInput | undefined = MemoSelectInput,
+  Key extends keyof NoInfer<Item> & string = never,
+>(
+  config: MemoConfig<Item, Result, Context, Select, Key>,
+): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>>;
+export function memo<
+  Item extends AnyRecord,
+  Result = unknown,
+  Context = unknown,
+  const Select extends MemoSelectInput | undefined = MemoSelectInput,
+  Key extends keyof NoInfer<Item> & string = never,
+>(
+  config: MemoConfig<Item, Result, Context, Select, Key>,
+): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>> {
+  const { select } = config;
   return {
     kind: 'computed' as const,
-    ...definition,
+    ...fieldAuthorization<Item, Context | undefined, Key>(config.authorize),
+    resolve: config.resolve,
     ...(select && {
       select: Object.fromEntries(
         Object.entries(select).map(([name, selection]) => [

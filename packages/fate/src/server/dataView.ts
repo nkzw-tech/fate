@@ -1,8 +1,9 @@
 import { isReference, isOwnerList, type OwnerList } from '../data-view.ts';
 import type { MemoField, DataField, DataView, ResolverField } from '../data-view.ts';
+import { policyKeys } from '../field-authorization.ts';
 import { optimisticSnapshotKey } from '../optimistic-snapshot.ts';
 import { FateRequestError } from '../protocol.ts';
-import { isRecord } from '../record.ts';
+import { isDate, isRecord, setRecordValue } from '../record.ts';
 import { SelectionArgs, AnyRecord } from '../types.ts';
 import {
   isConnectionResult,
@@ -28,6 +29,7 @@ type SelectedViewNode<Context> = {
   fieldArgs?: Record<string, AnyRecord>;
   ownerLists?: Map<string, { list: OwnerList; select: Set<string> }>;
   path: string | null;
+  policyOnly?: Set<string>;
   referenceFields?: Map<string, string>;
   references?: Map<string, ReferenceSelection>;
   relations: Map<string, SelectedViewNode<Context>>;
@@ -362,6 +364,7 @@ function validateDependency(
 type PlanningOptions<Context> = {
   ctx?: Context;
   maxPageSize?: number;
+  policies?: boolean;
   root: SelectedViewNode<Context>;
   selectedPaths: Set<string>;
   selectionArgs?: SelectionArgs;
@@ -396,6 +399,20 @@ const assignPath = <Context>(
     }
     if (node.computeds.has(segment) || node.resolvers.has(segment)) {
       return;
+    }
+    if (field[policyKeys]) {
+      for (const key of field[policyKeys]) {
+        const column = view.fields[key];
+        if (isDataViewField(column) || isReference(column) || isOwnerList(column)) {
+          throw new Error(
+            `fate: Authorization for '${view.typeName}.${segment}' requires a stored column for '${key}'.`,
+          );
+        }
+        if (!node.selectedFields.has(key)) {
+          options.policies = true;
+          (node.policyOnly ??= new Set()).add(key);
+        }
+      }
     }
     const args = getScopedArgs(selectionArgs, nextPath);
     if (args) {
@@ -516,6 +533,89 @@ const assignPath = <Context>(
 const needsResolution = <Context>(node: SelectedViewNode<Context>) =>
   !!(node.computeds.size || node.resolvers.size || node.relations.size || node.referenceFields);
 
+// Nested resolver projections are normally merged by the adapter. Retain their
+// explicit inputs when a child policy requests the same column.
+function includeResolverInputs<Context>(node: SelectedViewNode<Context>, select: AnyRecord) {
+  for (const key in select) {
+    const value = select[key];
+    if (value === true && node.policyOnly?.has(key)) {
+      node.selectedFields.add(key);
+    } else if (isRecord(value)) {
+      const child = node.relations.get(key);
+      const nested = value.select ?? value.include;
+      if (child && isRecord(nested)) {
+        includeResolverInputs(child, nested);
+      }
+    }
+  }
+}
+
+// Add policy columns last so explicit selections always win, in either order.
+// An empty set marks a parent whose nested records contain private inputs.
+function planPolicies<Context>(node: SelectedViewNode<Context>) {
+  if (node.relations.size) {
+    for (const resolver of node.resolvers.values()) {
+      if (isRecord(resolver.select)) {
+        includeResolverInputs(node, resolver.select);
+      }
+    }
+  }
+  if (node.policyOnly) {
+    for (const key of node.policyOnly) {
+      if (node.selectedFields.has(key)) {
+        node.policyOnly.delete(key);
+      } else {
+        node.selectedFields.add(key);
+      }
+    }
+    if (!node.policyOnly.size) {
+      delete node.policyOnly;
+    }
+  }
+  for (const child of node.relations.values()) {
+    planPolicies(child);
+    if (child.policyOnly) {
+      node.policyOnly ??= new Set();
+    }
+  }
+}
+
+function callbackSource<Context>(item: AnyRecord, node: SelectedViewNode<Context>): AnyRecord {
+  const source = { ...item };
+  for (const key of node.policyOnly!) {
+    delete source[key];
+  }
+  for (const [name, child] of node.relations) {
+    const value = item[name];
+    if (!child.policyOnly || value == null) {
+      continue;
+    }
+    const mask = (record: unknown) => (isRecord(record) ? callbackSource(record, child) : record);
+    source[name] = isConnectionResult(value)
+      ? { ...value, items: value.items.map((entry) => ({ ...entry, node: mask(entry.node) })) }
+      : Array.isArray(value)
+        ? value.map(mask)
+        : mask(value);
+  }
+  return source;
+}
+
+const policyInput = (item: AnyRecord, keys: ReadonlyArray<string>, type: string, field: string) => {
+  const input: AnyRecord = {};
+  for (const key of keys) {
+    const value = Object.hasOwn(item, key) ? item[key] : undefined;
+    if (
+      value === undefined ||
+      (key === 'id' && value === null) ||
+      (value !== null && typeof value === 'object' && !isDate(value))
+    ) {
+      throw new Error(`fate: Authorization for '${type}.${field}' requires source field '${key}'.`);
+    }
+    setRecordValue(input, key, value);
+  }
+  return input;
+};
+
 // A nullable relation can be absent, but a source must supply every requested
 // key before the resolver or its access check sees the record.
 const checkResolverInputs = (item: unknown, select: AnyRecord, type: string, field: string) => {
@@ -573,7 +673,7 @@ const resolveNode = async <Item extends AnyRecord, Context>(
     const dot = path.indexOf('.');
     const key = dot < 0 ? path : path.slice(0, dot);
     const config = node.view.fields[key];
-    if ((!config || config === true) && key in item) {
+    if ((!config || config === true) && !node.policyOnly?.has(key) && key in item) {
       result[key] = item[key];
     }
   }
@@ -631,14 +731,19 @@ const resolveNode = async <Item extends AnyRecord, Context>(
     const batches = (node.batches ??= fieldBatches(node));
     // Callbacks in later batches have always seen earlier sibling results on
     // their source record. Keep that input separate from the returned fields.
-    let source: AnyRecord = item;
+    let source: AnyRecord = node.policyOnly ? callbackSource(item, node) : item;
     const resolveField = async ([field, definition, inputs]: FieldBatch<Context>[number]) => {
       const args = node.fieldArgs?.[field];
       if (definition.kind === 'resolver' && isRecord(definition.select)) {
         checkResolverInputs(item, definition.select, node.view.typeName, field);
       }
-      if (definition.authorize && !(await definition.authorize(source, context, args))) {
-        return { field, value: null };
+      if (definition.authorize) {
+        const keys = definition[policyKeys];
+        const input = keys ? policyInput(item, keys, node.view.typeName, field) : source;
+        const allowed = await definition.authorize(input, context, args);
+        if (keys ? allowed !== true : !allowed) {
+          return { field, value: null };
+        }
       }
       try {
         const value =
@@ -718,7 +823,13 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   const root = createSelectedNode(view, null, args);
   root.selectedFields.add('id');
 
-  const options = { ctx, maxPageSize, root, selectedPaths, selectionArgs };
+  const options: PlanningOptions<Context> = {
+    ctx,
+    maxPageSize,
+    root,
+    selectedPaths,
+    selectionArgs,
+  };
   if (isComputedField(view.fields.id) || isResolverField(view.fields.id)) {
     assignPath(options, root, ['id']);
   }
@@ -726,6 +837,10 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
     if (path) {
       assignPath(options, root, path.split('.'));
     }
+  }
+
+  if (options.policies) {
+    planPolicies(root);
   }
 
   const resolve = async (item: Item, references?: ReferenceValues): Promise<AnyRecord> =>

@@ -24,7 +24,7 @@ import { openLiveStream } from './fixtures/live.ts';
 
 type AppContext = { viewerId: string };
 type User = { email: string; id: string; name: string };
-type Post = { author: User; id: string; title: string };
+type Post = { author: User; authorId: string; id: string; title: string };
 
 const userView = dataView<User>('User')({
   contact: memo({
@@ -34,7 +34,7 @@ const userView = dataView<User>('User')({
   }),
   // Only the user can see their own email. The memo reads its stored column.
   email: memo({
-    authorize: ({ id }: User, context?: AppContext) => context?.viewerId === id,
+    authorize: { check: ({ id }, context?: AppContext) => context?.viewerId === id },
     resolve: (_: User, { email }: { email?: unknown }) => email ?? null,
     select: { email: true },
   }),
@@ -50,6 +50,13 @@ const postView = dataView<Post>('Post')({
   byline: memo({
     resolve: (_: Post, { name }: { name?: unknown }) => `By ${name}`,
     select: { name: field('author.name') },
+  }),
+  editable: resolver({
+    authorize: {
+      check: ({ authorId }, context?: AppContext) => context?.viewerId === authorId,
+      select: { authorId: true },
+    },
+    resolve: () => true,
   }),
   heading: memo({
     resolve: (_: Post, { label, title }: { label?: unknown; title?: unknown }) =>
@@ -68,7 +75,7 @@ const postView = dataView<Post>('Post')({
 });
 
 const ada = { email: 'ada@example.com', id: 'ada', name: 'Ada' };
-const post = { author: ada, id: 'post-1', title: 'Hello' };
+const post = { author: ada, authorId: ada.id, id: 'post-1', title: 'Hello' };
 
 const sqlite = new DatabaseSync(':memory:');
 sqlite.exec(`
@@ -199,6 +206,18 @@ const read = async (
   expect(onError.mock.calls.map(([error]) => String(error))).toEqual([]);
   return results[0].data?.[0];
 };
+
+test.each(sourceNames)(
+  'sources fetch private policy columns for a resolver (%s)',
+  async (source) => {
+    for (const viewer of ['ada', 'bob']) {
+      expect(await read(source, ['Post', post.id], ['editable'], viewer)).toEqual({
+        editable: viewer === 'ada' ? true : null,
+        id: post.id,
+      });
+    }
+  },
+);
 
 test.each(sourceNames)(
   'a memo gets the authorized value of a selected field (%s)',
