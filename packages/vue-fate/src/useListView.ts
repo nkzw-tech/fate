@@ -14,6 +14,7 @@ import {
 } from '@nkzw/fate/list';
 import {
   markRaw,
+  nextTick,
   onScopeDispose,
   shallowRef,
   toValue,
@@ -29,6 +30,11 @@ import {
   type LoadMoreFn,
 } from './listView.ts';
 import { isFulfilledThenable } from './thenable.ts';
+
+const initialItems = <C extends ListInput>(value: C): ConnectionItems<C> =>
+  (isDeferred(value)
+    ? pendingConnectionItems(value)
+    : connectionItems(value, connectionValue(value)?.items)) as ConnectionItems<C>;
 
 export type ListViewState<C> = [
   ShallowRef<ConnectionItems<C>>,
@@ -58,13 +64,8 @@ export function useListViewResource<C extends ListInput>(
   connection: MaybeRefOrGetter<C>,
 ) {
   const clientSource = getFateClientSource(useFateClient());
-  const initial = toValue(connection);
-  let input: ConnectionInput = isDeferred(initial) ? undefined : initial;
-  const items = shallowRef<ConnectionItems<C>>(
-    (isDeferred(initial)
-      ? pendingConnectionItems(initial)
-      : connectionItems(input, connectionValue(input)?.items)) as ConnectionItems<C>,
-  );
+  let input: ConnectionInput;
+  const items = shallowRef<ConnectionItems<C>>(initialItems(toValue(connection)));
   const loadNext = shallowRef<LoadMoreFn | null>(null);
   const loadPrevious = shallowRef<LoadMoreFn | null>(null);
   const errorState = shallowRef<unknown>(null);
@@ -145,7 +146,8 @@ export function useListViewResource<C extends ListInput>(
   const refresh = () => {
     const currentToken = ++token;
     const nextClient = clientSource.value;
-    if (nextClient !== activeClient) {
+    const clientChanged = nextClient !== activeClient;
+    if (clientChanged) {
       cleanupListSubscription();
       cleanupDeferredSubscriptions();
       activeClient = nextClient;
@@ -194,6 +196,11 @@ export function useListViewResource<C extends ListInput>(
       if (!isDeferred(value)) {
         return publish(value as ConnectionInput);
       }
+      if (clientChanged) {
+        input = undefined;
+        items.value = initialItems<C>(value);
+        setLoadMore();
+      }
       const read = nextClient.readDeferred(value as Deferred<ConnectionInput>);
       const snapshot = isFulfilledThenable(read) ? read.value : await read;
       return publish(snapshot.data, snapshot.coverage);
@@ -203,6 +210,8 @@ export function useListViewResource<C extends ListInput>(
 
     return currentPromise;
   };
+
+  const ready = () => currentPromise ?? refresh();
 
   const stop = watch(
     () => [clientSource.value, toValue(connection)] as const,
@@ -231,7 +240,7 @@ export function useListViewResource<C extends ListInput>(
     dispose,
     error: errorState,
     pending,
-    ready: () => currentPromise ?? refresh(),
+    ready: () => (activeClient === clientSource.value ? ready() : nextTick(ready)),
     refresh,
   }) as ListViewState<C>;
   return { resolvedConnection, resource };

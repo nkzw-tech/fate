@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 import { createClient, defer, getSelectionPlan, view, type ViewSelection } from '@nkzw/fate';
 import { expect, test } from 'vite-plus/test';
-import { createApp, defineComponent, h, nextTick } from 'vue';
+import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue';
 import { FateClient } from '../index.ts';
 
 const mount = (Component: any, client: any) => {
@@ -13,7 +13,7 @@ const mount = (Component: any, client: any) => {
   return { app, container };
 };
 
-test('deferred connection must observe a null-to-list transition', async () => {
+test('deferred connections observe a null-to-list transition and clear on a client switch', async () => {
   const { useListView } = await import('../useListView.ts');
   type Comment = { __typename: 'Comment'; content: string; id: string };
   type PostWithComments = { __typename: 'Post'; comments: Array<Comment> | null; id: string };
@@ -44,7 +44,8 @@ test('deferred connection must observe a null-to-list transition', async () => {
         h('span', resource[0].value?.map(({ node }: any) => node.id).join(',') ?? 'empty');
     },
   });
-  const { app, container } = mount(Component, client);
+  const current = shallowRef(client);
+  const { app, container } = mount(Component, current);
   try {
     await resource.ready();
     await nextTick();
@@ -54,7 +55,7 @@ test('deferred connection must observe a null-to-list transition', async () => {
       {
         comments: {
           items: [{ cursor: 'c1', node: { content: 'Hi', id: '1' } }],
-          pagination: { hasNext: false, hasPrevious: false },
+          pagination: { hasNext: true, hasPrevious: false, nextCursor: 'c1' },
         },
         id: 'p',
       },
@@ -64,6 +65,21 @@ test('deferred connection must observe a null-to-list transition', async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     await nextTick();
     expect(container.textContent).toBe('1');
+    expect(resource[1].value).toBeTypeOf('function');
+
+    const response = Promise.withResolvers<never>();
+    current.value = createClient({
+      roots: {},
+      transport: { fetchById: () => response.promise },
+      types: [{ fields: { comments: { listOf: 'Comment' } }, type: 'Post' }, { type: 'Comment' }],
+    });
+    const ready = resource.ready();
+    await nextTick();
+    expect(container.textContent).toBe('');
+    expect(resource[1].value).toBeNull();
+    response.reject(new Error('Forbidden'));
+    await expect(ready).rejects.toThrow('Forbidden');
+    expect(container.textContent).toBe('');
   } finally {
     app.unmount();
   }

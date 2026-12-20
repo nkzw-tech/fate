@@ -150,6 +150,7 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
     if (activeClient !== clientSource.value) {
       cleanup();
       activeClient = clientSource.value;
+      data.value = markRaw([]);
     }
     activeRefs = [...toValue(refs)];
     readRevision = revision;

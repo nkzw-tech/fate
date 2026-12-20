@@ -15,6 +15,7 @@ import {
 } from '@nkzw/fate';
 import {
   markRaw,
+  nextTick,
   onScopeDispose,
   shallowRef,
   toValue,
@@ -231,6 +232,7 @@ export function useView<V extends View<any, any>>(
       cleanupSubscriptions();
       snapshot = null;
       activeClient = nextClient;
+      data.value = null;
     }
     pending.value = true;
     errorState.value = null;
@@ -282,6 +284,8 @@ export function useView<V extends View<any, any>>(
     return currentPromise;
   }
 
+  const ready = () => currentPromise ?? refresh();
+
   const stop = watch(
     () => [clientSource.value, toValue(ref)] as const,
     () => {
@@ -307,7 +311,7 @@ export function useView<V extends View<any, any>>(
     dispose,
     error: errorState,
     pending,
-    ready: () => currentPromise ?? refresh(),
+    ready: () => (activeClient === clientSource.value ? ready() : nextTick(ready)),
     refresh,
   }) as ViewResource<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined>;
 }
