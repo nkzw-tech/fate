@@ -285,6 +285,16 @@ By default, a queued mutation expires after **30 days**, including time spent of
 
 The mutation ID includes its creation time and expiry. Retries and page reloads keep the same ID, so changing the configuration only affects new mutations. The server rejects mutations from a client clock more than five minutes ahead. A clock that is behind gives the mutation less time to reach the server.
 
+### Repeated Server Errors
+
+By default, a crashing resolver can hold up later mutations until the first one expires. To limit that wait, set `mutationServerErrorMaxAge` on `createPersistence` in every tab. For example, `60 * 60 * 1000` allows one hour after the first internal error for that mutation. This time includes time offline and survives reloads. Network failures and errors for the entire request never start or trigger this limit.
+
+When the mutation returns another internal error after the limit, fate asks for its receipt without running the mutation again. A saved receipt confirms the write. If the server explicitly confirms the receipt is missing, fate rolls back the optimistic update, rejects the promise, preserves the input with `failureReason: 'server-error'` and sends the next mutation. If the receipt lookup is unavailable, the queue keeps retrying with the original mutation ID.
+
+Choose a limit only if the app can handle a failed write during a prolonged service outage. The limit applies to `INTERNAL_ERROR` and `INTERNAL_SERVER_ERROR` responses for a specific mutation. For GraphQL, return the code on the mutation field itself. For tRPC, preserve the procedure path and error code. Make sure your [adapter](#trpc-graphql-and-custom-transports) honors `replayOnly`.
+
+`createMutationIdempotency` returns `NOT_FOUND` with `issues.fateReceiptMissing: true` after checking the receipt store. Forward this flag in GraphQL error `extensions` or tRPC error `data`. A missing route can also return `NOT_FOUND`, so a receipt lookup without this flag leaves the write queued.
+
 ### Cleaning Up Receipts
 
 Save the receipt's optional `expiresAt` timestamp with its result. We can delete expired receipts once every server handling these mutations enforces expiry. Allow some extra time for differences between server clocks. For example, a daily job could delete receipts that expired more than a day ago.

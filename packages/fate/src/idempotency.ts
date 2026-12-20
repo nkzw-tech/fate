@@ -194,7 +194,9 @@ export function createMutationIdempotency<
           return decodeHydrationValue(receipt.result) as Result;
         }
         if (identity.replayOnly) {
-          throw new FateRequestError('NOT_FOUND', 'Mutation receipt was not found.');
+          throw new FateRequestError('NOT_FOUND', 'Mutation receipt was not found.', {
+            issues: { fateReceiptMissing: true },
+          });
         }
         const result = await resolve(transaction.context);
         const encoded = encodeHydrationValue(result);

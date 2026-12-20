@@ -20,11 +20,13 @@ type JournalEntryBase = {
 };
 export type PendingJournalEntry = JournalEntryBase & {
   base?: FateDehydratedState;
+  firstServerErrorAt?: number;
   nextAttemptAt?: number;
   status: 'queued' | 'sending';
 };
 export type FailedJournalEntry = JournalEntryBase & {
   error: JournalError;
+  failureReason?: 'server-error';
   status: 'failed';
 };
 export type ConfirmedJournalEntry = JournalEntryBase & {
@@ -53,6 +55,7 @@ const valid = (value: unknown): value is JournalEntry => {
   if (
     typeof entry.id !== 'string' ||
     typeof entry.scope !== 'string' ||
+    (entry.firstServerErrorAt !== undefined && !Number.isSafeInteger(entry.firstServerErrorAt)) ||
     !Number.isInteger(entry.attempts) ||
     (entry.attempts as number) < 0
   ) {
@@ -60,6 +63,7 @@ const valid = (value: unknown): value is JournalEntry => {
   }
   if (entry.status === 'failed') {
     return (
+      (entry.failureReason === undefined || entry.failureReason === 'server-error') &&
       !!entry.error &&
       typeof entry.error === 'object' &&
       typeof (entry.error as Record<string, unknown>).message === 'string'

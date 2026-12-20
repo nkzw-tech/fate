@@ -10,7 +10,7 @@ import { createHTTPTransport } from '../httpTransport.ts';
 import { createMutationIdempotency, type MutationReceipt } from '../idempotency.ts';
 import { mutation } from '../mutation.ts';
 import type { MutationIdentity, PersistenceSession } from '../persistence-types.ts';
-import { createPersistence } from '../persistence.ts';
+import { createPersistence, type PersistenceStorage } from '../persistence.ts';
 import { FateRequestError } from '../protocol.ts';
 import { toEntityId } from '../ref.ts';
 import { createSourceRegistry } from '../server/executor.ts';
@@ -91,10 +91,16 @@ const graphql: NoteServer = {
     if (body.length > maxBodyBytes) {
       return new Response('Payload too large', { status: 413 });
     }
-    const { query } = JSON.parse(body);
+    const { extensions, query } = JSON.parse(body);
     const rootValue = {
-      edit: ({ input }: { input: NoteInput }) =>
-        edit(input, (code, message) => new GraphQLError(message, { extensions: { code } })),
+      edit: ({ input }: { input: NoteInput }) => {
+        if (extensions.fateMutation.replayOnly) {
+          throw new GraphQLError('Missing receipt', {
+            extensions: { code: 'NOT_FOUND', fateReceiptMissing: true },
+          });
+        }
+        return edit(input, (code, message) => new GraphQLError(message, { extensions: { code } }));
+      },
     };
     return Response.json(await executeGraphQL({ rootValue, schema, source: query }));
   },
@@ -110,13 +116,23 @@ const graphql: NoteServer = {
 };
 
 const createNoteRouter = (edit: EditNote) => {
-  const t = initTRPC.context<Record<string, unknown>>().create();
+  const missingReceipt = new Error('Receipt missing');
+  const t = initTRPC.context<Record<string, unknown>>().create({
+    errorFormatter({ error, shape }) {
+      return error.cause === missingReceipt
+        ? { ...shape, data: { ...shape.data, fateReceiptMissing: true } }
+        : shape;
+    },
+  });
   return t.router({
     edit: t.procedure
       .input((value) => value as { identity: MutationIdentity; input: NoteInput })
-      .mutation(({ input: { input } }) =>
-        edit(input, (code, message) => new TRPCError({ code, message })),
-      ),
+      .mutation(({ input: { identity, input } }) => {
+        if (identity.replayOnly) {
+          throw new TRPCError({ cause: missingReceipt, code: 'NOT_FOUND' });
+        }
+        return edit(input, (code, message) => new TRPCError({ code, message }));
+      }),
   });
 };
 
@@ -155,6 +171,7 @@ const servers = { graphql, http, trpc: trpc(), trpcCommonJS: trpc(undefined, com
 const sessions: Array<PersistenceSession> = [];
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const session of sessions.splice(0)) {
     session.dispose();
   }
@@ -164,12 +181,16 @@ const setup = async (
   server: NoteServer,
   {
     intercept,
+    mutationServerErrorMaxAge,
     refuse,
+    storage = memoryStorage(),
   }: {
     /** Answers instead of the server, like a proxy in front of it. */
     intercept?: () => Response | undefined;
+    mutationServerErrorMaxAge?: number;
     /** The server refuses to edit the note `locked` with this code. */
     refuse?: RefusalCode;
+    storage?: PersistenceStorage;
   } = {},
 ) => {
   const resolve = vi.fn<EditNote>((input, refusal) => {
@@ -185,9 +206,10 @@ const setup = async (
     mutations,
     persistence: createPersistence({
       key: 'account:1',
+      mutationServerErrorMaxAge,
       online: () => true,
       retryDelay: 5,
-      storage: memoryStorage(),
+      storage,
     }),
     transport: server.transport(respond),
     types: [{ fields: { title: 'scalar' }, type: 'Note' }],
@@ -201,6 +223,7 @@ const setup = async (
     const pending = client.mutations.edit({ input: { id, title }, optimistic: { title } });
     void pending.catch(() => {});
     await pending.locallyPersisted;
+    return { pending };
   };
   return {
     edit,
@@ -239,14 +262,17 @@ test.each([
   ['http', 404],
   ['http', 405],
   ['http', 410],
+  ['http', 500],
   ['http', 503],
   ['graphql', 404],
   ['graphql', 410],
   ['graphql', 415],
+  ['graphql', 500],
   ['graphql', 503],
   ['trpc', 403],
   ['trpc', 404],
   ['trpc', 410],
+  ['trpc', 500],
   ['trpc', 503],
 ] as const)('%s mutations wait while a proxy answers with a %s page', async (name, status) => {
   let deploying = true;
@@ -263,6 +289,7 @@ test.each([
             status,
           });
     },
+    mutationServerErrorMaxAge: 1,
   });
   await edit('1');
   await edit('2');
@@ -343,5 +370,141 @@ test.each(['http', 'graphql'] as const)(
 
     await waitFor(() => expect(statuses()).toEqual(['failed']));
     expect(resolve.mock.calls.map(([{ id }]) => id)).toEqual(['2']);
+  },
+);
+
+const hour = 3_600_000;
+const fail = () => {
+  throw new TypeError('Failure');
+};
+
+test.each(['http', 'graphql', 'trpc'] as const)(
+  'an opted-in %s queue advances only after the server confirms a missing receipt',
+  async (name) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { edit, resolve, session, statuses, title } = await setup(servers[name], {
+      mutationServerErrorMaxAge: hour,
+    });
+    resolve.mockImplementation(({ id, title }) => {
+      if (id === 'broken') {
+        if (name === 'graphql') {
+          throw new GraphQLError('Failure', { extensions: { code: 'INTERNAL_SERVER_ERROR' } });
+        }
+        throw new Error('Failure');
+      }
+      return { __typename: 'Note', id, title };
+    });
+    const first = await edit('broken');
+    const second = await edit('2');
+    await waitFor(() => expect(session.getSnapshot().mutations[0]?.error).toBeDefined());
+    expect(statuses()).toEqual(['queued', 'queued']);
+    vi.setSystemTime(Date.now() + hour);
+    session.retry();
+    await expect(first.pending).rejects.toMatchObject({ code: 'INTERNAL_ERROR', status: 500 });
+    await expect(second.pending).resolves.toMatchObject({ result: { id: '2' } });
+    expect(title('broken')).toBe('Original');
+    const [failure] = session.getSnapshot().mutations;
+    expect(failure).toMatchObject({
+      failureReason: 'server-error',
+      input: { id: 'broken' },
+      status: 'failed',
+    });
+    expect(resolve.mock.calls.map(([{ id }]) => id)).toEqual(['broken', 'broken', '2']);
+    await session.discard(failure.id);
+    expect(statuses()).toEqual([]);
+  },
+);
+
+test('the first server error survives a reload', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const options = { mutationServerErrorMaxAge: hour, storage: memoryStorage() };
+  const first = await setup(http, options);
+  first.resolve.mockImplementation(fail);
+  await first.edit('1');
+  await waitFor(() => expect(first.session.getSnapshot().mutations[0]?.error).toBeDefined());
+  first.session.dispose();
+  vi.setSystemTime(Date.now() + hour);
+  const next = await setup(http, options);
+  next.resolve.mockImplementation(fail);
+  await waitFor(() => expect(next.statuses()).toEqual(['failed']));
+  expect(next.resolve).toHaveBeenCalledOnce();
+});
+
+test('without a server error limit a long failure remains retryable', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const { edit, resolve, session } = await setup(http);
+  resolve.mockImplementationOnce(fail).mockImplementationOnce(fail);
+  const { pending } = await edit('1');
+  await waitFor(() => expect(session.getSnapshot().mutations[0]?.error).toBeDefined());
+  vi.setSystemTime(Date.now() + hour);
+  session.retry();
+  await waitFor(() => {
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(session.getSnapshot().mutations[0]?.status).toBe('queued');
+  });
+  vi.setSystemTime(Date.now() + hour);
+  session.retry();
+  await expect(pending).resolves.toMatchObject({ result: { id: '1' } });
+});
+
+test.each(['proxy', 'missing-mutation'])(
+  'a receipt check waits out a %s 404 and recovers an already committed write',
+  async (outage) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let available = false;
+    const replay = vi.fn();
+    const { edit, resolve, session } = await setup(
+      {
+        ...http,
+        handler(edit) {
+          const handle = http.handler(edit);
+          return async (request) => {
+            const {
+              operations: [{ id, mutation }],
+            } = (await request.clone().json()) as {
+              operations: Array<{ id: string; mutation: MutationIdentity }>;
+            };
+            if (mutation.replayOnly) {
+              replay(mutation.id);
+              if (available) {
+                return handle(request);
+              }
+              if (outage === 'missing-mutation') {
+                return Response.json({
+                  results: [{ error: { code: 'NOT_FOUND', message: 'Deploying' }, id, ok: false }],
+                  version: 4,
+                });
+              }
+              return new Response('Deploying', { status: 404 });
+            }
+            await handle(request);
+            return Response.json({
+              results: [
+                { error: { code: 'INTERNAL_ERROR', message: 'Lost result' }, id, ok: false },
+              ],
+              version: 4,
+            });
+          };
+        },
+      },
+      { mutationServerErrorMaxAge: hour },
+    );
+    const { pending } = await edit('1');
+    await waitFor(() => expect(session.getSnapshot().mutations[0]?.error).toBeDefined());
+    vi.setSystemTime(Date.now() + hour);
+    session.retry();
+    await waitFor(() =>
+      expect(session.getSnapshot().mutations[0]).toMatchObject({
+        error: 'Deploying',
+        status: 'queued',
+      }),
+    );
+    available = true;
+    vi.setSystemTime(Date.now() + hour);
+    session.retry();
+    await expect(pending).resolves.toMatchObject({ result: { id: '1' } });
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(replay).toHaveBeenCalledTimes(2);
+    expect(replay.mock.calls[0]).toEqual(replay.mock.calls[1]);
   },
 );

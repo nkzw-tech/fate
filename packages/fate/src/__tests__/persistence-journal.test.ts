@@ -116,3 +116,22 @@ test('validates saved commands before restoring them', async () => {
   await expect(journal.load()).rejects.toThrow('Invalid command');
   expect((await new PersistenceJournal(storage, key).load()).mutations).toEqual([entry('invalid')]);
 });
+
+test('an invalid reason for a failed delivery cannot reach the client snapshot', async () => {
+  const storage = memoryStorage();
+  const journal = new PersistenceJournal(storage, key);
+  await journal.save({
+    mutations: [
+      {
+        ...entry('failed'),
+        error: { message: 'Failed' },
+        // @ts-expect-error Simulate an unsupported value on disk.
+        failureReason: 'unknown',
+        status: 'failed',
+      },
+    ],
+  });
+  await expect(new PersistenceJournal(storage, key).load()).rejects.toThrow(
+    'corrupt persistence data',
+  );
+});

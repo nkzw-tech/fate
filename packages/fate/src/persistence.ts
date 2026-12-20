@@ -8,7 +8,7 @@ import {
 } from './client-state-migration.ts';
 import type { FateClient } from './client.ts';
 import { getPartial } from './field-errors.ts';
-import { GraphQLRequestError, isGraphQLMutationRefusal } from './graphql-error.ts';
+import { GraphQLRequestError, getGraphQLMutationExtensions } from './graphql-error.ts';
 import {
   decodeClientHydrationState,
   decodeHydrationValue,
@@ -34,6 +34,7 @@ import { deserializePlan, serializePlan } from './persistence-codec.ts';
 import {
   PersistenceJournal,
   type ConfirmedJournalEntry,
+  type FailedJournalEntry,
   type JournalData as Data,
   type JournalEntry,
   type PendingJournalEntry,
@@ -103,9 +104,27 @@ const replaceMutation = (
 const isTRPCClientError = (error: unknown): error is TRPCClientError<AnyRouter> =>
   error instanceof Error && error.name === 'TRPCClientError' && 'shape' in error && 'data' in error;
 
+// A generic 500 or 404 says nothing about this particular mutation.
+const mutationError = (error: unknown, status: number) => {
+  if (error instanceof GraphQLRequestError) {
+    return getGraphQLMutationExtensions(error, status);
+  }
+  if (isTRPCClientError(error) && error.data?.path) {
+    return error.data;
+  }
+  if (error instanceof FateMutationError) {
+    return {
+      code: error.code,
+      fateReceiptMissing: isRecord(error.issues) && error.issues.fateReceiptMissing,
+    };
+  }
+};
+
 const isMutationResponse = (error: unknown, status: number) => {
   if (error instanceof GraphQLRequestError) {
-    return status === 403 ? isGraphQLMutationRefusal(error) : error.errors.length > 0;
+    return status === 403
+      ? getGraphQLMutationExtensions(error, status)?.code === 'FORBIDDEN'
+      : error.errors.length > 0;
   }
   if (isTRPCClientError(error)) {
     return !!error.data;
@@ -173,6 +192,8 @@ export type PersistenceOptions = Readonly<{
   maxBytes?: number | undefined;
   /** Validity of newly queued mutations. Defaults to 30 days. Retries keep the original expiry. */
   mutationMaxAge?: number | undefined;
+  /** Optional time to retry a mutation-specific server failure, in milliseconds. */
+  mutationServerErrorMaxAge?: number | undefined;
   /** Override connectivity for native runtimes or controlled offline testing. */
   online?: (() => boolean) | undefined;
   retryDelay?: number | undefined;
@@ -224,6 +245,7 @@ export function createPersistence({
   maxAge = 86_400_000,
   maxBytes = 25 * 1024 * 1024,
   mutationMaxAge = defaultMutationMaxAge,
+  mutationServerErrorMaxAge,
   online = () => typeof navigator === 'undefined' || navigator.onLine !== false,
   retryDelay = 1000,
   storage,
@@ -245,6 +267,9 @@ export function createPersistence({
     throw new Error('fate: Persistence maxBytes must be a positive safe integer.');
   }
   validateMutationMaxAge(mutationMaxAge);
+  if (mutationServerErrorMaxAge !== undefined) {
+    validateMutationMaxAge(mutationServerErrorMaxAge);
+  }
   const clientStateOptions = resolveClientStateOptions(clientState, maxBytes);
   return {
     attach: (client) =>
@@ -258,6 +283,7 @@ export function createPersistence({
         maxBytes,
         clientStateOptions,
         mutationMaxAge,
+        mutationServerErrorMaxAge,
         autoConnect,
         filter,
       ),
@@ -314,6 +340,7 @@ class Session implements PersistenceRuntime {
     maxBytes: number,
     clientStateOptions: ReturnType<typeof resolveClientStateOptions>,
     private readonly mutationMaxAge: number,
+    private readonly mutationServerErrorMaxAge: number | undefined,
     autoConnect: boolean,
     filter: PersistenceOptions['filter'],
   ) {
@@ -477,6 +504,8 @@ class Session implements PersistenceRuntime {
             expiresAt: readMutationLifetime(entry.id)?.expiresAt,
             ...(entry.status === 'failed' &&
               entry.error.status === 410 && { failureReason: 'expired' as const }),
+            ...(entry.status === 'failed' &&
+              entry.failureReason && { failureReason: entry.failureReason }),
             id: entry.id,
             input: this.commands.get(entry.id)!.input,
             name: this.command(entry).key,
@@ -657,7 +686,9 @@ class Session implements PersistenceRuntime {
           operation?.rollback();
           const { code, message, status = 400 } = entry.error;
           const fallback =
-            status === 403 || status === 410 ? errorCodeFromStatus(status) : 'BAD_REQUEST';
+            status === 403 || status === 410 || entry.failureReason
+              ? errorCodeFromStatus(status)
+              : 'BAD_REQUEST';
           this.waiters
             .get(entry.id)
             ?.reject(new FateRequestError(code ?? fallback, message, { status }));
@@ -1077,12 +1108,18 @@ class Session implements PersistenceRuntime {
     }
   }
 
-  private async fail(id: string, error: unknown, status?: number) {
+  private async fail(
+    id: string,
+    error: unknown,
+    status?: number,
+    failureReason?: FailedJournalEntry['failureReason'],
+  ) {
     const failure = error instanceof Error ? error : new Error(String(error));
     status ??= getErrorStatusCode(failure);
     await this.updateJournal((data) => {
       replaceMutation(data, id, (entry) => ({
         attempts: entry.attempts,
+        ...(failureReason && { failureReason }),
         command: entry.command,
         error: {
           ...(failure instanceof FateRequestError && { code: failure.code }),
@@ -1201,7 +1238,10 @@ class Session implements PersistenceRuntime {
   }
 
   /** Deliver one claimed entry. False means the queue must pause for a retry. */
-  private async deliver(entry: JournalEntry, operation: PreparedOperation): Promise<boolean> {
+  private async deliver(
+    entry: PendingJournalEntry,
+    operation: PreparedOperation,
+  ): Promise<boolean> {
     let result: unknown;
     try {
       result = await operation.execute({ id: entry.id, scope: this.key });
@@ -1218,8 +1258,39 @@ class Session implements PersistenceRuntime {
         await this.fail(entry.id, error, status);
         return true;
       }
-      await this.queueRetry(entry.id, error, status);
-      return false;
+      const limit = this.mutationServerErrorMaxAge;
+      const code =
+        limit !== undefined && status === 500 ? mutationError(error, status)?.code : undefined;
+      const serverError = code === 'INTERNAL_ERROR' || code === 'INTERNAL_SERVER_ERROR';
+      const first = entry.firstServerErrorAt;
+      if (
+        !serverError ||
+        limit === undefined ||
+        first === undefined ||
+        Date.now() - first < limit
+      ) {
+        await this.queueRetry(entry.id, error, status, serverError);
+        return false;
+      }
+
+      // Only give up after the server confirms it has no receipt. If the
+      // store itself is unavailable, the next retry keeps the same identity.
+      try {
+        result = await operation.execute({ id: entry.id, replayOnly: true, scope: this.key });
+      } catch (receiptError) {
+        if (this.operations.get(entry.id) !== operation) {
+          return this.connected;
+        }
+        const receiptStatus = getDeliveryStatus(receiptError);
+        const missing =
+          receiptStatus === 404 ? mutationError(receiptError, receiptStatus) : undefined;
+        if (missing?.code === 'NOT_FOUND' && missing.fateReceiptMissing === true) {
+          await this.fail(entry.id, error, status, 'server-error');
+          return true;
+        }
+        await this.queueRetry(entry.id, receiptError, receiptStatus);
+        return false;
+      }
     }
     if (this.operations.get(entry.id) !== operation) {
       return this.connected;
@@ -1265,9 +1336,7 @@ class Session implements PersistenceRuntime {
           if (!this.connected || !(await this.recoverReceipts(data))) {
             return;
           }
-          const entry = data.mutations.find(
-            (item) => item.status !== 'confirmed' && item.status !== 'failed',
-          );
+          const entry = data.mutations.find(isPendingMutation);
           if (!entry) {
             return;
           }
@@ -1341,12 +1410,14 @@ class Session implements PersistenceRuntime {
     }
   }
 
-  private async queueRetry(id: string, error: unknown, status?: number) {
+  private async queueRetry(id: string, error: unknown, status?: number, serverError = false) {
     await this.updateJournal((latest) => {
       const item = latest.mutations.find((item) => item.id === id);
       if (item && isPendingMutation(item)) {
         replaceMutation(latest, id, () => ({
           ...item,
+          ...(serverError &&
+            item.firstServerErrorAt === undefined && { firstServerErrorAt: Date.now() }),
           error: {
             message: error instanceof Error ? error.message : String(error),
             status,
