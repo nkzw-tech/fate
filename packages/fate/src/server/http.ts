@@ -49,16 +49,15 @@ import {
   type PolymorphicList,
 } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
-import { resolveSourceById, resolveSourceByIds, resolveSourcePage } from './executor.ts';
+import { resolveSourceById, resolveReadByIds, resolveSourcePage } from './executor.ts';
 import type { MutationIdempotency } from './idempotency-types.ts';
 import { createLiveAuthorization, type LiveAuthorization } from './live-authorization.ts';
 import { parseLiveTopic, type LiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
-import { readReferences, referenceScope, type ReferenceScope } from './reference-reads.ts';
+import { referenceScope, type ReferenceScope } from './reference-reads.ts';
 import { validSelection } from './selection-limits.ts';
 import {
-  createSourcePlan,
   getDataViewSourceConfig,
   type SourceDefinition,
   type SourceInput,
@@ -1137,21 +1136,10 @@ export function createFateServer<
 
         const ids = operation.ids.map(String);
         const { registry } = sources;
-        const executor = scope?.batchByIds ? registry.get(source) : undefined;
-        let data;
-        if (scope && executor?.batchByIds && executor.byIds) {
-          const plan = createSourcePlan({ ...input, ctx, registry, source });
-          const select = new Set(input.select);
-          if (source.view.fields.id === true) {
-            select.add('id');
-          }
-          const rows = await readReferences(scope, source, { ...input, select }, ids, (ids) =>
-            executor.byIds!({ ctx, ids, plan }),
-          );
-          data = await plan.resolveMany(rows);
-        } else {
-          data = await resolveSourceByIds({ ctx, ids, input, registry, source });
-        }
+        const data = await resolveReadByIds(
+          { ctx, ids, input, registry, source },
+          scope?.batchByIds ? scope : undefined,
+        );
         return { data: collect(data), id: operation.id, ok: true };
       }
 

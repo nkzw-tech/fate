@@ -2,7 +2,7 @@ import type { ReferenceField } from '../data-view.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
-import { filterToViewFields } from './dataView.ts';
+import { dynamicColumns, filterToViewFields } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { ownersAt, sourceForView } from './owner-lists.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
@@ -96,7 +96,13 @@ export async function resolveReferences<Context>(
       const rows = await readReferences(
         scope,
         source,
-        { args: plan.args, maxPageSize: input.maxPageSize, select, selectionArgs },
+        {
+          args: plan.args,
+          maxPageSize: input.maxPageSize,
+          projection: plan.root[dynamicColumns],
+          select,
+          selectionArgs,
+        },
         [...targets.keys()],
         (ids) => executor.byIds!({ ctx, ids, plan }),
         (error, ids) => {

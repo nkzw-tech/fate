@@ -356,3 +356,58 @@ test('mixed lists keep schema defaults and missing arguments local to each membe
     { error: { code: 'VALIDATION_ERROR' } },
   ]);
 });
+
+test('aliases with the same raw arguments respect different dynamic column selections', async () => {
+  const locales: Array<'en' | 'ja'> = ['en', 'ja', 'en'];
+  const view = dataView<{ en: string; id: string; ja: string }>('Label')({
+    id: true,
+    text: resolver({
+      args: { parse: () => ({ locale: locales.shift()! }) },
+      resolve: (row, _ctx, args) => row[args.locale],
+      select: ({ args }) => ({ [args.locale]: true }),
+    }),
+  });
+  const source = { id: 'id', view };
+  const calls = vi.fn();
+  const server = createFateServer({
+    roots: {
+      feed: list(
+        { Label: view },
+        {
+          query: async () => [{ __typename: 'Label' as const, cursor: '1', id: 'a' }],
+          typeName: 'Feed',
+        },
+      ),
+    },
+    sources: {
+      getSource: singleSource(source),
+      registry: createSourceRegistry([
+        [
+          source,
+          {
+            batchByIds: true,
+            byIds: async ({ plan }) => {
+              calls();
+              return [
+                {
+                  id: 'a',
+                  ...(plan.root.selectedFields.has('en') && { en: 'Hello' }),
+                  ...(plan.root.selectedFields.has('ja') && { ja: 'こんにちは' }),
+                },
+              ];
+            },
+          },
+        ],
+      ]),
+    },
+  });
+  expect(
+    await read(server, { kind: 'list', name: 'feed', select: ['a:text', 'b:text', 'c:text'] }),
+  ).toMatchObject([
+    {
+      data: { items: [{ node: { 'a:text': 'Hello', 'b:text': 'こんにちは', 'c:text': 'Hello' } }] },
+      ok: true,
+    },
+  ]);
+  expect(calls).toHaveBeenCalledTimes(2);
+});

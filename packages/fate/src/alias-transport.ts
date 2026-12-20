@@ -244,7 +244,7 @@ export const prepareMemberRead = (
   args?: SelectionArgs,
 ) => {
   if (!hasAliases(branch.keys())) {
-    return (fetch: FetchGroup) => fetch(new Set(branch.keys()), args);
+    return { groups: 0, read: (fetch: FetchGroup) => fetch(new Set(branch.keys()), args) };
   }
   const groups = groupsFor(branch.keys(), undefined, branch);
   // Memo inputs have arguments but no output path. Use the group's own
@@ -274,7 +274,7 @@ export const prepareMemberRead = (
       }
     }
   }
-  return (fetch: FetchGroup) => readGroups(groups, args, fetch);
+  return { groups: groups.length, read: (fetch: FetchGroup) => readGroups(groups, args, fetch) };
 };
 
 const readAliases = (

@@ -394,3 +394,51 @@ test('mixed list structure is bounded before asking for membership', async () =>
   });
   expect(query).not.toHaveBeenCalled();
 });
+
+test.each([true, false])(
+  'mixed aliases share only compatible opted-in source rows (batchByIds %s)',
+  async (batchByIds) => {
+    const check = vi.fn(() => true);
+    const resolve = vi.fn(
+      (row: { id: string }, _deps: unknown, _ctx: unknown, args?: AnyRecord) =>
+        row.id + args?.suffix,
+    );
+    const post = dataView<{ id: string }>('Post')({
+      id: true,
+      label: memo({ authorize: { check }, resolve }),
+    });
+    const source = { id: 'id', view: post };
+    const byIds = vi.fn(async () => [{ id: '1' }]);
+    const feed = list(
+      { Post: post },
+      { query: async () => [{ __typename: 'Post', cursor: 'p', id: '1' }], typeName: 'FeedItem' },
+    );
+    const read = () =>
+      resolvePolymorphicList({
+        ctx: {},
+        input: {
+          select: ['a:label', 'b:label', 'c:label'],
+          selectionArgs: {
+            'a:label': { suffix: 'x' },
+            'b:label': { suffix: 'x' },
+            'c:label': { suffix: 'y' },
+          },
+        },
+        list: feed,
+        sources: {
+          getSource: () => source,
+          registry: createSourceRegistry([[source, { batchByIds, byIds }]]),
+        },
+      });
+    for (const calls of [1, 2]) {
+      expect((await read()).items[0].node).toMatchObject({
+        'a:label': '1x',
+        'b:label': '1x',
+        'c:label': '1y',
+      });
+      expect(byIds).toHaveBeenCalledTimes(calls * (batchByIds ? 2 : 3));
+      expect(check).toHaveBeenCalledTimes(calls * 3);
+      expect(resolve).toHaveBeenCalledTimes(calls * 3);
+    }
+  },
+);

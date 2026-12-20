@@ -51,22 +51,27 @@ function schedule(group: Group, fetch: FetchRows): Batch {
   return { ids, ready };
 }
 
-// Only share source rows. Each caller still runs its own field checks, projection
-// and error collection. A batch closes as soon as the current callers yield.
-export async function readReferences(
+function groupFor(
   scope: ReferenceScope,
   source: SourceDefinition,
-  { args, maxPageSize, select, selectionArgs }: SourceInput,
-  ids: ReadonlyArray<string>,
-  fetch: FetchRows,
-  onError?: (error: unknown, ids: Array<string>) => void,
-) {
+  {
+    args,
+    maxPageSize,
+    projection,
+    select,
+    selectionArgs,
+  }: SourceInput & { projection?: string | null },
+): Group {
+  if (projection === null) {
+    return { reads: new Map() };
+  }
   const groups = (scope.groups ??= new Map());
   let bySelection = groups.get(source);
   if (!bySelection) {
     groups.set(source, (bySelection = new Map()));
   }
   const key =
+    keyPart(projection) +
     keyPart(maxPageSize?.toString()) +
     keyPart(args && hashArgs(args)) +
     keyPart(selectionArgs && hashArgs(selectionArgs)) +
@@ -76,6 +81,20 @@ export async function readReferences(
     group = { reads: new Map() };
     bySelection.set(key, group);
   }
+  return group;
+}
+
+// Only share source rows. Each caller still runs its own field checks, projection
+// and error collection. A batch closes as soon as the current callers yield.
+export async function readReferences(
+  scope: ReferenceScope,
+  source: SourceDefinition,
+  input: SourceInput & { projection?: string | null },
+  ids: ReadonlyArray<string>,
+  fetch: FetchRows,
+  onError?: (error: unknown, ids: Array<string>) => void,
+) {
+  const group = groupFor(scope, source, input);
   // A request can straddle earlier reads and the current batch. Restore the
   // caller's order even when those reads finish in a different order.
   const batches = Map.groupBy(ids.keys(), (index) => {

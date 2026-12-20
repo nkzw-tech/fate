@@ -2,6 +2,7 @@ import { getArgsAtPath } from '../args.ts';
 import { isReference, isOwnerList, type OwnerList } from '../data-view.ts';
 import type { MemoField, DataField, DataView, ResolverField } from '../data-view.ts';
 import { policyKeys } from '../field-authorization.ts';
+import { keyPart } from '../key.ts';
 import { optimisticSnapshotKey } from '../optimistic-snapshot.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isDate, isRecord, setRecordValue } from '../record.ts';
@@ -22,11 +23,14 @@ export * from '../data-view.ts';
 
 const computedStateKey = Symbol('__fate__ComputedState');
 
+export const dynamicColumns = Symbol('fate.dynamicColumns');
+
 type SelectedViewNode<Context> = {
   args?: AnyRecord;
   batches?: Array<FieldBatch<Context>>;
   computeds: Map<string, MemoField<AnyRecord, any, Context>>;
   counts?: { groups?: CountGroups };
+  [dynamicColumns]?: string | null;
   fieldArgs?: Record<string, AnyRecord>;
   ownerLists?: Map<string, { list: OwnerList; select: Set<string> }>;
   path: string | null;
@@ -432,6 +436,14 @@ const assignPath = <Context>(
         for (const key of Object.keys(select)) {
           if (select[key] === true) {
             node.selectedFields.add(key);
+          }
+          // Dynamic column selections may differ for identical wire arguments.
+          // Opaque ORM relation filters cannot safely share a source query.
+          if (typeof field.select === 'function' && root[dynamicColumns] !== null) {
+            root[dynamicColumns] =
+              select[key] === true
+                ? (root[dynamicColumns] ?? '') + keyPart(nextPath) + keyPart(key)
+                : null;
           }
         }
       }

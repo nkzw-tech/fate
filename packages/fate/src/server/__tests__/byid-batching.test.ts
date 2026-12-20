@@ -219,3 +219,32 @@ test('each operation runs its own field resolvers and reports its own error path
   expect(byIds).toHaveBeenCalledOnce();
   expect(resolve).toHaveBeenCalledTimes(4);
 });
+
+test('dynamic Prisma relation filters remain local to each source plan', async () => {
+  const languages = ['en', 'ja'];
+  const localized = dataView<{ id: string; translations: Array<{ title: string }> }>('Article')({
+    id: true,
+    title: resolver({
+      args: { parse: () => ({ locale: languages.shift()! }) },
+      resolve: (row) => row.translations[0].title,
+      select: ({ args }) => ({
+        translations: { select: { title: true }, where: { locale: args.locale } },
+      }),
+    }),
+  });
+  const findMany = vi.fn(
+    async ({ select }: { select: { translations: { where: { locale: string } } } }) => [
+      { id: 'a', translations: [{ title: select.translations.where.locale }] },
+    ],
+  );
+  const sources = createPrismaSourceAdapter({
+    views: [{ delegate: () => ({ findMany }), view: localized }],
+  });
+  const request = requestFor(createFateServer({ roots: { articles: list(localized) }, sources }));
+  const op = { ...byId('a', ['a'], ['title']), type: 'Article' };
+  expect(await request([op, { ...op, id: 'b' }])).toMatchObject([
+    { data: [{ title: 'en' }] },
+    { data: [{ title: 'ja' }] },
+  ]);
+  expect(findMany).toHaveBeenCalledTimes(2);
+});

@@ -19,7 +19,7 @@ import type {
   ListViews,
   PolymorphicList,
 } from './dataView.ts';
-import { resolveSourceByIds, type SourceRegistry } from './executor.ts';
+import { resolveReadByIds, type SourceRegistry } from './executor.ts';
 import { maxPathDepth, maxSelectionSegments } from './selection-limits.ts';
 import type { SourceDefinition, SourceInput } from './source.ts';
 
@@ -188,24 +188,29 @@ export async function resolveListPages<Context, Views extends ListViews>(
     await Promise.all(
       [...idsByType].map(async ([type, ids]) => {
         const source = sources.getSource(list.views[type]);
-        const read = reads.get(type) ?? prepareMemberRead(new Map(), input.selectionArgs);
+        const { groups, read } =
+          reads.get(type) ?? prepareMemberRead(new Map(), input.selectionArgs);
         const memberIds = [...ids];
+        const scope = groups > 1 ? { ctx, registry: sources.registry } : undefined;
         const rows = (await read((select, selectionArgs, aliases) =>
-          resolveSourceByIds({
-            ctx,
-            ids: memberIds,
-            input: {
-              ...input,
-              fieldFailure:
-                fieldFailure && aliases
-                  ? (error, path) => fieldFailure(error, aliases.get(path) ?? path)
-                  : fieldFailure,
-              select,
-              selectionArgs,
+          resolveReadByIds(
+            {
+              ctx,
+              ids: memberIds,
+              input: {
+                ...input,
+                fieldFailure:
+                  fieldFailure && aliases
+                    ? (error, path) => fieldFailure(error, aliases.get(path) ?? path)
+                    : fieldFailure,
+                select,
+                selectionArgs,
+              },
+              registry: sources.registry,
+              source,
             },
-            registry: sources.registry,
-            source,
-          }),
+            scope,
+          ),
         )) as Array<AnyRecord>;
         return [type, new Map(rows.map((row) => [String(row.id), row]))] as const;
       }),

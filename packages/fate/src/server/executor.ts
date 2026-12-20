@@ -1,5 +1,7 @@
 import type { AnyRecord } from '../types.ts';
 import { checkPageTake } from './connection.ts';
+import { dynamicColumns } from './dataView.ts';
+import { readReferences, type ReferenceScope } from './reference-reads.ts';
 import {
   createSourcePlan,
   type SourceInput,
@@ -86,26 +88,49 @@ const getSourceExecutor = <Context, Item extends AnyRecord>({
   return executor;
 };
 
-export const resolveSourceByIds = async <Context, Item extends AnyRecord>({
-  ctx,
-  extra,
-  ids,
-  input,
-  registry,
-  source,
-}: {
+type ByIdsOptions<Context, Item extends AnyRecord> = {
   ctx: Context;
   extra?: unknown;
   ids: Array<string>;
   input: SourceInput;
   registry: SourceRegistry<Context>;
   source: SourceDefinition<Item, unknown>;
-}) => {
+};
+
+export const resolveSourceByIds = <Context, Item extends AnyRecord>(
+  options: ByIdsOptions<Context, Item>,
+) => resolveReadByIds(options);
+
+// Only the native read batch and sibling mixed-list aliases can opt into
+// sharing rows. Each selection still gets its own plan and field checks.
+export const resolveReadByIds = async <Context, Item extends AnyRecord>(
+  { ctx, extra, ids, input, registry, source }: ByIdsOptions<Context, Item>,
+  scope?: ReferenceScope,
+) => {
   const plan = createSourcePlan({ ...input, ctx, registry, source });
   const executor = getSourceExecutor({ plan, registry });
   const planRecord = plan as SourcePlan<AnyRecord, Context>;
 
   if (executor.byIds) {
+    if (scope && executor.batchByIds) {
+      const select = new Set(input.select);
+      if (source.view.fields.id === true) {
+        select.add('id');
+      }
+      const rows = await readReferences(
+        scope,
+        source,
+        {
+          maxPageSize: input.maxPageSize,
+          projection: plan.root[dynamicColumns],
+          select,
+          selectionArgs: input.selectionArgs,
+        },
+        ids,
+        (ids) => executor.byIds!({ ctx, ids, plan: planRecord }),
+      );
+      return plan.resolveMany(rows);
+    }
     return plan.resolveMany(await executor.byIds({ ctx, extra, ids, plan: planRecord }));
   }
 
