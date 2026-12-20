@@ -151,6 +151,18 @@ describe.concurrent('create-fate templates', () => {
         { env: { ...process.env, npm_config_registry: registryURL } },
       );
 
+      await execFileAsync('git', ['init', '--quiet', target]);
+      const localFiles = ['.env', '.env.local', 'client/.env.production.local', 'server/.env'];
+      const { stdout } = await execFileAsync('git', [
+        '-C',
+        target,
+        'check-ignore',
+        ...localFiles,
+        '.env.example',
+        'server/.env.example',
+      ]);
+      expect(stdout.trim().split('\n')).toEqual(localFiles);
+
       const frontend = existsSync(join(target, 'client')) ? join(target, 'client') : target;
       expect(readFileSync(join(frontend, 'void.config.ts'), 'utf8')).toContain('typedRoutes: true');
       expect(existsSync(join(frontend, 'void.json'))).toBe(false);

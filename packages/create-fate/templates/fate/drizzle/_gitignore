@@ -16,7 +16,9 @@ client/source_strings.json
 client/src/translations/
 coverage/
 dist/
-server/.env
+.env
+.env.*
+!.env.example
 server/.prod.env
 server/dist/
 server/src/prisma/prisma-client/
