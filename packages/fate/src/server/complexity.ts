@@ -37,6 +37,7 @@ export type Root = {
 // Remember the weight and schema at each shared prefix as we check it. No
 // recursion over client paths or materialization of a rejected selection.
 type Selection = {
+  charges?: Map<string, number>;
   children?: Map<string, Selection>;
   computedId?: true;
   computeds?: Array<View>;
@@ -59,16 +60,20 @@ function addView(node: Selection, view: View) {
   }
 }
 
+function hasMembers({ views }: Selection) {
+  return views && !Array.isArray(views) && views.size > 1;
+}
+
 // A dependency belongs to the memo's declaring view. Other members of a
 // union can define an unrelated field (or memo) with the same name.
 function memberSelection(node: Selection, view: View) {
-  if (!node.views || Array.isArray(node.views) || node.views.size === 1) {
+  if (!hasMembers(node)) {
     return node;
   }
   const members = (node.members ??= new Map<View, Selection>());
   let member = members.get(view);
   if (!member) {
-    member = { views: [view], weight: node.weight };
+    member = { charges: node.charges, views: [view], weight: node.weight };
     members.set(view, member);
   }
   return member;
@@ -168,14 +173,28 @@ function walkSelection(
         const children = (node.children ??= new Map<string, Selection>());
         let child = children.get(key);
         if (!child) {
-          const prefix = end < 0 || (budget && !selectionArgs) ? path : path.slice(0, end);
+          if (budget && !node.charges && hasMembers(node)) {
+            node.charges = new Map();
+          }
+          const prefix =
+            end < 0 || (budget && !selectionArgs && !node.charges) ? path : path.slice(0, end);
           const args = selectionArgs && getScopedArgs(selectionArgs, prefix);
           child = childSelection(node, key, args, maxPageSize, !!fields || !!inputs);
           if (inputs && implicit && (child.computeds || child.views)) {
             inputs.add(prefix);
           }
           if (budget?.charge) {
-            budget.charge(child.weight, implicit);
+            // Members share a page, so a common path costs at most its
+            // heaviest branch. Traverse each member's schema independently.
+            if (node.charges) {
+              child.charges = node.charges;
+              const previous = node.charges.get(prefix) ?? 0;
+              const weight = Math.max(previous, child.weight);
+              budget.charge(weight - previous, implicit);
+              node.charges.set(prefix, weight);
+            } else {
+              budget.charge(child.weight, implicit);
+            }
             if (implicit) {
               child.implicit = true;
             }

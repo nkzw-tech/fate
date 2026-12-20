@@ -1,13 +1,15 @@
 import { expect, test, vi } from 'vite-plus/test';
 import type { ComplexityLimits } from '../complexity.ts';
-import { dataView, list, reference, type DataView } from '../dataView.ts';
+import { dataView, field, list, memo, reference, type DataView } from '../dataView.ts';
 import { createFateServer } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
 import { openLiveStream } from './fixtures/live.ts';
 
 const comment = dataView<{ id: string }>('Comment')({ id: true });
-const post = dataView<{ id: string }>('Post')({
+const post = dataView<{ comments: Array<{ id: string }>; id: string; title: string }>('Post')({
+  commentIds: memo({ resolve: (_, { ids }) => ids, select: { ids: field('comments.id') } }),
   comments: list(comment),
+  display: memo({ resolve: (_, { title }) => title, select: { title: true } }),
   id: true,
   title: true,
 });
@@ -300,4 +302,34 @@ test('prices root and nested pages at the effective limit', async () => {
   expect(search).toHaveBeenCalledWith(
     expect.objectContaining({ input: expect.objectContaining({ args: { first: 2 } }) }),
   );
+});
+
+test('mixed lists charge a shared memo input once in either order, keeping aliases distinct', async () => {
+  const op = {
+    ...posts,
+    args: { first: 1 },
+    name: 'feed',
+    selectionArgs: { comments: { first: 2 } },
+  };
+  const status = async (select: Array<string>, complexity: number, breadth = 4) => {
+    const { request } = setup({ breadth, complexity });
+    return (await request({ ...op, select })).status;
+  };
+  for (const select of [
+    ['title', 'display'],
+    ['display', 'title'],
+  ]) {
+    expect(await status(select, 3)).toBe(200);
+    expect(await status(select, 2)).toBe(400);
+    expect(await status(select, 3, 2)).toBe(400);
+  }
+  for (const select of [
+    ['comments.id', 'commentIds'],
+    ['commentIds', 'comments.id'],
+  ]) {
+    expect(await status(select, 6)).toBe(200);
+    expect(await status(select, 5)).toBe(400);
+  }
+  expect(await status(['display'], 3)).toBe(200);
+  expect(await status(['other:title:Post', 'display'], 3)).toBe(400);
 });
