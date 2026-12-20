@@ -1,7 +1,8 @@
 import Stack, { VStack } from '@nkzw/stack';
-import { useView, view, ViewRef } from 'react-fate';
+import { useListView, useView, view, ViewRef } from 'react-fate';
 import type { Category, Post } from '../fate/views.ts';
 import { Badge } from '../ui/Badge.tsx';
+import { Button } from '../ui/Button.tsx';
 import Card from '../ui/Card.tsx';
 import TagBadge, { TagView } from '../ui/TagBadge.tsx';
 import { UserView } from '../ui/UserCard.tsx';
@@ -51,25 +52,22 @@ const CategoryPost = ({ post: postRef }: { post: ViewRef<'Post'> }) => {
   );
 };
 
+const CategoryPosts = {
+  args: { first: 5 },
+  items: { node: CategoryPostView },
+};
+
 export const CategoryView = view<Category>()({
   description: true,
   id: true,
   name: true,
   postCount: true,
-  posts: {
-    items: {
-      node: CategoryPostView,
-    },
-    pagination: {
-      hasNext: true,
-      nextCursor: true,
-    },
-  },
+  posts: CategoryPosts,
 });
 
 export default function CategoryCard({ category: categoryRef }: { category: ViewRef<'Category'> }) {
   const category = useView(CategoryView, categoryRef);
-  const posts = category.posts?.items ?? [];
+  const [posts, loadNext] = useListView(CategoryPosts, category.posts);
 
   return (
     <Card key={category.id}>
@@ -90,10 +88,10 @@ export default function CategoryCard({ category: categoryRef }: { category: View
             <CategoryPost key={node.id} post={node} />
           ))}
         </VStack>
-        {category.posts?.pagination?.hasNext ? (
-          <span className="text-sm text-muted-foreground">
-            More posts available in this category...
-          </span>
+        {loadNext ? (
+          <Button onClick={loadNext} variant="ghost">
+            Load more posts
+          </Button>
         ) : null}
       </VStack>
     </Card>

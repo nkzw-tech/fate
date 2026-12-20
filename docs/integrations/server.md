@@ -352,7 +352,7 @@ export const fate = createFateServer({
 });
 ```
 
-All three limits are optional positive safe integers. The values above are examples. When you omit `complexity`, fate skips the check.
+All three limits are optional positive safe integers. New HTTP and Void projects use the values above. The Prisma and Drizzle tRPC starters also cap pages at 120 items, HTTP batches at 32 operations and request bodies at 1 MiB. Existing applications need to set their own limits. When you omit `complexity`, fate skips the cost estimate.
 
 | Limit        | What fate counts                                                                                                                                |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -85,20 +85,17 @@ export const CategoryPostView = view<Post>()({
   title: true,
 });
 
+export const CategoryPosts = {
+  args: { first: 5 },
+  items: { node: CategoryPostView },
+};
+
 export const CategoryView = view<Category>()({
   description: true,
   id: true,
   name: true,
   postCount: true,
-  posts: {
-    items: {
-      node: CategoryPostView,
-    },
-    pagination: {
-      hasNext: true,
-      nextCursor: true,
-    },
-  },
+  posts: CategoryPosts,
 });
 
 export const EventAttendeeView = view<EventAttendee>()({

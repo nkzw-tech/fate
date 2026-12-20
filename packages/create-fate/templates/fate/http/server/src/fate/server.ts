@@ -25,8 +25,10 @@ type ResolverOptions<Input> = {
 
 type ReadOptions = ResolverOptions<SourceInput>;
 
+const maxPageSize = 120;
 const source = createDrizzleSourceAdapter<AppContext>({
   db,
+  maxPageSize,
   schema,
   views: Root,
 });
@@ -66,6 +68,7 @@ const resolvePost = async ({
 };
 
 export const fateServer = createFateServer({
+  complexity: { breadth: 300, complexity: 20_000, depth: 20 },
   context: ({ request }) => createContext({ request }),
   lists: {
     commentSearch: {
@@ -115,6 +118,7 @@ export const fateServer = createFateServer({
       type: 'Comment',
     },
   },
+  maxPageSize,
   mutations: {
     'comment.add': {
       input: z.object({

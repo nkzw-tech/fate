@@ -13,17 +13,21 @@ export const procedure = t.procedure;
 export const middleware = t.middleware;
 export const live = createLiveEventBus();
 
+const maxPageSize = 120;
 export const fate = createPrismaFate<AppContext, typeof procedure>({
+  maxPageSize,
   procedure,
   views: Root,
 });
 
 export const fateServer = createFateServer({
+  complexity: { breadth: 300, complexity: 20_000, depth: 20 },
   context: async ({ adapterContext }): Promise<AppContext> => {
     const { createContext } = await import('./context.ts');
     return createContext({ context: adapterContext as Context });
   },
   live,
+  maxPageSize,
   queries: {
     viewer: {
       resolve: ({

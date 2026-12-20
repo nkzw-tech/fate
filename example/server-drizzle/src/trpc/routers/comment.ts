@@ -50,6 +50,7 @@ export const commentRouter = router({
         });
       }
 
+      const plan = fate.createPlan({ ...input, ctx, view: commentDataView });
       const commentId = await createCommentRecord({
         authorId: ctx.sessionUser.id,
         content: input.content,
@@ -63,12 +64,7 @@ export const commentRouter = router({
         });
       }
 
-      const comment = await fate.resolveById({
-        ctx,
-        id: commentId,
-        input,
-        view: commentDataView,
-      });
+      const comment = await fate.fetchById({ ctx, id: commentId, plan });
       if (!comment) {
         throw new TRPCError({
           code: 'NOT_FOUND',
@@ -76,12 +72,13 @@ export const commentRouter = router({
         });
       }
 
+      const result = await plan.resolve(comment);
       live
         .connection('Post.comments', { id: input.postId })
         .appendNode('Comment', String(comment.id));
       live.update('Post', input.postId, { changed: ['commentCount', 'comments'] });
 
-      return comment as CommentItem & { post?: { commentCount: number } };
+      return result as CommentItem & { post?: { commentCount: number } };
     }),
   delete: procedure
     .input(
@@ -119,20 +116,21 @@ export const commentRouter = router({
         });
       }
 
-      await deleteCommentRecord(input.id);
-
-      if (comment.postId && hasNestedSelection(input.select, 'post')) {
-        const post = await fate.fetchById<PostItem>({
-          ctx,
-          id: comment.postId,
-          plan: fate.createPlan({
+      const postPlan = hasNestedSelection(input.select, 'post')
+        ? fate.createPlan({
             ...getNestedSourceInput(input, 'post'),
             ctx,
             view: postDataView,
-          }),
-        });
+          })
+        : undefined;
+      await deleteCommentRecord(input.id);
 
-        comment.post = post;
+      if (comment.postId && postPlan) {
+        comment.post = await fate.fetchById<PostItem>({
+          ctx,
+          id: comment.postId,
+          plan: postPlan,
+        });
       }
 
       const resolved = (await plan.resolve(comment)) as CommentItem & {

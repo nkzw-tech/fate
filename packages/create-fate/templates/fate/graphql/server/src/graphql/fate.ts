@@ -15,6 +15,7 @@ import {
 export const live = createLiveEventBus();
 
 export const fate = createPrismaSourceAdapter<AppContext>({
+  maxPageSize: 120,
   views: Root,
 });
 

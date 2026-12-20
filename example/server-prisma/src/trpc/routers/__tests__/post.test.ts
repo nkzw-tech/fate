@@ -51,3 +51,26 @@ test('returns pagination metadata for comment connections', async () => {
     }),
   ]);
 });
+
+test('checks root and nested page limits before querying posts', async () => {
+  const findMany = vi.fn().mockResolvedValue([]);
+  const caller = router({ post: postRouter }).createCaller({
+    headers: {},
+    prisma: { post: { findMany } } as never,
+    sessionUser: null,
+  });
+
+  await caller.post.list({ args: { first: 500 }, select: ['id'] });
+  await caller.post.byId({
+    ids: ['post-1'],
+    select: ['comments.id'],
+    selectionArgs: { comments: { last: 500 } },
+  });
+  expect(findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ take: 121 }));
+  expect(findMany).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({
+      select: expect.objectContaining({ comments: expect.objectContaining({ take: -121 }) }),
+    }),
+  );
+});

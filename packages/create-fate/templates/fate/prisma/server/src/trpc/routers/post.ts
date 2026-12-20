@@ -7,7 +7,7 @@ import type {
   PostUpdateArgs,
 } from '../../prisma/prisma-client/models.ts';
 import { createConnectionProcedure } from '../connection.ts';
-import { procedure, router } from '../init.ts';
+import { maxPageSize, procedure, router } from '../init.ts';
 import { postDataView } from '../views.ts';
 
 export const postRouter = router({
@@ -15,6 +15,7 @@ export const postRouter = router({
     const { resolveMany, select } = createResolver({
       ...input,
       ctx,
+      maxPageSize,
       view: postDataView,
     });
     return resolveMany(
@@ -68,6 +69,7 @@ export const postRouter = router({
       const { resolve, select } = createResolver({
         ...input,
         ctx,
+        maxPageSize,
         view: postDataView,
       });
 
@@ -87,6 +89,7 @@ export const postRouter = router({
       const { resolveMany, select } = createResolver({
         ...input,
         ctx,
+        maxPageSize,
         view: postDataView,
       });
       const findOptions: PostFindManyArgs = {
@@ -116,6 +119,7 @@ export const postRouter = router({
         const { resolve, select } = createResolver({
           ...input,
           ctx,
+          maxPageSize,
           view: postDataView,
         });
         const existing = await tx.post.findUnique({

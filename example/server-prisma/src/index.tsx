@@ -5,6 +5,7 @@ import { trpcServer } from '@hono/trpc-server';
 import parseInteger from '@nkzw/core/parseInteger.js';
 import { createHonoFateHandler } from '@nkzw/fate/server';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { auth } from './lib/auth.tsx';
 import { clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
@@ -42,15 +43,17 @@ app.use(
   }),
 );
 
+app.all('/fate/*', createHonoFateHandler(fateServer));
+app.use(bodyLimit({ maxSize: 1_048_576 }));
+
 app.use(
   '/trpc/*',
   trpcServer({
     createContext: (_, context) => createContext({ context }),
+    maxBatchSize: 32,
     router: appRouter,
   }),
 );
-
-app.all('/fate/*', createHonoFateHandler(fateServer));
 
 app.on(['POST', 'GET'], '/api/auth/*', ({ req }) => auth.handler(req.raw));
 

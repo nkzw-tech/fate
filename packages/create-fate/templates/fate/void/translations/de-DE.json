@@ -496,17 +496,6 @@
       ],
       "types": []
     },
-    "1wZr+nxLrq6rpXbZLcu1PQ==": {
-      "description": "CategoryCard: More posts available in this category...",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Weitere Beiträge in dieser Kategorie verfügbar…",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "NSt+vt0wt7Xi+Hq5+soloA==": {
       "description": "CreatePost: Create a Post",
       "tokens": [],

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { defineComponent, h, type PropType } from 'vue';
 import type { ViewRef } from 'vue-fate';
-import { useView } from 'vue-fate';
-import { CategoryPostView, CategoryView, UserView } from '../fateViews.ts';
+import { useListView, useView } from 'vue-fate';
+import { CategoryPosts, CategoryPostView, CategoryView, UserView } from '../fateViews.ts';
 import Badge from './Badge.vue';
+import Button from './Button.vue';
 import Card from './Card.vue';
 import H3 from './H3.vue';
 import Link from './Link.vue';
@@ -14,6 +15,7 @@ const props = defineProps<{
 }>();
 
 const category = useView(CategoryView, () => props.category);
+const [posts, loadNext] = useListView(CategoryPosts, () => category.value?.posts);
 
 const CategoryPost = defineComponent({
   name: 'CategoryPost',
@@ -77,11 +79,9 @@ const CategoryPost = defineComponent({
         <Badge class="text-nowrap" variant="outline">{{ category.postCount }} posts</Badge>
       </div>
       <div class="flex flex-col gap-3">
-        <CategoryPost v-for="{ node } in category.posts?.items ?? []" :key="node.id" :post="node" />
+        <CategoryPost v-for="{ node } in posts" :key="node.id" :post="node" />
       </div>
-      <span v-if="category.posts?.pagination?.hasNext" class="text-sm text-muted-foreground">
-        More posts available in this category...
-      </span>
+      <Button v-if="loadNext" variant="ghost" :action="loadNext">Load more posts</Button>
     </div>
   </Card>
 </template>

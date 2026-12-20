@@ -3,6 +3,7 @@ import { useDeferStream as createGraphQLDeferPlugin } from '@graphql-yoga/plugin
 import { useGraphQLSSE as createGraphQLSSEPlugin } from '@graphql-yoga/plugin-graphql-sse';
 import { createYoga } from 'graphql-yoga';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { csrf } from 'hono/csrf';
 import { Context, createContext } from './graphql/context.tsx';
@@ -27,6 +28,7 @@ app.use(
   }),
 );
 
+app.use(bodyLimit({ maxSize: 1_048_576 }));
 app.on(['POST', 'GET'], '/api/auth/*', ({ req }) => auth.handler(req.raw));
 
 const yoga = createYoga<Context>({

@@ -2,6 +2,7 @@
 import { styleText } from 'node:util';
 import { trpcServer } from '@hono/trpc-server';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { auth } from './lib/auth.ts';
 import { clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
@@ -25,10 +26,13 @@ app.use(
   }),
 );
 
+app.use(bodyLimit({ maxSize: 1_048_576 }));
+
 app.use(
   '/trpc/*',
   trpcServer({
     createContext: (_, context) => createContext({ context }),
+    maxBatchSize: 32,
     router: appRouter,
   }),
 );

@@ -1,8 +1,8 @@
 import {
   createFateServer,
+  createNestedSourcePlan,
   createSourcePlan,
   FateRequestError,
-  getNestedSourceInput,
   hasNestedSelection,
   type SourceInput,
 } from '@nkzw/fate/server';
@@ -34,14 +34,27 @@ type ResolverOptions<Input> = {
 
 type ReadOptions = ResolverOptions<SourceInput>;
 
+const maxPageSize = 120;
 const source = createDrizzleSourceAdapter<AppContext>({
   db,
+  maxPageSize,
   schema,
   views: Root,
 });
 const isDevelopment = import.meta.env.DEV;
 export const fateLive = createVoidFateLive();
 export const { live } = fateLive;
+
+// Comment.post is a summary. Plan the full post read before changing the comment.
+const createCommentPostPlan = (ctx: AppContext, input: SourceInput) =>
+  hasNestedSelection(input.select, 'post')
+    ? createNestedSourcePlan({
+        ctx,
+        field: 'post',
+        input,
+        source: source.getSource(postDataView),
+      })
+    : undefined;
 
 const requireUser = (ctx: AppContext) => {
   if (!ctx.sessionUser) {
@@ -52,6 +65,7 @@ const requireUser = (ctx: AppContext) => {
 };
 
 export const fateServer = createFateServer({
+  complexity: { breadth: 300, complexity: 20_000, depth: 20 },
   context: ({ request }) => createContext({ request }),
   lists: {
     commentSearch: {
@@ -109,6 +123,7 @@ export const fateServer = createFateServer({
         : topic.procedure === 'posts' || topic.procedure === 'Post.comments',
     bus: live,
   },
+  maxPageSize,
   mutations: {
     'comment.add': {
       input: z.object({
@@ -133,6 +148,7 @@ export const fateServer = createFateServer({
           throw new Error('Post not found.');
         }
 
+        const postPlan = createCommentPostPlan(ctx, { select, selectionArgs });
         const commentId = await createCommentRecord({
           authorId: user.id,
           content: input.content,
@@ -157,13 +173,9 @@ export const fateServer = createFateServer({
           throw new Error('Comment not found.');
         }
 
-        if (hasNestedSelection(select, 'post')) {
-          created.post = (await source.resolveById<PostItem>({
-            ctx,
-            id: input.postId,
-            input: getNestedSourceInput({ select, selectionArgs }, 'post'),
-            view: postDataView,
-          })) as PostItem | null;
+        if (postPlan) {
+          const updated = await source.fetchById({ ctx, id: input.postId, plan: postPlan });
+          created.post = updated ? ((await postPlan.resolve(updated)) as PostItem) : null;
         }
 
         live.connection('Post.comments', { id: input.postId }).appendNode('Comment', commentId);
@@ -204,20 +216,15 @@ export const fateServer = createFateServer({
 
         assertCanDeleteComment(existing, ctx.sessionUser);
 
+        const postPlan = createCommentPostPlan(ctx, { select, selectionArgs });
         await deleteCommentRecord(input.id);
 
-        if (existing.postId && hasNestedSelection(select, 'post')) {
-          const post = await source.fetchById<PostItem>({
+        if (existing.postId && postPlan) {
+          existing.post = await source.fetchById<PostItem>({
             ctx,
             id: existing.postId,
-            plan: createSourcePlan({
-              ...getNestedSourceInput({ select, selectionArgs }, 'post'),
-              ctx,
-              source: source.getSource(postDataView),
-            }),
+            plan: postPlan,
           });
-
-          existing.post = post;
         }
 
         const resolved = (await plan.resolve(existing)) as CommentItem & {

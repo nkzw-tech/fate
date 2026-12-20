@@ -3,7 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import type { CommentFindManyArgs, CommentSelect } from '../../prisma/prisma-client/models.ts';
 import { createConnectionProcedure } from '../connection.ts';
-import { procedure, router } from '../init.ts';
+import { maxPageSize, procedure, router } from '../init.ts';
 import type { CommentItem } from '../views.ts';
 import { commentDataView } from '../views.ts';
 
@@ -60,6 +60,7 @@ export const commentRouter = router({
       const { resolve, select } = createResolver({
         ...input,
         ctx,
+        maxPageSize,
         view: commentDataView,
       });
 
@@ -78,6 +79,7 @@ export const commentRouter = router({
     const { resolveMany, select } = createResolver({
       ...input,
       ctx,
+      maxPageSize,
       view: commentDataView,
     });
     return await resolveMany(
@@ -112,6 +114,7 @@ export const commentRouter = router({
       const { resolve, select } = createResolver({
         ...input,
         ctx,
+        maxPageSize,
         view: commentDataView,
       });
 
@@ -153,6 +156,7 @@ export const commentRouter = router({
       const { resolveMany, select } = createResolver({
         ...input,
         ctx,
+        maxPageSize,
         view: commentDataView,
       });
       const findOptions: CommentFindManyArgs = {

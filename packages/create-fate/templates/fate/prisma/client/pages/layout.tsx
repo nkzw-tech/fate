@@ -36,6 +36,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                 ...init,
                 credentials: userId ? 'include' : undefined,
               }),
+            maxItems: 32,
             url: `${env('SERVER_URL')}/trpc`,
           }),
         ],

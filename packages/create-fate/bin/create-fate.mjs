@@ -469,6 +469,7 @@ const vueTransportConfigs = {
           ...init,
           credentials: 'include',
         }),
+      maxItems: 32,
       url: \`\${env('SERVER_URL')}/trpc\`,
     }),
   ],

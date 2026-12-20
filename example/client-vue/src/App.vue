@@ -35,6 +35,7 @@ const fate = computed(() => {
             ...init,
             credentials: userId ? 'include' : undefined,
           }),
+        maxItems: 32,
         url: `${env('SERVER_URL')}/trpc`,
       }),
     ],

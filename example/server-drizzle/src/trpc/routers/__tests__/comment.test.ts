@@ -23,6 +23,7 @@ vi.mock('../../init.ts', async () => {
       createPlan: vi.fn(({ view, ...options }) =>
         createResolver({
           ...options,
+          maxPageSize: 120,
           view: view === postDataView ? postDataView : commentDataView,
         }),
       ),
@@ -96,4 +97,21 @@ test('delete returns the post relation after the comment has been removed', asyn
       title: 'Post title',
     },
   });
+});
+
+test('checks the nested post page before deleting the comment', async () => {
+  fetchById.mockResolvedValueOnce({ authorId: 'user-1', id: 'comment-1', postId: 'post-1' });
+  const caller = router({ comment: commentRouter }).createCaller({
+    db: {} as never,
+    headers: {},
+    sessionUser: { id: 'user-1', role: '', username: 'user-1' },
+  });
+  await expect(
+    caller.comment.delete({
+      id: 'comment-1',
+      select: ['post.comments.id'],
+      selectionArgs: { 'post.comments': { first: -1 } },
+    }),
+  ).rejects.toThrow('Invalid pagination arguments.');
+  expect(deleteCommentRecord).not.toHaveBeenCalled();
 });

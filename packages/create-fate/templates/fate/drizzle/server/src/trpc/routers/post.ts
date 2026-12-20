@@ -37,6 +37,7 @@ export const postRouter = router({
         });
       }
 
+      const plan = fate.createPlan({ ...input, ctx, view: postDataView });
       const updated = await likePostRecord(input.id);
       if (!updated) {
         throw new TRPCError({
@@ -45,12 +46,7 @@ export const postRouter = router({
         });
       }
 
-      const post = await fate.resolveById({
-        ctx,
-        id: input.id,
-        input,
-        view: postDataView,
-      });
+      const post = await fate.fetchById({ ctx, id: input.id, plan });
       if (!post) {
         throw new TRPCError({
           code: 'NOT_FOUND',
@@ -58,9 +54,10 @@ export const postRouter = router({
         });
       }
 
+      const result = await plan.resolve(post);
       live.update('Post', input.id, { changed: ['likes'] });
 
-      return post as Post;
+      return result as Post;
     }),
   unlike: procedure
     .input(
@@ -71,6 +68,7 @@ export const postRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      const plan = fate.createPlan({ ...input, ctx, view: postDataView });
       const updated = await unlikePostRecord(input.id);
       if (!updated) {
         throw new TRPCError({
@@ -79,12 +77,7 @@ export const postRouter = router({
         });
       }
 
-      const post = await fate.resolveById({
-        ctx,
-        id: input.id,
-        input,
-        view: postDataView,
-      });
+      const post = await fate.fetchById({ ctx, id: input.id, plan });
       if (!post) {
         throw new TRPCError({
           code: 'NOT_FOUND',
@@ -92,8 +85,9 @@ export const postRouter = router({
         });
       }
 
+      const result = await plan.resolve(post);
       live.update('Post', input.id, { changed: ['likes'] });
 
-      return post as Post;
+      return result as Post;
     }),
 });

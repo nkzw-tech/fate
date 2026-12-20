@@ -15,19 +15,23 @@ export const procedure = t.procedure;
 export const middleware = t.middleware;
 export const live = createLiveEventBus();
 
+const maxPageSize = 120;
 export const fate = createDrizzleFate<AppContext, typeof procedure>({
   db,
+  maxPageSize,
   procedure,
   schema,
   views: Root,
 });
 
 export const fateServer = createFateServer<AppContext>({
+  complexity: { breadth: 300, complexity: 20_000, depth: 20 },
   context: async ({ adapterContext }) => {
     const { createContext } = await import('./context.ts');
     return createContext({ context: adapterContext as Context });
   },
   live,
+  maxPageSize,
   queries: {
     viewer: {
       resolve: ({

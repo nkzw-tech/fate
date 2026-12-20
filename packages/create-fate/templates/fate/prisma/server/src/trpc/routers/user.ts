@@ -3,7 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { auth } from '../../lib/auth.ts';
 import type { UserFindUniqueArgs } from '../../prisma/prisma-client/models.ts';
-import { procedure, router } from '../init.ts';
+import { maxPageSize, procedure, router } from '../init.ts';
 import { userDataView } from '../views.ts';
 
 export const userRouter = router({
@@ -30,6 +30,7 @@ export const userRouter = router({
       const { resolve, select } = createResolver({
         ...input,
         ctx,
+        maxPageSize,
         view: userDataView,
       });
 
@@ -60,6 +61,7 @@ export const userRouter = router({
       const { resolve, select } = createResolver({
         ...input,
         ctx,
+        maxPageSize,
         view: userDataView,
       });
 
