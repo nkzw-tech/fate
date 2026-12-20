@@ -1,3 +1,7 @@
+import { GraphQLRequestError } from './graphql-error.ts';
+import { isTransientStatus, type liveRetryGroup } from './live-retry.ts';
+import { FateHTTPError } from './protocol.ts';
+
 const liveMaxPendingEvents = 1000;
 // Keep event order while a follow-up read is pending. A single recovery read
 // (or list invalidation) replaces a backlog the subscriber can't keep up with.
@@ -5,12 +9,13 @@ export const createLiveEventQueue = <Event>(
   deliver: (event: Event, signal: AbortSignal) => Promise<void> | void,
   recover: (signal: AbortSignal) => Promise<void> | void,
   onError: (error: unknown) => void,
+  retries: ReturnType<typeof liveRetryGroup>,
 ) => {
   let pending: Array<Event> = [];
   let recoveryPending = false;
   let recoveryFailed = false;
   let current: AbortController | undefined;
-  const drain = async (controller: AbortController) => {
+  const drain = async (controller: AbortController, retry = false) => {
     const { signal } = controller;
     try {
       while (!signal.aborted && (recoveryPending || pending.length)) {
@@ -25,6 +30,16 @@ export const createLiveEventQueue = <Event>(
           if (!signal.aborted) {
             // The connector has already advanced its cursor, even if the refresh failed.
             recoveryFailed ||= recovering;
+            if (
+              recovering &&
+              // Fetch failures and application bugs can both throw TypeError.
+              ((!retry && error instanceof TypeError) ||
+                ((error instanceof FateHTTPError || error instanceof GraphQLRequestError) &&
+                  error.status !== undefined &&
+                  isTransientStatus(error.status)))
+            ) {
+              retries.schedule(retryRecovery);
+            }
             onError(error);
           }
         }
@@ -38,12 +53,16 @@ export const createLiveEventQueue = <Event>(
   const reset = () => {
     pending = [];
     recoveryPending = false;
-    recoveryFailed = false;
+    if (recoveryFailed) {
+      retries.cancel(retryRecovery);
+      recoveryFailed = false;
+    }
     const previous = current;
     current = undefined;
     previous?.abort();
   };
-  const scheduleRecovery = () => {
+  const retryRecovery = () => scheduleRecovery(true);
+  const scheduleRecovery = (retry = false) => {
     if (recoveryPending) {
       return;
     }
@@ -53,7 +72,7 @@ export const createLiveEventQueue = <Event>(
     recoveryPending = true;
     const controller = new AbortController();
     current = controller;
-    queueMicrotask(() => void drain(controller));
+    queueMicrotask(() => void drain(controller, retry));
   };
   return {
     get busy() {

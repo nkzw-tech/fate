@@ -27,7 +27,7 @@ afterEach(() => {
 const waitFor = (assertion: () => void) => vi.waitFor(assertion, { interval: 5 });
 
 /** The real graphql-sse client and a GraphQL server in its single connection mode. */
-const createPostApp = async (hold: boolean | 'list' | 'read' = false) => {
+const createPostApp = async (hold: boolean | 'list' | 'read' = false, failure?: number) => {
   const operations: Array<string> = [];
   let aborted = 0;
 
@@ -84,6 +84,9 @@ const createPostApp = async (hold: boolean | 'list' | 'read' = false) => {
       return new Response(null, { status: 202 });
     }
     reads++;
+    if (failure && reads === 2) {
+      return new Response('Read failed', { status: failure });
+    }
     operations.push([...query.matchAll(/(nodes|posts)\(/g)].map((m) => m[1]).join(','));
 
     const data: Record<string, unknown> = {};
@@ -177,6 +180,25 @@ test('a GraphQL live list catches up on an item added while it was offline', asy
   const app = await createPostApp();
   await app.reconnect(() => app.addPost('2'));
   await waitFor(() => expect(app.listed()).toEqual(['1', '2']));
+});
+
+test('a transient catch-up failure retries the reads together without reopening the stream', async () => {
+  const app = await createPostApp(false, 502);
+  await app.reconnect(() => {
+    app.addPost('2');
+    app.rename('Published');
+  });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(app.title()).toBe('Published');
+  expect(app.listed()).toEqual(['1', '2']);
+  expect(app.stats()).toMatchObject({ reads: 3, registrations: 4, tokens: 2 });
+});
+
+test('a refused catch-up read is not retried', async () => {
+  const app = await createPostApp(false, 403);
+  await app.reconnect();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(app.stats()).toMatchObject({ reads: 2, registrations: 4, tokens: 2 });
 });
 
 test('waits for subscription registration before catch-up', async () => {

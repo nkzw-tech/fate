@@ -42,7 +42,13 @@ const mountPost = ({ authorized = true, failedSubscribes = 0 } = {}) => {
       ]),
     },
   });
-  const requests = { failedStreams: 0, failedSubscribes, streams: 0, subscribes: 0 };
+  const requests = {
+    failedReads: 0,
+    failedStreams: 0,
+    failedSubscribes,
+    streams: 0,
+    subscribes: 0,
+  };
   let endStream: () => void;
 
   class BrowserEventSource extends EventTarget {
@@ -107,7 +113,7 @@ const mountPost = ({ authorized = true, failedSubscribes = 0 } = {}) => {
       fetch: async (url, init) => {
         const request = new Request(url, init);
         if (!request.url.endsWith('/live')) {
-          return server.handleRequest(request);
+          return requests.failedReads-- > 0 ? badGateway() : server.handleRequest(request);
         }
         requests.subscribes++;
         return requests.failedSubscribes-- > 0 ? badGateway() : server.handleLiveRequest(request);
@@ -117,9 +123,10 @@ const mountPost = ({ authorized = true, failedSubscribes = 0 } = {}) => {
     types: [{ type: 'Post' }],
   });
   client.write('Post', { id: '1', title }, new Set(['title']));
-  client.subscribeLiveView(PostView, client.ref<Post>('Post', '1', PostView));
+  const dispose = client.subscribeLiveView(PostView, client.ref<Post>('Post', '1', PostView));
 
   return {
+    dispose,
     dropStream: () => endStream(),
     onLiveError,
     requests,
@@ -137,7 +144,11 @@ const expectLiveUpdate = async (post: ReturnType<typeof mountPost>, title: strin
   expect(post.title()).toBe(title);
 };
 
-const dropAndRecover = async (failures: { failedStreams?: number; failedSubscribes?: number }) => {
+const dropAndRecover = async (failures: {
+  failedReads?: number;
+  failedStreams?: number;
+  failedSubscribes?: number;
+}) => {
   const post = mountPost();
   await vi.advanceTimersByTimeAsync(100);
   await expectLiveUpdate(post, 'Live');
@@ -159,6 +170,23 @@ test('a mounted live view recovers after one reconnect is answered with a 502', 
 
 test('a mounted live view recovers after one resubscribe request fails', () =>
   dropAndRecover({ failedSubscribes: 1 }));
+
+test('a mounted live view retries a failed catch-up read after resubscribing', () =>
+  dropAndRecover({ failedReads: 1 }));
+
+test('unmounting after a failed catch-up cancels the retry', async () => {
+  const post = mountPost();
+  await vi.advanceTimersByTimeAsync(100);
+  post.requests.failedReads = 2;
+  post.dropStream();
+  await vi.advanceTimersByTimeAsync(100);
+  post.update('Changed while disconnected');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(post.requests.failedReads).toBe(1);
+  post.dispose();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(post.requests.failedReads).toBe(1);
+});
 
 test('a live view recovers after its first subscribe request fails', async () => {
   const post = mountPost({ failedSubscribes: 1 });

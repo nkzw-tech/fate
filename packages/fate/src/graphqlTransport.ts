@@ -19,7 +19,7 @@ import {
   type GraphQLByIdConfig,
 } from './graphqlSchema.ts';
 import { createLiveEventQueue } from './live-event-queue.ts';
-import { liveRetry, isTransientStatus } from './live-retry.ts';
+import { liveRetryGroup, isTransientStatus } from './live-retry.ts';
 import {
   isNormalizationRead,
   registerNormalizationTransport,
@@ -1405,13 +1405,7 @@ export function createGraphQLTransport<
     };
     // graphql-sse retries operations independently, even in single connection
     // mode. Restart interrupted subscriptions together on one shared stream.
-    const interrupted = new Set<() => void>();
-    const retries = liveRetry(() => {
-      for (const resume of interrupted) {
-        resume();
-      }
-      interrupted.clear();
-    });
+    const retries = liveRetryGroup();
     const subscribeLive = <Data extends LiveEntityPayload | LiveConnectionPayload>(
       query: string,
       field: string,
@@ -1438,9 +1432,7 @@ export function createGraphQLTransport<
         }
         disposed = true;
         reset();
-        if (interrupted.delete(restart) && !interrupted.size) {
-          retries.cancel();
-        }
+        retries.cancel(restart);
         unsubscribe?.();
         // graphql-sse cannot finish unsubscribing until its pending GET settles.
         if (--readers === 0) {
@@ -1456,8 +1448,7 @@ export function createGraphQLTransport<
           return;
         }
         reset();
-        interrupted.add(restart);
-        retries.schedule();
+        retries.schedule(restart);
       };
       const restart = () => start(true);
       const start = (recover = false) =>
@@ -1467,7 +1458,7 @@ export function createGraphQLTransport<
               return;
             }
             if (recover && handlers.onRecover) {
-              queue ??= createLiveEventQueue(deliver, handlers.onRecover, report);
+              queue ??= createLiveEventQueue(deliver, handlers.onRecover, report, retries);
               recoveryId = ++nextRecovery;
               pending.set(recoveryId, queue);
             }

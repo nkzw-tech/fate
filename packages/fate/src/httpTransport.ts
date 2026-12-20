@@ -2,7 +2,7 @@ import type { FieldError } from './error-boundary.ts';
 import { readErrorResponse } from './error-response.ts';
 import { getPartial, isFieldError, partialError } from './field-errors.ts';
 import { createLiveEventQueue } from './live-event-queue.ts';
-import { liveRetry, isTransientStatus } from './live-retry.ts';
+import { liveRetry, liveRetryGroup, isTransientStatus } from './live-retry.ts';
 import { createLiveSelection } from './liveSelection.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
 import type {
@@ -497,6 +497,7 @@ export function createHTTPTransport<
   };
 
   if (liveEnabled) {
+    const recoveryRetries = liveRetryGroup(liveRetryMs);
     const liveSubscriptions = new Map<string, LiveSubscription>();
     const reportError = (error: unknown) => {
       for (const subscription of new Set(liveSubscriptions.values())) {
@@ -852,6 +853,7 @@ export function createHTTPTransport<
                 (message) => deliverNativeMessage(subscription, message),
                 subscription.recover,
                 (error) => reportSubscriptionError(subscription, error),
+                recoveryRetries,
               ));
               queue.recover();
             }
@@ -1206,6 +1208,7 @@ export function createHTTPTransport<
         },
         subscription.recover,
         (error) => reportSubscriptionError(subscription, error),
+        recoveryRetries,
       );
       const filter = createLiveSelection(subscription.select);
       return subscribeTopics<LiveEntityPayload>(
@@ -1345,8 +1348,11 @@ export function createHTTPTransport<
           }
         });
       };
-      const events = createLiveEventQueue(deliverEvent, subscription.recover, (error) =>
-        reportSubscriptionError(subscription, error),
+      const events = createLiveEventQueue(
+        deliverEvent,
+        subscription.recover,
+        (error) => reportSubscriptionError(subscription, error),
+        recoveryRetries,
       );
       const handleEvent = (event: VoidLiveClientEvent) => {
         if (isActive()) {
