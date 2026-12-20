@@ -2,7 +2,7 @@ import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { z } from 'zod';
 import { singleSource } from '../../__tests__/fixtures/single-source.ts';
 import { createFateServerTypes } from '../context.ts';
-import { createResolver, dataView, list, memo, resolver } from '../dataView.ts';
+import { createResolver, dataView, field, list, memo, resolver } from '../dataView.ts';
 import { createSourceRegistry } from '../executor.ts';
 import { createFateServer, type FateServer } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
@@ -411,3 +411,42 @@ test('aliases with the same raw arguments respect different dynamic column selec
   ]);
   expect(calls).toHaveBeenCalledTimes(2);
 });
+test.each([false, true])(
+  'validates a memo input at its computed prefix before writing (async: %s)',
+  async (asyncSchema) => {
+    const parse = vi.fn((value: unknown) => {
+      const parsed = z.object({ name: z.string() }).parse(value);
+      return asyncSchema ? Promise.resolve(parsed) : parsed;
+    });
+    const view = dataView<{ id: string; profile: { name: string } }>('User')({
+      id: true,
+      label: memo({ resolve: (_, { name }) => name, select: { name: field('profile.name') } }),
+      profile: resolver({ args: { parse }, resolve: (_, _ctx, args) => args }),
+    });
+    const write = vi.fn();
+    const server = createFateServer({
+      mutations: {
+        save: {
+          resolve: ({ select, selectionArgs }) => {
+            write();
+            return createResolver({ select, selectionArgs, view }).resolve({
+              id: 'u',
+              profile: { name: 'stored' },
+            });
+          },
+          type: 'User',
+        },
+      },
+      roots: { users: list(view) },
+      sources: { getSource: singleSource({ id: 'id', view }), registry: new Map() },
+    });
+    const op = { kind: 'mutation', name: 'save', select: ['label'] };
+    expect(await read(server, op)).toMatchObject([{ error: { code: 'VALIDATION_ERROR' } }]);
+    expect(write).not.toHaveBeenCalled();
+    expect(
+      await read(server, { ...op, selectionArgs: { profile: { name: 'Ada' } } }),
+    ).toMatchObject([{ data: { label: 'Ada' } }]);
+    expect(write).toHaveBeenCalledOnce();
+    expect(parse).toHaveBeenCalledTimes(2);
+  },
+);

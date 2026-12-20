@@ -197,8 +197,8 @@ function walkSelection(
           budget?.charge?.(0);
         }
         // A scalar on one member can be a relationship on another. Only
-        // execute its schema and dependencies when the field itself is selected.
-        if (child.computeds && end < 0) {
+        // run it for an explicit leaf or a memo reading through its value.
+        if (child.computeds && (implicit || end < 0)) {
           const views = child.computeds;
           child.computeds = undefined;
           const name = schemaField(key);
@@ -209,9 +209,10 @@ function walkSelection(
               (isComputedField(field) || isResolverField(field)) &&
               field.args !== undefined
             ) {
-              let schemas = fields.get(path);
+              const key = end < 0 ? path : path.slice(0, end);
+              let schemas = fields.get(key);
               if (!schemas) {
-                fields.set(path, (schemas = new Map()));
+                fields.set(key, (schemas = new Map()));
               }
               schemas.set(view.fields, field.args);
             }
