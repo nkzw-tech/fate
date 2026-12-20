@@ -382,6 +382,7 @@ test('whole relationship dependencies must select fields instead of exposing ref
           Item: {
             defaults: () => ({ person: { id: 'p', name: 'Ada' } }),
             view: dataView<{ person: { id: string; name: string } }>('Item')({
+              // @ts-expect-error Exercise the runtime check for JavaScript callers.
               label: memo({
                 resolve: (_item: { person: { name: string } }, { person }) => person.name,
                 select: { person: true },

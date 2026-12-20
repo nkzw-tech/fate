@@ -536,7 +536,10 @@ const assignPath = <Context>(
 
     if (rest.length === 0) {
       if (ancestors) {
-        throw new Error(`fate: Select a field on memo dependency '${nextPath}'.`);
+        const [owner, name] = ancestors.at(-1)!;
+        throw new Error(
+          `fate: Memo '${owner.typeName}.${name}' must select a field on '${nextPath}' instead of the whole relation.`,
+        );
       }
       selectedPaths.add(nextPath);
       return;

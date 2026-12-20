@@ -202,6 +202,42 @@ export const getDataViewListOptions = <Item extends AnyRecord>(
 ): DataViewListOptions | undefined =>
   (view as DataView<Item> & DataViewInternals<Item>)[dataViewListOptionsKey];
 
+type RelationFields<Field> =
+  Field extends ReferenceField<infer View>
+    ? ViewFieldConfig<View>
+    : Field extends DataView<any>
+      ? ViewFieldConfig<Field>
+      : unknown;
+
+// Only follow paths present in the memo. Walking the schema itself would
+// recurse indefinitely on self-referential views.
+type WholeRelation<Fields, Path extends string> = string extends Path
+  ? false
+  : Path extends `${infer Key}.${infer Tail}`
+    ? Key extends keyof Fields
+      ? WholeRelation<RelationFields<Fields[Key]>, Tail>
+      : false
+    : Path extends keyof Fields
+      ? Fields[Path] extends DataView<any> | ReferenceField | OwnerList
+        ? true
+        : false
+      : false;
+
+type RelationDependency<Fields, Input> =
+  Input extends FieldSelection<infer Path>
+    ? WholeRelation<Fields, Path> extends true
+      ? Path
+      : never
+    : never;
+
+type CheckMemoFields<Fields> = {
+  [Key in keyof Fields]: Fields[Key] extends { kind: 'computed'; select?: infer S }
+    ? [RelationDependency<Fields, S[keyof S]>] extends [never]
+      ? unknown
+      : `Select a field on '${RelationDependency<Fields, S[keyof S]>}' instead of the whole relation`
+    : unknown;
+};
+
 /**
  * Declares a server data view that exposes an object's available fields to the client.
  *
@@ -212,7 +248,9 @@ export const getDataViewListOptions = <Item extends AnyRecord>(
  * });
  */
 export function dataView<Item extends AnyRecord>(typeName: string) {
-  return <Fields extends DataViewConfig<Item>>(fields: Fields): DefinedDataView<Item, Fields> => {
+  return <Fields extends DataViewConfig<Item>>(
+    fields: Fields & CheckMemoFields<NoInfer<Fields>>,
+  ): DefinedDataView<Item, Fields> => {
     if (typeof process !== 'undefined' && process.env.NODE_ENV === 'development') {
       for (const name of Object.keys(fields)) {
         // Recursive views use getters to refer to fields declared later.

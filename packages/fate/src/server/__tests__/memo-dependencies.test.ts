@@ -502,3 +502,25 @@ test('reference planning detects a cycle through a list cursor dependency', () =
   });
   expect(() => createViewPlan({ select: ['label'], view })).toThrow(/Circular memo dependency/);
 });
+
+test('whole relations are rejected at declaration and while planning untyped memos', () => {
+  const post = dataView<Post>('Post')({
+    author: userView,
+    // @ts-expect-error An embedded record requires a field selection.
+    byline: memo({ resolve: (_: Post, { author }) => author.name, select: { author: true } }),
+    id: true,
+  });
+  const view = dataView<{ post: Post; posts: Array<Post> }>('Feed')({
+    // @ts-expect-error A field path cannot end on an embedded relation.
+    author: memo({ resolve: vi.fn(), select: { owner: field('post.author') } }),
+    link: reference(post),
+    // @ts-expect-error Traversing a reference still requires a leaf field.
+    linked: memo({ resolve: vi.fn(), select: { author: field('link.author') } }),
+    // @ts-expect-error Lists also require a field selection.
+    names: memo({ resolve: vi.fn(), select: { posts: true } }),
+    post,
+    posts: list(post),
+  });
+  expect(() => createViewPlan({ select: ['byline'], view: post })).toThrow(/Post.byline.*author/);
+  expect(() => createViewPlan({ select: ['names'], view })).toThrow(/Feed.names.*posts/);
+});
