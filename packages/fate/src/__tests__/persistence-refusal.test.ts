@@ -351,3 +351,22 @@ test.each([
     expect(session.getSnapshot().mutations).toHaveLength(0);
   }
 });
+
+test('a committed result that JSON cannot hold does not block the next mutation', async () => {
+  const { edit, receipts, resolve, responses } = await setup();
+  resolve.mockImplementationOnce(({ input }) => ({
+    ...input,
+    __typename: 'Note' as const,
+    size: BigInt(5_000_000_000),
+  }));
+  const first = edit('1');
+  await first.locallyPersisted;
+  const second = edit('2');
+
+  await waitFor(() => expect(second.settled).toHaveBeenCalledOnce());
+  await expect(first.pending).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+  await expect(second.pending).resolves.toMatchObject({ result: { id: '2' } });
+  expect(receipts.size).toBe(2);
+  expect(responses).toHaveLength(2);
+  expect(resolve).toHaveBeenCalledTimes(2);
+});

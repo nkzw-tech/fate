@@ -371,14 +371,13 @@ const resultValue = (result: FateOperationResult, operation?: FateOperation): un
     issues: result.error.issues,
   });
   if (
-    result.fieldErrors?.length &&
     result.error.code === 'INTERNAL_ERROR' &&
-    (operation?.kind !== 'mutation' || result.committed)
+    (operation?.kind === 'mutation' ? result.committed : result.fieldErrors?.length)
   ) {
     throw partialError(error, {
       committed: operation?.kind === 'mutation',
       data: result.data,
-      errors: result.fieldErrors,
+      errors: result.fieldErrors ?? [],
     });
   }
   throw error;

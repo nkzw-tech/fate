@@ -1093,6 +1093,12 @@ export function createFateServer<
     return toProtocolError(error);
   };
 
+  // A serializer can itself throw an error with non-JSON details.
+  const encodingFailure = (error: unknown, operation: ServerOperation) => {
+    report(error, operation);
+    return { code: 'INTERNAL_ERROR', message: 'Internal server error.' } as const;
+  };
+
   const getContext = async (request: Request, adapterContext?: AdapterContext): Promise<Context> =>
     context ? await context({ adapterContext, request }) : (undefined as Context);
 
@@ -1491,11 +1497,7 @@ export function createFateServer<
     return { expiresAt, key, signal };
   };
 
-  const sendLiveMessage = (
-    connection: LiveConnection<Context>,
-    message: FateLiveMessage,
-    eventId?: string,
-  ) => {
+  const sendLiveMessage = (connection: LiveConnection<Context>, message: string) => {
     if (connection.closed || !connection.controller) {
       return;
     }
@@ -1505,7 +1507,7 @@ export function createFateServer<
       return;
     }
     try {
-      const payload = encoder.encode(sse(message, report, eventId));
+      const payload = encoder.encode(message);
       // A read can outlive its session even before the timer gets a turn.
       if (isActive(connection)) {
         connection.controller.enqueue(payload);
@@ -1539,7 +1541,7 @@ export function createFateServer<
     const queue = (connection.queue ??= createQueue({
       finish: (item) => finishLiveSubscription(connection, item.operation.id, item.subscription),
       resolve: (item) => resolveLiveItem(connection, item),
-      send: (message, eventId) => sendLiveMessage(connection, message, eventId),
+      send: (message) => sendLiveMessage(connection, message),
       writable: () => !connection.closed && (connection.controller?.desiredSize ?? 0) > 0,
     }));
     if (queue.size >= liveMaxQueueSize) {
@@ -1567,7 +1569,7 @@ export function createFateServer<
   const resolveLiveItem = async (
     connection: LiveConnection<Context>,
     item: LiveQueueItem,
-  ): Promise<FateLiveMessage | undefined> => {
+  ): Promise<string | undefined> => {
     try {
       if (item.kind === 'error') {
         throw item.error;
@@ -1603,18 +1605,26 @@ export function createFateServer<
         if (item.subscription.controller.signal.aborted) {
           return;
         }
-        return {
-          event: livePayload(event, capture ? capture.collect(data) : data, select ?? undefined),
-          id: operation.id,
-          kind: 'next',
-        };
+        return sse(
+          {
+            event: livePayload(event, capture ? capture.collect(data) : data, select ?? undefined),
+            id: operation.id,
+            kind: 'next',
+          },
+          report,
+          event.eventId,
+        );
       }
 
       const { event, operation } = item;
       const root = rootLists.get(operation.procedure);
       if ((root && 'views' in root) || ownerLists?.has(operation.procedure)) {
         // Membership is decided by the list query in the subscriber's context.
-        return { event: { type: 'invalidate' }, id: operation.id, kind: 'connection' };
+        return sse(
+          { event: { type: 'invalidate' }, id: operation.id, kind: 'connection' },
+          report,
+          event.eventId,
+        );
       }
       const nodeType = event.nodeType ?? operation.type;
       const source = nodeType ? sourcesByType.get(nodeType) : null;
@@ -1654,18 +1664,24 @@ export function createFateServer<
         );
       }
 
-      return {
-        event: liveConnectionPayload(event, capture ? capture.collect(node) : node),
-        id: operation.id,
-        kind: 'connection',
-      };
+      return sse(
+        {
+          event: liveConnectionPayload(event, capture ? capture.collect(node) : node),
+          id: operation.id,
+          kind: 'connection',
+        },
+        report,
+        event.eventId,
+      );
     } catch (error) {
       if (!item.subscription.controller.signal.aborted) {
-        return {
-          error: operationError(error, item.operation),
-          id: item.operation.id,
-          kind: 'error',
-        };
+        const { operation } = item;
+        const id = operation.id;
+        try {
+          return sse({ error: operationError(error, operation), id, kind: 'error' }, report);
+        } catch (error_) {
+          return sse({ error: encodingFailure(error_, operation), id, kind: 'error' }, report);
+        }
       }
     }
   };
@@ -2062,21 +2078,25 @@ export function createFateServer<
           ? { batchByIds: body.operations.length > 1, ctx, registry: sources.registry }
           : undefined;
         const results = await Promise.all(
-          body.operations.map(async (operation, index) =>
-            operationResult(
-              operation,
-              receipts?.[index] ?? (await executeOperation(operation, ctx, scope)),
-            ),
-          ),
+          body.operations.map(async (operation, index) => {
+            const result = receipts?.[index] ?? (await executeOperation(operation, ctx, scope));
+            try {
+              return JSON.stringify(operationResult(operation, result));
+            } catch (error) {
+              return JSON.stringify({
+                ...(operation.kind === 'mutation' &&
+                  (result.ok || result.committed) && { committed: true }),
+                error: encodingFailure(error, operation),
+                id: operation.id,
+                ok: false,
+              } satisfies FateOperationResult);
+            }
+          }),
         );
 
-        return Response.json(
-          {
-            results,
-            version: 4,
-          } satisfies FateProtocolResponse,
-          { headers: jsonHeaders },
-        );
+        return new Response(`{"results":[${results.join(',')}],"version":4}`, {
+          headers: jsonHeaders,
+        });
       } catch (error) {
         const protocolError = operationError(error);
         return Response.json(

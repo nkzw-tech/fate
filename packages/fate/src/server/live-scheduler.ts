@@ -1,7 +1,6 @@
 import { keyPart } from '../key.ts';
 import type { createLiveSelection } from '../liveSelection.ts';
 import type {
-  FateLiveMessage,
   FateLiveSubscribeOperation,
   FateLiveConnectionSubscribeOperation,
 } from '../protocol.ts';
@@ -53,8 +52,8 @@ export type LiveQueueItem = {
 
 type Delivery = {
   finish: (item: LiveQueueItem) => void;
-  resolve: (item: LiveQueueItem) => Promise<FateLiveMessage | undefined>;
-  send: (message: FateLiveMessage, eventId?: string) => void;
+  resolve: (item: LiveQueueItem) => Promise<string | undefined>;
+  send: (message: string) => void;
   writable: () => boolean;
 };
 
@@ -87,7 +86,7 @@ export function createLiveScheduler(maxConcurrentReads: number) {
     const memberships = new Map<string, MembershipQueue>();
     const groups = new Map<string, Set<LiveQueueItem>>();
     const running = new Set<LiveQueueItem>();
-    const buffered = new Map<LiveQueueItem, FateLiveMessage>();
+    const buffered = new Map<LiveQueueItem, string>();
     let queued = 0;
 
     // Different projections can write to the same record or reorder the
@@ -183,15 +182,12 @@ export function createLiveScheduler(maxConcurrentReads: number) {
         schedule();
       }
     };
-    const complete = (item: LiveQueueItem, message?: FateLiveMessage) => {
+    const complete = (item: LiveQueueItem, message?: string) => {
       running.delete(item);
       if (!item.subscription.controller.signal.aborted) {
         release(item);
         if (message) {
-          send(
-            message,
-            item.kind === 'error' || message.kind === 'error' ? undefined : item.event.eventId,
-          );
+          send(message);
         }
       }
     };
