@@ -7,6 +7,7 @@ import { GraphQLRequestError } from '../graphql-error.ts';
 import { createGraphQLTransport } from '../graphqlTransport.ts';
 import { mutation } from '../mutation.ts';
 import type { MutationIdentity, PersistenceSession } from '../persistence-types.ts';
+import { persistenceEntrySize } from '../persistence-utils.ts';
 import { createPersistence, type PersistenceStorage } from '../persistence.ts';
 import { FateRequestError } from '../protocol.ts';
 import { toEntityId } from '../ref.ts';
@@ -1483,6 +1484,45 @@ test('the size budget rejects new durable work before optimism or delivery', asy
   expect(mutate).not.toHaveBeenCalled();
   expect(client.store.read(noteId)).toBeUndefined();
   expect(session.getSnapshot().mutations).toHaveLength(0);
+});
+
+const savedBytes = async (storage: PersistenceStorage) =>
+  (await storage.scan('')).reduce(
+    (total, { key, value }) => total + persistenceEntrySize(key, value),
+    0,
+  );
+
+test('initial cache metadata includes the account generation in the size budget', async () => {
+  const first = setup();
+  await first.session.ready;
+  const maxBytes = (await savedBytes(first.storage)) - 1;
+  const constrained = setup({ maxBytes });
+  await constrained.session.ready;
+  expect(await savedBytes(constrained.storage)).toBeLessThanOrEqual(maxBytes);
+});
+
+test('reopening under a smaller budget drops cache metadata that no longer fits', async () => {
+  const first = setup();
+  await first.session.ready;
+  const maxBytes = (await savedBytes(first.storage)) - 1;
+  first.session.dispose();
+  const reopened = setup({ maxBytes, storage: first.storage });
+  await reopened.session.ready;
+  await reopened.session.flush();
+  expect(await savedBytes(first.storage)).toBeLessThanOrEqual(maxBytes);
+});
+
+test('mutation admission includes the account generation in the size budget', async () => {
+  const first = setup();
+  const input = { id: '1', title: 'Pending' };
+  const pending = first.client.mutations.edit({ input });
+  void pending.catch(() => {});
+  await pending.locallyPersisted;
+  const used = await savedBytes(first.storage);
+  const constrained = setup({ maxBytes: used - 1 });
+  const rejected = constrained.client.mutations.edit({ input });
+  void rejected.catch(() => {});
+  await expect(rejected.locallyPersisted).rejects.toThrow('size limit');
 });
 
 test('a rejected mutation admission does not evict the saved read cache', async () => {

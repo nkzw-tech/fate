@@ -534,7 +534,7 @@ export class PersistenceCache {
   readonly prefix: string;
   private readonly scope: string | readonly [string, 'include', string];
   private readonly scopeBytes: number;
-  readonly canStoreScope: boolean;
+  private readonly counterBytes: number;
   readonly excluded?: ReadonlySet<string>;
   private pendingNodes = createNodeChanges();
   private flushingNodes = createNodeChanges();
@@ -600,7 +600,11 @@ export class PersistenceCache {
     }
     this.prefix = `${JSON.stringify([account.key, 'cache-v2'])}:`;
     this.scopeBytes = withStoredSize(`${this.prefix}scope`, this.scope).bytes;
-    this.canStoreScope = this.fitsWithoutEviction(0);
+    this.counterBytes = persistenceEntrySize(`${this.prefix}bytes`, this.maxBytes);
+  }
+
+  get canStoreScope() {
+    return this.fitsWithoutEviction(0);
   }
 
   async initialize(mode: 'open' | 'clear' = 'open') {
@@ -627,7 +631,7 @@ export class PersistenceCache {
     const scope = await this.read<unknown>(`${this.prefix}scope`);
     this.assertActive();
     // Very small storage budgets may not fit even the cache metadata.
-    return scope === undefined ? !this.canStoreScope : areHydrationValuesEqual(scope, this.scope);
+    return this.canStoreScope ? areHydrationValuesEqual(scope, this.scope) : scope === undefined;
   }
 
   async assertCurrent() {
@@ -1013,7 +1017,7 @@ export class PersistenceCache {
   }
 
   private get overhead() {
-    return persistenceEntrySize(`${this.prefix}bytes`, this.maxBytes);
+    return this.account.generationBytes + this.counterBytes;
   }
 
   private async step() {

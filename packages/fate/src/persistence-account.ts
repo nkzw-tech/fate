@@ -1,4 +1,8 @@
-import { persistencePageSize, readPersistenceBatch } from './persistence-utils.ts';
+import {
+  persistenceEntrySize,
+  persistencePageSize,
+  readPersistenceBatch,
+} from './persistence-utils.ts';
 import type { PersistenceStorage, PersistenceStorageWrite } from './persistence.ts';
 
 // A session binds once, under the same lock used to erase and commit data.
@@ -6,6 +10,7 @@ import type { PersistenceStorage, PersistenceStorageWrite } from './persistence.
 export class PersistenceAccount {
   private readonly generationKey: string;
   private generation?: string;
+  generationBytes = 0;
 
   constructor(
     private readonly storage: PersistenceStorage,
@@ -35,14 +40,17 @@ export class PersistenceAccount {
       this.assertActive();
       if (this.generation !== undefined) {
         this.check(current);
-      } else if (current === undefined) {
-        this.generation =
-          crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
-        await this.storage.writeBatch([[this.generationKey, this.generation]]);
-      } else if (typeof current === 'string') {
-        this.generation = current;
       } else {
-        throw new Error('fate: Invalid persistence generation.');
+        if (current !== undefined && typeof current !== 'string') {
+          throw new Error('fate: Invalid persistence generation.');
+        }
+        const generation =
+          current ?? crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-');
+        if (current === undefined) {
+          await this.storage.writeBatch([[this.generationKey, generation]]);
+        }
+        this.generation = generation;
+        this.generationBytes = persistenceEntrySize(this.generationKey, generation);
       }
       return run();
     });
