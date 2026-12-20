@@ -17,6 +17,7 @@ import { memo, dataView, list, type DataView } from '../dataView.ts';
 import { createSourceRegistry } from '../executor.ts';
 import { createFateServer, type InferFateAPI } from '../http.ts';
 import { createLiveEventBus } from '../live.ts';
+import { resolvePolymorphicList } from '../polymorphicList.ts';
 import { createPrismaSourceAdapter } from '../prisma.ts';
 import type { SourceDefinition } from '../source.ts';
 import { bindViewProcedures } from '../sourceRouter.ts';
@@ -352,4 +353,44 @@ test('refreshes mixed live lists through the subscriber’s scoped list query', 
   } finally {
     await reader.cancel();
   }
+});
+
+test('plans mixed-list aliases only for fields the member actually declares', async () => {
+  const post = dataView<{ id: string; title: string }>('Post')({ id: true, title: true });
+  const query = vi.fn(async () => [{ __typename: 'Post' as const, cursor: 'p', id: '1' }]);
+  const feed = list({ Post: post }, { query, typeName: 'FeedItem' });
+  const findMany = vi.fn(async () => [{ id: '1', title: 'First' }]);
+  const read = (select: Array<string>) =>
+    resolvePolymorphicList({
+      ctx: { prisma: { post: { findMany } } },
+      input: { select },
+      list: feed,
+      sources: createPrismaSourceAdapter({ views: { post } }),
+    });
+  const unknown = Array.from({ length: 80 }, (_, i) => 'unknown' + i + ':missing:Post');
+  expect((await read(['label:title:Post', ...unknown])).items[0].node).toMatchObject({
+    'label:title:Post': 'First',
+  });
+  expect(findMany).toHaveBeenCalledOnce();
+  findMany.mockClear();
+  query.mockClear();
+  await expect(
+    read(Array.from({ length: 65 }, (_, i) => 'name' + i + ':title:Post')),
+  ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  expect(query).not.toHaveBeenCalled();
+  expect(findMany).not.toHaveBeenCalled();
+});
+
+test('mixed list structure is bounded before asking for membership', async () => {
+  const article = dataView<{ id: string }>('Article')({ id: true });
+  const query = vi.fn(async () => []);
+  const feed = list({ Article: article }, { query, typeName: 'FeedItem' });
+  const sources = createPrismaSourceAdapter({ views: { article } });
+  const read = (select: Array<string>) =>
+    resolvePolymorphicList({ ctx: {}, input: { select }, list: feed, sources });
+  await expect(read(['a.'.repeat(64) + 'id'])).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  await expect(read(Array.from({ length: 4097 }, (_, i) => 'a.b.c.' + i))).rejects.toMatchObject({
+    code: 'BAD_REQUEST',
+  });
+  expect(query).not.toHaveBeenCalled();
 });

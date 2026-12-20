@@ -335,6 +335,8 @@ fate skips `FateRequestError` and `FateFieldError`. It doesn't log by default, w
 
 ### Limiting request complexity
 
+Even without a cost estimate, native requests and live controls allow at most 64 fields per path and 16,384 path segments per operation, counting repeated paths. Mixed lists enforce the same structural limits and allow at most 64 separate alias groups per member type. Split larger selections across requests.
+
 A page size limit applies to each list separately. A request for 100 posts with 100 comments each can still return 10,000 comments. Set `complexity` on `createFateServer` to limit the combined work of a native HTTP request, including requests through [Void](/integrations/void#server-setup).
 
 ```ts

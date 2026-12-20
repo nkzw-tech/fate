@@ -289,3 +289,16 @@ test('live streams release capacity on cancel or disconnect', async () => {
   expect(next.status).toBe(200);
   await next.body!.cancel();
 });
+
+test('selection shape is checked before creating a request context', async () => {
+  const { context, fate } = createServer();
+  const read = (select: Array<string>) =>
+    fate.handleRequest(
+      post(JSON.stringify({ operations: [{ ...operation(1), select }], version: 4 })),
+    );
+  const deep = 'a.'.repeat(63) + 'id';
+  expect((await read([deep + '.id'])).status).toBe(400);
+  expect((await read(Array.from({ length: 257 }, () => deep))).status).toBe(400);
+  expect(context).not.toHaveBeenCalled();
+  expect((await read(Array.from({ length: 256 }, () => deep))).status).toBe(200);
+});

@@ -1,4 +1,4 @@
-import { readAliases } from '../alias-transport.ts';
+import { prepareMemberRead } from '../alias-transport.ts';
 import { schemaField, typeCondition } from '../alias.ts';
 import { keyPart } from '../key.ts';
 import { FateRequestError } from '../protocol.ts';
@@ -18,6 +18,7 @@ import type {
   PolymorphicList,
 } from './dataView.ts';
 import { resolveSourceByIds, type SourceRegistry } from './executor.ts';
+import { maxPathDepth, maxSelectionSegments } from './selection-limits.ts';
 import type { SourceDefinition, SourceInput } from './source.ts';
 
 type ViewName<Views extends ListViews> = Extract<keyof Views, string>;
@@ -41,33 +42,36 @@ type ListOptions<Context, Views extends ListViews> = {
   };
 };
 
-// A new type branch is valid only after entering another mixed list.
+// A nested mixed list handles its own aliases. Ignore unknown fields just
+// like ordinary source reads, before they can create any alias groups.
 function memberStart(view: DataView<AnyRecord>, parts: Array<string>) {
-  for (let i = 0; i < parts.length - 1; i++) {
+  for (let i = 0; i < parts.length; i++) {
     if (i && typeCondition(parts[i])) {
-      break;
+      return;
     }
-    const field = view.fields[schemaField(parts[i])];
+    const key = schemaField(parts[i]);
+    if (!Object.hasOwn(view.fields, key)) {
+      return;
+    }
+    if (i === parts.length - 1) {
+      return -1;
+    }
+    const field = view.fields[key];
     if (isOwnerList(field)) {
       const type = typeCondition(parts[i + 1]);
-      if (type && !Object.hasOwn(field.views, type)) {
-        throw new FateRequestError(
-          'VALIDATION_ERROR',
-          `Invalid list type selection '${parts.join('.')}'.`,
-        );
+      if (!type || Object.hasOwn(field.views, type)) {
+        return i + 1;
       }
-      return i + 1;
+      return;
     }
     if (isReference(field)) {
       view = field.view;
-      continue;
+    } else if (isDataView(field)) {
+      view = field;
+    } else {
+      return;
     }
-    if (!isDataView(field)) {
-      break;
-    }
-    view = field;
   }
-  return -1;
 }
 
 /** Resolve the identities of all pages in one read per member type. */
@@ -77,38 +81,59 @@ export async function resolveListPages<Context, Views extends ListViews>(
     page: ReturnType<typeof connectionWindow>,
   ) => Promise<ReadonlyArray<ReadonlyArray<ListEntry<ViewName<Views>>>>>,
 ): Promise<Array<PolymorphicListResult<Views>>> {
-  const shared = new Set<string>();
-  const branches = new Map<string, Set<string>>();
+  const branches = new Map<string, Map<string, number>>();
+  const members = Object.keys(list.views);
+  const add = (name: string, path: string, parts: Array<string>) => {
+    const start = memberStart(list.views[name], parts);
+    if (start === undefined) {
+      return false;
+    }
+    let branch = branches.get(name);
+    if (!branch) {
+      branch = new Map();
+      branches.set(name, branch);
+    }
+    branch.set(path, start);
+    return true;
+  };
+  let segments = 0;
   for (const path of input.select) {
-    const parts = path.split('.');
-    const [field, ...nested] = parts;
+    const parts = path.split('.', maxPathDepth + 1);
+    segments += parts.length;
+    if (parts.length > maxPathDepth || segments > maxSelectionSegments) {
+      throw new FateRequestError('BAD_REQUEST', 'Invalid fate request.');
+    }
+    const field = parts[0];
     const type = typeCondition(field);
-    if (
-      (type && !Object.hasOwn(list.views, type)) ||
-      (nested.some(typeCondition) &&
-        !(type ? [list.views[type]] : Object.values(list.views)).some(
-          (view) => memberStart(view, parts) > 0,
-        ))
-    ) {
+    if (type && !Object.hasOwn(list.views, type)) {
       throw new FateRequestError('VALIDATION_ERROR', `Invalid list type selection '${path}'.`);
     }
-    // Identity is always included. Keeping its canonical key also lets us join rows to cursors.
-    if (!nested.length && (schemaField(field) === 'id' || schemaField(field) === '__typename')) {
+    if (
+      parts.length === 1 &&
+      (schemaField(field) === 'id' || schemaField(field) === '__typename')
+    ) {
       continue;
     }
-    if (!type) {
-      shared.add(path);
-      continue;
+    let valid = false;
+    if (type) {
+      valid = add(type, path, parts);
+    } else {
+      for (const name of members) {
+        if (add(name, path, parts)) {
+          valid = true;
+        }
+      }
     }
-    let selected = branches.get(type);
-    if (!selected) {
-      selected = new Set();
-      branches.set(type, selected);
+    if (!valid && parts.some((part, index) => index && typeCondition(part))) {
+      throw new FateRequestError('VALIDATION_ERROR', `Invalid list type selection '${path}'.`);
     }
-    selected.add(path);
   }
 
   const window = connectionWindow(input.args, 20, input.maxPageSize);
+  const reads = new Map<string, ReturnType<typeof prepareMemberRead>>();
+  for (const [type, branch] of branches) {
+    reads.set(type, prepareMemberRead(branch, input.selectionArgs));
+  }
   const entriesByPage = await query(window);
   const idsByType = new Map<string, Set<string>>();
   const pages = entriesByPage.map((entries) => {
@@ -153,28 +178,24 @@ export async function resolveListPages<Context, Views extends ListViews>(
     await Promise.all(
       [...idsByType].map(async ([type, ids]) => {
         const source = sources.getSource(list.views[type]);
-        const select = new Set([...shared, ...(branches.get(type) ?? [])]);
-        const rows = (await readAliases(
-          select,
-          input.selectionArgs,
-          (select, selectionArgs, aliases) =>
-            resolveSourceByIds({
-              ctx,
-              ids: [...ids],
-              input: {
-                ...input,
-                fieldFailure:
-                  fieldFailure && aliases
-                    ? (error, path) => fieldFailure(error, aliases.get(path) ?? path)
-                    : fieldFailure,
-                select,
-                selectionArgs,
-              },
-              registry: sources.registry,
-              source,
-            }),
-          (parts) => memberStart(source.view, parts),
-          true,
+        const read = reads.get(type) ?? prepareMemberRead(new Map(), input.selectionArgs);
+        const memberIds = [...ids];
+        const rows = (await read((select, selectionArgs, aliases) =>
+          resolveSourceByIds({
+            ctx,
+            ids: memberIds,
+            input: {
+              ...input,
+              fieldFailure:
+                fieldFailure && aliases
+                  ? (error, path) => fieldFailure(error, aliases.get(path) ?? path)
+                  : fieldFailure,
+              select,
+              selectionArgs,
+            },
+            registry: sources.registry,
+            source,
+          }),
         )) as Array<AnyRecord>;
         return [type, new Map(rows.map((row) => [String(row.id), row]))] as const;
       }),

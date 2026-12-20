@@ -1,6 +1,7 @@
 import { schemaField, typeCondition } from './alias.ts';
 import type { FieldError } from './error-boundary.ts';
 import { getPartial, partialError } from './field-errors.ts';
+import { FateRequestError } from './protocol.ts';
 import { isRecord } from './record.ts';
 import { addSelectionPath, projectChildren, type SelectionTree } from './selection-tree.ts';
 import { LiveAliasPaths, type ReadContext, type Transport } from './transport.ts';
@@ -29,41 +30,42 @@ type MemberStart = (parts: Array<string>) => number;
 const groupsFor = (
   select: Iterable<string>,
   memberStart?: MemberStart,
-  allowTypeConditions = false,
+  branch?: ReadonlyMap<string, number>,
 ): Array<Group> => {
   const groups: Array<Group> = [];
   for (const path of select) {
     const parts = path.split('.');
-    const start = memberStart?.(parts) ?? -1;
+    const start = branch?.get(path) ?? memberStart?.(parts) ?? -1;
     const suffix = start < 0 ? undefined : parts.splice(start);
-    if (!allowTypeConditions && parts.some(typeCondition)) {
+    if (!branch && parts.some(typeCondition)) {
       throw new UnsupportedSelectionError(
         'fate: viewFor requires a GraphQL selection or a list with multiple types.',
       );
     }
-    const sources = parts.map(
-      (_, index) =>
-        [
-          parts
-            .slice(0, index + 1)
-            .map(schemaField)
-            .join('.'),
-          parts.slice(0, index + 1).join('.'),
-        ] as const,
-    );
+    const sources: Array<[string, string]> = [];
+    let lowered = '';
+    let original = '';
+    for (const part of parts) {
+      const field = schemaField(part);
+      lowered = lowered ? lowered + '.' + field : field;
+      original = original ? original + '.' + part : part;
+      sources.push([lowered, original]);
+    }
     let group = groups.find(({ sources: current }) =>
       sources.every(([key, value]) => !current.has(key) || current.get(key) === value),
     );
     if (!group) {
+      // Only mixed-list reads group aliases on the server.
+      if (branch && groups.length >= 64) {
+        throw new FateRequestError('BAD_REQUEST', 'Invalid fate request.');
+      }
       group = { paths: new Set(), sources: new Map(), tree: new Map() };
       groups.push(group);
     }
     for (const [key, value] of sources) {
       group.sources.set(key, value);
     }
-    let lowered = parts.map(schemaField).join('.');
     if (suffix) {
-      let original = parts.join('.');
       for (const part of suffix) {
         lowered += '.' + part;
         original += '.' + part;
@@ -217,25 +219,34 @@ async function projectGroups(groups: Array<Group>, fetch: (group: Group) => Prom
   return data;
 }
 
-export const readAliases = (
+type FetchGroup = (
+  select: Set<string>,
+  args?: SelectionArgs,
+  sources?: ReadonlyMap<string, string>,
+) => Promise<unknown>;
+
+const readGroups = (groups: Array<Group>, args: SelectionArgs | undefined, fetch: FetchGroup) =>
+  projectGroups(groups, (group) => fetch(group.paths, scopedArgs(args, group), group.sources));
+
+// Finish planning each member before querying membership or reading any rows.
+export const prepareMemberRead = (branch: ReadonlyMap<string, number>, args?: SelectionArgs) => {
+  if (!hasAliases(branch.keys())) {
+    return (fetch: FetchGroup) => fetch(new Set(branch.keys()), args);
+  }
+  const groups = groupsFor(branch.keys(), undefined, branch);
+  return (fetch: FetchGroup) => readGroups(groups, args, fetch);
+};
+
+const readAliases = (
   select: Iterable<string>,
   args: SelectionArgs | undefined,
-  fetch: (
-    select: Set<string>,
-    args?: SelectionArgs,
-    sources?: ReadonlyMap<string, string>,
-  ) => Promise<unknown>,
+  fetch: FetchGroup,
   memberStart?: MemberStart,
-  allowTypeConditions = false,
 ) => {
   const paths = new Set(select);
-  if (!hasAliases(paths)) {
-    return fetch(paths, args);
-  }
-  const groups = groupsFor(paths, memberStart, allowTypeConditions);
-  return projectGroups(groups, (group) =>
-    fetch(group.paths, scopedArgs(args, group), group.sources),
-  );
+  return hasAliases(paths)
+    ? readGroups(groupsFor(paths, memberStart), args, fetch)
+    : fetch(paths, args);
 };
 
 /** Lower read aliases for existing native/custom transports without changing their protocol. */

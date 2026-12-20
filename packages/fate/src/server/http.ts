@@ -44,6 +44,7 @@ import { parseLiveTopic, type LiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import { readReferences, referenceScope, type ReferenceScope } from './reference-reads.ts';
+import { validSelection } from './selection-limits.ts';
 import {
   createSourcePlan,
   getDataViewSourceConfig,
@@ -663,9 +664,6 @@ const parseInput = async (schema: SchemaLike | undefined, value: unknown): Promi
   throw new Error('fate: Expected a mutation input schema with ~standard.validate or parse.');
 };
 
-const isStringArray = (value: unknown): value is Array<string> =>
-  Array.isArray(value) && value.every((entry) => typeof entry === 'string');
-
 const isProtocolId = (value: unknown): value is string | number =>
   typeof value === 'string' || typeof value === 'number';
 
@@ -686,7 +684,7 @@ const assertProtocolRequest = (value: unknown): FateProtocolRequest => {
       typeof operation.id !== 'string' ||
       typeof operation.kind !== 'string' ||
       !operationKinds.has(operation.kind) ||
-      !isStringArray(operation.select) ||
+      !validSelection(operation.select) ||
       !validSelectionArgs(operation.selectionArgs) ||
       (operation.args !== undefined &&
         (operation.kind === 'byId' || operation.kind === 'mutation' || !isRecord(operation.args)))
@@ -768,7 +766,7 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
         ('lastEventId' in operation &&
           operation.lastEventId !== undefined &&
           typeof operation.lastEventId !== 'string') ||
-        !isStringArray(operation.select)
+        !validSelection(operation.select)
       ) {
         throw new FateRequestError('BAD_REQUEST', 'Invalid fate live subscribe operation.');
       }
@@ -785,7 +783,7 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
         ('lastEventId' in operation &&
           operation.lastEventId !== undefined &&
           typeof operation.lastEventId !== 'string') ||
-        !isStringArray(operation.select)
+        !validSelection(operation.select)
       ) {
         throw new FateRequestError(
           'BAD_REQUEST',
