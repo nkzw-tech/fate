@@ -907,12 +907,18 @@ export class FateClient<
       return list;
     }
     const snapshot = list;
-    for (const { action, generation: version, id } of edits) {
+    for (let index = 0; index < edits.length; index++) {
+      const { action, generation: version, id } = edits[index];
       if (version <= generation) {
         continue;
       }
       if (action === 'delete') {
-        list = withoutListMembers(list, id);
+        // Consecutive removals need only a single pass over the page.
+        let removed: Set<EntityId> | undefined;
+        while (edits[index + 1]?.action === 'delete') {
+          (removed ??= new Set([id])).add(edits[++index].id);
+        }
+        list = withoutListMembers(list, removed ?? id);
       } else if (!this.store.read(id)) {
         continue;
       } else if (typeof action === 'string') {

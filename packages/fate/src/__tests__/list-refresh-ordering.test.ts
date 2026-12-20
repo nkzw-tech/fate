@@ -341,6 +341,22 @@ describe.each([
     ]);
   });
 
+  test('a run of removals stops at a later insertion of the same row', async () => {
+    const scenario = await setup({ nested });
+    const result = await during(
+      scenario,
+      scenario.refresh,
+      () => {
+        scenario.remove('1');
+        scenario.remove('3');
+        scenario.append('1');
+        scenario.remove('4');
+      },
+      'before',
+    );
+    expect(result).toEqual(['2', '1']);
+  });
+
   test('replay preserves relative order without another request', async () => {
     const scenario = await setup({ nested });
     expect(
