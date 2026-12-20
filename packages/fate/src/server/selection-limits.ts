@@ -27,3 +27,7 @@ export function validSelection(value: unknown): value is Array<string> {
   }
   return true;
 }
+
+// Aliased branches and nested mixed lists share the operation's planning budget.
+export const aliasBudget = Symbol('fate.aliasBudget');
+export const createAliasBudget = () => ({ remaining: 64 });

@@ -32,6 +32,7 @@ const groupsFor = (
   select: Iterable<string>,
   memberStart?: MemberStart,
   branch?: ReadonlyMap<string, MemberPath>,
+  budget?: { remaining: number },
 ): Array<Group> => {
   const groups: Array<Group> = [];
   for (const path of select) {
@@ -66,7 +67,7 @@ const groupsFor = (
     );
     if (!group) {
       // Only mixed-list reads group aliases on the server.
-      if (branch && groups.length >= 64) {
+      if (budget && budget.remaining-- <= 0) {
         throw new FateRequestError('BAD_REQUEST', 'Invalid fate request.');
       }
       group = { paths: new Set(), sources: new Map(), tree: new Map() };
@@ -241,12 +242,13 @@ const readGroups = (groups: Array<Group>, args: SelectionArgs | undefined, fetch
 // Finish planning each member before querying membership or reading any rows.
 export const prepareMemberRead = (
   branch: ReadonlyMap<string, MemberPath>,
-  args?: SelectionArgs,
+  args: SelectionArgs | undefined,
+  budget: { remaining: number },
 ) => {
   if (!hasAliases(branch.keys())) {
     return { groups: 0, read: (fetch: FetchGroup) => fetch(new Set(branch.keys()), args) };
   }
-  const groups = groupsFor(branch.keys(), undefined, branch);
+  const groups = groupsFor(branch.keys(), undefined, branch, budget);
   // Memo inputs have arguments but no output path. Use the group's own
   // mapping so aliases below the next mixed list stay intact for that list.
   if (args) {

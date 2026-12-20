@@ -17,9 +17,11 @@ import { resolveOwnerLists } from './owner-lists.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, type ReferenceScope } from './reference-reads.ts';
 import { resolveReferences } from './references.ts';
+import { aliasBudget, type createAliasBudget } from './selection-limits.ts';
 
 /** Forward the read resolver's input to preserve its selection, arguments and field errors. */
 export type SourceInput<Args = Record<string, unknown> | undefined> = {
+  [aliasBudget]?: ReturnType<typeof createAliasBudget>;
   args?: Args;
   fieldFailure?: FieldFailureHandler | undefined;
   maxPageSize?: number | undefined;
@@ -369,9 +371,17 @@ export const getNestedSelection = (select: Iterable<string>, field: string): Arr
 };
 
 export const getNestedSourceInput = (
-  { fieldFailure, maxPageSize, [referenceScope]: scope, select, selectionArgs }: SourceInput,
+  {
+    [aliasBudget]: budget,
+    fieldFailure,
+    maxPageSize,
+    [referenceScope]: scope,
+    select,
+    selectionArgs,
+  }: SourceInput,
   field: string,
 ): SourceInput => ({
+  [aliasBudget]: budget,
   args: getScopedArgs(selectionArgs, field),
   fieldFailure: fieldFailure && ((error, path) => fieldFailure(error, `${field}.${path}`)),
   maxPageSize,

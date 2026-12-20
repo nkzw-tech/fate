@@ -20,7 +20,12 @@ import type {
   PolymorphicList,
 } from './dataView.ts';
 import { resolveReadByIds, type SourceRegistry } from './executor.ts';
-import { maxPathDepth, maxSelectionSegments } from './selection-limits.ts';
+import {
+  aliasBudget,
+  createAliasBudget,
+  maxPathDepth,
+  maxSelectionSegments,
+} from './selection-limits.ts';
 import type { SourceDefinition, SourceInput } from './source.ts';
 
 type ViewName<Views extends ListViews> = Extract<keyof Views, string>;
@@ -139,9 +144,12 @@ export async function resolveListPages<Context, Views extends ListViews>(
   }
 
   const window = connectionWindow(input.args, 20, input.maxPageSize);
+  // Only read entry points supply an operation budget. A standalone plan
+  // can run after a write, so retain its existing per-member ceiling.
+  const budget = input[aliasBudget];
   const reads = new Map<string, ReturnType<typeof prepareMemberRead>>();
   for (const [type, branch] of branches) {
-    reads.set(type, prepareMemberRead(branch, input.selectionArgs));
+    reads.set(type, prepareMemberRead(branch, input.selectionArgs, budget ?? createAliasBudget()));
   }
   const args = input.maxPageSize === undefined ? input.args : pageArgs(input.args, window);
   const entriesByPage = await query({ args, ...window });
@@ -189,7 +197,8 @@ export async function resolveListPages<Context, Views extends ListViews>(
       [...idsByType].map(async ([type, ids]) => {
         const source = sources.getSource(list.views[type]);
         const { groups, read } =
-          reads.get(type) ?? prepareMemberRead(new Map(), input.selectionArgs);
+          reads.get(type) ??
+          prepareMemberRead(new Map(), input.selectionArgs, budget ?? createAliasBudget());
         const memberIds = [...ids];
         const scope = groups > 1 ? { ctx, registry: sources.registry } : undefined;
         const rows = (await read((select, selectionArgs, aliases) =>
@@ -233,9 +242,12 @@ export async function resolveListPages<Context, Views extends ListViews>(
 export async function resolvePolymorphicList<Context, const Views extends ListViews>(
   options: ListOptions<Context, Views> & { list: PolymorphicList<Views, Context> },
 ): Promise<PolymorphicListResult<Views>> {
-  const { ctx, list } = options;
-  const [page] = await resolveListPages(options, async (window) => [
-    await list.query({ ctx, ...window }),
-  ]);
+  const { ctx, input, list } = options;
+  const [page] = await resolveListPages(
+    input[aliasBudget]
+      ? options
+      : { ...options, input: { ...input, [aliasBudget]: createAliasBudget() } },
+    async (window) => [await list.query({ ctx, ...window })],
+  );
   return page;
 }

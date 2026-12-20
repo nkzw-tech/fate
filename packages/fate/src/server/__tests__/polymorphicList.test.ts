@@ -442,3 +442,20 @@ test.each([true, false])(
     }
   },
 );
+
+test('mixed-list members share one alias group limit before querying membership', async () => {
+  const article = dataView<{ id: string; name: string }>('Article')({ id: true, name: true });
+  const author = dataView<{ id: string; name: string }>('Author')({ id: true, name: true });
+  const query = vi.fn(async () => []);
+  const feed = list({ Article: article, Author: author }, { query, typeName: 'FeedItem' });
+  const sources = createPrismaSourceAdapter({ views: { article, author } });
+  const select = Array.from({ length: 32 }, (_, i) => 'display' + i + ':name');
+  const read = (paths: Array<string>) =>
+    resolvePolymorphicList({ ctx: {}, input: { select: paths }, list: feed, sources });
+  await read(select);
+  expect(query).toHaveBeenCalledOnce();
+  await expect(read([...select, 'extra:name:Author'])).rejects.toMatchObject({
+    code: 'BAD_REQUEST',
+  });
+  expect(query).toHaveBeenCalledOnce();
+});

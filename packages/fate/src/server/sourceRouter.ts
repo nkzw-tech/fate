@@ -11,6 +11,7 @@ import type { SourceRegistry } from './executor.ts';
 import { resolveSourceByIds, resolveSourcePage } from './executor.ts';
 import { byIdInput, type ByIdInput } from './input.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
+import { aliasBudget, createAliasBudget } from './selection-limits.ts';
 import { getDataViewSourceConfig, type SourceDefinition, type SourceOrder } from './source.ts';
 
 type ProcedureLike = {
@@ -141,7 +142,7 @@ export function createSourceProcedures<
         resolveSourceByIds({
           ctx,
           ids: input.ids,
-          input,
+          input: { ...input, [aliasBudget]: createAliasBudget() },
           registry,
           source,
         }).catch(rethrowProcedureError),
@@ -163,7 +164,7 @@ export function createSourceProcedures<
           ctx: ctx as Context,
           cursor,
           direction,
-          input,
+          input: { ...input, [aliasBudget]: createAliasBudget() },
           orderBy,
           registry,
           skip,

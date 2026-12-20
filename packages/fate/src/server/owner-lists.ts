@@ -6,6 +6,7 @@ import type { SourceRegistry } from './executor.ts';
 import { resolveListPages } from './polymorphicList.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope } from './reference-reads.ts';
+import { aliasBudget } from './selection-limits.ts';
 import type { SourceDefinition, SourceInput } from './source.ts';
 
 export function ownersAt(
@@ -114,6 +115,7 @@ export async function resolveOwnerLists<Context>(
         {
           ctx,
           input: {
+            [aliasBudget]: input[aliasBudget],
             args,
             fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
             maxPageSize: input.maxPageSize,

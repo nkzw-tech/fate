@@ -433,3 +433,55 @@ test('tRPC bounds owner and mixed list pages before querying membership', async 
     expect.objectContaining({ args: { first: 1 }, direction: 'forward', take: 2 }),
   );
 });
+
+test('sibling mixed lists share a budget for aliases within one read', async () => {
+  const queryByOwner = vi.fn(async () => new Map());
+  const feed = list({ Thread: threadView }, { queryByOwner, typeName: 'ThreadItem' });
+  const owner = {
+    id: 'id',
+    view: dataView<{ id: string }>('Owner')({ id: true, latest: feed, pinned: feed }),
+  };
+  const registry = createSourceRegistry([[owner, { byIds: async () => [{ id: '1' }] }]]);
+  const write = vi.fn();
+  const server = createFateServer({
+    mutations: {
+      save: {
+        resolve: ({ select }) => {
+          write();
+          return resolveSourceByIds({
+            ctx: {},
+            ids: ['1'],
+            input: { select },
+            registry,
+            source: owner,
+          });
+        },
+        type: 'Owner',
+      },
+    },
+    roots: { owners: list(owner.view) },
+    sources: { getSource: () => owner, registry },
+  });
+  const request = async (count: number, op: Record<string, unknown>) => {
+    const select = ['latest', 'pinned'].flatMap((field) =>
+      Array.from({ length: count }, (_, i) => field + '.t' + i + ':title'),
+    );
+    const response = await server.handleRequest(
+      new Request('http://local/fate', {
+        body: JSON.stringify({ operations: [{ ...op, id: '1', select }], version: 4 }),
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
+      }),
+    );
+    return response.json();
+  };
+  const byId = { ids: ['1'], kind: 'byId', type: 'Owner' };
+  await expect(request(33, byId)).resolves.toMatchObject({
+    results: [{ error: { code: 'BAD_REQUEST' } }],
+  });
+  await expect(request(32, byId)).resolves.toMatchObject({ results: [{ ok: true }] });
+  await expect(request(33, { input: {}, kind: 'mutation', name: 'save' })).resolves.toMatchObject({
+    results: [{ ok: true }],
+  });
+  expect(write).toHaveBeenCalledOnce();
+});

@@ -56,7 +56,7 @@ import { parseLiveTopic, type LiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import { referenceScope, type ReferenceScope } from './reference-reads.ts';
-import { validSelection } from './selection-limits.ts';
+import { aliasBudget, createAliasBudget, validSelection } from './selection-limits.ts';
 import {
   getDataViewSourceConfig,
   type SourceDefinition,
@@ -1112,6 +1112,7 @@ export function createFateServer<
           : undefined;
       const collect = capture?.collect ?? unchanged;
       const input = {
+        [aliasBudget]: createAliasBudget(),
         ...(scope && { [referenceScope]: scope }),
         ...(capture && { fieldFailure: capture.fieldFailure }),
         args: operation.args,
@@ -1510,6 +1511,7 @@ export function createFateServer<
             }
 
             const input = {
+              [aliasBudget]: createAliasBudget(),
               maxPageSize,
               select: select ?? operation.select,
               selectionArgs: operation.selectionArgs,
@@ -1574,6 +1576,7 @@ export function createFateServer<
                     id: event.id,
                     input: {
                       ...(capture && { fieldFailure: capture.fieldFailure }),
+                      [aliasBudget]: createAliasBudget(),
                       maxPageSize,
                       select: operation.select,
                       selectionArgs: operation.selectionArgs,

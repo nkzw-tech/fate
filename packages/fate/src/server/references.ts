@@ -7,6 +7,7 @@ import type { SourceRegistry } from './executor.ts';
 import { ownersAt, sourceForView } from './owner-lists.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, readReferences, type ReferenceScope } from './reference-reads.ts';
+import { aliasBudget } from './selection-limits.ts';
 import { createSourcePlan, type SourceInput, type SourceDefinition } from './source.ts';
 
 export type ReferenceSelection = {
@@ -83,6 +84,7 @@ export async function resolveReferences<Context>(
       const { fieldFailure } = input;
       const selectionArgs = nestedArgs(input.selectionArgs, path);
       const plan = createSourcePlan({
+        [aliasBudget]: input[aliasBudget],
         args: getScopedArgs(input.selectionArgs, path),
         ctx,
         fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
