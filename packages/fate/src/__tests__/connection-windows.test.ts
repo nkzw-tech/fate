@@ -1743,6 +1743,28 @@ for (const backward of [false, true]) {
   const direction = backward ? 'backward' : 'forward';
   const edge = backward ? 'b' : 'c';
   const survivor = backward ? 'c' : 'b';
+  test.each([2, 3, 5])(
+    `rows across the cursor do not cover a deleted ${direction} page of size %i`,
+    async (size) => {
+      const { client, fetchList } = setup();
+      fetchList
+        .mockResolvedValueOnce(middlePage(['b', 'c']))
+        .mockResolvedValueOnce(middlePage(backward ? ['origin', 'y'] : ['a', 'origin']))
+        .mockResolvedValueOnce(middlePage(['d', 'e']));
+      const { items } = await client.request(cursorRequest(backward, size === 2 ? 2 : 5));
+      const reader = createConnectionReader(client, windowMetadata(items));
+      await reader.load(ItemView, backward ? 'forward' : 'backward');
+      client.deleteRecord('Item', 'b');
+      client.deleteRecord('Item', 'c');
+      const next = await client.request(cursorRequest(backward, size));
+      const recovered = next.items.items.map(({ node }) => node.id);
+      expect(recovered).toEqual(
+        size === 3 ? ['d', 'e'] : backward ? ['d', 'e', 'origin', 'y'] : ['a', 'origin', 'd', 'e'],
+      );
+      expect(fetchList).toHaveBeenCalledTimes(3);
+    },
+  );
+
   test.each(['record', 'edge'] as const)(
     `a shortened capped ${direction} page refetches after a %s deletion`,
     async (kind) => {

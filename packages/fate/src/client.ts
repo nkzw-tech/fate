@@ -602,17 +602,17 @@ const hasConnectionPageSize = (
   }
   const forward = direction === 'forward';
   const fetchedLimit = forward ? listState.forwardPageLimit : listState.backwardPageLimit;
-  if (
-    fetchedLimit != null &&
-    fetchedLimit >= limit &&
-    (listState.initialPageSize === undefined ||
-      listState.ids.length >= Math.min(limit, listState.initialPageSize))
-  ) {
-    return true;
+  let required = limit;
+  if (fetchedLimit != null && fetchedLimit >= limit) {
+    if (!cursorPage && listState.initialPageSize === undefined) {
+      return true;
+    }
+    required = Math.min(limit, listState.initialPageSize ?? limit);
   }
+  // Rows loaded on the other side of a cursor cannot fill a depleted page.
   const page = cursorPage ? getListWindow(listState, args) : listState;
   const hasMore = forward ? page?.pagination?.hasNext : page?.pagination?.hasPrevious;
-  return hasMore === false || (page !== undefined && getListPageSize(page) >= limit);
+  return hasMore === false || (page !== undefined && getListPageSize(page) >= required);
 };
 
 const hasConnectionPageCoverage = (list: List, args?: AnyRecord) => {
