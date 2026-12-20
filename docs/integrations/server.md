@@ -312,7 +312,7 @@ app.all('/fate/live', handler);
 
 Native request batches and live control POSTs require `Content-Type: application/json`. The built-in client sets it automatically. A missing or unsupported media type returns HTTP 415 before fate reads the body. If your app uses cookies for authentication, restrict credentialed CORS to trusted origins and keep your [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) in place.
 
-By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The client batches requests made in the same turn, so size the limits for your busiest page.
+By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The native client batches reads and mutations separately. Each batch has its own limits.
 
 ### Reporting unexpected errors
 
@@ -448,7 +448,7 @@ const client = createFateClient({
 
 :::
 
-Calls made together are batched into one HTTP request. The `/fate/live` route is used for [Live Views](/guide/live-views).
+The native and Void clients group calls made in the same turn into one HTTP request for reads and another for mutations. An over-budget read cannot reject a simultaneous mutation. Mutations in the same batch share a complexity budget. The two requests can finish in either order, so await a mutation before issuing a read that depends on it. The `/fate/live` route is used for [Live Views](/guide/live-views).
 
 ### Sharing a server context
 

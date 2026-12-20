@@ -22,6 +22,7 @@ afterEach(() => {
 const setup = (
   enabled = true,
   options: { allowLegacyIdentities?: boolean; maxAge?: number } = {},
+  complexity?: number,
 ) => {
   const db = new DatabaseSync(':memory:');
   databases.push(db);
@@ -78,6 +79,7 @@ const setup = (
     store,
   });
   const server = createFateServer({
+    complexity: complexity ? { complexity } : undefined,
     context: () => ({ db, scope: 'account:1' }),
     idempotency: enabled ? idempotency : undefined,
     mutations: { increment: { resolve, type: 'Counter' } },
@@ -98,6 +100,25 @@ const setup = (
   return { db, fetch, resolve, transport };
 };
 const identity = { id: 'logical-mutation-1', scope: 'account:1' };
+
+test('an over-budget read cannot reject simultaneous immediate and durable writes', async () => {
+  const { db, fetch, transport } = setup(true, {}, 4);
+  const select = new Set(['value']);
+  const [first, read, second] = await Promise.allSettled([
+    transport.mutate!('increment', {}, select),
+    transport.fetchById('Counter', ['1', '2', '3'], select),
+    transport.mutateDurably!('increment', {}, select, identity),
+  ]);
+  expect(read).toMatchObject({ reason: { code: 'BAD_REQUEST' }, status: 'rejected' });
+  expect(first.status).toBe('fulfilled');
+  expect(second.status).toBe('fulfilled');
+  expect(db.prepare('SELECT value FROM counter').get()!.value).toBe(2);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(fetch.mock.calls[0][1]?.body as string).operations).toMatchObject([
+    { id: '1', kind: 'mutation' },
+    { id: '3', kind: 'mutation', mutation: identity },
+  ]);
+});
 
 test('native protocol and database transaction deduplicate simultaneous and later deliveries', async () => {
   const { db, resolve, transport } = setup();

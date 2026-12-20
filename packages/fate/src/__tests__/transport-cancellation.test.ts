@@ -86,9 +86,12 @@ for (const kind of ['graphql', 'http'] as const) {
   });
 }
 
-test('HTTP read cancellation keeps a mutation in the same batch alive', async () => {
+test('HTTP read cancellation aborts the read batch without cancelling a simultaneous mutation', async () => {
   const response = Promise.withResolvers<Response>();
-  const fetch = vi.fn((_url: string | URL | Request, _init?: RequestInit) => response.promise);
+  const reading = Promise.withResolvers<Response>();
+  const fetch = vi
+    .fn((_url: string | URL | Request, _init?: RequestInit) => response.promise)
+    .mockReturnValueOnce(reading.promise);
   const transport = createHTTPTransport<{
     mutations: { save: { input: Record<string, never>; output: boolean } };
   }>({
@@ -101,10 +104,12 @@ test('HTTP read cancellation keeps a mutation in the same batch alive', async ()
     (error) => error,
   );
   const mutation = transport.mutate!('save', {}, new Set());
-  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
   controller.abort();
   expect(await read).toMatchObject({ name: 'AbortError' });
-  expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
+  expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  expect(fetch.mock.calls[1][1]?.signal).toBeUndefined();
+  reading.reject(controller.signal.reason);
   response.resolve(
     new Response(JSON.stringify({ results: [{ data: true, id: '2', ok: true }], version: 4 })),
   );

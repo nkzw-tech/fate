@@ -419,7 +419,9 @@ export function createHTTPTransport<
   const liveConnector = typeof live === 'function' ? live : undefined;
   const liveEnabled = live !== false;
   let nextId = 0;
-  const operations: Array<PendingOperation> = [];
+  // Read limits and cancellation must never prevent an unrelated write.
+  const reads: Array<PendingOperation> = [];
+  const writes: Array<PendingOperation> = [];
 
   const enqueue = (
     operation: Omit<FateOperation, 'id'>,
@@ -427,7 +429,7 @@ export function createHTTPTransport<
   ) =>
     abortable(
       new Promise<unknown>((resolve, reject) => {
-        const pending = isolated ? [] : operations;
+        const pending = operation.kind === 'mutation' ? writes : isolated ? [] : reads;
         pending.push({
           operation: {
             ...operation,
@@ -459,7 +461,7 @@ export function createHTTPTransport<
       return;
     }
 
-    const control = batchReadControl(batch);
+    const control = pending === writes ? undefined : batchReadControl(batch);
     try {
       const requestHeadersValue = await requestHeaders(
         { 'content-type': 'application/json' },
