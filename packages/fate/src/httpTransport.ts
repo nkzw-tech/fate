@@ -773,7 +773,12 @@ export function createHTTPTransport<
         clearTimeout(cleanupTimers.get(id));
         cleanupTimers.delete(id);
       };
+      const additions = new Map<string, FateLiveControlOperation>();
+      let removals: Array<FateLiveControlOperation> = [];
+      let scheduled = false;
       const resetControl = () => {
+        additions.clear();
+        removals.length = 0;
         controlController.abort();
         controlController = new AbortController();
         registering.clear();
@@ -825,10 +830,23 @@ export function createHTTPTransport<
             }),
             signal,
           );
-          // A batch may combine subscriptions that fit separately. A 413 rejects
-          // the entire batch before registration, so it is safe to split it.
-          if (response.status === 413 && activeOperations.length > 1 && isCurrentConnection()) {
+          // Validation and size errors reject the entire batch before registration.
+          // Split to isolate the invalid operation or fit the request budget.
+          if (
+            (response.status === 400 || response.status === 413) &&
+            activeOperations.length > 1 &&
+            isCurrentConnection()
+          ) {
             void response.body?.cancel().catch(() => {});
+            // Splitting a replacement must still release its slots first.
+            const firstAdd = activeOperations.findIndex(({ kind }) => kind !== 'unsubscribe');
+            if (firstAdd > 0) {
+              await control(activeOperations.slice(0, firstAdd));
+              if (isCurrentConnection()) {
+                await control(activeOperations.slice(firstAdd));
+              }
+              return;
+            }
             const middle = Math.floor(activeOperations.length / 2);
             await Promise.all([
               control(activeOperations.slice(0, middle)),
@@ -910,12 +928,51 @@ export function createHTTPTransport<
             registering.delete(id);
             clearCleanupTimer(id);
             if (!operations.has(id)) {
-              void control([{ id, kind: 'unsubscribe' }]).catch(reportError);
+              stage({ id, kind: 'unsubscribe' });
             }
           }
         }
       };
 
+      // The client's same-turn remount grace period ends in a microtask.
+      // Wait for those releases before sending the corresponding additions.
+      const flush = () => {
+        scheduled = false;
+        // A slow registration only delays additions that need its slot.
+        // Already active subscriptions can be replaced immediately.
+        const batch = removals;
+        removals = [];
+        let slots = cleanupTimers.size ? batch.length : additions.size;
+        for (const operation of additions.values()) {
+          if (!slots) {
+            break;
+          }
+          slots--;
+          additions.delete(operation.id);
+          batch.push(operation);
+        }
+        if (batch.length) {
+          void control(batch).catch(reportError);
+        }
+      };
+      const stage = (operation: FateLiveControlOperation) => {
+        if (!connectionId) {
+          return;
+        }
+        if (operation.kind === 'unsubscribe') {
+          // An unsent registration never occupied a server slot.
+          if (additions.delete(operation.id)) {
+            return;
+          }
+          removals.push(operation);
+        } else {
+          additions.set(operation.id, operation);
+        }
+        if (!scheduled) {
+          scheduled = true;
+          queueMicrotask(() => queueMicrotask(flush));
+        }
+      };
       const handleReady = (event: Event) => {
         if (opened) {
           resetControl();
@@ -1024,7 +1081,7 @@ export function createHTTPTransport<
       nativeLiveClient = {
         add(operation) {
           operations.set(operation.id, operation);
-          void control([operation]).catch(reportError);
+          stage(operation);
         },
         remove(id) {
           if (!detach(id)) {
@@ -1034,7 +1091,7 @@ export function createHTTPTransport<
           // Wait for any posted registrations, including reconnect batches,
           // so the server cannot apply a subscribe after this unsubscribe.
           if (!registering.has(id)) {
-            void control([{ id, kind: 'unsubscribe' }]).catch(reportError);
+            stage({ id, kind: 'unsubscribe' });
           } else {
             cleanupTimers.set(
               id,

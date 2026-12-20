@@ -1762,9 +1762,9 @@ test('a refused subscription cannot take a working subscription’s slot on reco
   await waitFor(() => expect(handlers.onError).toHaveBeenCalledOnce());
   const last = watch('c');
   first();
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
   source.ready('next');
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
   expect(JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body)).operations).toMatchObject([
     { entityId: 'c', resume: true },
   ]);
@@ -1773,12 +1773,16 @@ test('a refused subscription cannot take a working subscription’s slot on reco
   last();
 });
 
-test.each([400, 413])(
-  'isolates a terminal %i after splitting a native registration batch',
-  async (status) => {
+test.each([
+  [400, 400],
+  [413, 400],
+  [413, 413],
+])(
+  'splits a rejected native registration batch (%i) and isolates a terminal %i',
+  async (batchStatus, status) => {
     const fetch = liveControlFetch();
     fetch
-      .mockResolvedValueOnce(new Response(null, { status: 413 }))
+      .mockResolvedValueOnce(new Response(null, { status: batchStatus }))
       .mockResolvedValueOnce(new Response('Invalid registration', { status }));
     const transport = createHTTPTransport({
       eventSource: resetMockEventSource(),
@@ -1806,3 +1810,115 @@ test.each([400, 413])(
     }
   },
 );
+
+test.each(['replace', 'mount first', 'in flight', 'split'])(
+  'a shared native subscription frees its last slot before a replacement (%s)',
+  async (mode) => {
+    const gate = Promise.withResolvers<void>();
+    let active: string | undefined;
+    const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const { operations } = JSON.parse(String(init?.body)) as {
+        operations: Array<{ id: string; kind: string }>;
+      };
+      if (mode === 'split' && operations.length > 1) {
+        return new Response(null, { status: 413 });
+      }
+      const results = [];
+      for (const { id, kind } of operations) {
+        if (kind === 'unsubscribe') {
+          // A separately posted addition must wait for this release.
+          await Promise.resolve();
+          if (active === id) {
+            active = undefined;
+          }
+        } else if (active) {
+          results.push({ error: { code: 'BAD_REQUEST', message: 'Full' }, id, ok: false });
+          continue;
+        } else {
+          active = id;
+          if (mode === 'in flight' && id === '1') {
+            await gate.promise;
+          }
+        }
+        results.push({ data: null, id, ok: true });
+      }
+      return jsonResponse({ results, version: 4 });
+    });
+    const onLiveError = vi.fn();
+    const client = createClient({
+      onLiveError,
+      transport: createHTTPTransport({ eventSource: resetMockEventSource(), fetch, url: '/fate' }),
+      types: [{ type: 'Post' }],
+    });
+    type Post = { __typename: 'Post'; id: string; title: string };
+    const PostView = view<Post>()({ title: true });
+    const watch = (id: string) =>
+      client.subscribeLiveView(PostView, client.ref<Post>('Post', id, PostView));
+    const first = watch('a');
+    const shared = watch('a');
+    const source = await openLiveStream();
+    await waitFor(() => expect(active).toBe('1'));
+    first();
+    shared();
+    const remount = watch('a');
+    await Promise.resolve();
+    const early = mode === 'mount first' ? watch('b') : undefined;
+    remount();
+    const release = early ?? watch('b');
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      gate.resolve();
+      await waitFor(() => expect(active).toBe('2'));
+      expect(onLiveError).not.toHaveBeenCalled();
+      expect(source.closed).toBe(false);
+      expect(fetch).toHaveBeenCalledTimes(mode === 'split' ? 4 : 2);
+    } finally {
+      gate.resolve();
+      release();
+    }
+  },
+);
+
+test('a pending registration cleanup does not block a separate slot replacement', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const fetch = liveControlFetch();
+  const transport = createHTTPTransport({
+    eventSource: resetMockEventSource(),
+    fetch,
+    url: '/fate',
+  });
+  const handlers = { onData: vi.fn(), onError: vi.fn() };
+  const watch = (id: string) => transport.subscribeById!('Post', id, ['id'], undefined, handlers);
+  const first = watch('a');
+  const keep = watch('b');
+  await openLiveStream();
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  fetch.mockReturnValueOnce(pending.promise);
+  const slow = watch('c');
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  slow();
+  first();
+  const next = watch('d');
+  watch('transient')();
+  const later = watch('e');
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body)).operations).toMatchObject([
+      { id: '1', kind: 'unsubscribe' },
+      { entityId: 'd', kind: 'subscribe' },
+    ]);
+    pending.resolve(jsonResponse({ results: [{ data: null, id: '3', ok: true }], version: 4 }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+    expect(JSON.parse(String(fetch.mock.calls[3][1]?.body)).operations).toMatchObject([
+      { id: '3', kind: 'unsubscribe' },
+      { entityId: 'e', kind: 'subscribe' },
+    ]);
+    expect(handlers.onError).not.toHaveBeenCalled();
+  } finally {
+    pending.resolve(jsonResponse({ results: [], version: 4 }));
+    keep();
+    next();
+    later();
+  }
+});
