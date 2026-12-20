@@ -115,18 +115,8 @@ export type MemoDeps<Item, Select extends Record<string, MemoSelection> | undefi
     ? { [Key in keyof Select]: MemoDependency<Item, Select[Key]> }
     : Record<string, unknown>;
 
-type MemoResolve<
-  Item extends AnyRecord,
-  Result,
-  Select extends Record<string, MemoSelection> | undefined,
-  Context,
-> = Bivariant<
-  (
-    item: Item,
-    deps: MemoDeps<Item, Select>,
-    context?: Context,
-    args?: AnyRecord,
-  ) => Promise<Result> | Result
+type MemoResolve<Item extends AnyRecord, Result, Context, Deps> = Bivariant<
+  (item: Item, deps: Deps, context?: Context, args?: AnyRecord) => Promise<Result> | Result
 >;
 
 /**
@@ -147,6 +137,7 @@ export type MemoField<
   Result,
   Context,
   Select extends Record<string, MemoSelection> | undefined = Record<string, MemoSelection>,
+  Deps = MemoDeps<Item, Select>,
 > = {
   args?: ReadSchema | undefined;
   authorize?: ResolverAuthorize<Item, Context> | undefined;
@@ -156,7 +147,7 @@ export type MemoField<
   [memoPaths]?: ReadonlyArray<MemoSelection>;
   /** @hidden */
   [policyKeys]?: ReadonlyArray<string>;
-  resolve: MemoResolve<Item, Result, Select, Context>;
+  resolve: MemoResolve<Item, Result, Context, Deps>;
   select?: Select | undefined;
 };
 
@@ -269,10 +260,26 @@ type RelationDependency<Fields, Input> =
         : never
     : never;
 
-type CheckMemoFields<Fields> = {
-  [Key in keyof Fields]: Fields[Key] extends { kind: 'computed'; select?: infer S }
+// A memo sees its own stored column, but resolves other declared fields
+// through the view. Only instantiate the dependency paths in its selection.
+type MemoSource<Item extends AnyRecord, Fields extends DataViewConfig<Item>, Self> = {
+  [K in keyof Fields | keyof Item]: K extends Exclude<keyof Fields, Self>
+    ? RawFieldResult<Item, K, Fields[K]>
+    : K extends keyof Item
+      ? Item[K]
+      : unknown;
+};
+
+type CheckMemoFields<Item extends AnyRecord, Fields extends DataViewConfig<Item>> = {
+  [Key in keyof Fields]: Fields[Key] extends {
+    kind: 'computed';
+    resolve: (item: never, deps: infer Deps) => unknown;
+    select?: infer S extends Record<string, MemoSelection>;
+  }
     ? [RelationDependency<Fields, S[keyof S]>] extends [never]
-      ? unknown
+      ? MemoDeps<MemoSource<Item, Fields, Key>, S> extends Deps
+        ? unknown
+        : 'Memo dependencies must accept the resolved field values'
       : `Select a field on '${RelationDependency<Fields, S[keyof S]>}' instead of the whole relation`
     : unknown;
 };
@@ -288,7 +295,7 @@ type CheckMemoFields<Fields> = {
  */
 export function dataView<Item extends AnyRecord>(typeName: string) {
   return <Fields extends DataViewConfig<Item>>(
-    fields: Fields & CheckMemoFields<NoInfer<Fields>>,
+    fields: Fields & CheckMemoFields<Item, NoInfer<Fields>>,
   ): DefinedDataView<Item, Fields> => {
     if (typeof process !== 'undefined' && process.env.NODE_ENV === 'development') {
       for (const name of Object.keys(fields)) {
@@ -472,7 +479,7 @@ export function resolver<
   Key extends keyof NoInfer<Item> & string = never,
   Schema extends ReadSchema | undefined = ReadSchema | undefined,
 >(
-  config: ResolverConfig<Item, Result, Context, Key, Schema> & { authorize: { check: unknown } },
+  config: ResolverConfig<Item, Result, Context, Key, Schema> & { authorize: object },
 ): ResolverField<Item, Result | null, Context>;
 export function resolver<
   Item extends AnyRecord,
@@ -573,11 +580,12 @@ type MemoConfig<
   Select extends MemoSelectInput | undefined = MemoSelectInput,
   Key extends keyof NoInfer<Item> & string = never,
   Schema extends ReadSchema | undefined = ReadSchema | undefined,
+  Deps = MemoDeps<Item, NormalizeMemoSelect<Select>>,
 > = Authorization<Item, Context | undefined, Key, Schema> &
   FieldSchema<Schema> & {
     resolve(
       item: Item,
-      deps: MemoDeps<Item, NormalizeMemoSelect<Select>>,
+      deps: Deps,
       ctx: Context | undefined,
       args: FieldArgs<Schema>,
     ): Result | Promise<Result>;
@@ -597,11 +605,12 @@ export function memo<
   const Select extends MemoSelectInput | undefined = MemoSelectInput,
   Key extends keyof NoInfer<Item> & string = never,
   Schema extends ReadSchema | undefined = ReadSchema | undefined,
+  Deps = MemoDeps<Item, NormalizeMemoSelect<Select>>,
 >(
-  config: MemoConfig<Item, Result, Context, Select, Key, Schema> & {
-    authorize: { check: unknown };
+  config: MemoConfig<Item, Result, Context, Select, Key, Schema, Deps> & {
+    authorize: object;
   },
-): MemoField<Item, Result | null, Context, NormalizeMemoSelect<Select>>;
+): MemoField<Item, Result | null, Context, NormalizeMemoSelect<Select>, NoInfer<Deps>>;
 export function memo<
   Item extends AnyRecord,
   Result = unknown,
@@ -609,9 +618,10 @@ export function memo<
   const Select extends MemoSelectInput | undefined = MemoSelectInput,
   Key extends keyof NoInfer<Item> & string = never,
   Schema extends ReadSchema | undefined = ReadSchema | undefined,
+  Deps = MemoDeps<Item, NormalizeMemoSelect<Select>>,
 >(
-  config: MemoConfig<Item, Result, Context, Select, Key, Schema>,
-): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>>;
+  config: MemoConfig<Item, Result, Context, Select, Key, Schema, Deps>,
+): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>, NoInfer<Deps>>;
 export function memo<
   Item extends AnyRecord,
   Result = unknown,
@@ -656,7 +666,7 @@ type MemoResult<Field> =
     : never;
 
 type RelationResult<ItemField, V extends DataView<AnyRecord>> =
-  NonNullish<ItemField> extends Array<unknown>
+  NonNullish<ItemField> extends ReadonlyArray<unknown>
     ? WithNullish<ItemField, Array<RawDataViewResult<V>>>
     : WithNullish<ItemField, RawDataViewResult<V>>;
 

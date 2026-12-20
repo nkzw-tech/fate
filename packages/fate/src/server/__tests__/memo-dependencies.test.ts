@@ -5,6 +5,7 @@ import { afterAll, expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { alias } from '../../alias.ts';
 import { isRecord } from '../../record.ts';
 import type { AnyRecord } from '../../types.ts';
+import { createFateServerTypes } from '../context.ts';
 import {
   createViewPlan,
   createResolver,
@@ -37,7 +38,7 @@ const userView = dataView<User>('User')({
   // Only the user can see their own email. The memo reads its stored column.
   email: memo({
     authorize: { check: ({ id }, context?: AppContext) => context?.viewerId === id },
-    resolve: (_: User, { email }: { email?: unknown }) => email ?? null,
+    resolve: (_: User, { email }) => email,
     select: { email: true },
   }),
   id: true,
@@ -46,7 +47,7 @@ const userView = dataView<User>('User')({
 const postView = dataView<Post>('Post')({
   author: userView,
   authorEmail: memo({
-    resolve: (_, { email }) => email,
+    resolve: (_, { email }: { email: string | null | undefined }) => email,
     select: { email: field('author.email') },
   }),
   byline: memo({
@@ -314,13 +315,16 @@ test.each(
     const resolve = vi.fn(() => undefined);
     const view = dataView<User>('User')({
       contact: memo({
-        resolve: (_, { alias }) => alias,
+        resolve: (_, { alias }: { alias: undefined }) => alias,
         select: { alias: field('email') },
       }),
       email: resolver({ resolve, select: { email: true } }),
       id: true,
       summary: memo({
-        resolve: (_, { contact, email }) => [email, contact],
+        resolve: (_, { contact, email }: { contact: undefined; email: undefined }) => [
+          email,
+          contact,
+        ],
         select: { contact: true, email: true },
       }),
     });
@@ -444,7 +448,7 @@ test('later callbacks keep seeing the resolved sibling on their source record', 
   const view = dataView<User>('User')({
     contact: memo({
       authorize: ({ email }: User) => email === null,
-      resolve: ({ email }: User, { name }) => email ?? name,
+      resolve: ({ email }: User, { name }: Pick<User, 'name'>) => email ?? name,
       select: { email: true, name: true },
     }),
     email: resolver({ authorize: () => false, resolve: ({ email }: User) => email }),
@@ -503,6 +507,56 @@ test('reference planning detects a cycle through a list cursor dependency', () =
     team: reference(team),
   });
   expect(() => createViewPlan({ select: ['label'], view })).toThrow(/Circular memo dependency/);
+});
+
+test('memo inputs must accept the resolved values of sibling fields', async () => {
+  const bound = createFateServerTypes<AppContext>();
+  const email = memo({
+    authorize: { check: () => false },
+    resolve: (_: User, { email }) => email.toLowerCase(),
+    select: { email: true },
+  });
+  const view = dataView<User>('User')({
+    email,
+    id: true,
+    label: bound.memo({
+      resolve: (_: User, { email }: { email: string | null }) => email?.toUpperCase() ?? 'Hidden',
+      select: { email: true },
+    }),
+    legacy: resolver({ authorize: () => false, resolve: () => 'masked' }),
+    name: resolver({ resolve: () => 1 }),
+    // @ts-expect-error The email memo can return null even though the column is required.
+    unsafe: memo({ resolve: (_: User, { email }) => email.toUpperCase(), select: { email: true } }),
+    // @ts-expect-error An aliased resolver can change the stored type.
+    unsafeAlias: bound.memo({
+      resolve: (_: User, { label }) => label.toUpperCase(),
+      select: { label: alias('name', true) },
+    }),
+    // @ts-expect-error The deprecated authorization callback can also produce null.
+    unsafeLegacy: memo({
+      resolve: (_, { legacy }: { legacy: string }) => legacy.toUpperCase(),
+      select: { legacy: true },
+    }),
+  });
+  dataView<{ id: string; members: ReadonlyArray<User> }>('Team')({
+    id: true,
+    members: list(view),
+    summary: bound.memo({
+      resolve: (_, { members }: { members: Array<{ email: string | null }> }) =>
+        members.map(({ email }) => email),
+      select: { members: { email: true } },
+    }),
+  });
+  dataView<Post>('Post')({
+    author: view,
+    // @ts-expect-error A nested dependency reads the computed field too.
+    byline: memo({
+      resolve: (_: Post, { author }) => author.email.toUpperCase(),
+      select: { author: { email: true } },
+    }),
+  });
+  const plan = createViewPlan({ ctx: { viewerId: 'bob' }, select: ['label'], view });
+  expect(await plan.resolve(ada)).toEqual({ id: 'ada', label: 'Hidden' });
 });
 
 test('whole relations are rejected at declaration and while planning untyped memos', () => {

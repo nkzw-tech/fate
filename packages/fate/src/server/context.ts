@@ -33,11 +33,12 @@ export type BoundMemoConfig<
   Select extends MemoSelectInput | undefined = MemoSelectInput,
   Key extends keyof NoInfer<Item> & string = never,
   Schema extends ReadSchema | undefined = ReadSchema | undefined,
+  Deps = MemoDeps<Item, NormalizeMemoSelect<Select>>,
 > = Authorization<Item, Context, Key, Schema> &
   FieldSchema<Schema> & {
     resolve: (
       item: Item,
-      deps: MemoDeps<Item, NormalizeMemoSelect<Select>>,
+      deps: Deps,
       ctx: Context,
       ...args: FieldParameters<Schema>
     ) => Result | Promise<Result>;
@@ -84,20 +85,22 @@ export function createFateServerTypes<Context>() {
     const Select extends MemoSelectInput | undefined = MemoSelectInput,
     Key extends keyof NoInfer<Item> & string = never,
     Schema extends ReadSchema | undefined = ReadSchema | undefined,
+    Deps = MemoDeps<Item, NormalizeMemoSelect<Select>>,
   >(
-    config: BoundMemoConfig<Context, Item, Result, Select, Key, Schema> & {
-      authorize: { check: unknown };
+    config: BoundMemoConfig<Context, Item, Result, Select, Key, Schema, Deps> & {
+      authorize: object;
     },
-  ): MemoField<Item, Result | null, Context, NormalizeMemoSelect<Select>>;
+  ): MemoField<Item, Result | null, Context, NormalizeMemoSelect<Select>, NoInfer<Deps>>;
   function memo<
     Item extends AnyRecord,
     Result = unknown,
     const Select extends MemoSelectInput | undefined = MemoSelectInput,
     Key extends keyof NoInfer<Item> & string = never,
     Schema extends ReadSchema | undefined = ReadSchema | undefined,
+    Deps = MemoDeps<Item, NormalizeMemoSelect<Select>>,
   >(
-    config: BoundMemoConfig<Context, Item, Result, Select, Key, Schema>,
-  ): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>>;
+    config: BoundMemoConfig<Context, Item, Result, Select, Key, Schema, Deps>,
+  ): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>, NoInfer<Deps>>;
   function memo<
     Item extends AnyRecord,
     Result = unknown,
@@ -118,7 +121,7 @@ export function createFateServerTypes<Context>() {
     Schema extends ReadSchema | undefined = ReadSchema | undefined,
   >(
     config: BoundResolverConfig<Context, Item, Result, Key, Schema> & {
-      authorize: { check: unknown };
+      authorize: object;
     },
   ): ResolverField<Item, Result | null, Context>;
   function resolver<
