@@ -845,10 +845,9 @@ class Session implements PersistenceRuntime {
     await this.ready;
     this.assertActive();
     try {
-      if (this.needsCacheRecovery) {
-        await this.flush();
-      }
-      if (await this.cache.restore(request)) {
+      if (
+        await this.cache.restore(request, this.needsCacheRecovery ? () => this.flush() : undefined)
+      ) {
         this.changed();
       }
     } catch (error) {

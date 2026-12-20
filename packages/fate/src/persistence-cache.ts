@@ -82,7 +82,8 @@ type NodeChanges = {
   referenceChanges: Set<string>;
   values: Map<string, unknown>;
 };
-type CollectionSource = 'disk' | 'memory' | 'network';
+const recordBatchSize = 32;
+type CollectionSource = 'probe' | 'disk' | 'memory' | 'network';
 const createNodeChanges = (): NodeChanges => ({
   listBases: new Map(),
   recordFields: new Map(),
@@ -541,7 +542,14 @@ export class PersistenceCache {
   private work = 0;
   private journalBytes = 0;
   private readonly touches = new Map<string, string>();
-  private reads?: { active: number; count: number; ready: Promise<boolean>; release: () => void };
+  private holdingReadLock = false;
+  private reads?: {
+    active: number;
+    count: number;
+    ready: Promise<boolean>;
+    release: () => void;
+    waitForLock: Promise<boolean | void>;
+  };
   private policies = new WeakMap<RequestDescriptor, number>();
   private compactRequests = new WeakMap<RequestDescriptor, Promise<RequestDescriptor>>();
 
@@ -1299,7 +1307,7 @@ export class PersistenceCache {
     source: CollectionSource,
     focus?: { ids: ReadonlySet<string>; type: string },
   ) {
-    const readsMemory = source !== 'disk';
+    const readsMemory = source === 'memory' || source === 'network';
     const prefersNetworkResult = source === 'network';
     const nodes = new Map<string, { paths: Set<string>; value: unknown }>();
     const visited = new Map<SelectionPlan, Map<string, Set<string>>>();
@@ -1476,6 +1484,9 @@ export class PersistenceCache {
         complete = false;
         return;
       }
+      if (source === 'probe') {
+        return;
+      }
       nodes.set(listKey(key), { paths: new Set(), value: list });
       for (const id of [
         ...list.ids,
@@ -1491,6 +1502,9 @@ export class PersistenceCache {
     };
     // Saved requests and child IDs can still name memory-only types from another tab.
     for (const item of request.items) {
+      if (source === 'probe' && (!complete || filtered)) {
+        break;
+      }
       // A raw entity value can include unnormalized children of any type.
       if (
         this.excluded &&
@@ -1509,6 +1523,9 @@ export class PersistenceCache {
       }
       if (item.kind === 'node' || item.kind === 'nodes') {
         for (const rawId of item.ids) {
+          if (source === 'probe' && queue.length >= recordBatchSize) {
+            break;
+          }
           const id = toEntityId(item.type, rawId);
           if (!allowed || allowed.has(id)) {
             queue.push({ id, paths, plan: item.plan, prefix: '' });
@@ -1550,6 +1567,9 @@ export class PersistenceCache {
       }
     }
     for (let index = 0; index < queue.length; index++) {
+      if (source === 'probe' && (index >= recordBatchSize || !complete)) {
+        break;
+      }
       const { id, plan, prefix } = queue[index];
       if (focus && !focus.ids.has(id) && !queue[index].paths.some((path) => path.includes('.'))) {
         continue;
@@ -1587,7 +1607,7 @@ export class PersistenceCache {
         const keys = [
           ...new Set(
             queue
-              .slice(index, index + 32)
+              .slice(index, index + recordBatchSize)
               .flatMap(({ id }) => (this.skipRecord(id) ? [] : [recordKey(id)])),
           ),
         ];
@@ -1610,6 +1630,9 @@ export class PersistenceCache {
           storagePaths.some((path) => !coverage.some((covered) => isWithinPath(path, covered)))
         ) {
           complete = false;
+        }
+        if (source === 'probe') {
+          continue;
         }
         if (record) {
           nodes.set(key, { paths: claimed, value: projectRecord(record, storagePaths) });
@@ -1672,29 +1695,85 @@ export class PersistenceCache {
     return { complete, exact, fetchedAt, filtered, nodes };
   }
 
+  // A miss can skip the write lock. A potential hit still requires a coherent,
+  // locked read. Inspect only root entries, never publish the probe's data.
+  private async mayRestore(request: RequestDescriptor) {
+    const { complete, filtered } = await this.collect(request, 'probe');
+    if (complete && !filtered) {
+      return true;
+    }
+    await this.account.assertCurrent();
+    return false;
+  }
+
   // Share one storage lock across concurrent read-only walks. Each reader
   // finishes independently. Bound the group so queued writers get a turn.
-  async restore(request: RequestDescriptor) {
+  async restore(request: RequestDescriptor, flush?: () => Promise<void>) {
+    if (flush) {
+      if (!(await this.mayRestore(request))) {
+        return;
+      }
+      await flush();
+    }
     const legacyKey = request.key;
     request = await this.compactRequest(request);
     let reads = this.reads;
     if (!reads) {
       const ready = Promise.withResolvers<boolean>();
       const done = Promise.withResolvers<void>();
+      // A posted task can beat even an uncontended Web Lock and IndexedDB read.
+      // Give the lock up to 4 ms before spending extra I/O to detect a miss.
+      const contended = Promise.withResolvers<void>();
+      const timer = setTimeout(contended.resolve, 4);
+      const group = {
+        active: 0,
+        count: 0,
+        ready: ready.promise,
+        release: () => {
+          if (this.reads === group) {
+            this.reads = undefined;
+          }
+          done.resolve();
+        },
+        waitForLock: Promise.race([ready.promise, contended.promise]),
+      };
+      this.reads = reads = group;
       void this.account
         .exclusive(async () => {
-          ready.resolve(await this.active());
-          await done.promise;
+          clearTimeout(timer);
+          // Keep a queued lock available to subsequent misses until it arrives.
+          if (!group.active) {
+            group.release();
+            return;
+          }
+          this.holdingReadLock = true;
+          try {
+            ready.resolve(await this.active());
+            await done.promise;
+          } finally {
+            this.holdingReadLock = false;
+          }
         })
-        .catch(ready.reject);
-      reads = { active: 0, count: 0, ready: ready.promise, release: done.resolve };
-      this.reads = reads;
+        .catch((error) => {
+          clearTimeout(timer);
+          group.release();
+          ready.reject(error);
+        });
     }
     reads.active++;
     if (++reads.count === persistencePageSize) {
       this.reads = undefined;
     }
     try {
+      // A group of local readers may already be ahead of us in the queue.
+      if (
+        (await reads.waitForLock) === undefined &&
+        !flush &&
+        !this.holdingReadLock &&
+        !(await this.mayRestore(request))
+      ) {
+        return;
+      }
       if (!(await reads.ready)) {
         return;
       }
@@ -1756,10 +1835,7 @@ export class PersistenceCache {
       this.touches.set(request.key, legacyKey);
       return true;
     } finally {
-      if (--reads.active === 0) {
-        if (this.reads === reads) {
-          this.reads = undefined;
-        }
+      if (--reads.active === 0 && this.holdingReadLock) {
         reads.release();
       }
     }

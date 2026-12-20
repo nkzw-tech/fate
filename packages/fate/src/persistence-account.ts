@@ -29,6 +29,11 @@ export class PersistenceAccount {
     }
   }
 
+  async assertCurrent() {
+    this.check(await this.storage.read(this.generationKey));
+    this.assertActive();
+  }
+
   async readHeader(key: string) {
     const [current, header] = await readPersistenceBatch(this.storage, [this.generationKey, key]);
     this.check(current);
