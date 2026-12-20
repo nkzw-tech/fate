@@ -18,6 +18,7 @@ import {
   type GraphQLArgumentSchema,
   type GraphQLByIdConfig,
 } from './graphqlSchema.ts';
+import { createLiveEventQueue } from './live-event-queue.ts';
 import { liveRetry, isTransientStatus } from './live-retry.ts';
 import {
   isNormalizationRead,
@@ -204,7 +205,11 @@ type GraphQLSSESink<T> = {
 type GraphQLSSEClient = {
   dispose(): void;
   subscribe<T>(
-    request: { query: string; variables?: Record<string, unknown> },
+    request: {
+      extensions?: { fateRecovery: number };
+      query: string;
+      variables?: Record<string, unknown>;
+    },
     sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, T>>>,
   ): () => void;
 };
@@ -1356,6 +1361,8 @@ export function createGraphQLTransport<
       graphQLLiveClient = undefined;
       previous?.dispose();
     };
+    let nextRecovery = 0;
+    const pending = new Map<number, { recover(): void }>();
     const getLiveClient = async () => {
       if (graphQLLiveClient) {
         return graphQLLiveClient;
@@ -1374,7 +1381,19 @@ export function createGraphQLTransport<
           if (graphQLLiveClient !== client) {
             throw new DOMException('Live stream closed.', 'AbortError');
           }
-          return fetchImpl(url, init);
+          const response = await fetchImpl(url, init);
+          // graphql-sse reports connected before it registers any operations.
+          // Each POST can finish independently. Only inspect acknowledgements
+          // while re-registering, never ordinary reads or incoming events.
+          if (pending.size && response.status === 202 && typeof init?.body === 'string') {
+            const id = JSON.parse(init.body).extensions?.fateRecovery;
+            const queue = pending.get(id);
+            if (queue) {
+              pending.delete(id);
+              queue.recover();
+            }
+          }
+          return response;
         },
         headers: async () => headersToRecord(await requestHeaders({}, headers)),
         lazy: true,
@@ -1393,7 +1412,7 @@ export function createGraphQLTransport<
       }
       interrupted.clear();
     });
-    const subscribeLive = <Data>(
+    const subscribeLive = <Data extends LiveEntityPayload | LiveConnectionPayload>(
       query: string,
       field: string,
       handlers: LiveHandlers,
@@ -1404,12 +1423,22 @@ export function createGraphQLTransport<
       let disposed = false;
       let unsubscribe: (() => void) | undefined;
       const report = (error: unknown) => handlers.onError?.(error);
+      let queue: ReturnType<typeof createLiveEventQueue<Data>> | undefined;
+      let recoveryId = 0;
+      const reset = () => {
+        if (recoveryId) {
+          pending.delete(recoveryId);
+          recoveryId = 0;
+        }
+        queue?.reset();
+      };
       const dispose = () => {
         if (disposed) {
           return;
         }
         disposed = true;
-        if (interrupted.delete(start) && !interrupted.size) {
+        reset();
+        if (interrupted.delete(restart) && !interrupted.size) {
           retries.cancel();
         }
         unsubscribe?.();
@@ -1426,17 +1455,28 @@ export function createGraphQLTransport<
         if (disposed) {
           return;
         }
-        interrupted.add(start);
+        reset();
+        interrupted.add(restart);
         retries.schedule();
       };
-      const start = () =>
+      const restart = () => start(true);
+      const start = (recover = false) =>
         void getLiveClient()
           .then((client) => {
             if (disposed) {
               return;
             }
+            if (recover && handlers.onRecover) {
+              queue ??= createLiveEventQueue(deliver, handlers.onRecover, report);
+              recoveryId = ++nextRecovery;
+              pending.set(recoveryId, queue);
+            }
             unsubscribe = client.subscribe<Data>(
-              { query, variables: { selectionArgs: selectionArgs ?? null } },
+              {
+                ...(recoveryId && { extensions: { fateRecovery: recoveryId } }),
+                query,
+                variables: { selectionArgs: selectionArgs ?? null },
+              },
               {
                 complete: retry,
                 error(error) {
@@ -1480,6 +1520,14 @@ export function createGraphQLTransport<
                       finish();
                     }
                   } else if (isRecord(event)) {
+                    if (queue?.busy) {
+                      if ('delete' in event && event.delete) {
+                        queue.reset();
+                      } else {
+                        queue.push(event);
+                        return;
+                      }
+                    }
                     try {
                       deliver(event);
                     } catch (error) {

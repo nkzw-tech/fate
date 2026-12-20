@@ -448,6 +448,10 @@ const fate = createFateClient({
 
 Your server must implement these subscription fields. See the [GraphQL subscription example](https://github.com/nkzw-tech/fate/blob/main/example/server-graphql/src/graphql/live.tsx) for their event shapes and resolvers. For servers without these subscriptions, set `live: false`.
 
+After an interruption, fate reopens one shared stream and resubscribes active views. As each registration succeeds, fate refreshes the selected record or the loaded pages of the list. Updates arriving during that refresh are applied after the snapshot. This restores current data without replaying every missed event.
+
+A subscription that completes with readers still mounted will reconnect. To end a subscription permanently, return a GraphQL error with an `extensions.code` such as `FORBIDDEN` or `NOT_FOUND` before completing it.
+
 Your GraphQL server owns subscription lifetimes. The native `live.session` option does not apply. If a subscription captures a viewer at connection time, end it when that session expires or the viewer loses access.
 
 The starter treats topic metadata as public. It reads each changed row with the subscriber's context. Publish IDs and changed paths. For private topics, check access before subscribing to each entity or list, including deletions and invalidations. Keep private values out of cursors and shared event errors.

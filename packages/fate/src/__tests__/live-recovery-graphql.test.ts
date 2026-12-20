@@ -40,7 +40,14 @@ const createPostApp = ({ refused = false } = {}) => {
       case 'PUT':
         return new Response('token', { status: 201 });
       case 'POST': {
-        const id: string = JSON.parse(String(init.body)).extensions.operationId;
+        const { extensions, query } = JSON.parse(String(init.body));
+        if (!extensions?.operationId) {
+          const alias = /(\w+): nodes\(/.exec(query)![1];
+          return Response.json({
+            data: { [alias]: [{ __typename: 'Post', id: 'Post-1', title: 'Recovered' }] },
+          });
+        }
+        const id: string = extensions.operationId;
         subscribes++;
         subscriptions.add(id);
         if (refused) {

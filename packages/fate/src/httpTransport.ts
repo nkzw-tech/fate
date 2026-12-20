@@ -1,6 +1,7 @@
 import type { FieldError } from './error-boundary.ts';
 import { readErrorResponse } from './error-response.ts';
 import { getPartial, isFieldError, partialError } from './field-errors.ts';
+import { createLiveEventQueue } from './live-event-queue.ts';
 import { liveRetry, isTransientStatus } from './live-retry.ts';
 import { createLiveSelection } from './liveSelection.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
@@ -159,89 +160,7 @@ const deliverNativeMessage = (subscription: LiveSubscription, message: FateLiveM
   }
 };
 
-const liveMaxPendingEvents = 1000;
 const liveRegistrationCleanupTimeout = 10_000;
-
-// Keep event order while a follow-up read is pending. A single recovery read
-// (or list invalidation) replaces a backlog the subscriber can't keep up with.
-const createLiveEventQueue = <Event>(
-  deliver: (event: Event, signal: AbortSignal) => Promise<void> | void,
-  recover: (signal: AbortSignal) => Promise<void> | void,
-  onError: (error: unknown) => void,
-) => {
-  let pending: Array<Event> = [];
-  let recoveryPending = false;
-  let recoveryFailed = false;
-  let current: AbortController | undefined;
-  const drain = async (controller: AbortController) => {
-    const { signal } = controller;
-    try {
-      while (!signal.aborted && (recoveryPending || pending.length)) {
-        const recovering = recoveryPending;
-        recoveryPending = false;
-        try {
-          const result = recovering ? recover(signal) : deliver(pending.shift()!, signal);
-          if (result) {
-            await result;
-          }
-        } catch (error) {
-          if (!signal.aborted) {
-            // The connector has already advanced its cursor, even if the refresh failed.
-            recoveryFailed ||= recovering;
-            onError(error);
-          }
-        }
-      }
-    } finally {
-      if (current === controller) {
-        current = undefined;
-      }
-    }
-  };
-  const reset = () => {
-    pending = [];
-    recoveryPending = false;
-    recoveryFailed = false;
-    const previous = current;
-    current = undefined;
-    previous?.abort();
-  };
-  const scheduleRecovery = () => {
-    if (recoveryPending) {
-      return;
-    }
-    // A stalled read must not block recovery. Both list topics can report
-    // the same gap in one turn, before the replacement read starts.
-    reset();
-    recoveryPending = true;
-    const controller = new AbortController();
-    current = controller;
-    queueMicrotask(() => void drain(controller));
-  };
-  return {
-    get busy() {
-      return !!current;
-    },
-    push(event: Event) {
-      if (pending.length === liveMaxPendingEvents) {
-        pending.length = 0;
-        scheduleRecovery();
-        return;
-      }
-      pending.push(event);
-      if (!current) {
-        current = new AbortController();
-        void drain(current);
-      }
-    },
-    recover(missed = true) {
-      if (missed || recoveryFailed) {
-        scheduleRecovery();
-      }
-    },
-    reset,
-  };
-};
 
 const reportSubscriptionError = (subscription: LiveSubscription, error: unknown) => {
   subscription.handlers.onError?.(error);
