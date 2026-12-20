@@ -1,62 +1,30 @@
 import { isRecord } from '../record.ts';
-import type { SelectionArgs, AnyRecord } from '../types.ts';
-import { arrayToConnection, isConnectionResult, nestedWindow } from './connection.ts';
-import { isDataView, getBaseDataView, type DataView, type ViewPlanNode } from './dataView.ts';
+import type { AnyRecord } from '../types.ts';
+import { isConnectionResult } from './connection.ts';
+import { getBaseDataView, type DataView, type ViewPlanNode } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveListPages } from './polymorphicList.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope } from './reference-reads.ts';
 import { aliasBudget } from './selection-limits.ts';
-import type { SourceDefinition, SourceInput } from './source.ts';
+import type { SourceInput } from './source.ts';
 
-export function ownersAt(
-  rows: Array<AnyRecord>,
-  path: Array<string>,
-  source?: SourceDefinition,
-  selectionArgs?: SelectionArgs,
-  maxPageSize?: number,
-) {
-  let prefix = '';
-  let view = source?.view;
-  for (const part of path) {
-    const field = view?.fields[part];
-    view = isDataView(field) ? field : undefined;
-    if (selectionArgs) {
-      prefix = prefix ? prefix + '.' + part : part;
-    }
-    const window =
-      view?.kind === 'list'
-        ? nestedWindow(getScopedArgs(selectionArgs, prefix), maxPageSize)
-        : undefined;
-    const next: Array<AnyRecord> = [];
-    for (const row of rows) {
-      const raw = row[part];
-      const value =
-        window && Array.isArray(raw)
-          ? arrayToConnection(raw, {
-              cursorApplied: source?.nestedCursorApplied,
-              window,
-            })
-          : raw;
-      if (isConnectionResult(value)) {
-        for (const { node } of value.items) {
-          if (isRecord(node)) {
-            next.push(node);
-          }
-        }
-      } else if (Array.isArray(value)) {
-        for (const item of value) {
-          if (isRecord(item)) {
-            next.push(item);
-          }
-        }
-      } else if (isRecord(value)) {
-        next.push(value);
+export function appendOwners(next: Array<AnyRecord>, value: unknown) {
+  if (isConnectionResult(value)) {
+    for (const { node } of value.items) {
+      if (isRecord(node)) {
+        next.push(node);
       }
     }
-    rows = next;
+  } else if (Array.isArray(value)) {
+    for (const item of value) {
+      if (isRecord(item)) {
+        next.push(item);
+      }
+    }
+  } else if (isRecord(value)) {
+    next.push(value);
   }
-  return rows;
 }
 
 export function sourceForView<Context>(
@@ -94,7 +62,14 @@ export async function resolveOwnerLists<Context>(
     [...lists].map(async ([path, { list, select }]) => {
       const parts = path.split('.');
       const field = parts.pop()!;
-      const owners = ownersAt(rows, parts);
+      let owners = rows;
+      for (const part of parts) {
+        const next: Array<AnyRecord> = [];
+        for (const owner of owners) {
+          appendOwners(next, owner[part]);
+        }
+        owners = next;
+      }
       if (!owners.length) {
         return;
       }

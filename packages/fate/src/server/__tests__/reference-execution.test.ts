@@ -260,3 +260,178 @@ test('a reference with a lower page limit cannot truncate another read', async (
     [{ id: 'a', take: 5 }],
   ]);
 });
+
+test('nested cursor resolution runs concurrently across owners before batching references', async () => {
+  const byIds = vi.fn(async ({ ids }: { ids: Array<string> }) =>
+    ids.map((id) => ({ id, name: id })),
+  );
+  let active = 0;
+  let peak = 0;
+  const article = dataView<(typeof posts)[number]>('Article')({
+    author: reference(user, { from: 'authorId' }),
+    id: resolver({
+      resolve: async ({ id }) => {
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        --active;
+        return 'public-' + id;
+      },
+    }),
+  });
+  const view = dataView<{ id: string; posts: typeof posts }>('Feed')({
+    id: true,
+    posts: list(article),
+  });
+  const plan = createSourcePlan({
+    registry: createSourceRegistry([[users, { byIds }]]),
+    select: ['posts.author.name'],
+    selectionArgs: { posts: { after: 'public-1', first: 1 } },
+    source: { id: 'id', view },
+  });
+  await plan.resolveMany([
+    { id: 'left', posts: posts.slice(0, 2) },
+    { id: 'right', posts: [posts[0], posts[2]] },
+  ]);
+  expect(peak).toBe(4);
+  expect(byIds).toHaveBeenCalledOnce();
+  expect(byIds.mock.calls[0][0].ids).toEqual(['b', 'c']);
+});
+
+test.each([
+  { after: 'public-1', first: 1 },
+  { before: 'public-3', last: 1 },
+])('nested references keep the resolved cursor window %o', async (args) => {
+  const byIds = vi.fn(async ({ ids }: { ids: Array<string> }) =>
+    ids.map((id) => ({ id, name: id })),
+  );
+  const registry = createSourceRegistry([[users, { byIds }]]);
+  const resolve = vi.fn(async ({ id }: { id: string }) => 'public-' + id);
+  const article = dataView<(typeof posts)[number]>('Article')({
+    author: reference(user, { from: 'authorId' }),
+    id: resolver({ resolve }),
+    label: memo({ resolve: (_, { name }) => name, select: { name: field('author.name') } }),
+  });
+  const view = dataView<{ id: string; posts: typeof posts }>('Feed')({
+    id: true,
+    posts: list(article),
+  });
+  const read = (select: Array<string>) =>
+    createSourcePlan({
+      registry,
+      select,
+      selectionArgs: { posts: args },
+      source: { id: 'id', view },
+    }).resolve({ id: 'f', posts });
+  const plain = await read(['posts.id']);
+  resolve.mockClear();
+  const result = await read(['posts.id', 'posts.author.name', 'posts.label']);
+  expect(result).toMatchObject(plain);
+  expect(result).toMatchObject({
+    posts: {
+      items: [{ cursor: 'public-2', node: { author: { name: 'b' }, id: 'public-2', label: 'b' } }],
+    },
+  });
+  expect(byIds).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ids: ['b'] }));
+  expect(resolve).toHaveBeenCalledTimes(posts.length);
+});
+
+test('a memo cursor waits for its own reference before paging other reference reads', async () => {
+  const registry = createSourceRegistry([
+    [users, { byIds: async ({ ids }) => ids.map((id) => ({ id, name: 'public-' + id })) }],
+  ]);
+  const resolve = vi.fn((_: unknown, { name }: { name: unknown }) => String(name));
+  const title = vi.fn(({ id }: { id: string }) => id);
+  const article = dataView<(typeof posts)[number]>('Article')({
+    author: reference(user, { from: 'authorId' }),
+    id: memo({ resolve, select: { name: field('author.name') } }),
+    reviewer: reference(user, { from: 'id' }),
+    title: resolver({ resolve: title }),
+  });
+  const view = dataView<{ id: string; posts: typeof posts }>('Feed')({
+    id: true,
+    posts: list(article),
+  });
+  const plan = createSourcePlan({
+    registry,
+    select: ['posts.reviewer.name'],
+    selectionArgs: { posts: { after: 'public-a', first: 1 } },
+    source: { id: 'id', view },
+  });
+  expect(await plan.resolve({ id: 'f', posts })).toMatchObject({
+    posts: { items: [{ cursor: 'public-b', node: { reviewer: { name: 'public-2' } } }] },
+  });
+  expect(resolve).toHaveBeenCalledTimes(posts.length);
+  const onlyDependency = createSourcePlan({
+    registry,
+    select: ['posts.title'],
+    selectionArgs: { posts: { after: 'public-a', first: 1 } },
+    source: { id: 'id', view },
+  });
+  expect(await onlyDependency.resolve({ id: 'f', posts })).toMatchObject({
+    posts: { items: [{ node: { title: '2' } }] },
+  });
+  expect(title).toHaveBeenCalledOnce();
+});
+
+test('a nested reference selection leaves an embedded cursor input intact', async () => {
+  const registry = createSourceRegistry([
+    [users, { byIds: async ({ ids }) => ids.map((id) => ({ id, name: id })) }],
+  ]);
+  const detail = dataView<(typeof posts)[number]>('Detail')({
+    author: reference(user, { from: 'authorId' }),
+    authorId: true,
+    id: true,
+  });
+  const article = dataView<{ detail: (typeof posts)[number]; id: string }>('Article')({
+    detail,
+    id: memo({
+      resolve: (_, { key }) => 'public-' + key,
+      select: { key: field('detail.authorId') },
+    }),
+  });
+  const rows = posts.map((detail) => ({ detail, id: detail.id }));
+  const view = dataView<{ id: string; rows: typeof rows }>('Feed')({
+    id: true,
+    rows: list(article),
+  });
+  const plan = createSourcePlan({
+    registry,
+    select: ['rows.detail.author.name'],
+    selectionArgs: { rows: { after: 'public-a', first: 1 } },
+    source: { id: 'id', view },
+  });
+  expect(await plan.resolve({ id: 'f', rows })).toMatchObject({
+    rows: { items: [{ cursor: 'public-b', node: { detail: { author: { name: 'b' } } } }] },
+  });
+});
+
+test('computed cursors reuse nested list inputs when projecting the visible page', async () => {
+  const code = vi.fn(({ id }: { id: string }) => id);
+  const child = dataView<{ id: string }>('Child')({ code: resolver({ resolve: code }), id: true });
+  const rows = posts.map(({ authorId, id }) => ({ authorId, children: [{ id }], id }));
+  const article = dataView<(typeof rows)[number]>('Article')({
+    author: reference(user, { from: 'authorId' }),
+    children: list(child),
+    id: memo({
+      resolve: (_, { children }) => 'public-' + children[0].code,
+      select: { children: { code: true } },
+    }),
+  });
+  const view = dataView<{ id: string; rows: typeof rows }>('Feed')({
+    id: true,
+    rows: list(article),
+  });
+  const plan = createSourcePlan({
+    registry: createSourceRegistry([
+      [users, { byIds: async ({ ids }) => ids.map((id) => ({ id, name: id })) }],
+    ]),
+    select: ['rows.children.code', 'rows.author.name', 'rows.id'],
+    selectionArgs: { rows: { after: 'public-1', first: 1 } },
+    source: { id: 'id', view },
+  });
+  const result = await plan.resolve({ id: 'feed', rows });
+  expect(result).toMatchObject({
+    rows: { items: [{ node: { children: { items: [{ node: { code: '2' } }] }, id: 'public-2' } }] },
+  });
+  expect(code).toHaveBeenCalledTimes(rows.length);
+});

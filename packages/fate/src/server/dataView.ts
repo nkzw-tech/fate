@@ -33,6 +33,7 @@ import { getScopedArgs, fieldArgs } from './queryArgs.ts';
 import type { ReferenceSelection, ReferenceValues } from './references.ts';
 export * from '../data-view.ts';
 
+const cursorPlan = Symbol('fate.cursorPlan');
 const computedStateKey = Symbol('__fate__ComputedState');
 
 export const dynamicColumns = Symbol('fate.dynamicColumns');
@@ -42,6 +43,7 @@ type SelectedViewNode<Context> = {
   batches?: Array<FieldBatch<Context>>;
   computeds: Map<string, MemoField<AnyRecord, any, Context>>;
   counts?: { groups?: CountGroups };
+  [cursorPlan]?: CursorInputs<Context>;
   [dynamicColumns]?: string | null;
   fieldArgs?: Record<string, AnyRecord>;
   ownerLists?: Map<string, { list: OwnerList; select: Set<string> }>;
@@ -406,6 +408,30 @@ function validateDependency(
   }
 }
 
+type CursorInputs<Context> = {
+  batches: Array<FieldBatch<Context>>;
+  references: Set<string>;
+  relations: Map<string, CursorInputs<Context>>;
+};
+
+// Capture only the ID's dependencies before other selections extend the same
+// relations. Resolution still uses the final plan for policy and input checks.
+function cursorInputs<Context>(
+  node: ViewPlanNode<Context>,
+  references = new Set<string>(),
+): CursorInputs<Context> {
+  const relations = new Map<string, CursorInputs<Context>>();
+  if (node.referenceFields) {
+    for (const path of node.referenceFields.values()) {
+      references.add(path);
+    }
+  }
+  for (const [name, child] of node.relations) {
+    relations.set(name, cursorInputs(child, references));
+  }
+  return { batches: fieldBatches(node), references, relations };
+}
+
 type PlanningOptions<Context> = {
   ctx?: Context;
   maxPageSize?: number;
@@ -564,6 +590,9 @@ const assignPath = <Context>(
       ) {
         relationNode.selectedFields.add('id');
         assignPath(options, relationNode, ['id'], ancestors ?? []);
+        if (relationNode.window?.cursor !== undefined) {
+          relationNode[cursorPlan] = cursorInputs(relationNode);
+        }
       }
     }
 
@@ -704,6 +733,7 @@ const checkResolverInputs = (item: unknown, select: AnyRecord, type: string, fie
 
 const resolveNode = async <Item extends AnyRecord, Context>(
   options: ResolveOptions<Item, Context>,
+  cursor?: CursorInputs<Context>,
 ): Promise<AnyRecord> => {
   const { item, node, options: resolverOptions } = options;
   if (!isRecord(item)) {
@@ -711,7 +741,7 @@ const resolveNode = async <Item extends AnyRecord, Context>(
   }
 
   // Records outside the page only supply cursors. Their references were never read.
-  if (node.referenceFields && resolverOptions.references) {
+  if (!cursor && node.referenceFields && resolverOptions.references) {
     for (const path of node.referenceFields.values()) {
       if (!resolverOptions.references.get(path)?.has(item)) {
         return { id: item.id };
@@ -738,7 +768,7 @@ const resolveNode = async <Item extends AnyRecord, Context>(
   }
 
   for (const [field, relationNode] of node.relations) {
-    if (!(field in item)) {
+    if (!(field in item) || (cursor && !cursor.relations.has(field))) {
       continue;
     }
     const raw = item[field];
@@ -750,16 +780,30 @@ const resolveNode = async <Item extends AnyRecord, Context>(
         cursorApplied: resolverOptions.nestedCursorApplied,
         window: relationNode.window,
       });
-    const current =
-      list && relationNode.window && relationNode.view.fields.id === true && Array.isArray(raw)
-        ? page(raw)
-        : raw;
+    let current = raw;
+    if (list && relationNode.window && Array.isArray(raw)) {
+      if (relationNode.view.fields.id === true) {
+        current = page(raw);
+      } else if (
+        relationNode[cursorPlan] &&
+        resolverOptions.references &&
+        !resolverOptions.nestedCursorApplied
+      ) {
+        current = await referencePage(raw, relationNode, {
+          ...resolverOptions,
+          references: resolverOptions.references,
+        });
+      }
+    }
     if (!needsResolution(relationNode)) {
       result[field] = list && Array.isArray(current) ? page(current) : current;
       continue;
     }
     const resolve = (child: AnyRecord) =>
-      resolveNode({ item: child, node: relationNode, options: resolverOptions });
+      resolveNode(
+        { item: child, node: relationNode, options: resolverOptions },
+        cursor?.relations.get(field),
+      );
     if (isConnectionResult(current)) {
       result[field] = {
         ...current,
@@ -787,11 +831,15 @@ const resolveNode = async <Item extends AnyRecord, Context>(
   if (node.resolvers.size || node.computeds.size) {
     let failures: Map<string, unknown> | undefined;
     const { context, fieldFailure } = resolverOptions;
-    const batches = (node.batches ??= fieldBatches(node));
+    const prepared = resolverOptions.references?.cursorFields?.get(node.path!)?.get(item);
+    const batches = cursor?.batches ?? (node.batches ??= fieldBatches(node));
     // Callbacks in later batches have always seen earlier sibling results on
     // their source record. Keep that input separate from the returned fields.
     let source: AnyRecord = node.policyOnly ? callbackSource(item, node) : item;
     const resolveField = async ([field, definition, inputs]: FieldBatch<Context>[number]) => {
+      if (prepared && Object.hasOwn(prepared, field)) {
+        return { field, value: prepared[field] };
+      }
       const args = node.fieldArgs?.[field];
       if (definition.kind === 'resolver' && isRecord(definition.select)) {
         checkResolverInputs(item, definition.select, node.view.typeName, field);
@@ -850,9 +898,65 @@ const resolveNode = async <Item extends AnyRecord, Context>(
         result[field] = failure;
       }
     }
+    if (cursor && resolverOptions.references) {
+      // The same row can be reached through different views. Reuse only
+      // fields computed on this path, including inputs inside nested lists.
+      const inputs = (resolverOptions.references.cursorFields ??= new Map());
+      let fields = inputs.get(node.path!);
+      if (!fields) {
+        inputs.set(node.path!, (fields = new Map()));
+      }
+      fields.set(item, result);
+    }
   }
   return result;
 };
+
+export type ReferencePages = Map<
+  string,
+  Map<Array<AnyRecord>, Promise<ConnectionResult<AnyRecord>>>
+>;
+
+export function referencePage<Context>(
+  rows: Array<AnyRecord>,
+  node: ViewPlanNode<Context>,
+  options: ResolveOptions<AnyRecord, Context>['options'] & { references: ReferenceValues },
+  path?: string,
+  reads?: Map<string, Promise<void>>,
+) {
+  const cursor = node[cursorPlan];
+  if (!cursor || !rows.length || options.nestedCursorApplied) {
+    return arrayToConnection(rows as Array<{ id: string }>, {
+      cursorApplied: options.nestedCursorApplied,
+      window: node.window,
+    });
+  }
+  // A reference needed to compute the cursor must itself be read first.
+  if (path && cursor.references.has(path)) {
+    return rows;
+  }
+  const pages: ReferencePages = (options.references.pages ??= new Map());
+  let pagesAtPath = pages.get(node.path!);
+  if (!pagesAtPath) {
+    pages.set(node.path!, (pagesAtPath = new Map()));
+  }
+  let prepared = pagesAtPath.get(rows);
+  if (!prepared) {
+    prepared = (async () => {
+      if (reads && cursor.references.size) {
+        await Promise.all([...cursor.references].map((key) => reads.get(key)));
+      }
+      await Promise.all(rows.map((item) => resolveNode({ item, node, options }, cursor)));
+      const fields = options.references.cursorFields!.get(node.path!)!;
+      return arrayToConnection(rows as Array<{ id: string }>, {
+        getCursor: (row) => String(fields.get(row)!.id),
+        window: node.window,
+      })!;
+    })();
+    pagesAtPath.set(rows, prepared);
+  }
+  return prepared;
+}
 
 /**
  * Builds a generic execution plan for a client's selection against a server
@@ -879,7 +983,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
 }) {
   const selectedPaths = new Set<string>();
   selectedPaths.add('id');
-  const root = createSelectedNode(view, null, args);
+  const root = createSelectedNode<Context>(view, null, args);
   root.selectedFields.add('id');
 
   const options: PlanningOptions<Context> = {

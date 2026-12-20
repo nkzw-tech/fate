@@ -444,7 +444,7 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
 ) {
   const { args, ctx, fieldFailure, orderBy, registry, select, source } = options;
   const maxPageSize = pageLimit(options.maxPageSize, source.maxPageSize);
-  const plan = createViewPlan({
+  const plan = createViewPlan<Item, Context>({
     args,
     ctx,
     fieldFailure,
@@ -472,7 +472,7 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
           ctx as Context,
           input,
           registry,
-          references,
+          plan.root,
           window ? limitPage(items, window) : items,
         ));
       const rows = await plan.resolveMany(items, values);
