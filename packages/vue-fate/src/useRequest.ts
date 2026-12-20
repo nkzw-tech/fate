@@ -135,7 +135,11 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
   const ready = () => currentPromise ?? execute();
 
   const stop = watch(
-    () => [clientSource.value, toValue(request)] as const,
+    () => {
+      // Track provider changes, but only traverse the request for nested argument edits.
+      void clientSource.value;
+      return toValue(request);
+    },
     () => {
       void execute();
     },
