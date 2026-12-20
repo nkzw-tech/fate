@@ -2007,3 +2007,73 @@ test('recovery groups readers by cursor origin without rescanning unrelated wind
     }
   }
 });
+
+test.each(['name first', 'title first', 'live name', 'live title', 'replace', 'delete'])(
+  'recovery merges embedded siblings but protects newer writes (%s)',
+  async (order) => {
+    type Row = { __typename: 'Item'; id: string; profile: { name: string; title: string } | null };
+    const nameView = view<Row>()({ id: true, profile: { name: true } });
+    const titleView = view<Row>()({ id: true, profile: { title: true } });
+    const both = view<Row>()({ id: true, profile: { name: true, title: true } });
+    const roots = { items: clientRoot<Row, 'Item'>('Item') };
+    const fetchList = vi.fn();
+    const subscribeConnection = vi.fn<NonNullable<Transport['subscribeConnection']>>(
+      () => () => {},
+    );
+    const client = createClient({
+      roots,
+      transport: { fetchById: async () => [], fetchList, subscribeConnection },
+      types: [{ fields: { profile: { embedded: 'Profile' } }, type: 'Item' }],
+    });
+    const edge = (profile: Partial<NonNullable<Row['profile']>> | null) => ({
+      cursor: '1',
+      node: { __typename: 'Item', id: '1', profile },
+    });
+    const data = (profile: Partial<NonNullable<Row['profile']>>) => ({
+      items: [edge(profile)],
+      pagination: { hasNext: false, hasPrevious: false },
+    });
+    fetchList.mockResolvedValueOnce(data({ name: 'Old', title: 'Old' }));
+    const { items } = await client.request({
+      items: { args: { first: 1 }, list: { items: { node: both } } },
+    });
+    const metadata = windowMetadata(items);
+    const stopName = client.subscribeLiveListView(nameView, metadata);
+    const stopTitle = client.subscribeLiveListView(titleView, metadata);
+    try {
+      const pending = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+      fetchList.mockReturnValueOnce(pending[0].promise).mockReturnValueOnce(pending[1].promise);
+      const handlers = subscribeConnection.mock.calls.map((call) => call[5]);
+      const done = handlers.map((handler) => handler.onRecover!(new AbortController().signal));
+      const pages = [data({ name: 'Fresh' }), data({ title: 'New' })];
+      const first = order === 'name first' ? 0 : 1;
+      pending[first].resolve(pages[first]);
+      await done[first];
+      if (order === 'delete') {
+        client.deleteRecord('Item', '1');
+      } else if (order.startsWith('live') || order === 'replace') {
+        const title = order === 'live title';
+        handlers[title ? 1 : 0].onEvent({
+          edge: edge(order === 'replace' ? null : title ? { title: 'Live' } : { name: 'Live' }),
+          nodeType: 'Item',
+          type: 'appendEdge',
+        });
+      }
+      pending[1 - first].resolve(pages[1 - first]);
+      await done[1 - first];
+      expect(client.store.read('Item:1')?.profile).toEqual(
+        order === 'delete'
+          ? undefined
+          : order === 'replace'
+            ? null
+            : {
+                name: order === 'live name' ? 'Live' : 'Fresh',
+                title: order === 'live title' ? 'Live' : 'New',
+              },
+      );
+    } finally {
+      stopName();
+      stopTitle();
+    }
+  },
+);

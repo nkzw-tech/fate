@@ -760,6 +760,41 @@ const groupSelectionByPrefix = (select: ReadonlySet<string>): ReadonlyMap<string
 
 const emptySelectionTree: SelectionTree = new Map();
 
+// Only partial embedded objects need separate generations for the newest
+// descendant and the last whole-value replacement.
+type FieldVersion = number | { latest: number; whole: number };
+const latestVersion = (version: FieldVersion | undefined) =>
+  typeof version === 'number' ? version : (version?.latest ?? 0);
+
+// A late whole-value replacement can lose to a newer partial write. Keep
+// only the descendants that were written after that replacement.
+function keepNewerFields(
+  value: AnyRecord,
+  prefix: string,
+  versions: ReadonlyMap<string, FieldVersion>,
+  generation: number,
+  replaced: Set<string>,
+): AnyRecord {
+  const result: AnyRecord = {};
+  for (const key of Object.keys(value)) {
+    const path = prefix + '.' + key;
+    const version = versions.get(path);
+    if (latestVersion(version) <= generation) {
+      replaced.add(path);
+    } else {
+      const child = value[key];
+      setRecordValue(
+        result,
+        key,
+        typeof version === 'object' && version.whole <= generation && isRecord(child)
+          ? keepNewerFields(child, path, versions, generation, replaced)
+          : child,
+      );
+    }
+  }
+  return result;
+}
+
 type NormalizationField = {
   args: ReturnType<SelectionPlan['args']['get']>;
   descriptor: RelationDescriptor | undefined;
@@ -855,10 +890,15 @@ export class FateClient<
   private applyingPaginationList: string | undefined;
   private uncontendedWriteGeneration: number | undefined;
   private readonly writeVersions = new Map<string, number>();
-  private readonly fieldWriteVersions = new Map<EntityId, Map<string, number>>();
+  private readonly fieldWriteVersions = new Map<EntityId, Map<string, FieldVersion>>();
   private undoPreviewResolution?: () => void;
 
-  private acceptFieldWrite(id: EntityId, field: string, generation: number): boolean {
+  private acceptFieldWrite(
+    id: EntityId,
+    field: string,
+    generation: number,
+    mode: 'partial' | 'replace' | 'change' = 'replace',
+  ): boolean {
     if (
       this.store.isPreviewing ||
       this.store.isRecordingOptimistic ||
@@ -868,13 +908,23 @@ export class FateClient<
     }
     let fields = this.fieldWriteVersions.get(id);
     const previous = fields?.get(field);
-    if (previous !== undefined) {
-      if (previous > generation) {
-        return false;
-      }
-      if (previous === generation) {
+    if (typeof previous === 'object') {
+      if (mode === 'partial') {
+        if (previous.whole > generation) {
+          return false;
+        }
+        previous.latest = Math.max(previous.latest, generation);
         return true;
       }
+      // Even a superseded replacement rules out older descendants. Store
+      // notifications for a merged sibling don't represent a replacement.
+      if (mode === 'replace' && generation <= previous.latest) {
+        previous.whole = Math.max(previous.whole, generation);
+      }
+    }
+    const latest = latestVersion(previous);
+    if (latest >= generation) {
+      return latest === generation;
     }
     if (this.uncontendedWriteGeneration === generation) {
       return true;
@@ -883,7 +933,7 @@ export class FateClient<
       fields = new Map();
       this.fieldWriteVersions.set(id, fields);
     }
-    fields.set(field, generation);
+    fields.set(field, mode === 'partial' ? { latest: generation, whole: latest } : generation);
     return true;
   }
 
@@ -1166,7 +1216,7 @@ export class FateClient<
           }
           if (change.paths) {
             for (const path of change.paths) {
-              this.acceptFieldWrite(change.key, path.split('.')[0], generation);
+              this.acceptFieldWrite(change.key, path.split('.')[0], generation, 'change');
             }
           } else {
             this.acceptWrite(`record:${change.key}`, generation);
@@ -3903,7 +3953,7 @@ export class FateClient<
               }
               // A miss deletes the whole record, so any newer field wins.
               for (const version of this.fieldWriteVersions.get(entityId)?.values() ?? []) {
-                if (version > generation) {
+                if (latestVersion(version) > generation) {
                   return;
                 }
               }
@@ -7634,7 +7684,9 @@ export class FateClient<
           const versions = this.fieldWriteVersions.get(entityId);
           return (
             !versions ||
-            [...read.fields].every((field) => (versions.get(field) ?? 0) <= candidate.generation)
+            [...read.fields].every(
+              (field) => latestVersion(versions.get(field)) <= candidate.generation,
+            )
           );
         })
       ) {
@@ -7838,11 +7890,12 @@ export class FateClient<
       }
       throwIfAborted(signal);
       this.assertPersistenceActive();
-      const acceptList = this.acceptWrite(`list:${item.listKey}`, generation);
+      const listKey = `list:${item.listKey}`;
       if (connection === null) {
+        const acceptList = this.acceptWrite(listKey, generation);
         const stale = this.store.getListState(item.listKey)?.stale;
         if (acceptList && !(stale && getPaginationArgsInfo(item.argsPayload).hasCursorArg)) {
-          this.rootValues.set(`list:${item.listKey}`, null);
+          this.rootValues.set(listKey, null);
           this.restoredRoots.delete(`value:list:${item.listKey}`);
           if (stale) {
             this.withWriteGeneration(generation, () =>
@@ -7852,14 +7905,15 @@ export class FateClient<
         }
         return;
       }
-      if (acceptList) {
-        this.rootValues.delete(`list:${item.listKey}`);
-      }
       const { items, pagination } = connection;
       const input = normalizationInput(connection);
       const ids: Array<EntityId> = [];
       this.withResponseWrite(generation, () =>
         this.store.update(() => {
+          const acceptList = this.acceptWrite(listKey, generation);
+          if (acceptList) {
+            this.rootValues.delete(listKey);
+          }
           const normalization = createNormalizationContext();
           const cursors: Array<string | undefined> = [];
           for (const entry of items) {
@@ -7911,7 +7965,12 @@ export class FateClient<
     replacedPaths: Set<string>,
     preserveSiblings = true,
     input?: NormalizationInput,
-    acceptPath?: (path: string, replace: boolean, stamp?: boolean) => boolean,
+    acceptPath?: (
+      path: string,
+      replace: boolean,
+      stamp?: boolean,
+      previous?: unknown,
+    ) => boolean | AnyRecord,
   ): unknown {
     if (input && input.connection(value) !== value) {
       return this.normalizeEmbedded(
@@ -7930,19 +7989,20 @@ export class FateClient<
     if (isFieldFailure(value)) {
       this.hasFieldFailures = true;
     }
-    if (selection.size === 0 || isFieldFailure(value)) {
-      if (acceptPath && !acceptPath(storagePrefix, true)) {
-        return previous;
+    const leaf = selection.size === 0 || isFieldFailure(value);
+    if (acceptPath && (leaf || !isRecord(value))) {
+      const accepted = acceptPath(storagePrefix, true, true, previous);
+      if (accepted !== true) {
+        return accepted || previous;
       }
+    }
+    if (leaf || (!isRecord(value) && !Array.isArray(value))) {
       if (isRecord(previous) || Array.isArray(previous)) {
         replacedPaths.add(storagePrefix);
       }
       return reuseNormalizedField(input ? input.materialize(value) : value, previous);
     }
     if (Array.isArray(value)) {
-      if (acceptPath && !acceptPath(storagePrefix, true)) {
-        return previous;
-      }
       replacedPaths.add(storagePrefix);
       const existing = Array.isArray(previous) ? previous : undefined;
       // An array position is not an identity: replace each element's returned shape.
@@ -7960,15 +8020,6 @@ export class FateClient<
         ),
       );
       return reuseNormalizedField(items, existing);
-    }
-    if (!isRecord(value)) {
-      if (acceptPath && !acceptPath(storagePrefix, true)) {
-        return previous;
-      }
-      if (isRecord(previous) || Array.isArray(previous)) {
-        replacedPaths.add(storagePrefix);
-      }
-      return reuseNormalizedField(input ? input.materialize(value) : value, previous);
     }
     if (acceptPath && !acceptPath(storagePrefix, false, false)) {
       return previous;
@@ -8152,6 +8203,7 @@ export class FateClient<
     }
     const result: AnyRecord = {};
     let replacedPaths: Set<string> | undefined;
+    let rejectedPaths: Set<string> | undefined;
     let normalized = selections.get(select)?.get(type);
     if (!normalized) {
       const expanded = expandRefetchSelection(this.types, type, select);
@@ -8239,9 +8291,22 @@ export class FateClient<
       const childInput =
         input && value && typeof value === 'object' ? input.child(record, key) : undefined;
       const initializeChild = initializing || Boolean(defaults && Object.hasOwn(defaults, key));
-      const acceptField = acceptReconciled
-        ? acceptReconciled(storageKey)
-        : this.acceptFieldWrite(entityId, storageKey, generation);
+      // Contended responses merge embedded projections at the paths they
+      // actually return. Local edits and revisions still own the whole field.
+      const split =
+        relationDescriptor !== 'scalar' &&
+        'embedded' in relationDescriptor &&
+        this.applyingGeneration === generation &&
+        this.uncontendedWriteGeneration !== generation &&
+        this.pendingNetworkRequests > 0 &&
+        !this.mutationWrite &&
+        !acceptReconciled &&
+        !isFieldFailure(value);
+      const acceptField =
+        split ||
+        (acceptReconciled
+          ? acceptReconciled(storageKey)
+          : this.acceptFieldWrite(entityId, storageKey, generation));
       if (isFieldFailure(value)) {
         this.hasFieldFailures = true;
         if (acceptField) {
@@ -8552,6 +8617,36 @@ export class FateClient<
             normalized.embedded.set(key, embedded);
           }
           const previousSize = writtenEmbeddedPaths;
+          const acceptPath = split
+            ? (path: string, replace: boolean, stamp = true, previous?: unknown) => {
+                const mode = replace ? 'replace' : 'partial';
+                if (!this.acceptFieldWrite(entityId, path, generation, mode)) {
+                  (rejectedPaths ??= new Set()).add(path);
+                  if (replace && isRecord(previous)) {
+                    const versions = this.fieldWriteVersions.get(entityId)!;
+                    const version = versions.get(path);
+                    if (typeof version === 'object' && version.whole === generation) {
+                      writtenEmbeddedPaths++;
+                      return keepNewerFields(
+                        previous,
+                        path,
+                        versions,
+                        generation,
+                        (replacedPaths ??= new Set()),
+                      );
+                    }
+                  }
+                  return false;
+                }
+                if (acceptEmbeddedPath) {
+                  return acceptEmbeddedPath(path, replace, stamp);
+                }
+                if (stamp) {
+                  writtenEmbeddedPaths++;
+                }
+                return true;
+              }
+            : acceptEmbeddedPath;
           const embeddedValue = this.normalizeEmbedded(
             value,
             this.store.read(entityId)?.[storageKey],
@@ -8562,9 +8657,9 @@ export class FateClient<
             (replacedPaths ??= new Set()),
             true,
             childInput,
-            acceptEmbeddedPath || undefined,
+            acceptPath || undefined,
           );
-          if (!acceptEmbeddedPath || writtenEmbeddedPaths !== previousSize) {
+          if (!acceptPath || writtenEmbeddedPaths !== previousSize) {
             embeddedFields?.add(storageKey);
             setRecordValue(result, storageKey, embeddedValue);
           }
@@ -8616,7 +8711,7 @@ export class FateClient<
       normalized.storagePaths.set(prefix, storagePaths);
     }
     for (const { path, recordKey, storageKey, storagePath } of storagePaths) {
-      if (!select.has(path)) {
+      if (!select.has(path) || (rejectedPaths && coversPath(rejectedPaths, storagePath))) {
         continue;
       }
       if (Object.hasOwn(result, storageKey)) {

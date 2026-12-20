@@ -241,3 +241,106 @@ test('write-version history exists only while network responses can still arrive
   client.deleteRecord('User', '1');
   expect(historySize()).toBe(0);
 });
+
+type Account = {
+  __typename: 'Account';
+  id: string;
+  profile: {
+    address: string;
+    name: string;
+    rows: Array<{ color: number; unitId: number }>;
+    title: string;
+  } | null;
+};
+const accountView = view<Account>();
+const accounts = () => {
+  const pending: Array<(data: Record<string, unknown>) => void> = [];
+  const client = createClient({
+    roots: { account: clientRoot<Account, 'Account'>('Account') },
+    transport: {
+      fetchById: async () => [],
+      fetchQuery: () => new Promise<Record<string, unknown>>((resolve) => pending.push(resolve)),
+    },
+    types: [{ fields: { profile: { embedded: 'Profile' } }, type: 'Account' }],
+  });
+  return { client, pending };
+};
+
+test('merging a sibling does not restore coverage for a rejected embedded array', async () => {
+  const { client, pending } = accounts();
+  client.write(
+    'Account',
+    { id: '1', profile: { name: 'Old', rows: [{ color: 1, unitId: 2 }] } },
+    new Set(['profile.name', 'profile.rows.color', 'profile.rows.unitId']),
+  );
+  const older = client.request(
+    {
+      account: { view: accountView({ id: true, profile: { name: true, rows: { color: true } } }) },
+    },
+    { mode: 'network-only' },
+  );
+  const newer = client.request(
+    { account: { view: accountView({ id: true, profile: { rows: { unitId: true } } }) } },
+    { mode: 'network-only' },
+  );
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
+  pending[1]({ id: '1', profile: { rows: [{ unitId: 42 }] } });
+  await newer;
+  pending[0]({ id: '1', profile: { name: 'Fresh', rows: [{ color: 123 }] } });
+  await older;
+  expect(client.store.read('Account:1')?.profile).toEqual({
+    name: 'Fresh',
+    rows: [{ unitId: 42 }],
+  });
+  expect(
+    client.store.missingForSelection('Account:1', [
+      'profile.name',
+      'profile.rows.color',
+      'profile.rows.unitId',
+    ]),
+  ).toEqual(new Set(['profile.rows.color']));
+});
+
+test.each(['012', '021', '102', '120', '201', '210', 'partial'])(
+  'an intermediate embedded write blocks older fields only for a replacement (%s)',
+  async (order) => {
+    const replace = order !== 'partial';
+    const { client, pending } = accounts();
+    const reads = [
+      accountView({ id: true, profile: { name: true } }),
+      accountView({ id: true, profile: { title: true } }),
+      accountView({ id: true, profile: { address: true } }),
+    ].map((view) => client.request({ account: { view } }, { mode: 'network-only' }));
+    await vi.waitFor(() => expect(pending).toHaveLength(3));
+    const values = [{ name: 'Old' }, replace ? null : { title: 'Title' }, { address: 'New' }];
+    for (const index of (replace ? order : '210').split('').map(Number)) {
+      pending[index]({ id: '1', profile: values[index] });
+      await reads[index];
+    }
+    expect(
+      client.store.missingForSelection('Account:1', ['profile.address', 'profile.name']),
+    ).toEqual(new Set(replace ? ['profile.name'] : []));
+    expect(client.store.read('Account:1')?.profile).toEqual(
+      replace ? { address: 'New' } : { address: 'New', name: 'Old', title: 'Title' },
+    );
+  },
+);
+
+test('one uncontended root list does not record per-row write versions', async () => {
+  const client = createClient({
+    roots: { accounts: clientRoot<Account, 'Account'>('Account') },
+    transport: {
+      fetchById: async () => [],
+      fetchList: async () => ({
+        items: [{ cursor: '1', node: { id: '1', profile: { name: 'Example' } } }],
+        pagination: { hasNext: false, hasPrevious: false },
+      }),
+    },
+    types: [{ fields: { profile: { embedded: 'Profile' } }, type: 'Account' }],
+  });
+  const writes = vi.spyOn(client['fieldWriteVersions'], 'set');
+  await client.request({
+    accounts: { list: { items: { node: accountView({ id: true, profile: { name: true } }) } } },
+  });
+  expect(writes).not.toHaveBeenCalled();
+});
