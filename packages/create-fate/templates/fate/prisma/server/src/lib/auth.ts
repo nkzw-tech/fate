@@ -2,7 +2,7 @@ import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { admin, username } from 'better-auth/plugins';
 import prisma from '../prisma/prisma.ts';
-import { trustedOrigins } from './origins.ts';
+import { authOrigin, trustedOrigins } from './origins.ts';
 
 export const auth = betterAuth({
   advanced: {
@@ -10,6 +10,7 @@ export const auth = betterAuth({
       generateId: false,
     },
   },
+  baseURL: authOrigin,
   database: prismaAdapter(prisma, {
     provider: 'postgresql',
   }),
@@ -20,6 +21,7 @@ export const auth = betterAuth({
     minPasswordLength: 8,
   },
   plugins: [admin(), username()],
+  rateLimit: { enabled: process.env.NODE_ENV === 'production' },
   telemetry: { enabled: false },
   trustedOrigins,
 });

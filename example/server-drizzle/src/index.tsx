@@ -9,10 +9,12 @@ import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { connectDatabase } from './drizzle/db.ts';
 import { auth } from './lib/auth.tsx';
-import { clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
+import { checkServerOrigins, clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
 import { createContext } from './trpc/context.ts';
 import { fateServer } from './trpc/init.ts';
 import { appRouter } from './trpc/router.ts';
+
+checkServerOrigins();
 
 try {
   await connectDatabase();

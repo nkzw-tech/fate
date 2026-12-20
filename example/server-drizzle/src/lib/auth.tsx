@@ -3,7 +3,7 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { admin, username } from 'better-auth/plugins';
 import db from '../drizzle/db.ts';
 import schema from '../drizzle/schema.ts';
-import { trustedOrigins } from './origins.ts';
+import { authOrigin, trustedOrigins } from './origins.ts';
 
 export const auth = betterAuth({
   advanced: {
@@ -11,6 +11,7 @@ export const auth = betterAuth({
       generateId: false,
     },
   },
+  baseURL: authOrigin,
   database: drizzleAdapter(db, {
     provider: 'pg',
     schema,
@@ -22,6 +23,7 @@ export const auth = betterAuth({
     minPasswordLength: 8,
   },
   plugins: [admin(), username()],
+  rateLimit: { enabled: process.env.NODE_ENV === 'production' },
   telemetry: { enabled: false },
   trustedOrigins,
 });

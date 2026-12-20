@@ -9,8 +9,10 @@ import { csrf } from 'hono/csrf';
 import { Context, createContext } from './graphql/context.tsx';
 import schema from './graphql/schema.tsx';
 import { auth } from './lib/auth.tsx';
-import { clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
+import { checkServerOrigins, clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
 import prisma from './prisma/prisma.tsx';
+
+checkServerOrigins();
 
 try {
   await prisma.$connect();

@@ -8,11 +8,13 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { auth } from './lib/auth.tsx';
-import { clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
+import { checkServerOrigins, clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
 import prisma from './prisma/prisma.tsx';
 import { createContext } from './trpc/context.ts';
 import { fateServer } from './trpc/init.ts';
 import { appRouter } from './trpc/router.ts';
+
+checkServerOrigins();
 
 try {
   await prisma.$connect();

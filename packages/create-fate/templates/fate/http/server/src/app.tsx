@@ -6,8 +6,10 @@ import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { connectDatabase } from './drizzle/db.ts';
 import { auth } from './lib/auth.ts';
-import { clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
+import { checkServerOrigins, clientOrigin, resolveCorsOrigin } from './lib/origins.ts';
 import { fateServer } from './router.ts';
+
+checkServerOrigins();
 
 try {
   await connectDatabase();
