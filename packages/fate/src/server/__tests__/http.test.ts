@@ -1107,7 +1107,7 @@ test('registers mutually recursive data views through shared roots', async () =>
   expect(fate.manifest.types).toEqual({ Author: true, Post: true });
 });
 
-test('a native page limit rejects oversized operations independently and bounds the default', async () => {
+test('a native page limit caps both directions and the default', async () => {
   const { fate } = createServer({ maxPageSize: 1 });
   const response = await fate.handleRequest(
     postJSON('http://local/fate', {
@@ -1121,11 +1121,17 @@ test('a native page limit rejects oversized operations independently and bounds 
       version: 4,
     }),
   );
-  const error = { error: { code: 'BAD_REQUEST' }, ok: false };
   const page = {
     data: { items: [{ node: { id: '1' } }], pagination: { hasNext: true } },
     ok: true,
   };
-  expect(await response.json()).toMatchObject({ results: [error, error, page, page] });
+  const backward = {
+    data: {
+      items: [{ node: { id: '2' } }],
+      pagination: { hasPrevious: true, previousCursor: '2' },
+    },
+    ok: true,
+  };
+  expect(await response.json()).toMatchObject({ results: [page, backward, page, page] });
   expect(() => createServer({ maxPageSize: 0 })).toThrow('maxPageSize');
 });

@@ -18,15 +18,21 @@ import type {
 import { FateRequestError, toProtocolError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { SelectionArgs, AnyRecord } from '../types.ts';
-import { createComplexityCheck, type ComplexityLimits } from './complexity.ts';
+import {
+  createComplexityCheck,
+  mutationSelectionArgs,
+  type ComplexityLimits,
+} from './complexity.ts';
 import {
   connectionWindow,
+  pageArgs,
   isConnectionResult,
   pageLimit,
   resolveConnection,
   type ConnectionResult,
 } from './connection.ts';
 import {
+  getBaseDataView,
   isDataView,
   isOwnerList,
   type ContextView,
@@ -1012,6 +1018,29 @@ export function createFateServer<
     }
   }
 
+  // Result-only views participate in limits without gaining a by-ID endpoint.
+  const mutationViews = new Map<string, Set<DataView<AnyRecord>>>();
+  if (mutations && (maxPageSize !== undefined || complexity?.complexity)) {
+    for (const { type } of Object.values(mutations)) {
+      mutationViews.set(type, new Set());
+    }
+    for (const { view } of sources.registry.keys()) {
+      mutationViews.get(view.typeName)?.add(getBaseDataView(view));
+    }
+    for (const view of visitedViews) {
+      mutationViews.get(view.typeName)?.add(getBaseDataView(view));
+    }
+    if (maxPageSize !== undefined) {
+      for (const [type, views] of mutationViews) {
+        if (!views.size) {
+          throw new Error(
+            `fate: maxPageSize requires a registered mutation result view for '${type}'.`,
+          );
+        }
+      }
+    }
+  }
+
   for (const name of rootQueries.keys()) {
     if (!queries?.[name]) {
       throw new Error(
@@ -1098,17 +1127,10 @@ export function createFateServer<
         const custom = (operation.kind === 'list' ? lists : queries)?.[operation.name];
         if (custom) {
           if (operation.kind === 'list' && maxPageSize !== undefined) {
-            const { direction, take } = connectionWindow(
+            input.args = pageArgs(
               input.args,
-              lists?.[operation.name]?.defaultSize,
-              maxPageSize,
+              connectionWindow(input.args, lists?.[operation.name]?.defaultSize, maxPageSize),
             );
-            if (input.args?.first === undefined && input.args?.last === undefined) {
-              input.args = {
-                ...input.args,
-                [direction === 'forward' ? 'first' : 'last']: take - 1,
-              };
-            }
           }
           return {
             data: collect(await custom.resolve({ ctx, input, select: operation.select })),
@@ -1164,14 +1186,21 @@ export function createFateServer<
       }
 
       const mutationId = operation.mutation?.id ?? operation.mutationId;
-      const resolve = async (context: Context) =>
-        mutation.resolve({
+      // Validate only on execution. A durable retry can replay an existing
+      // receipt even if the configured page limit has changed since the write.
+      const resolve = async (context: Context) => {
+        const selectionArgs =
+          maxPageSize === undefined
+            ? operation.selectionArgs
+            : mutationSelectionArgs(operation, mutationViews.get(mutation.type)!, maxPageSize);
+        return mutation.resolve({
           ctx: context,
           input: await parseInput(mutation.input, operation.input),
           ...(mutationId && { mutationId }),
           select: operation.select,
-          selectionArgs: operation.selectionArgs,
+          selectionArgs,
         });
+      };
       if (operation.mutation && !idempotency) {
         throw new FateRequestError(
           'BAD_REQUEST',
@@ -1268,7 +1297,7 @@ export function createFateServer<
           };
         }
         case 'mutation':
-          return { view: sourcesByType.get(manifest.mutations[operation.name!]?.type)?.view };
+          return { members: mutationViews.get(manifest.mutations[operation.name!]?.type) };
         case 'subscribeConnection': {
           // Events can supply the list's node type or fall back to the subscriber's type.
           const { procedure, type } = operation;

@@ -11,8 +11,9 @@ import {
   type FateLiveControlOperation,
   type FateOperation,
 } from '../protocol.ts';
-import type { AnyRecord } from '../types.ts';
-import { isPaginated, requestedPageSize } from './connection.ts';
+import type { AnyRecord, SelectionArgs } from '../types.ts';
+import { connectionWindow, isPaginated, pageArgs, requestedPageSize } from './connection.ts';
+import { visitMemoInputs, isComputedField, type Ancestors } from './dataView.ts';
 import { getScopedArgs } from './queryArgs.ts';
 
 export type ComplexityLimits = {
@@ -26,12 +27,22 @@ export type ComplexityLimits = {
 
 type Operation = FateOperation | Exclude<FateLiveControlOperation, { kind: 'unsubscribe' }>;
 type View = DataView<AnyRecord>;
-type Root = { defaultSize?: number; fallback?: View; view?: View | { views: ListViews } };
+type Root = {
+  defaultSize?: number;
+  fallback?: View;
+  members?: Set<View>;
+  view?: View | { views: ListViews };
+};
 
 // Remember the weight and schema at each shared prefix as we check it. No
-// recursion or materialization of the rest of a rejected selection.
+// recursion over client paths or materialization of a rejected selection.
 type Selection = {
   children?: Map<string, Selection>;
+  computedId?: true;
+  implicit?: true;
+  list?: true;
+  members?: Map<View, Selection>;
+  memos?: Array<View>;
   views?: [View] | Set<View>;
   weight: number;
 };
@@ -46,6 +57,21 @@ function addView(node: Selection, view: View) {
   } else if (current[0] !== view) {
     node.views = new Set([current[0], view]);
   }
+}
+
+// A dependency belongs to the memo's declaring view. Other members of a
+// union can define an unrelated field (or memo) with the same name.
+function memberSelection(node: Selection, view: View) {
+  if (!node.views || Array.isArray(node.views) || node.views.size === 1) {
+    return node;
+  }
+  const members = (node.members ??= new Map<View, Selection>());
+  let member = members.get(view);
+  if (!member) {
+    member = { views: [view], weight: node.weight };
+    members.set(view, member);
+  }
+  return member;
 }
 
 function childSelection(
@@ -71,6 +97,10 @@ function childSelection(
     if (field === true) {
       continue;
     }
+    if (isComputedField(field)) {
+      (child.memos ??= []).push(view);
+      continue;
+    }
     if (isOwnerList(field)) {
       for (const member of Object.values(field.views)) {
         addView(child, member);
@@ -80,10 +110,14 @@ function childSelection(
       continue;
     } else if (isDataView(field)) {
       addView(child, field);
+      if (field.kind === 'list' && isComputedField(field.fields.id)) {
+        child.computedId = true;
+      }
     } else {
       continue;
     }
     if (field.kind === 'list') {
+      child.list = true;
       // Owner lists always page. Unbounded relations use a ten-row estimate.
       const paged = 'views' in field || isPaginated(args, maxPageSize);
       size = Math.max(size, paged ? (requestedPageSize(args, 20, maxPageSize) ?? 20) : 10);
@@ -91,6 +125,102 @@ function childSelection(
   }
   child.weight *= size;
   return child;
+}
+
+type Budget = {
+  charge: ((weight: number, implicit?: boolean) => void) | undefined;
+  depth: number;
+  reject: () => never;
+};
+
+// The same schema walk prices operations and checks mutation result windows.
+// Only normalize defaults when actually executing a write, never on replay.
+function walkSelection(
+  root: Selection,
+  { select, selectionArgs }: Operation,
+  maxPageSize?: number,
+  budget?: Budget,
+) {
+  let normalized: SelectionArgs | undefined;
+  let chain: Ancestors | undefined;
+  const visit = (path: string, node = root, start = 0, implicit = false) => {
+    let level = 1;
+    while (true) {
+      if (budget && !implicit && ++level > budget.depth) {
+        budget.reject();
+      }
+      const end = path.indexOf('.', start);
+      if (!budget || budget.charge) {
+        const key = end < 0 ? path.slice(start) : path.slice(start, end);
+        const children = (node.children ??= new Map<string, Selection>());
+        let child = children.get(key);
+        if (!child) {
+          const prefix = end < 0 || (budget && !selectionArgs) ? path : path.slice(0, end);
+          const args = selectionArgs && getScopedArgs(selectionArgs, prefix);
+          child = childSelection(node, key, args, maxPageSize);
+          if (budget?.charge) {
+            budget.charge(child.weight, implicit);
+            if (implicit) {
+              child.implicit = true;
+            }
+          } else if (child.list) {
+            const bounded = pageArgs(args, connectionWindow(args, 20, maxPageSize));
+            if (bounded !== args) {
+              normalized ??= { ...selectionArgs };
+              normalized[prefix] = bounded;
+            }
+          }
+          children.set(key, child);
+          // A memo reads its dependencies even when the client only selects
+          // its result. Share the same windows and charges as explicit fields.
+          if (child.memos) {
+            const name = schemaField(key);
+            for (const view of child.memos) {
+              const field = view.fields[name];
+              if (isComputedField(field)) {
+                visitMemoInputs((chain ??= []), view, name, field, (dep) =>
+                  visit(path.slice(0, start) + dep, memberSelection(node, view), start, true),
+                );
+              }
+            }
+          }
+          if (child.computedId) {
+            const parent = end < 0 ? path : path.slice(0, end);
+            visit(parent + '.id', child, parent.length + 1, true);
+          }
+        } else if (child.implicit && !implicit) {
+          // Only explicit fields count towards the client's breadth limit.
+          child.implicit = undefined;
+          budget?.charge?.(0);
+        }
+        node = child;
+      }
+      if (end < 0 || (!budget && !node.views)) {
+        break;
+      }
+      start = end + 1;
+    }
+  };
+  if (root.views) {
+    for (const view of root.views) {
+      if (isComputedField(view.fields.id)) {
+        visit('id', root, 0, true);
+        break;
+      }
+    }
+  }
+  for (const path of select) {
+    visit(path);
+  }
+  return normalized ?? selectionArgs;
+}
+
+export function mutationSelectionArgs(
+  operation: FateOperation,
+  views: Set<View>,
+  maxPageSize: number,
+) {
+  return walkSelection({ views, weight: 1 }, operation, maxPageSize);
 }
 
 export function createComplexityCheck(
@@ -105,19 +235,21 @@ export function createComplexityCheck(
     const reject = () => {
       throw new FateRequestError('BAD_REQUEST', 'Invalid fate request.', { status });
     };
-    const charge = (weight: number) => {
+    const charge = (weight: number, implicit = false) => {
       remaining -= weight;
-      if (--fields < 0 || remaining < 0) {
+      if ((!implicit && --fields < 0) || remaining < 0) {
         reject();
       }
     };
+    const budget = { charge: countFields ? charge : undefined, depth, reject };
     for (const operation of operations) {
       if (operation.kind === 'unsubscribe') {
         continue;
       }
       const root: Selection = { weight: 1 };
       if (complexity !== Infinity) {
-        const { defaultSize, fallback, view } = rootFor(operation);
+        const { defaultSize, fallback, members, view } = rootFor(operation);
+        root.views = members;
         if (view) {
           root.views = 'views' in view ? new Set(Object.values(view.views)) : [view];
         }
@@ -134,38 +266,7 @@ export function createComplexityCheck(
         }
       }
       charge(root.weight);
-      for (const path of operation.select) {
-        let node = root;
-        let level = 1;
-        let start = 0;
-        while (true) {
-          if (++level > depth) {
-            reject();
-          }
-          const end = path.indexOf('.', start);
-          if (countFields) {
-            const key = end < 0 ? path.slice(start) : path.slice(start, end);
-            const children = (node.children ??= new Map<string, Selection>());
-            let child = children.get(key);
-            if (!child) {
-              child = childSelection(
-                node,
-                key,
-                operation.selectionArgs &&
-                  getScopedArgs(operation.selectionArgs, end < 0 ? path : path.slice(0, end)),
-                maxPageSize,
-              );
-              charge(child.weight);
-              children.set(key, child);
-            }
-            node = child;
-          }
-          if (end < 0) {
-            break;
-          }
-          start = end + 1;
-        }
-      }
+      walkSelection(root, operation, maxPageSize, budget);
     }
   };
 }

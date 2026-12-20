@@ -362,7 +362,9 @@ All three limits are optional positive safe integers. The values above are examp
 
 For example, requesting two posts with three comments each and selecting only `comments.id` has depth 3 and breadth 3. Its complexity is **14** — two posts, six comments and six comment IDs. Adding `comments.body` costs six more units because the two fields share the same comments.
 
-A list uses `first`, `last` or the effective default page size. A by-ID read uses the number of IDs. Each multiplier is at least one. For an unpaginated nested relation with no `maxPageSize`, fate estimates ten rows, and the actual result can be larger. Set [a page size limit](#limiting-page-sizes) to bound these relations. For mixed lists, fate counts all selected type branches conservatively.
+The cost estimate uses the page size after applying `maxPageSize` to `first`, `last` or the default. A by-ID read uses the number of IDs. Each multiplier is at least one. For an unpaginated nested relation with no `maxPageSize`, fate estimates ten rows, and the actual result can be larger. Set [a page size limit](#limiting-page-sizes) to bound these relations. For mixed lists, fate counts all selected type branches conservatively.
+
+The complexity estimate includes fields read by server memos. A memo and an explicit selection of the same field on the same view share that cost. Only explicit selections count toward depth and breadth.
 
 The estimate uses registered data views. For custom queries and lists, declare the result `type` when there is no matching root, and set `defaultSize` if a custom list uses a different default. Fields without a known view still count, but fate cannot infer the work inside a resolver. Limit expensive custom queries in the resolver too.
 
@@ -372,11 +374,15 @@ Native live subscriptions are checked when registered or resumed. Each subscript
 
 ### Limiting page sizes
 
-Pass `maxPageSize: 500` to `createFateServer` to allow up to 500 items per page. The maximum is optional. It applies independently to each root or nested connection, including mixed lists and lists queried by owner. An explicit `first` or `last` above the limit fails with `BAD_REQUEST`. When a maximum is configured, even nested lists without pagination arguments get a page of up to 20 items by default, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
+Pass `maxPageSize: 500` to `createFateServer` to allow up to 500 items per page. The maximum is optional. It applies independently to each root or nested connection, including mixed lists and lists queried by owner. If a read or mutation requests `first: 1000` with a limit of 500, fate returns up to 500 items. Use `hasNext` and `nextCursor` to continue. The same rule applies to `last` with `hasPrevious` and `previousCursor`. Invalid arguments such as negative sizes or specifying both `first` and `last` still fail with `BAD_REQUEST`.
+
+With a maximum configured, nested lists without pagination arguments get up to 20 items, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
 
 You can set the same option on the Prisma and Drizzle adapters, including `createPrismaFate` and `createDrizzleFate`. When both server and adapter specify a maximum, the smaller one applies. Standalone resolvers accept `createResolver({ maxPageSize, ... })` and tRPC procedures can use `withConnection(procedure, { maxPageSize })`.
 
-Forward the resolver's `input` when reading through a source. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
+With `maxPageSize`, each native or Void mutation needs a registered data view for its result `type`. A view registered only on the source adapter is enough. It does not need a public by-ID endpoint. Before calling the mutation resolver, fate caps list sizes in `selectionArgs`, including lists read by server memos. Forward `select` and `selectionArgs` together so the adapter uses the same defaults. Durable retries look up existing receipts before checking the result window. The batch complexity check still applies to the whole request.
+
+Forward the resolver's `input` when reading through a source. With a maximum configured, custom native list resolvers, `withConnection` queries and mixed list queries receive the effective `first` or `last` in their arguments, even if the caller omitted the size. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
 
 Live recovery currently refreshes the entire loaded window in one request. A maximum below the number of loaded items can prevent that refresh. Account for how far readers paginate before enabling the limit on live lists.
 
@@ -869,6 +875,8 @@ When a memo selects its own name, as in `email: true` above, it reads the stored
 Read these values from the second argument of `resolve`. The first argument gives server code access to the source record. Annotating it with `UserItem` or `PostItem` lets TypeScript infer dependency types from the stored fields. Handle any changes in type or nullability introduced by computed fields.
 
 Use `count('comments')` to count the post's comments, or `field('path')` to give a dependency a different name or read a specific field through a relationship. The adapters fetch the dependencies for you, while the client only receives the computed field's result. The same `dataView` and `memo` helpers are available for [client computed fields](/guide/client-state#computed-fields).
+
+With `maxPageSize` enabled, a list dependency such as `field('comments.id')` reads a [bounded page](#limiting-page-sizes), even when the client selects only the memo. Use `count('comments')` for the total. Counting the returned IDs only tells you how many comments are on the page.
 
 ## Connecting the Client
 

@@ -195,7 +195,12 @@ test.each([true, false])(
       // The second parent has no children. Read two rows and one lookahead for the first.
       expect(rowsRead).toBe(2 + 3);
       expect(result[0].children).toMatchObject({ items: [{}, {}], pagination: { hasNext: true } });
-      await expect(fixture.run({ maxPageSize: 1 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      const capped = await fixture.run({ batching, maxPageSize: 1 });
+      expect(capped.rowsRead).toBe(2 + 2);
+      expect(capped.result[0].children).toMatchObject({
+        items: [{}],
+        pagination: { hasNext: true },
+      });
     } finally {
       fixture.close();
     }

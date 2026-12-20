@@ -125,7 +125,7 @@ export async function resolveOwnerLists<Context>(
           sources,
         },
         async (window) => {
-          const pages = await list.queryByOwner({ args, ctx, ownerIds, ...window });
+          const pages = await list.queryByOwner({ ctx, ownerIds, ...window });
           return ownerIds.map((id) => pages.get(id) ?? []);
         },
       );

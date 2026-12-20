@@ -7,6 +7,7 @@ import {
   connectionPage,
   connectionWindow,
   limitPage,
+  pageArgs,
   type ConnectionResult,
 } from './connection.ts';
 import { isReference, isOwnerList, isDataView } from './dataView.ts';
@@ -78,7 +79,7 @@ function memberStart(view: DataView<AnyRecord>, parts: Array<string>) {
 export async function resolveListPages<Context, Views extends ListViews>(
   { ctx, input, list, sources }: ListOptions<Context, Views>,
   query: (
-    page: ReturnType<typeof connectionWindow>,
+    page: ReturnType<typeof connectionWindow> & { args: SourceInput['args'] },
   ) => Promise<ReadonlyArray<ReadonlyArray<ListEntry<ViewName<Views>>>>>,
 ): Promise<Array<PolymorphicListResult<Views>>> {
   const branches = new Map<string, Map<string, number>>();
@@ -134,7 +135,8 @@ export async function resolveListPages<Context, Views extends ListViews>(
   for (const [type, branch] of branches) {
     reads.set(type, prepareMemberRead(branch, input.selectionArgs));
   }
-  const entriesByPage = await query(window);
+  const args = input.maxPageSize === undefined ? input.args : pageArgs(input.args, window);
+  const entriesByPage = await query({ args, ...window });
   const idsByType = new Map<string, Set<string>>();
   const pages = entriesByPage.map((entries) => {
     const identities = new Set<string>();
@@ -218,9 +220,9 @@ export async function resolveListPages<Context, Views extends ListViews>(
 export async function resolvePolymorphicList<Context, const Views extends ListViews>(
   options: ListOptions<Context, Views> & { list: PolymorphicList<Views, Context> },
 ): Promise<PolymorphicListResult<Views>> {
-  const { ctx, input, list } = options;
+  const { ctx, list } = options;
   const [page] = await resolveListPages(options, async (window) => [
-    await list.query({ args: input.args, ctx, ...window }),
+    await list.query({ ctx, ...window }),
   ]);
   return page;
 }

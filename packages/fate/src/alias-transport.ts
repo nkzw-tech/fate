@@ -234,6 +234,33 @@ export const prepareMemberRead = (branch: ReadonlyMap<string, number>, args?: Se
     return (fetch: FetchGroup) => fetch(new Set(branch.keys()), args);
   }
   const groups = groupsFor(branch.keys(), undefined, branch);
+  // Memo inputs have arguments but no output path. Use the group's own
+  // mapping so aliases below the next mixed list stay intact for that list.
+  if (args) {
+    const inputs = Map.groupBy(Object.keys(args), (path) => {
+      const colon = path.lastIndexOf(':');
+      const end = colon < 0 ? 0 : path.indexOf('.', colon);
+      return end < 0 || branch.has(path) ? undefined : path.slice(0, end);
+    });
+    inputs.delete(undefined);
+    if (inputs.size) {
+      for (const { sources } of groups) {
+        const include = (field: string, source: string) => {
+          const paths = inputs.get(source);
+          if (paths) {
+            for (const path of paths) {
+              const key = field + path.slice(source.length);
+              if (!sources.has(key)) {
+                sources.set(key, path);
+              }
+            }
+          }
+        };
+        sources.forEach((source, field) => include(field, source));
+        include('', '');
+      }
+    }
+  }
   return (fetch: FetchGroup) => readGroups(groups, args, fetch);
 };
 

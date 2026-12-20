@@ -142,13 +142,12 @@ export function requestedPageSize(
   defaultSize = 20,
   maxPageSize?: number,
 ) {
-  const fallback = maxPageSize === undefined ? defaultSize : Math.min(defaultSize, maxPageSize);
-  const size = first !== undefined ? first : last !== undefined ? last : fallback;
+  const size = first !== undefined ? first : last !== undefined ? last : defaultSize;
   return typeof size === 'number' &&
     Number.isSafeInteger(size) &&
     size >= 0 &&
     size < Number.MAX_SAFE_INTEGER
-    ? size
+    ? Math.min(size, maxPageSize ?? size)
     : undefined;
 }
 
@@ -164,8 +163,7 @@ export function connectionWindow(
     (before !== undefined && typeof before !== 'string') ||
     (after !== undefined && before !== undefined) ||
     (last !== undefined && (first !== undefined || after !== undefined)) ||
-    size === undefined ||
-    (maxPageSize !== undefined && size > maxPageSize)
+    size === undefined
   ) {
     throw new FateRequestError('BAD_REQUEST', 'Invalid pagination arguments.');
   }
@@ -175,6 +173,13 @@ export function connectionWindow(
     direction: backward ? 'backward' : 'forward',
     take: size + 1,
   };
+}
+
+// Keep the caller's argument key, including first with a before cursor.
+// Only copy when applying a default or reducing the requested size.
+export function pageArgs(args: AnyRecord | undefined, { direction, take }: ConnectionWindow) {
+  const key = args?.first !== undefined || direction === 'forward' ? 'first' : 'last';
+  return args && args[key] === take - 1 ? args : { ...args, [key]: take - 1 };
 }
 
 export function isPaginated(args?: AnyRecord, maxPageSize?: number) {
@@ -240,6 +245,12 @@ export async function resolveConnection<TContext, TItem, TNode, TInput extends C
   query: QueryFn<TContext, TItem, TInput>;
 }): Promise<ConnectionResult<TNode>> {
   const window = connectionWindow(input.args, defaultSize, maxPageSize);
+  if (maxPageSize !== undefined) {
+    const args = pageArgs(input.args, window);
+    if (args !== input.args) {
+      input = { ...input, args };
+    }
+  }
   const rawItems = await query({ ctx, input, ...window, skip: window.cursor ? 1 : undefined });
   const limitedItems = limitPage(rawItems, window);
   const nodes = map

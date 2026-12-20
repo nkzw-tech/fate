@@ -278,11 +278,26 @@ test('limits must be positive safe integers', () => {
 
 test('page validation remains per operation when the batch fits its budget', async () => {
   const { request } = setup({ complexity: 100 }, 2);
-  const response = await request({ ...posts, args: { first: 3 } }, viewer);
+  const response = await request({ ...posts, args: { first: 500, last: 2 } }, viewer);
   expect(await response.json()).toMatchObject({
     results: [
       { error: { code: 'BAD_REQUEST' }, id: 'l', ok: false },
       { id: 'q', ok: true },
     ],
   });
+});
+
+test('prices root and nested pages at the effective limit', async () => {
+  const op = {
+    ...posts,
+    args: { first: 500 },
+    name: 'search',
+    selectionArgs: { comments: { last: 500 } },
+  };
+  expect((await setup({ complexity: 9 }, 2).request(op)).status).toBe(400);
+  const { request, search } = setup({ complexity: 10 }, 2);
+  expect((await request(op)).status).toBe(200);
+  expect(search).toHaveBeenCalledWith(
+    expect.objectContaining({ input: expect.objectContaining({ args: { first: 2 } }) }),
+  );
 });

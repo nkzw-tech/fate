@@ -54,7 +54,7 @@ const isResolverField = <Item extends AnyRecord, Context>(
 ): field is ResolverField<Item, unknown, Context> =>
   Boolean(field) && typeof field === 'object' && 'kind' in field && field.kind === 'resolver';
 
-const isComputedField = <Item extends AnyRecord, Context>(
+export const isComputedField = <Item extends AnyRecord, Context>(
   field: DataField<Item>,
 ): field is MemoField<Item, unknown, Context> =>
   Boolean(field) && typeof field === 'object' && 'kind' in field && field.kind === 'computed';
@@ -261,13 +261,42 @@ const createSelectedNode = <Context>(
   view,
 });
 
-type Ancestors = Array<[DataView<AnyRecord>, string]>;
+export type Ancestors = Array<[DataView<AnyRecord>, string]>;
 
 function enterMemo(chain: Ancestors, view: DataView<AnyRecord>, name: string) {
   if (chain.some(([owner, key]) => owner.fields === view.fields && key === name)) {
     throw new Error(`fate: Circular memo dependency on '${name}'.`);
   }
   chain.push([view, name]);
+}
+
+// Both request preflight and execution follow the same dependencies.
+// Counts and the memo's own stored input are handled by the source plan.
+export function visitMemoInputs<Context>(
+  chain: Ancestors,
+  view: DataView<AnyRecord>,
+  name: string,
+  field: MemoField<AnyRecord, unknown, Context>,
+  visit: (path: string) => void,
+  node?: ViewPlanNode<Context>,
+) {
+  enterMemo(chain, view, name);
+  for (const dep of Object.values(field.select ?? {})) {
+    if (dep.kind === 'count') {
+      if (node) {
+        node.counts ??= {};
+      }
+    } else if (dep.args) {
+      throw new Error(
+        'fate: Parameterized memo dependencies are only supported in client schemas.',
+      );
+    } else if (dep.path === name || dep.path.startsWith(name + '.')) {
+      node?.selectedFields.add(dep.path);
+    } else {
+      visit(dep.path);
+    }
+  }
+  chain.pop();
 }
 
 // References start a separate plan at execution time. Follow the target's
@@ -389,30 +418,20 @@ const assignPath = <Context>(
       return;
     }
     const chain = ancestors ?? [];
-    enterMemo(chain, view, segment);
-    for (const dep of Object.values(field.select ?? {})) {
-      if (dep.kind === 'count') {
-        // The source and view plans share the adapter's count requirements.
-        node.counts ??= {};
-        continue;
-      }
-      if (dep.args) {
-        throw new Error(
-          'fate: Parameterized memo dependencies are only supported in client schemas.',
-        );
-      }
-      const parts = dep.path.split('.');
-      // The defining memo alone can request its own stored input.
-      if (parts[0] === segment) {
-        node.selectedFields.add(dep.path);
-      } else {
+    visitMemoInputs(
+      chain,
+      view,
+      segment,
+      field,
+      (path) => {
+        const parts = path.split('.');
         if (parts.length > 1 || isReference(view.fields[parts[0]])) {
           validateDependency(view, parts, chain);
         }
         assignPath(options, node, parts, chain);
-      }
-    }
-    chain.pop();
+      },
+      node,
+    );
     node.computeds.set(segment, field);
     return;
   }

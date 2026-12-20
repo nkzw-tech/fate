@@ -224,14 +224,18 @@ test('a zero-sized backward window only reads the lookahead row', async () => {
   expect(query).toHaveBeenCalledWith(expect.objectContaining({ take: 1 }));
 });
 
-test('tRPC checks the configured maximum before invoking a custom page query', async () => {
+test('tRPC applies the configured maximum before invoking a custom page query', async () => {
   const query = vi.fn(async () => [{ id: '1' }]);
   const list = withConnection(procedure, { maxPageSize: 2 })({ query });
   const caller = router({ list }).createCaller({});
-  await expect(caller.list({ args: { last: 3 }, select: [] })).rejects.toMatchObject({
-    code: 'BAD_REQUEST',
-  });
-  expect(query).not.toHaveBeenCalled();
+  await caller.list({ args: { last: 500 }, select: [] });
+  expect(query).toHaveBeenCalledWith(
+    expect.objectContaining({
+      direction: 'backward',
+      input: expect.objectContaining({ args: { last: 2 } }),
+      take: 3,
+    }),
+  );
   await caller.list({ args: { before: '4' }, select: [] });
   expect(query).toHaveBeenCalledWith(expect.objectContaining({ direction: 'backward', take: 3 }));
 });

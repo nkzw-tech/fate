@@ -303,7 +303,7 @@ test('unpaginated nested Prisma lists still select all rows', () => {
 test('the nested Prisma limit applies even without explicit pagination arguments', () => {
   const options = { maxPageSize: 3, select: ['comments.id'], view: post };
   expect(createResolver(options).select.comments).toMatchObject({ take: 4 });
-  expect(() => createResolver({ ...options, selectionArgs: { comments: { last: 4 } } })).toThrow(
-    /pagination/,
-  );
+  expect(
+    createResolver({ ...options, selectionArgs: { comments: { last: 500 } } }).select.comments,
+  ).toMatchObject({ take: -4 });
 });

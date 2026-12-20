@@ -406,8 +406,8 @@ test('tRPC procedures and custom source plans share list hydration below a relat
   expect(owners.mock.calls).toEqual([[['ada']], [['ada']]]);
 });
 
-test('tRPC rejects oversized owner and mixed list pages before querying membership', async () => {
-  const membership = vi.fn();
+test('tRPC bounds owner and mixed list pages before querying membership', async () => {
+  const membership = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(new Map());
   const user = dataView<UserRow>('User')({
     id: true,
     threads: list({ Thread: threadView }, { queryByOwner: membership, typeName: 'ThreadItem' }),
@@ -418,15 +418,18 @@ test('tRPC rejects oversized owner and mixed list pages before querying membersh
   const caller = t
     .router({ feed: fate.procedures(feed).list, user: fate.procedures(user).byId })
     .createCaller({ prisma });
-  await expect(caller.feed({ args: { last: 2 }, select: ['title'] })).rejects.toMatchObject({
-    code: 'BAD_REQUEST',
+  await caller.feed({ args: { last: 500 }, select: ['title'] });
+  await caller.user({
+    ids: ['ada'],
+    select: ['threads.title'],
+    selectionArgs: { threads: { first: 500 } },
   });
-  await expect(
-    caller.user({
-      ids: ['ada'],
-      select: ['threads.title'],
-      selectionArgs: { threads: { first: 2 } },
-    }),
-  ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-  expect(membership).not.toHaveBeenCalled();
+  expect(membership).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({ args: { last: 1 }, direction: 'backward', take: 2 }),
+  );
+  expect(membership).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({ args: { first: 1 }, direction: 'forward', take: 2 }),
+  );
 });
