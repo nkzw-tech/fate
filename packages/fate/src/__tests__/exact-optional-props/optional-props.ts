@@ -15,6 +15,7 @@ import type { createMutationIdempotency } from '@nkzw/fate/persistence/server';
 import {
   createFateServerTypes,
   createFateServer,
+  dataView,
   type InferFateAPI,
   type DataViewListOptions,
   type ConnectionPagination,
@@ -144,4 +145,10 @@ createFateServer({
   },
   roots: {},
   sources: createPrismaSourceAdapter({ views: [] }),
+});
+
+dataView<User>('User')({
+  // @ts-expect-error A denied name resolves to null even when its stored value is required.
+  label: memo({ resolve: (_: User, { name }) => name.toUpperCase(), select: { name: true } }),
+  name: resolver({ authorize: { check: () => false }, resolve: () => 'Ada' }),
 });

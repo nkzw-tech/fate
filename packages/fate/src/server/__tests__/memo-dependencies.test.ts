@@ -510,6 +510,9 @@ test('reference planning detects a cycle through a list cursor dependency', () =
 });
 
 test('memo inputs must accept the resolved values of sibling fields', async () => {
+  interface LabelDeps {
+    email: string | null;
+  }
   const bound = createFateServerTypes<AppContext>();
   const email = memo({
     authorize: { check: () => false },
@@ -520,7 +523,7 @@ test('memo inputs must accept the resolved values of sibling fields', async () =
     email,
     id: true,
     label: bound.memo({
-      resolve: (_: User, { email }: { email: string | null }) => email?.toUpperCase() ?? 'Hidden',
+      resolve: (_: User, { email }: LabelDeps) => email?.toUpperCase() ?? 'Hidden',
       select: { email: true },
     }),
     legacy: resolver({ authorize: () => false, resolve: () => 'masked' }),
@@ -538,6 +541,7 @@ test('memo inputs must accept the resolved values of sibling fields', async () =
       select: { legacy: true },
     }),
   });
+  expectTypeOf<DataViewResult<typeof view>['label']>().toEqualTypeOf<string>();
   dataView<{ id: string; members: ReadonlyArray<User> }>('Team')({
     id: true,
     members: list(view),
@@ -583,6 +587,24 @@ test('whole relations are rejected at declaration and while planning untyped mem
   });
   expect(() => createViewPlan({ select: ['byline'], view: post })).toThrow(/Post.byline.*author/);
   expect(() => createViewPlan({ select: ['names'], view })).toThrow(/Feed.names.*posts/);
+});
+
+test('memos can read stored columns omitted from the related view', async () => {
+  const view = dataView<Post>('Post')({
+    author: dataView<User>('User')({ id: true }),
+    contact: memo({
+      resolve: (_: Post, { author }) => author.address.toLowerCase(),
+      select: { author: { address: alias('email', true) } },
+    }),
+    id: true,
+  });
+  expectTypeOf<DataViewResult<typeof view>['author']>().toEqualTypeOf<{ id: string }>();
+  const plan = createViewPlan({ select: ['author.id', 'contact'], view });
+  expect(await plan.resolve(post)).toEqual({
+    author: { id: ada.id },
+    contact: ada.email,
+    id: post.id,
+  });
 });
 
 test('nested memo inputs project only the selected resolved fields and preserve null', async () => {
@@ -636,7 +658,7 @@ test('nested list inputs keep rows together and use the resolved page', async ()
       },
       select: { members: alias('users', { id: true, name: true }) },
     }),
-    users: list(userView),
+    users: list(dataView<User>('User')({ id: true })),
   });
   const plan = createViewPlan({ maxPageSize: 1, select: ['summary'], view });
   expect(await plan.resolve({ id: 'team', users: [ada, { ...ada, id: 'bob' }] })).toEqual({

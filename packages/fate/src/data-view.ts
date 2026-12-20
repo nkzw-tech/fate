@@ -151,9 +151,11 @@ export type MemoField<
   select?: Select | undefined;
 };
 
+type AnyMemoField<Item extends AnyRecord> = MemoField<Item, any, any, any, any>;
+
 export type DataField<Item extends AnyRecord> =
   | true
-  | MemoField<Item, any, any, any>
+  | AnyMemoField<Item>
   | DataView<AnyRecord>
   | OwnerList
   | ReferenceField<DataView<AnyRecord>, Item extends unknown ? keyof Item & string : never>
@@ -260,24 +262,28 @@ type RelationDependency<Fields, Input> =
         : never
     : never;
 
-// A memo sees its own stored column, but resolves other declared fields
-// through the view. Only instantiate the dependency paths in its selection.
-type MemoSource<Item extends AnyRecord, Fields extends DataViewConfig<Item>, Self> = {
-  [K in keyof Fields | keyof Item]: K extends Exclude<keyof Fields, Self>
-    ? RawFieldResult<Item, K, Fields[K]>
-    : K extends keyof Item
-      ? Item[K]
-      : unknown;
+// A memo reads its own column and undeclared columns directly, including
+// those on embedded views. Other declared fields use their resolved values.
+type MemoSource<
+  Item extends AnyRecord,
+  Fields extends DataViewConfig<Item>,
+  Resolved extends keyof Fields = keyof Fields,
+> = Omit<Item, Resolved> & {
+  [K in Resolved]: Fields[K] extends DataView<infer Row>
+    ? K extends keyof Item
+      ? RelationResult<Item[K], MemoSource<Row, ViewFieldConfig<Fields[K]>>>
+      : never
+    : RawFieldResult<Item, K, Fields[K]>;
 };
 
 type CheckMemoFields<Item extends AnyRecord, Fields extends DataViewConfig<Item>> = {
   [Key in keyof Fields]: Fields[Key] extends {
     kind: 'computed';
     resolve: (item: never, deps: infer Deps) => unknown;
-    select?: infer S extends Record<string, MemoSelection>;
+    select?: (infer S extends Record<string, MemoSelection>) | undefined;
   }
     ? [RelationDependency<Fields, S[keyof S]>] extends [never]
-      ? MemoDeps<MemoSource<Item, Fields, Key>, S> extends Deps
+      ? MemoDeps<MemoSource<Item, Fields, Exclude<keyof Fields, Key>>, S> extends Deps
         ? unknown
         : 'Memo dependencies must accept the resolved field values'
       : `Select a field on '${RelationDependency<Fields, S[keyof S]>}' instead of the whole relation`
@@ -522,7 +528,7 @@ export const count = (relation: string, options?: { where?: CountWhere }): Count
 export type MemoProjection = AnyRecord | Array<MemoProjection> | null | undefined;
 
 const memoPaths = Symbol('fate.memoPaths');
-export function memoInputs(field: MemoField<any, any, any, any>): ReadonlyArray<MemoSelection> {
+export function memoInputs(field: AnyMemoField<any>): ReadonlyArray<MemoSelection> {
   return field[memoPaths] ?? Object.values(field.select ?? {});
 }
 
@@ -659,16 +665,16 @@ type ResolverResult<Field> =
     : never;
 
 type MemoResult<Field> =
-  Field extends MemoField<AnyRecord, any, any, any>
+  Field extends AnyMemoField<AnyRecord>
     ? Field['authorize'] extends ResolverAuthorize<any, any>
       ? Awaited<ReturnType<Field['resolve']>> | null
       : Awaited<ReturnType<Field['resolve']>>
     : never;
 
-type RelationResult<ItemField, V extends DataView<AnyRecord>> =
+type RelationResult<ItemField, Row> =
   NonNullish<ItemField> extends ReadonlyArray<unknown>
-    ? WithNullish<ItemField, Array<RawDataViewResult<V>>>
-    : WithNullish<ItemField, RawDataViewResult<V>>;
+    ? WithNullish<ItemField, Array<Row>>
+    : WithNullish<ItemField, Row>;
 
 export type ViewFieldConfig<V extends DataView<AnyRecord>> = V extends {
   readonly [dataViewFieldsKey]: infer Fields;
@@ -694,9 +700,9 @@ type RawFieldResult<
         >
       : Field extends DataView<any>
         ? Key extends keyof Item
-          ? RelationResult<Item[Key], Field>
+          ? RelationResult<Item[Key], RawDataViewResult<Field>>
           : never
-        : Field extends MemoField<Item, any, any, any>
+        : Field extends AnyMemoField<Item>
           ? MemoResult<Field>
           : Field extends ResolverField<Item, any, any>
             ? ResolverResult<Field>
