@@ -120,14 +120,16 @@ test.each([false, true])('restores a graph with bounded reads (readMany: %s)', a
   await first.request(request);
   await first.persistence!.flush();
   first.persistence!.dispose();
-  sizes.length = 0;
   const next = make();
   try {
+    await next.persistence!.ready;
+    sizes.length = 0;
     await next.request(request);
     expect(requests).toBe(1);
     expect(next.store.read('Item:99')?.title).toBe('Task 99');
     if (batch) {
-      expect(sizes).toEqual([1, 32, 32, 32, 4]);
+      // Read the account generation and cache scope together, then the parent and child rows.
+      expect(sizes).toEqual([2, 1, 32, 32, 32, 4]);
     } else {
       expect(peak).toBe(32);
     }

@@ -40,9 +40,13 @@ export class PersistenceAccount {
     return header;
   }
 
-  exclusive<T>(run: () => Promise<T>) {
+  exclusive<T>(run: (header: unknown) => Promise<T>, headerKey?: string) {
     return this.storage.exclusive(`${this.key}:write`, async () => {
-      const current = await this.storage.read(this.generationKey);
+      const batch =
+        headerKey === undefined
+          ? undefined
+          : await readPersistenceBatch(this.storage, [this.generationKey, headerKey]);
+      const current = batch ? batch[0] : await this.storage.read(this.generationKey);
       this.assertActive();
       if (this.generation !== undefined) {
         this.check(current);
@@ -57,7 +61,7 @@ export class PersistenceAccount {
         this.generation = generation;
         this.generationBytes = persistenceEntrySize(this.generationKey, generation);
       }
-      return run();
+      return run(batch?.[1]);
     });
   }
 

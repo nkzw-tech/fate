@@ -1054,8 +1054,8 @@ class Session implements PersistenceRuntime {
   }
 
   private async flushCacheOnce() {
-    await this.account.exclusive(async () => {
-      if (!(await this.cache.active())) {
+    await this.cache.withScope(async (active) => {
+      if (!active) {
         this.cache.reset();
         return;
       }

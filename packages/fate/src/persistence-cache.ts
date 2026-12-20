@@ -608,8 +608,7 @@ export class PersistenceCache {
   }
 
   async initialize(mode: 'open' | 'clear' = 'open') {
-    await this.account.exclusive(async () => {
-      const active = await this.active();
+    await this.withScope(async (active) => {
       // An older tab clearing its cache must not reinstall its own policy.
       if (mode === 'clear' ? active : !active) {
         await this.clear();
@@ -626,16 +625,22 @@ export class PersistenceCache {
     }
   }
 
-  async active() {
-    this.assertActive();
-    const scope = await this.read<unknown>(`${this.prefix}scope`);
+  // Check the account generation and cache policy in one storage transaction.
+  withScope<T>(run: (active: boolean) => Promise<T>) {
+    return this.account.exclusive(
+      (header) => run(this.matchesScope(decodeStoredValue(header)?.value)),
+      `${this.prefix}scope`,
+    );
+  }
+
+  private matchesScope(scope: unknown) {
     this.assertActive();
     // Very small storage budgets may not fit even the cache metadata.
     return this.canStoreScope ? areHydrationValuesEqual(scope, this.scope) : scope === undefined;
   }
 
   async assertCurrent() {
-    if (!(await this.active())) {
+    if (!this.matchesScope(await this.read(`${this.prefix}scope`))) {
       throw new PersistenceScopeError(
         'fate: The persistence configuration changed in another tab. Reload to continue.',
       );
@@ -1738,27 +1743,25 @@ export class PersistenceCache {
         waitForLock: Promise.race([ready.promise, contended.promise]),
       };
       this.reads = reads = group;
-      void this.account
-        .exclusive(async () => {
-          clearTimeout(timer);
-          // Keep a queued lock available to subsequent misses until it arrives.
-          if (!group.active) {
-            group.release();
-            return;
-          }
-          this.holdingReadLock = true;
-          try {
-            ready.resolve(await this.active());
-            await done.promise;
-          } finally {
-            this.holdingReadLock = false;
-          }
-        })
-        .catch((error) => {
-          clearTimeout(timer);
+      void this.withScope(async (active) => {
+        clearTimeout(timer);
+        // Keep a queued lock available to subsequent misses until it arrives.
+        if (!group.active) {
           group.release();
-          ready.reject(error);
-        });
+          return;
+        }
+        this.holdingReadLock = true;
+        try {
+          ready.resolve(active);
+          await done.promise;
+        } finally {
+          this.holdingReadLock = false;
+        }
+      }).catch((error) => {
+        clearTimeout(timer);
+        group.release();
+        ready.reject(error);
+      });
     }
     reads.active++;
     if (++reads.count === persistencePageSize) {
