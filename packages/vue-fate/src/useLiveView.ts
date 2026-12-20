@@ -10,8 +10,8 @@ import {
   type ViewSelection,
   isDeferred,
 } from '@nkzw/fate';
-import { onMounted, onScopeDispose, toValue, watch, type MaybeRefOrGetter } from 'vue';
-import { getFateClientSource, useFateClient } from './context.ts';
+import { onScopeDispose, toValue, watch, type MaybeRefOrGetter } from 'vue';
+import { getFateClientSource, onLiveMount, useFateClient } from './context.ts';
 import { isFulfilledThenable } from './thenable.ts';
 import { useView, type ViewResource } from './useView.ts';
 
@@ -163,7 +163,7 @@ export function useLiveView<V extends View<any, any>>(
   };
 
   let stop: (() => void) | undefined;
-  onMounted(() => {
+  onLiveMount(() => {
     if (disposed) {
       return;
     }

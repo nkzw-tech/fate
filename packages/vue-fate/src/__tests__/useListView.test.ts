@@ -8,13 +8,21 @@ import {
   errorBoundary,
   view,
   type ConnectionRef,
+  type FateMutations,
   type Transport,
   type ViewRef,
   type ViewSelection,
 } from '@nkzw/fate';
 import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
-import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue';
-import { FateClient, useListView, useLiveListView, useView } from '../index.ts';
+import { createApp, defineComponent, effectScope, h, nextTick, onMounted, shallowRef } from 'vue';
+import {
+  createFatePlugin,
+  FateClient,
+  useListView,
+  useLiveListView,
+  useLiveView,
+  useView,
+} from '../index.ts';
 
 type Comment = { __typename: 'Comment'; content: string; id: string };
 const CommentView = view<Comment>()({ content: true, id: true });
@@ -50,6 +58,60 @@ const mount = <T>(client: ReturnType<typeof setup>['client'], setupResource: () 
   app.mount(document.createElement('div'));
   return { app, resource };
 };
+
+test('a live read created in onMounted subscribes immediately and stops at unmount', () => {
+  const { client } = setup();
+  const unsubscribe = vi.fn();
+  const subscribe = vi.spyOn(client, 'subscribeLiveView').mockReturnValue(unsubscribe);
+  client.write('Comment', { content: 'Hello', id: '1' }, new Set(['id', 'content']));
+  const { app } = mount(client, () => {
+    onMounted(() => {
+      useLiveView(CommentView, client.ref('Comment', '1', CommentView));
+    });
+  });
+  try {
+    expect(subscribe).toHaveBeenCalledOnce();
+    expect(unsubscribe).not.toHaveBeenCalled();
+  } finally {
+    app.unmount();
+  }
+  expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+test('a browser effect scope starts and stops live reads outside component setup', async () => {
+  const unsubscribe = vi.fn();
+  const subscribeById = vi.fn(() => unsubscribe);
+  const subscribeConnection = vi.fn(() => unsubscribe);
+  const roots = { comments: clientRoot<Comment, 'Comment'>('Comment') };
+  const client = createClient<[typeof roots, FateMutations]>({
+    roots,
+    transport: {
+      fetchById: async () => [],
+      fetchList: async () => page(['1'], false),
+      subscribeById,
+      subscribeConnection,
+    },
+    types: [{ type: 'Comment' }],
+  });
+  const { comments } = await client.request({ comments: { list: Selection } });
+  const app = createApp({}).use(createFatePlugin(client));
+  const scope = effectScope();
+  try {
+    app.runWithContext(() =>
+      scope.run(() => {
+        useLiveListView(Selection, comments);
+        useLiveView(CommentView, comments.items[0].node);
+      }),
+    );
+    expect(subscribeConnection).toHaveBeenCalledOnce();
+    expect(subscribeById).toHaveBeenCalledOnce();
+    expect(unsubscribe).not.toHaveBeenCalled();
+  } finally {
+    scope.stop();
+  }
+  await nextTick();
+  expect(unsubscribe).toHaveBeenCalledTimes(2);
+});
 
 test('preserves absent connections and distinguishes them from empty lists in values and types', async () => {
   const { client, fetchById } = setup();

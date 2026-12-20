@@ -1,8 +1,9 @@
 import { clientRoot, createClient, view, type FateMutations } from '@nkzw/fate';
 import { expect, test, vi } from 'vite-plus/test';
-import { createSSRApp, defineComponent, h } from 'vue';
+import { createSSRApp, defineComponent, effectScope, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import {
+  createFatePlugin,
   createHTTPTransport,
   FateClient,
   useListView,
@@ -87,6 +88,24 @@ test('useView and useListView render on the server without a live subscription',
   });
   expect(html).toContain('<h1>Hello 1</h1>');
   expect(openSubscriptions()).toBe(0);
+});
+
+test('a standalone server scope reads data without opening a live subscription', async () => {
+  const { client, openSubscriptions, posts } = await setupSpies();
+  const app = createSSRApp({}).use(createFatePlugin(client));
+  const scope = effectScope();
+  try {
+    app.runWithContext(() =>
+      scope.run(() => {
+        const [items] = useLiveListView(selection, posts);
+        const post = useLiveView(PostView, items.value[0].node);
+        expect(post.value.title).toBe('Hello');
+      }),
+    );
+    expect(openSubscriptions()).toBe(0);
+  } finally {
+    scope.stop();
+  }
 });
 
 test('rendering useLiveView on the server leaves no live subscription open', async () => {

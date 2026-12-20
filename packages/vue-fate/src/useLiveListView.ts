@@ -1,6 +1,6 @@
 import type { ListInput } from '@nkzw/fate/list';
-import { computed, onMounted, onScopeDispose, watch, type MaybeRefOrGetter } from 'vue';
-import { getFateClientSource, useFateClient } from './context.ts';
+import { computed, onScopeDispose, watch, type MaybeRefOrGetter } from 'vue';
+import { getFateClientSource, onLiveMount, useFateClient } from './context.ts';
 import { getConnectionMetadata, getNodeView, type ConnectionSelection } from './listView.ts';
 import { useListViewResource, type ListViewState } from './useListView.ts';
 
@@ -20,7 +20,7 @@ export function useLiveListView<C extends ListInput>(
   let disposed = false;
 
   let stop: (() => void) | undefined;
-  onMounted(() => {
+  onLiveMount(() => {
     if (disposed) {
       return;
     }

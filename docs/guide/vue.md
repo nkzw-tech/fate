@@ -235,7 +235,7 @@ const post = useLiveView(PostCardView, () => props.post);
 const [comments] = useLiveListView(CommentView, () => post.value?.comments);
 ```
 
-Vue cleans up resources when the component unmounts. Call `dispose()` to stop a resource earlier.
+Live subscriptions start when the component mounts and stop when it unmounts. Server rendering reads the data without opening a stream. In a standalone browser `effectScope()` with the app's injection context, subscriptions start immediately and stop when you call `scope.stop()`. Call `dispose()` to stop an individual resource earlier.
 
 ## Mutations
 

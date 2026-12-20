@@ -3,8 +3,11 @@ import type { FateClient as FateClientT, FateMutations } from '@nkzw/fate';
 import {
   computed,
   defineComponent,
+  getCurrentInstance,
+  getCurrentScope,
   inject,
   isRef,
+  onMounted,
   provide,
   shallowRef,
   toValue,
@@ -30,6 +33,16 @@ type Mutations = [GeneratedFateClient] extends [never]
 type FateClientSource = ComputedRef<FateClientT<any, any>> | Ref<FateClientT<any, any>>;
 
 export const FateClientKey: InjectionKey<FateClientSource> = Symbol('FateClient');
+
+// Wait for mount to skip SSR, unless the caller is already in a mounted hook.
+export function onLiveMount(start: () => void) {
+  const instance = getCurrentInstance();
+  if (instance && !instance.isMounted) {
+    onMounted(start);
+  } else if (typeof window !== 'undefined' && getCurrentScope()) {
+    start();
+  }
+}
 
 const clientProxyCache = new WeakMap<FateClientSource, FateClientT<any, any>>();
 const FateClientSourceTag: unique symbol = Symbol('FateClientSource');
