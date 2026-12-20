@@ -1,17 +1,15 @@
-import {
-  type Deferred,
-  type EntityId,
-  type FateClient,
-  type View,
-  type ViewData,
-  type ViewEntity,
-  type ViewEntityName,
-  type ViewRef,
-  type ViewSelection,
-  isDeferred,
-  resolveView,
+import type {
+  Deferred,
+  EntityId,
+  View,
+  ViewData,
+  ViewEntity,
+  ViewEntityName,
+  ViewRef,
+  ViewSelection,
 } from '@nkzw/fate';
 import {
+  computed,
   markRaw,
   nextTick,
   onScopeDispose,
@@ -21,7 +19,8 @@ import {
   type MaybeRefOrGetter,
 } from 'vue';
 import { getFateClientSource, useFateClient } from './context.ts';
-import { fulfilledThenable, isFulfilledThenable } from './thenable.ts';
+import { readViewSnapshot, type Snapshot } from './readViewSnapshot.ts';
+import { isFulfilledThenable } from './thenable.ts';
 import type { ViewResource } from './useView.ts';
 
 type ViewInput<V extends View<any, any>> =
@@ -38,49 +37,9 @@ type ViewResult<V extends View<any, any>, R> =
 type Results<V extends View<any, any>, R extends ReadonlyArray<ViewInput<V>>> = {
   readonly [K in keyof R]: ViewResult<V, R[K]>;
 };
-type Snapshot = {
-  coverage: ReadonlyArray<readonly [EntityId, ReadonlySet<string>]>;
-  data: unknown;
-};
 
 const sameItems = (first: ReadonlyArray<unknown>, second: ReadonlyArray<unknown>) =>
   first.length === second.length && first.every((value, index) => value === second[index]);
-
-const readSnapshot = <V extends View<any, any>>(
-  client: FateClient<any, any>,
-  view: V,
-  ref: ViewInput<V>,
-  onCoverage: (coverage: Snapshot['coverage']) => void,
-): PromiseLike<Snapshot> => {
-  if (ref == null) {
-    return fulfilledThenable({ coverage: [], data: ref });
-  }
-  if (!isDeferred(ref)) {
-    return client.readView(view, ref);
-  }
-  const deferred = client.readDeferred(ref);
-  const readResolved = (value: Awaited<typeof deferred>): PromiseLike<Snapshot> => {
-    const resolved = value.data;
-    onCoverage(value.coverage);
-    if (resolved == null) {
-      return fulfilledThenable({ coverage: value.coverage, data: resolved });
-    }
-    const snapshot = client.readView(
-      view,
-      client.ref(resolved.__typename, resolved.id, resolveView(view, resolved)),
-    );
-    const merge = (snapshot: Snapshot): Snapshot => ({
-      coverage: [...value.coverage, ...snapshot.coverage],
-      data: snapshot.data,
-    });
-    return isFulfilledThenable(snapshot)
-      ? fulfilledThenable(merge(snapshot.value))
-      : Promise.resolve(snapshot).then(merge);
-  };
-  return isFulfilledThenable(deferred)
-    ? readResolved(deferred.value)
-    : Promise.resolve(deferred).then(readResolved);
-};
 
 /**
  * Resolves an array of references and subscribes to their selected fields.
@@ -97,11 +56,14 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
   refs: MaybeRefOrGetter<R>,
 ): ViewResource<Results<V, R>> {
   const clientSource = getFateClientSource(useFateClient());
+  // Cache writes refresh the snapshot. Only reactive input changes should rebuild refs.
+  const source = typeof refs === 'function' ? computed(refs) : refs;
   const data = shallowRef<ReadonlyArray<unknown>>(markRaw([]));
   const errorState = shallowRef<unknown>(null);
   const pending = shallowRef(false);
   let activeClient = clientSource.value;
   let subscriptions: ReturnType<typeof activeClient.store.observeFields> | undefined;
+  let snapshots = new Map<ViewInput<V>, PromiseLike<Snapshot>>();
   let activeRefs: ReadonlyArray<ViewInput<V>> | undefined;
   let currentPromise: Promise<ReadonlyArray<unknown>> | undefined;
   let token = 0;
@@ -111,6 +73,7 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
   let scheduled = false;
 
   const cleanup = () => {
+    snapshots.clear();
     subscriptions?.dispose();
     subscriptions = undefined;
   };
@@ -144,7 +107,7 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
     subscriptions.update(coverage);
   };
   const inputsChanged = () =>
-    activeClient !== clientSource.value || !activeRefs || !sameItems(activeRefs, toValue(refs));
+    activeClient !== clientSource.value || !activeRefs || !sameItems(activeRefs, toValue(source));
 
   function refresh(recheck = false): Promise<ReadonlyArray<unknown>> {
     if (disposed) {
@@ -160,10 +123,11 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
       activeClient = clientSource.value;
       data.value = markRaw([]);
     }
-    activeRefs = [...toValue(refs)];
+    activeRefs = [...toValue(source)];
     readRevision = revision;
     const client = activeClient;
-    const snapshots = new Map<ViewInput<V>, PromiseLike<Snapshot>>();
+    const previous = snapshots;
+    snapshots = new Map();
     const coverage = new Map<ViewInput<V>, Snapshot['coverage']>();
     let reading = true;
     const reads = activeRefs.map((ref) => {
@@ -175,7 +139,14 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
               coverage.set(ref, paths);
             }
           };
-          snapshot = readSnapshot(client, view, ref, onCoverage);
+          const last = previous.get(ref);
+          snapshot = readViewSnapshot(
+            client,
+            view,
+            ref,
+            last && isFulfilledThenable(last) ? last.value : undefined,
+            onCoverage,
+          );
           if (isFulfilledThenable(snapshot)) {
             onCoverage(snapshot.value.coverage);
           }
@@ -233,7 +204,7 @@ export function useViews<V extends View<any, any>, const R extends ReadonlyArray
   }
 
   const stop = watch(
-    () => [clientSource.value, ...toValue(refs)],
+    () => [clientSource.value, ...toValue(source)],
     () => {
       if (inputsChanged()) {
         void refresh();

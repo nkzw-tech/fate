@@ -3321,10 +3321,11 @@ export class FateClient<
   }
 
   /** @internal A retained reader can still hold a ref to a deleted record. */
-  isViewRefDeleted(ref: ViewRef<string>) {
-    return this.store.isRecordDeleted(
-      this.resolveEntityId(toEntityId(ref.__typename, ref.id), ref),
-    );
+  isViewRefDeleted(ref: ViewRef<string> | Deferred<unknown>) {
+    const id = isDeferred(ref)
+      ? getDeferredMetadata(ref).owner
+      : toEntityId(ref.__typename, ref.id);
+    return this.store.isRecordDeleted(this.resolveEntityId(id, ref));
   }
 
   readView<V extends View<any, any>>(

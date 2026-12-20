@@ -1,19 +1,16 @@
-import {
-  type FieldResult,
-  type Deferred,
-  type EntityId,
-  type View,
-  type ViewData,
-  type ViewEntity,
-  type ViewEntityName,
-  type ViewRef,
-  type ViewSelection,
-  type ViewSnapshot,
-  type ViewTag,
-  isDeferred,
-  resolveView,
+import type {
+  FieldResult,
+  Deferred,
+  EntityId,
+  View,
+  ViewData,
+  ViewEntity,
+  ViewEntityName,
+  ViewRef,
+  ViewSelection,
 } from '@nkzw/fate';
 import {
+  computed,
   markRaw,
   nextTick,
   onScopeDispose,
@@ -24,7 +21,8 @@ import {
   type ShallowRef,
 } from 'vue';
 import { getFateClientSource, useFateClient } from './context.ts';
-import { fulfilledThenable, isFulfilledThenable } from './thenable.ts';
+import { readViewSnapshot, type Snapshot } from './readViewSnapshot.ts';
+import { isFulfilledThenable } from './thenable.ts';
 
 type ViewEntityWithTypename<V extends View<any, any>> = ViewEntity<V> & {
   __typename: ViewEntityName<V>;
@@ -37,9 +35,6 @@ export type ViewResource<T> = ShallowRef<T> & {
   ready: () => Promise<T>;
   refresh: () => Promise<T>;
 };
-
-const nullSnapshot = fulfilledThenable(null);
-const undefinedSnapshot = fulfilledThenable(undefined);
 
 /**
  * Resolves a reference against a view and subscribes to updates for that selection.
@@ -93,18 +88,17 @@ export function useView<V extends View<any, any>>(
   >,
 ): ViewResource<unknown> {
   const clientSource = getFateClientSource(useFateClient());
+  // Cache writes refresh the snapshot. Only reactive input changes should rebuild refs.
+  const source = typeof ref === 'function' ? computed(ref) : ref;
+  let activeRef = toValue(source);
   const data = shallowRef<ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined>(
-    toValue(ref) === undefined ? undefined : null,
+    activeRef === undefined ? undefined : null,
   );
   const errorState = shallowRef<unknown>(null);
   const pending = shallowRef(false);
   let disposed = false;
   let activeClient = clientSource.value;
-  type NullableSnapshot = {
-    coverage: ViewSnapshot<ViewEntity<V>, V[ViewTag]['select']>['coverage'];
-    data: unknown;
-  };
-  let snapshot: NullableSnapshot | null = null;
+  let snapshot: Snapshot | undefined;
   let token = 0;
   let currentPromise: Promise<
     ViewData<ViewEntityWithTypename<V>, ViewSelection<V>> | null | undefined
@@ -159,109 +153,44 @@ export function useView<V extends View<any, any>>(
     cleanupSubscriptions(new Set(coverage.keys()));
   };
 
-  const readViewSnapshot = (
-    client: typeof activeClient,
-    viewRef: ViewRef<ViewEntityName<V>>,
-    coverage: ViewSnapshot<ViewEntity<V>, V[ViewTag]['select']>['coverage'] = [],
-  ) => {
-    const viewSnapshot = client.readView<ViewEntity<V>, V[ViewTag]['select'], V>(view, viewRef);
-    const mergeCoverage = (
-      value: ViewSnapshot<ViewEntity<V>, V[ViewTag]['select']>,
-    ): ViewSnapshot<ViewEntity<V>, V[ViewTag]['select']> => ({
-      ...value,
-      coverage: coverage.length ? [...coverage, ...value.coverage] : value.coverage,
-    });
-
-    if (isFulfilledThenable(viewSnapshot)) {
-      return coverage.length ? fulfilledThenable(mergeCoverage(viewSnapshot.value)) : viewSnapshot;
-    }
-
-    return Promise.resolve(viewSnapshot).then(mergeCoverage);
-  };
-
-  const getSnapshot = (): PromiseLike<NullableSnapshot | null | undefined> => {
-    const client = activeClient;
-    const currentRef = toValue(ref);
-    if (currentRef == null) {
-      return currentRef === undefined ? undefinedSnapshot : nullSnapshot;
-    }
-
-    if (!isDeferred(currentRef)) {
-      return readViewSnapshot(client, currentRef as ViewRef<ViewEntityName<V>>);
-    }
-
-    type Ref = ViewRef<ViewEntityName<V>> | null | undefined;
-    const deferredSnapshot = client.readDeferred(currentRef as Deferred<Ref | FieldResult<Ref>>);
-    const resolve = ({
-      coverage,
-      data,
-    }: Awaited<typeof deferredSnapshot>): PromiseLike<NullableSnapshot> => {
-      const result = data && 'ok' in data ? data : undefined;
-      if (result && !result.ok) {
-        return fulfilledThenable({ coverage, data: result });
-      }
-      const resolved = data && 'ok' in data ? (data.ok ? data.value : null) : data;
-      if (resolved == null) {
-        return fulfilledThenable({ coverage, data });
-      }
-      const snapshot = readViewSnapshot(
-        client,
-        client.ref<ViewEntity<V>>(resolved.__typename, resolved.id, resolveView(view, resolved)),
-        coverage,
-      );
-      if (!result) {
-        return snapshot;
-      }
-      const wrap = (value: NullableSnapshot) => ({
-        ...value,
-        data: { ok: true, value: value.data },
-      });
-      return isFulfilledThenable(snapshot)
-        ? fulfilledThenable(wrap(snapshot.value))
-        : Promise.resolve(snapshot).then(wrap);
-    };
-    return isFulfilledThenable(deferredSnapshot)
-      ? resolve(deferredSnapshot.value)
-      : Promise.resolve(deferredSnapshot).then(resolve);
-  };
-
   function refresh(): Promise<typeof data.value> {
     const currentToken = ++token;
     const nextClient = clientSource.value;
     if (nextClient !== activeClient) {
       cleanupSubscriptions();
-      snapshot = null;
+      snapshot = undefined;
       activeClient = nextClient;
       data.value = null;
     }
     pending.value = true;
     errorState.value = null;
 
-    let nextSnapshot: ReturnType<typeof getSnapshot>;
+    let nextSnapshot: PromiseLike<Snapshot>;
     try {
-      nextSnapshot = getSnapshot();
+      const currentRef = toValue(source);
+      if (currentRef !== activeRef) {
+        activeRef = currentRef;
+        snapshot = undefined;
+      }
+      nextSnapshot = readViewSnapshot(activeClient, view, currentRef, snapshot);
     } catch (error) {
       nextSnapshot = Promise.reject(error);
     }
     const publish = (value: Awaited<typeof nextSnapshot>) => {
       if (!disposed && currentToken === token) {
-        snapshot = value ?? null;
-        updateSubscriptions();
-        data.value = value?.data
-          ? (markRaw(value.data) as typeof data.value)
-          : value == null
-            ? value
-            : null;
+        if (snapshot !== value) {
+          snapshot = value;
+          updateSubscriptions();
+        }
+        data.value = (value.data ? markRaw(value.data) : value.data) as typeof data.value;
         if (currentToken === token) {
           pending.value = false;
         }
       }
-      return (value ? value.data : value) as typeof data.value;
+      return value.data as typeof data.value;
     };
     if (isFulfilledThenable(nextSnapshot)) {
-      const ready = Promise.resolve(
-        (nextSnapshot.value ? nextSnapshot.value.data : nextSnapshot.value) as typeof data.value,
-      );
+      const ready = Promise.resolve(nextSnapshot.value.data as typeof data.value);
       currentPromise = ready;
       publish(nextSnapshot.value);
       return ready;
@@ -273,7 +202,7 @@ export function useView<V extends View<any, any>>(
         if (!disposed && currentToken === token) {
           errorState.value = error;
           pending.value = false;
-          snapshot = null;
+          snapshot = undefined;
           updateSubscriptions();
         }
         throw error;
@@ -285,7 +214,7 @@ export function useView<V extends View<any, any>>(
   }
 
   const stop = watch(
-    () => [clientSource.value, toValue(ref)] as const,
+    () => [clientSource.value, toValue(source)] as const,
     () => {
       void refresh();
     },
