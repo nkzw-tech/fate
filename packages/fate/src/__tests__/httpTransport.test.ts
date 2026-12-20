@@ -1772,3 +1772,37 @@ test('a refused subscription cannot take a working subscription’s slot on reco
   rejected();
   last();
 });
+
+test.each([400, 413])(
+  'isolates a terminal %i after splitting a native registration batch',
+  async (status) => {
+    const fetch = liveControlFetch();
+    fetch
+      .mockResolvedValueOnce(new Response(null, { status: 413 }))
+      .mockResolvedValueOnce(new Response('Invalid registration', { status }));
+    const transport = createHTTPTransport({
+      eventSource: resetMockEventSource(),
+      fetch,
+      url: '/fate',
+    });
+    const denied = { onClose: vi.fn(), onData: vi.fn(), onError: vi.fn() };
+    const allowed = { onClose: vi.fn(), onData: vi.fn(), onError: vi.fn() };
+    const first = transport.subscribeById!('Post', 'a', ['id'], undefined, denied);
+    const second = transport.subscribeById!('Post', 'b', ['id'], undefined, allowed);
+    try {
+      const source = await openLiveStream();
+      await waitFor(() => expect(denied.onError).toHaveBeenCalledOnce());
+      expect(allowed.onError).not.toHaveBeenCalled();
+      expect(denied.onClose).toHaveBeenCalledOnce();
+      source.ready('next');
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+      expect(JSON.parse(String(fetch.mock.calls.at(-1)![1]?.body)).operations).toMatchObject([
+        { entityId: 'b', resume: true },
+      ]);
+      expect(allowed.onClose).not.toHaveBeenCalled();
+    } finally {
+      first();
+      second();
+    }
+  },
+);

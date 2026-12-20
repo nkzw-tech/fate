@@ -836,12 +836,29 @@ export function createHTTPTransport<
             ]);
             return;
           }
-          if (!response.ok) {
-            throw await abortable(responseError(response), signal);
+          let results: FateProtocolResponse['results'];
+          if (response.ok) {
+            results = assertProtocolResponse(await abortable(response.json(), signal)).results;
+          } else {
+            const error = await abortable(responseError(response), signal);
+            // Only a single registration can be attributed to one subscription.
+            if (
+              activeOperations.length !== 1 ||
+              !registrations.size ||
+              (response.status !== 400 && response.status !== 413)
+            ) {
+              throw error;
+            }
+            results = [
+              {
+                error: { code: 'BAD_REQUEST', message: error.message },
+                id: activeOperations[0].id,
+                ok: false,
+              },
+            ];
           }
 
-          const payload = assertProtocolResponse(await abortable(response.json(), signal));
-          for (const result of payload.results) {
+          for (const result of results) {
             if (!isCurrentConnection() || !registrations.has(result.id)) {
               continue;
             }
