@@ -1,5 +1,7 @@
 # Upgrading to fate 3.0
 
+Already on 3.2.1? [Skip to the upgrade checklist](#upgrading-from-3-2-1).
+
 fate 3.0 fixes a bug that let one field change the value or authorization of another field on the same record. In 2.x, a resolver could read the arguments of the entire request. The cache only knew about the arguments on the field itself. A greeting could end up in the wrong language just because a name was requested alongside it.
 
 **Each field now receives its own arguments or `undefined`.** Root arguments select the record or list. Field arguments select a variant of a field. You can use the same argument name at both levels, even when the value is an object.
@@ -91,6 +93,15 @@ Vite leaves `.fate/client.d.ts` untouched. If an early generator created this fi
 1. Let pending offline mutations finish against the old server before switching clients. Keep their receipts and avoid clearing the mutation journal.
 2. Upgrade all fate packages and regenerate the client with `fate generate`. Rebuild the browser and SSR bundles together. Discard old SSR snapshots. The built-in persistence layer invalidates the old read cache automatically.
 3. Switch clients and servers together or use a new endpoint for 3.0 while older clients finish on the old endpoint. The new native server rejects 2.x requests before running resolvers. Old native servers also reject the new requests. Refresh open tabs and reconnect live subscriptions.
+
+## Upgrading from 3.2.1
+
+If you're already on 3.2.1, start here. Run these checks before rolling out the new server.
+
+1. **Type-check server memos.** A memo that selects another computed field receives its resolved value. If TypeScript reports a dependency mismatch, annotate the second argument of `resolve` with the [resolved shape](/integrations/server#data-view-resolvers). Handle `null` for fields with authorization, including deprecated callbacks. A memo can still read its own stored column.
+2. **Start the server with production settings.** If you use [`maxPageSize`](/integrations/server#limiting-page-sizes), register a data view for every mutation result type. A source registration is enough. Check [Drizzle joins](/integrations/server#drizzle) for ambiguous mappings and composite keys. Map ambiguous joins explicitly and use a custom source for composite keys. Check that each resolver selects supported input columns.
+3. **Exercise your largest screens.** A [native or Void batch](/integrations/server#native-fate-protocol) accepts 1,000 IDs by default across all by-ID reads. Simultaneous calls can be batched together again, so await each chunk or adjust `maxIds`. Generated tRPC procedures apply the limit per call. A [live stream](/guide/live-views) allows 250 active or pending subscriptions by default. Check `live.maxSubscriptions` against the busiest screen.
+4. **Recheck request budgets.** The [complexity estimate](/integrations/server#limiting-request-complexity) includes implicit memo inputs. Test new writes and retries against existing receipts with the same budget you use in production.
 
 ### Upgrading durable mutation servers
 

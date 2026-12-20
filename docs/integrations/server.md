@@ -407,9 +407,11 @@ The complexity estimate includes fields read by server memos. A memo and an expl
 
 The estimate uses registered data views. For custom queries and lists, declare the result `type` when there is no matching root, and set `defaultSize` if a custom list uses a different default. Fields without a known view still count, but fate cannot infer the work inside a resolver. Limit expensive custom queries in the resolver too.
 
-If any limit is exceeded, fate rejects the entire batch with `BAD_REQUEST` before running context, resolvers or mutations. Size the limits for the operations your busiest page batches together, including any live recovery reads.
+Depth and breadth limits reject the entire batch with `BAD_REQUEST` before context or execution. Size the limits for the operations your busiest page batches together, including any live recovery reads.
 
-Native live subscriptions are checked when registered or resumed. Each subscription selects one event record, including any nested lists. The server does no complexity accounting during event delivery. An oversized live control batch receives HTTP 413 so the client can retry in smaller groups. A single over-budget subscription receives HTTP 400. Unsubscribing is free.
+If a batch exceeds its execution budget, fate normally rejects it before creating context. For durable mutations, fate can create context and look up receipts so a retry can recover an already committed result. Replayed results cost no new resolver work. The remaining operations must fit the budget together. If they exceed it, fate returns the recovered results and rejects the remaining work without running it.
+
+Native live subscriptions are checked when registered or resumed. Each subscription selects one event record, including any nested lists. The server does no complexity accounting during event delivery. The native client splits live control batches rejected for size (HTTP 413) or validation (HTTP 400) so a valid subscription can still register. A single over-budget subscription receives HTTP 400. Unsubscribing is free.
 
 ### Limiting page sizes
 
@@ -419,7 +421,7 @@ With a maximum configured, nested lists without pagination arguments get up to 2
 
 You can set the same option on the Prisma and Drizzle adapters, including `createPrismaFate` and `createDrizzleFate`. When both server and adapter specify a maximum, the smaller one applies. Standalone resolvers accept `createResolver({ maxPageSize, ... })` and tRPC procedures can use `withConnection(procedure, { maxPageSize })`.
 
-With `maxPageSize`, each native or Void mutation needs a registered data view for its result `type`. A view registered only on the source adapter is enough. It does not need a public by-ID endpoint. Before calling the mutation resolver, fate caps list sizes in `selectionArgs`, including lists read by server memos. Forward `select` and `selectionArgs` together so the adapter uses the same defaults. Durable retries look up existing receipts before checking the result window. The batch complexity check still applies to the whole request.
+With `maxPageSize`, each native or Void mutation needs a registered data view for its result `type`. A view registered only on the source adapter is enough. It does not need a public by-ID endpoint. Before calling the mutation resolver, fate caps list sizes in `selectionArgs`, including lists read by server memos. Forward `select` and `selectionArgs` together so the adapter uses the same defaults. Durable retries look up existing receipts before checking the result window. New work still counts toward the [batch complexity limit](#limiting-request-complexity).
 
 Forward the resolver's `input` when reading through a source. With a maximum configured, custom native list resolvers, `withConnection` queries and mixed list queries receive the effective `first` or `last` in their arguments, even if the caller omitted the size. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
 
@@ -917,7 +919,15 @@ export const postDataView = dataView<PostItem>('Post')({
 
 When a memo selects its own name, as in `email: true` above, it reads the stored column. In any other memo on that view, `email: true` reads the result of the `email` memo, including `null` when access is denied. This works even when the client never asks for `email`. Dependencies run once per record and stay out of the response unless selected.
 
-Read these values from the second argument of `resolve`. The first argument gives server code access to the source record. Annotating it with `UserItem` or `PostItem` lets TypeScript infer dependency types from the stored fields. Handle any changes in type or nullability introduced by computed fields.
+Read dependencies from the second argument of `resolve`. TypeScript infers the initial dependency types from the stored item. When a sibling computes a different type, `dataView` checks that the memo accepts the resolved value. Annotate the second argument explicitly, even if the callback already uses optional chaining. For example, add this field alongside `email` above.
+
+```tsx
+const label = memo({
+  select: { email: true },
+  resolve: (_item: UserItem, { email }: { email: string | null }) =>
+    email?.toLowerCase() ?? 'Hidden',
+});
+```
 
 Select specific fields on a relationship. For example, `select: { author: { name: true } }` gives the resolver `author.name` and keeps other fields private. TypeScript flags whole relationships such as `author: true` when it can infer the view and selection. The server also checks dependencies when planning a request.
 

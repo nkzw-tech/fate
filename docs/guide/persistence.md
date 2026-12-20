@@ -114,7 +114,7 @@ Use `cache-first` to fetch only missing data, or `network-only` to require a fre
 
 ## Cache Size
 
-When storage reaches `maxBytes`, fate removes expired data and the least recently used saved requests. Shared objects remain available while another saved request needs them.
+When storage reaches `maxBytes`, fate removes expired data and the least recently used saved requests. Shared objects remain available while another saved request needs them. The budget includes account metadata. Even with a very small budget, fate keeps a generation token so an old tab cannot restore erased data.
 
 Pending mutations are never evicted to make room for cached data. If a new mutation cannot fit, it fails before being applied optimistically or sent to the server. Already accepted mutations can still finish, even if their saved results temporarily exceed the budget.
 
@@ -421,7 +421,7 @@ By default, queued or failed edits block erasure. After the user confirms that t
 
 Other initialized sessions for the same key retire when they observe the erase or next check storage, even if the account has reopened. This requires a shared lock across tabs and a version of fate that supports erasure in each tab. Close older clients before relying on this guarantee.
 
-Change `hydrationScope` when deploying incompatible data models or mutation inputs. Incompatible saved reads are discarded; incompatible queued mutations remain visible as failures so the app can handle them.
+Change `hydrationScope` when deploying incompatible data models or mutation inputs. fate discards incompatible saved reads. An incompatible mutation that was never sent can fail locally. If a delivery was attempted and the outcome is unknown, the queue pauses. Open a compatible client with the original persistence key and scope so it can retry with the same mutation ID and recover the receipt. Discard and erase stay blocked until the outcome is known.
 
 ## Other Storage Backends
 
