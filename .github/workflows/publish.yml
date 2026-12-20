@@ -8,20 +8,27 @@ on:
 concurrency: publish
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: Release
+    outputs:
+      packages: ${{ steps.versions.outputs.packages }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     permissions:
       contents: read
-      id-token: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          node-version: '26'
+          run-install: false
+
       - name: Check package versions against the tag
+        id: versions
         run: |
           for manifest in packages/*/package.json; do
             jq -e '.private or ("v" + .version == env.GITHUB_REF_NAME)' "$manifest" > /dev/null || {
@@ -29,11 +36,10 @@ jobs:
               exit 1
             }
           done
-
-      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
-        with:
-          node-version: '26'
-          run-install: false
+          # Keep pnpm's dependency order and publish the scaffolder last.
+          names=$(vp pm list -r --filter './packages/*' --json |
+            jq -ec '[.[] | select(.private == false) | .name] | sort_by(. == "create-fate")')
+          echo "packages=$names" >> "$GITHUB_OUTPUT"
 
       - run: vp install --frozen-lockfile
       - run: vp run dev:setup
@@ -41,5 +47,59 @@ jobs:
       - run: vp check
       - run: vp test
 
-      - name: Publish to npm
-        run: vp pm publish -r --filter './packages/*' --access public --no-git-checks
+      - name: Pack public packages
+        env:
+          PACKAGES: ${{ steps.versions.outputs.packages }}
+        run: |
+          mkdir "$RUNNER_TEMP/packages"
+          for name in $(jq -r '.[]' <<< "$PACKAGES"); do
+            vp pm pack --filter "$name" --out "$RUNNER_TEMP/packages/${name##*/}.tgz"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: Release
+    permissions:
+      id-token: write
+
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: packages
+          merge-multiple: true
+
+      - name: Verify and publish the packed packages
+        env:
+          PACKAGES: ${{ needs.build.outputs.packages }}
+        shell: bash
+        run: |
+          names=$(jq -er '.[]' <<< "$PACKAGES")
+          for name in $names; do
+            archive="./packages/${name##*/}.tgz"
+            tar -xOf "$archive" package/package.json | jq -e --arg name "$name" '
+              .name == $name and .private != true and ("v" + .version == env.GITHUB_REF_NAME)
+            ' > /dev/null
+          done
+          for name in $names; do
+            archive="./packages/${name##*/}.tgz"
+            if ! npm publish "$archive" --access public --ignore-scripts; then
+              # A retry may encounter packages already published by this run.
+              integrity=$(npm view "$name@${GITHUB_REF_NAME#v}" dist.integrity)
+              test "$integrity" = "sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+            fi
+          done

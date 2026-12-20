@@ -70,7 +70,14 @@ git tag -s v3.2.2 -m v3.2.2
 git push origin main v3.2.2
 ```
 
-The [Publish workflow](.github/workflows/publish.yml) checks the versions, builds, tests and
-publishes the public packages to npm. Prerelease tags do not trigger it.
+The [Publish workflow](.github/workflows/publish.yml) checks versions, builds, tests and packs the public packages
+with read-only repository access. Only the separate `Release` job can request an npm publishing
+identity. It verifies the packed names and versions and publishes the same archives with scripts
+disabled. If publishing stops partway through, rerun the failed job. It accepts a previously
+published version only when its integrity matches the archive. Prerelease tags do not trigger it.
+
+Protect release tags and restrict the `Release` environment to those tags. Require a reviewer
+to check the tagged commit and workflow before approving a release. The build controls package contents.
+
 For each new package, configure npm trusted publishing for `nkzw-tech/fate`, workflow
 `publish.yml`, environment `Release`, with permission to publish.
