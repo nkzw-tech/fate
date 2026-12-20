@@ -1,3 +1,4 @@
+import { createHash, createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { createGraphQLTransport } from '../graphqlTransport.ts';
@@ -21,7 +22,7 @@ afterEach(() => {
 });
 const setup = (
   enabled = true,
-  options: { allowLegacyIdentities?: boolean; maxAge?: number } = {},
+  options: Omit<Parameters<typeof createMutationIdempotency>[0], 'scope' | 'store'> = {},
   complexity?: number,
 ) => {
   const db = new DatabaseSync(':memory:');
@@ -439,4 +440,111 @@ test('durable mutations bind receipts to the selected field arguments', async ()
   expect(resolve).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ input: {}, selectionArgs }),
   );
+});
+
+const firstKey = { id: 'first', key: 'a'.repeat(32) };
+const nextKey = { id: 'next', key: 'b'.repeat(32) };
+
+const savedReceipt = (db: DatabaseSync, id = identity.id): MutationReceipt =>
+  JSON.parse(String(db.prepare('SELECT value FROM receipts WHERE id = ?').get(id)!.value));
+
+const seedReceipt = (db: DatabaseSync, receipt: MutationReceipt) =>
+  db
+    .prepare('INSERT INTO receipts VALUES (?, ?, ?)')
+    .run(identity.scope, identity.id, JSON.stringify(receipt));
+
+test.each([false, true])(
+  'receipt fingerprints omit the request and bind the mutation ID (keyed: %s)',
+  async (keyed) => {
+    const { db, resolve, transport } = setup(true, { receiptKeys: keyed ? [firstKey] : undefined });
+    const send = (id: string, input: { fail?: boolean; note?: string }) =>
+      transport.mutateDurably!('increment', input, new Set(['value']), { ...identity, id });
+    const input = { fail: false, note: 'input-only'.repeat(1000) };
+    await send('one', input);
+    const receipt = savedReceipt(db, 'one');
+    expect(receipt.fingerprint).toMatch(keyed ? /^h1:first:/ : /^s1:/);
+    expect(receipt.fingerprint.length).toBeLessThan(100);
+    expect(JSON.stringify(receipt)).not.toContain('input-only');
+    await send('one', Object.fromEntries(Object.entries(input).reverse()));
+    await expect(send('one', {})).rejects.toMatchObject({ status: 400 });
+    await send('two', input);
+    expect(savedReceipt(db, 'two').fingerprint).not.toBe(receipt.fingerprint);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  },
+);
+
+// Captured from the pre-digest server for increment({}, ['value']).
+const originalFingerprint =
+  '["object",[["input",["object",[]]],["name",["string","increment"]],["select",["array",[["string","value"]]]]]]';
+
+test('adopting and rotating receipt keys preserves replay without repeating a write', async () => {
+  const send = ({ transport }: ReturnType<typeof setup>, replayOnly = false) =>
+    transport.mutateDurably!('increment', {}, new Set(['value']), {
+      ...identity,
+      ...(replayOnly && { replayOnly: true }),
+    });
+  const unkeyed = setup();
+  const original = await send(unkeyed);
+  const payload = JSON.stringify([identity.scope, identity.id, JSON.parse(originalFingerprint)]);
+  expect(savedReceipt(unkeyed.db).fingerprint).toBe(
+    `s1:${createHash('sha256').update(payload).digest('base64')}`,
+  );
+  const keyed = setup(true, { receiptKeys: [firstKey] });
+  seedReceipt(keyed.db, savedReceipt(unkeyed.db));
+  await expect(send(keyed, true)).resolves.toEqual(original);
+  expect(keyed.resolve).not.toHaveBeenCalled();
+
+  const previous = setup(true, { receiptKeys: [firstKey] });
+  await send(previous);
+  expect(savedReceipt(previous.db).fingerprint).toBe(
+    `h1:first:${createHmac('sha256', firstKey.key).update(payload).digest('base64')}`,
+  );
+  const current = setup(true, { receiptKeys: [nextKey, firstKey] });
+  seedReceipt(current.db, savedReceipt(previous.db));
+  await expect(send(current)).resolves.toEqual(original);
+  await expect(
+    current.transport.mutateDurably!('increment', { fail: false }, new Set(['value']), identity),
+  ).rejects.toMatchObject({ status: 400 });
+  expect(current.resolve).not.toHaveBeenCalled();
+  await current.transport.mutateDurably!('increment', {}, new Set(), { ...identity, id: 'new' });
+  expect(savedReceipt(current.db, 'new').fingerprint).toMatch(/^h1:next:/);
+
+  for (const receiptKeys of [undefined, [nextKey]]) {
+    const missing = setup(true, { receiptKeys });
+    seedReceipt(missing.db, savedReceipt(previous.db));
+    await expect(send(missing)).rejects.toMatchObject({ status: 500 });
+    expect(missing.resolve).not.toHaveBeenCalled();
+  }
+});
+
+test('a pre-upgrade receipt can be replayed but still rejects a changed request', async () => {
+  const { db, resolve, transport } = setup(true, { receiptKeys: [firstKey] });
+  seedReceipt(db, {
+    fingerprint: originalFingerprint,
+    result: [
+      'object',
+      [
+        ['id', ['string', 'counter']],
+        ['value', ['number', 42]],
+      ],
+    ],
+  });
+  const send = (field: string) =>
+    transport.mutateDurably!('increment', {}, new Set([field]), identity);
+  await expect(send('value')).resolves.toEqual({ id: 'counter', value: 42 });
+  await expect(send('id')).rejects.toMatchObject({ status: 400 });
+  expect(resolve).not.toHaveBeenCalled();
+});
+
+test('invalid receipt keys fail at setup instead of falling back to unkeyed receipts', () => {
+  for (const receiptKeys of [
+    [],
+    [firstKey, firstKey],
+    [{ ...firstKey, id: '' }],
+    [{ ...firstKey, id: 'old:key' }],
+    [{ ...firstKey, key: '' }],
+    [{ ...firstKey, key: 'short' }],
+  ]) {
+    expect(() => setup(true, { receiptKeys })).toThrow(/receiptKeys/);
+  }
 });
