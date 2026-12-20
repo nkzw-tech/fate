@@ -1,24 +1,36 @@
+import type { FieldParameters } from './argument-schema.ts';
 import { isRecord } from './record.ts';
 import type { AnyRecord } from './types.ts';
 
 export const policyKeys = Symbol.for('fate.policyKeys');
 
-type Check<Item, Context> = (
+type Check<Item, Context, Schema> = (
   item: Item,
   ctx: Context,
-  args?: AnyRecord,
+  ...args: FieldParameters<Schema>
 ) => boolean | Promise<boolean>;
 
-export type Authorization<Item extends AnyRecord, Context, Key extends keyof Item & string> =
+export type Authorization<
+  Item extends AnyRecord,
+  Context,
+  Key extends keyof Item & string,
+  Schema = undefined,
+> =
   | {
       /** @deprecated Use authorize: { select, check } to isolate policy inputs. */
       authorize?:
-        | { check(item: Item, ctx: Context, args?: AnyRecord): boolean | Promise<boolean> }['check']
+        | {
+            check(
+              item: Item,
+              ctx: Context,
+              ...args: FieldParameters<Schema>
+            ): boolean | Promise<boolean>;
+          }['check']
         | undefined;
     }
   | {
       authorize: {
-        check: Check<Pick<Item, 'id' | NoInfer<Key>>, Context>;
+        check: Check<Pick<Item, 'id' | NoInfer<Key>>, Context, Schema>;
       } & ([Key] extends [never] ? { select?: undefined } : { select: Record<Key, true> });
     };
 

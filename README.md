@@ -3476,7 +3476,7 @@ For lists, declare only the application filters. fate handles `first`, `last`, `
 
 Live list subscriptions also validate filters before authorization. Void chooses its channel before the server checks the filters, so send filters in their final form. For example, trim the search term before subscribing. Void refuses a subscription if applying defaults or transforms would change its channel.
 
-Omitting `args` keeps the existing behavior. Field arguments in `input.selectionArgs` are separate and remain unchanged.
+Omitting `args` keeps the existing behavior. Use a [field argument schema](#validating-field-arguments) to validate individual selections separately.
 
 #### Reporting unexpected errors
 
@@ -4047,6 +4047,29 @@ Read these values from the second argument of `resolve`. The first argument give
 Use `count('comments')` to count the post's comments, or `field('path')` to give a dependency a different name or read a specific field through a relationship. The adapters fetch the dependencies for you, while the client only receives the computed field's result. The same `dataView` and `memo` helpers are available for [client computed fields](/docs/guide/client-state.md#computed-fields).
 
 With `maxPageSize` enabled, a list dependency such as `field('comments.id')` reads a [bounded page](#limiting-page-sizes), even when the client selects only the memo. Use `count('comments')` for the total. Counting the returned IDs only tells you how many comments are on the page.
+
+#### Validating field arguments
+
+Add `args` to a server `resolver` or `memo` to validate arguments for that field. Use a Standard Schema validator or an object with a `parse(value)` method. The schema receives `{}` when the client omits the arguments and must return a plain object.
+
+```ts
+import { z } from 'zod';
+
+const product = dataView<Product>('Product')({
+  id: true,
+  total: resolver({
+    args: z.strictObject({ units: z.int().min(1).max(100).default(1) }),
+    select: { price: true },
+    resolve: (row: Product, _ctx, { units }) => row.price * units,
+  }),
+});
+```
+
+The resolver's dynamic `select`, the field's `authorize.check` and `resolve` share the parsed arguments. A memo receives them after `ctx`, as its fourth parameter. Let TypeScript infer the schema's output by annotating the row parameter as shown above. Fields without a schema still receive the original arguments.
+
+Native and Void servers validate each selected field once per path, including aliases and memo dependencies. Invalid arguments return `VALIDATION_ERROR` for that operation before a source read or mutation runs. Native live subscriptions validate when subscribing and reuse the result across events.
+
+For custom operations, register the result view, declare the result type and forward `selectionArgs` unchanged to the source or `createResolver`. This lets fate prepare asynchronous schemas before calling your resolver. Standalone source plans and direct calls to `createResolver` without a prepared selection require synchronous schemas.
 
 #### Authorizing a field
 

@@ -26,17 +26,18 @@ type Group = {
 };
 
 // The list executor handles aliases and type branches inside a mixed list.
+export type MemberPath = number | (() => Set<string>);
 type MemberStart = (parts: Array<string>) => number;
 const groupsFor = (
   select: Iterable<string>,
   memberStart?: MemberStart,
-  branch?: ReadonlyMap<string, number>,
+  branch?: ReadonlyMap<string, MemberPath>,
 ): Array<Group> => {
   const groups: Array<Group> = [];
   for (const path of select) {
     const parts = path.split('.');
     const start = branch?.get(path) ?? memberStart?.(parts) ?? -1;
-    const suffix = start < 0 ? undefined : parts.splice(start);
+    const suffix = typeof start === 'number' && start >= 0 ? parts.splice(start) : undefined;
     if (!branch && parts.some(typeCondition)) {
       throw new UnsupportedSelectionError(
         'fate: viewFor requires a GraphQL selection or a list with multiple types.',
@@ -50,6 +51,15 @@ const groupsFor = (
       lowered = lowered ? lowered + '.' + field : field;
       original = original ? original + '.' + part : part;
       sources.push([lowered, original]);
+    }
+    // A memo's inputs must keep their own arguments, even if another
+    // selection aliases one of them. Reserve them without projecting them.
+    if (typeof start === 'function') {
+      const parent = lowered.slice(0, lowered.lastIndexOf('.') + 1);
+      const source = original.slice(0, original.lastIndexOf('.') + 1);
+      for (const input of start()) {
+        sources.push([parent + input, source + input]);
+      }
     }
     let group = groups.find(({ sources: current }) =>
       sources.every(([key, value]) => !current.has(key) || current.get(key) === value),
@@ -229,7 +239,10 @@ const readGroups = (groups: Array<Group>, args: SelectionArgs | undefined, fetch
   projectGroups(groups, (group) => fetch(group.paths, scopedArgs(args, group), group.sources));
 
 // Finish planning each member before querying membership or reading any rows.
-export const prepareMemberRead = (branch: ReadonlyMap<string, number>, args?: SelectionArgs) => {
+export const prepareMemberRead = (
+  branch: ReadonlyMap<string, MemberPath>,
+  args?: SelectionArgs,
+) => {
   if (!hasAliases(branch.keys())) {
     return (fetch: FetchGroup) => fetch(new Set(branch.keys()), args);
   }

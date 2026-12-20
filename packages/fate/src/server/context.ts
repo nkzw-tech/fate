@@ -1,3 +1,9 @@
+import type {
+  FieldSchema,
+  ReadSchema,
+  FieldSelectionArgs,
+  FieldParameters,
+} from '../argument-schema.ts';
 import {
   dataView,
   memo as defineMemo,
@@ -26,28 +32,36 @@ export type BoundMemoConfig<
   Result = unknown,
   Select extends MemoSelectInput | undefined = MemoSelectInput,
   Key extends keyof NoInfer<Item> & string = never,
-> = Authorization<Item, Context, Key> & {
-  resolve: (
-    item: Item,
-    deps: MemoDeps<Item, NormalizeMemoSelect<Select>>,
-    ctx: Context,
-    args?: AnyRecord,
-  ) => Result | Promise<Result>;
-  select?: Select | undefined;
-};
+  Schema extends ReadSchema | undefined = ReadSchema | undefined,
+> = Authorization<Item, Context, Key, Schema> &
+  FieldSchema<Schema> & {
+    resolve: (
+      item: Item,
+      deps: MemoDeps<Item, NormalizeMemoSelect<Select>>,
+      ctx: Context,
+      ...args: FieldParameters<Schema>
+    ) => Result | Promise<Result>;
+    select?: Select | undefined;
+  };
 
 export type BoundResolverConfig<
   Context,
   Item extends AnyRecord,
   Result = unknown,
   Key extends keyof NoInfer<Item> & string = never,
-> = Authorization<Item, Context, Key> & {
-  resolve: (item: Item, ctx: Context, args?: AnyRecord) => Result | Promise<Result>;
-  select?:
-    | AnyRecord
-    | ((options: { args?: AnyRecord; context: Context }) => AnyRecord | void)
-    | undefined;
-};
+  Schema extends ReadSchema | undefined = ReadSchema | undefined,
+> = Authorization<Item, Context, Key, Schema> &
+  FieldSchema<Schema> & {
+    resolve: (
+      item: Item,
+      ctx: Context,
+      ...args: FieldParameters<Schema>
+    ) => Result | Promise<Result>;
+    select?:
+      | AnyRecord
+      | ((options: FieldSelectionArgs<Schema> & { context: Context }) => AnyRecord | void)
+      | undefined;
+  };
 
 /** Bind one context type across server modules without global registration. */
 export function createFateServerTypes<Context>() {
@@ -69,24 +83,29 @@ export function createFateServerTypes<Context>() {
     Result = unknown,
     const Select extends MemoSelectInput | undefined = MemoSelectInput,
     Key extends keyof NoInfer<Item> & string = never,
+    Schema extends ReadSchema | undefined = ReadSchema | undefined,
   >(
-    config: BoundMemoConfig<Context, Item, Result, Select, Key> & { authorize: { check: unknown } },
+    config: BoundMemoConfig<Context, Item, Result, Select, Key, Schema> & {
+      authorize: { check: unknown };
+    },
   ): MemoField<Item, Result | null, Context, NormalizeMemoSelect<Select>>;
   function memo<
     Item extends AnyRecord,
     Result = unknown,
     const Select extends MemoSelectInput | undefined = MemoSelectInput,
     Key extends keyof NoInfer<Item> & string = never,
+    Schema extends ReadSchema | undefined = ReadSchema | undefined,
   >(
-    config: BoundMemoConfig<Context, Item, Result, Select, Key>,
+    config: BoundMemoConfig<Context, Item, Result, Select, Key, Schema>,
   ): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>>;
   function memo<
     Item extends AnyRecord,
     Result = unknown,
     const Select extends MemoSelectInput | undefined = MemoSelectInput,
     Key extends keyof NoInfer<Item> & string = never,
-  >({ authorize, resolve, select }: BoundMemoConfig<Context, Item, Result, Select, Key>) {
+  >({ args, authorize, resolve, select }: BoundMemoConfig<Context, Item, Result, Select, Key>) {
     return defineMemo<Item, Result, Context, Select, Key>({
+      args,
       ...authorizeWithContext<Item, Key>(authorize),
       resolve: (item, deps, ctx, args) => resolve(item, deps, requireContext(ctx), args),
       select,
@@ -96,20 +115,27 @@ export function createFateServerTypes<Context>() {
     Item extends AnyRecord,
     Result = unknown,
     Key extends keyof NoInfer<Item> & string = never,
+    Schema extends ReadSchema | undefined = ReadSchema | undefined,
   >(
-    config: BoundResolverConfig<Context, Item, Result, Key> & { authorize: { check: unknown } },
+    config: BoundResolverConfig<Context, Item, Result, Key, Schema> & {
+      authorize: { check: unknown };
+    },
   ): ResolverField<Item, Result | null, Context>;
   function resolver<
     Item extends AnyRecord,
     Result = unknown,
     Key extends keyof NoInfer<Item> & string = never,
-  >(config: BoundResolverConfig<Context, Item, Result, Key>): ResolverField<Item, Result, Context>;
+    Schema extends ReadSchema | undefined = ReadSchema | undefined,
+  >(
+    config: BoundResolverConfig<Context, Item, Result, Key, Schema>,
+  ): ResolverField<Item, Result, Context>;
   function resolver<
     Item extends AnyRecord,
     Result = unknown,
     Key extends keyof NoInfer<Item> & string = never,
-  >({ authorize, resolve, select }: BoundResolverConfig<Context, Item, Result, Key>) {
+  >({ args, authorize, resolve, select }: BoundResolverConfig<Context, Item, Result, Key>) {
     return defineResolver<Item, Result, Context, Key>({
+      args,
       ...authorizeWithContext<Item, Key>(authorize),
       resolve: (item, ctx, args) => resolve(item, requireContext(ctx), args),
       select:

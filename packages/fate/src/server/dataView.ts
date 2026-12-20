@@ -1,3 +1,4 @@
+import { getArgsAtPath } from '../args.ts';
 import { isReference, isOwnerList, type OwnerList } from '../data-view.ts';
 import type { MemoField, DataField, DataView, ResolverField } from '../data-view.ts';
 import { policyKeys } from '../field-authorization.ts';
@@ -15,7 +16,7 @@ import {
 } from './connection.ts';
 import { fieldBatches, type FieldBatch, type MemoInput } from './fieldBatches.ts';
 import { toPrismaSelect, type CountGroups } from './prismaSelect.ts';
-import { getScopedArgs } from './queryArgs.ts';
+import { getScopedArgs, fieldArgs } from './queryArgs.ts';
 import type { ReferenceSelection, ReferenceValues } from './references.ts';
 export * from '../data-view.ts';
 
@@ -414,7 +415,10 @@ const assignPath = <Context>(
         }
       }
     }
-    const args = getScopedArgs(selectionArgs, nextPath);
+    const args =
+      field.args === undefined
+        ? getScopedArgs(selectionArgs, nextPath)
+        : fieldArgs(view.fields, field.args, getArgsAtPath(selectionArgs, nextPath));
     if (args) {
       (node.fieldArgs ??= Object.create(null))[segment] = args;
     }

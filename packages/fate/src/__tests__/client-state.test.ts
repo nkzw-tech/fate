@@ -396,6 +396,23 @@ test('whole relationship dependencies must select fields instead of exposing ref
   ).toThrow("Dependency 'person' on 'Item.label' must select a field of the relationship");
 });
 
+test('client memos reject server argument schemas', () => {
+  const view = dataView<{ value: number }>('Item')({
+    double: memo({
+      args: { parse: () => ({ factor: 2 }) },
+      resolve: (_, __, ___, args) => args.factor,
+    }),
+    value: true,
+  });
+  expect(() =>
+    createClient().registerClientSchema(
+      clientSchema({
+        types: { Item: { defaults: () => ({ value: 2 }), view } },
+      }),
+    ),
+  ).toThrow('cannot use server argument schemas');
+});
+
 test('equivalent memo arguments share results across independent views', async () => {
   const resolve = vi.fn((_item: { value: number }, { value }, _context, args) => ({
     value: value * (args?.factor ?? 1),

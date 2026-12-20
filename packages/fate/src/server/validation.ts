@@ -1,66 +1,61 @@
 import { filterConnectionArgs, paginationArgKeys } from '../args.ts';
+import type { SchemaLike } from '../argument-schema.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import { connectionWindow, pageArgs } from './connection.ts';
 
-export type SchemaLike = {
-  '~standard'?: {
-    validate: (value: unknown) => unknown;
-  };
-  parse?: (value: unknown) => unknown;
-};
-
 const validationError = (issues?: unknown) =>
   new FateRequestError('VALIDATION_ERROR', 'Validation failed.', { issues });
 
-export const parseInput = async (
-  schema: SchemaLike | undefined,
-  value: unknown,
-): Promise<unknown> => {
+function invalidStandard(error: unknown): never {
+  if (error instanceof FateRequestError) {
+    throw error;
+  }
+  return invalidInput(error);
+}
+
+function invalidInput(error: unknown): never {
+  throw validationError(isRecord(error) ? error.issues : undefined);
+}
+
+function standardValue(result: unknown) {
+  if (result && typeof result === 'object' && 'issues' in result && Array.isArray(result.issues)) {
+    // An issues array can itself be the failure object, complete with validator internals.
+    throw validationError(Array.isArray(result) ? undefined : result.issues);
+  }
+  if (isRecord(result) && result.issues === undefined && 'value' in result) {
+    return result.value;
+  }
+  throw new Error('fate: Invalid Standard Schema validation result.');
+}
+
+export const isPromise = (value: unknown): value is Promise<unknown> =>
+  isRecord(value) && typeof value.then === 'function';
+
+// Standalone planners are synchronous. Native operations can also await validators.
+export function parseInput(schema: SchemaLike | undefined, value: unknown): unknown {
   if (schema === undefined) {
     return value;
   }
-
   const standard = schema['~standard'];
-  if (standard !== undefined) {
-    let result: unknown;
-    try {
-      result = await standard.validate(value);
-    } catch (error) {
-      if (error instanceof FateRequestError) {
-        throw error;
-      }
-      throw validationError(isRecord(error) ? error.issues : undefined);
-    }
-    if (
-      result &&
-      typeof result === 'object' &&
-      'issues' in result &&
-      Array.isArray(result.issues)
-    ) {
-      // An issues array can itself be the failure object, complete with validator internals.
-      throw validationError(Array.isArray(result) ? undefined : result.issues);
-    }
-    if (isRecord(result) && result.issues === undefined && 'value' in result) {
-      return result.value;
-    }
-    throw new Error('fate: Invalid Standard Schema validation result.');
+  if (standard === undefined && !schema.parse) {
+    throw new Error('fate: Expected a schema with ~standard.validate or parse.');
   }
-
-  if (schema.parse) {
-    try {
-      return await schema.parse(value);
-    } catch (error) {
-      throw validationError(isRecord(error) ? error.issues : undefined);
-    }
+  const onError = standard === undefined ? invalidInput : invalidStandard;
+  let result: unknown;
+  try {
+    result = standard !== undefined ? standard.validate(value) : schema.parse!(value);
+  } catch (error) {
+    return onError(error);
   }
+  if (isPromise(result)) {
+    return Promise.resolve(result).then(standard ? standardValue : undefined, onError);
+  }
+  return standard ? standardValue(result) : result;
+}
 
-  throw new Error('fate: Expected a schema with ~standard.validate or parse.');
-};
-
-export async function parseArgs(schema: SchemaLike, args?: AnyRecord) {
-  const parsed = await parseInput(schema, args ?? {});
+function argumentObject(parsed: unknown) {
   if (isRecord(parsed)) {
     const prototype = Object.getPrototypeOf(parsed);
     if (prototype === Object.prototype || prototype === null) {
@@ -68,6 +63,11 @@ export async function parseArgs(schema: SchemaLike, args?: AnyRecord) {
     }
   }
   throw new Error('fate: An argument schema must return a plain object.');
+}
+
+export function parseArgs(schema: SchemaLike, args?: AnyRecord) {
+  const result = parseInput(schema, args ?? {});
+  return isPromise(result) ? result.then(argumentObject) : argumentObject(result);
 }
 
 export async function parseFilters(schema: SchemaLike, args?: AnyRecord) {

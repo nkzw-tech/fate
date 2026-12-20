@@ -1,3 +1,4 @@
+import type { FieldSchema, FieldArgs, ReadSchema, FieldSelectionArgs } from './argument-schema.ts';
 import { fieldAuthorization, policyKeys, type Authorization } from './field-authorization.ts';
 import { isRecord } from './record.ts';
 import type { AnyRecord } from './types.ts';
@@ -99,6 +100,7 @@ type MemoResolve<
  * Field configuration for selecting and resolving a value on the backend.
  */
 export type ResolverField<Item extends AnyRecord, Result, Context> = {
+  args?: ReadSchema | undefined;
   authorize?: ResolverAuthorize<Item, Context> | undefined;
   kind: 'resolver';
   /** @hidden */
@@ -113,6 +115,7 @@ export type MemoField<
   Context,
   Select extends Record<string, MemoSelection> | undefined = Record<string, MemoSelection>,
 > = {
+  args?: ReadSchema | undefined;
   authorize?: ResolverAuthorize<Item, Context> | undefined;
   /** @hidden */
   kind: 'computed';
@@ -366,10 +369,19 @@ type ResolverConfig<
   Result = unknown,
   Context = unknown,
   Key extends keyof NoInfer<Item> & string = never,
-> = Authorization<Item, Context | undefined, Key> & {
-  resolve: ResolverResolve<Item, Result, Context>;
-  select?: ResolverSelect<Context> | undefined;
-};
+  Schema extends ReadSchema | undefined = ReadSchema | undefined,
+> = Authorization<Item, Context | undefined, Key, Schema> &
+  FieldSchema<Schema> & {
+    resolve(
+      item: Item,
+      ctx: Context | undefined,
+      args: FieldArgs<Schema>,
+    ): Result | Promise<Result>;
+    select?:
+      | AnyRecord
+      | ((options: FieldSelectionArgs<Schema> & { context?: Context }) => AnyRecord | void)
+      | undefined;
+  };
 
 /**
  * Declares a resolver field inside a data view, optionally providing a
@@ -381,15 +393,17 @@ export function resolver<
   Result = unknown,
   Context = unknown,
   Key extends keyof NoInfer<Item> & string = never,
+  Schema extends ReadSchema | undefined = ReadSchema | undefined,
 >(
-  config: ResolverConfig<Item, Result, Context, Key> & { authorize: { check: unknown } },
+  config: ResolverConfig<Item, Result, Context, Key, Schema> & { authorize: { check: unknown } },
 ): ResolverField<Item, Result | null, Context>;
 export function resolver<
   Item extends AnyRecord,
   Result = unknown,
   Context = unknown,
   Key extends keyof NoInfer<Item> & string = never,
->(config: ResolverConfig<Item, Result, Context, Key>): ResolverField<Item, Result, Context>;
+  Schema extends ReadSchema | undefined = ReadSchema | undefined,
+>(config: ResolverConfig<Item, Result, Context, Key, Schema>): ResolverField<Item, Result, Context>;
 export function resolver<
   Item extends AnyRecord,
   Result = unknown,
@@ -397,6 +411,7 @@ export function resolver<
   Key extends keyof NoInfer<Item> & string = never,
 >(config: ResolverConfig<Item, Result, Context, Key>): ResolverField<Item, Result, Context> {
   return {
+    args: config.args,
     kind: 'resolver' as const,
     ...fieldAuthorization<Item, Context | undefined, Key>(config.authorize),
     resolve: config.resolve,
@@ -425,10 +440,17 @@ type MemoConfig<
   Context = unknown,
   Select extends MemoSelectInput | undefined = MemoSelectInput,
   Key extends keyof NoInfer<Item> & string = never,
-> = Authorization<Item, Context | undefined, Key> & {
-  resolve: MemoResolve<Item, Result, NormalizeMemoSelect<Select>, Context>;
-  select?: Select | undefined;
-};
+  Schema extends ReadSchema | undefined = ReadSchema | undefined,
+> = Authorization<Item, Context | undefined, Key, Schema> &
+  FieldSchema<Schema> & {
+    resolve(
+      item: Item,
+      deps: MemoDeps<Item, NormalizeMemoSelect<Select>>,
+      ctx: Context | undefined,
+      args: FieldArgs<Schema>,
+    ): Result | Promise<Result>;
+    select?: Select | undefined;
+  };
 
 /**
  * Defines a field from selected dependencies. Client views share its result until
@@ -442,8 +464,11 @@ export function memo<
   Context = unknown,
   const Select extends MemoSelectInput | undefined = MemoSelectInput,
   Key extends keyof NoInfer<Item> & string = never,
+  Schema extends ReadSchema | undefined = ReadSchema | undefined,
 >(
-  config: MemoConfig<Item, Result, Context, Select, Key> & { authorize: { check: unknown } },
+  config: MemoConfig<Item, Result, Context, Select, Key, Schema> & {
+    authorize: { check: unknown };
+  },
 ): MemoField<Item, Result | null, Context, NormalizeMemoSelect<Select>>;
 export function memo<
   Item extends AnyRecord,
@@ -451,8 +476,9 @@ export function memo<
   Context = unknown,
   const Select extends MemoSelectInput | undefined = MemoSelectInput,
   Key extends keyof NoInfer<Item> & string = never,
+  Schema extends ReadSchema | undefined = ReadSchema | undefined,
 >(
-  config: MemoConfig<Item, Result, Context, Select, Key>,
+  config: MemoConfig<Item, Result, Context, Select, Key, Schema>,
 ): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>>;
 export function memo<
   Item extends AnyRecord,
@@ -465,6 +491,7 @@ export function memo<
 ): MemoField<Item, Result, Context, NormalizeMemoSelect<Select>> {
   const { select } = config;
   return {
+    args: config.args,
     kind: 'computed' as const,
     ...fieldAuthorization<Item, Context | undefined, Key>(config.authorize),
     resolve: config.resolve,

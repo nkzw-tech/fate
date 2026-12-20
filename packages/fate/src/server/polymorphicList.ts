@@ -1,8 +1,9 @@
-import { prepareMemberRead } from '../alias-transport.ts';
+import { prepareMemberRead, type MemberPath } from '../alias-transport.ts';
 import { schemaField, typeCondition } from '../alias.ts';
 import { keyPart } from '../key.ts';
 import { FateRequestError } from '../protocol.ts';
 import type { AnyRecord } from '../types.ts';
+import { memoInputs } from './complexity.ts';
 import {
   connectionPage,
   connectionWindow,
@@ -10,7 +11,7 @@ import {
   pageArgs,
   type ConnectionResult,
 } from './connection.ts';
-import { isReference, isOwnerList, isDataView } from './dataView.ts';
+import { isReference, isOwnerList, isDataView, isComputedField } from './dataView.ts';
 import type {
   DataView,
   DataViewResult,
@@ -45,7 +46,11 @@ type ListOptions<Context, Views extends ListViews> = {
 
 // A nested mixed list handles its own aliases. Ignore unknown fields just
 // like ordinary source reads, before they can create any alias groups.
-function memberStart(view: DataView<AnyRecord>, parts: Array<string>) {
+function memberStart(
+  view: DataView<AnyRecord>,
+  parts: Array<string>,
+  withArgs: boolean,
+): MemberPath | undefined {
   for (let i = 0; i < parts.length; i++) {
     if (i && typeCondition(parts[i])) {
       return;
@@ -55,6 +60,9 @@ function memberStart(view: DataView<AnyRecord>, parts: Array<string>) {
       return;
     }
     if (i === parts.length - 1) {
+      if (withArgs && isComputedField(view.fields[key])) {
+        return () => memoInputs(view, key);
+      }
       return -1;
     }
     const field = view.fields[key];
@@ -82,10 +90,10 @@ export async function resolveListPages<Context, Views extends ListViews>(
     page: ReturnType<typeof connectionWindow> & { args: SourceInput['args'] },
   ) => Promise<ReadonlyArray<ReadonlyArray<ListEntry<ViewName<Views>>>>>,
 ): Promise<Array<PolymorphicListResult<Views>>> {
-  const branches = new Map<string, Map<string, number>>();
+  const branches = new Map<string, Map<string, MemberPath>>();
   const members = Object.keys(list.views);
   const add = (name: string, path: string, parts: Array<string>) => {
-    const start = memberStart(list.views[name], parts);
+    const start = memberStart(list.views[name], parts, !!input.selectionArgs);
     if (start === undefined) {
       return false;
     }

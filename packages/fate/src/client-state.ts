@@ -232,6 +232,11 @@ export default class ClientState {
         ) {
           throw new Error(`fate: Client field '${name}.${key}' conflicts with a server field.`);
         }
+        if (isComputed(field) && field.args !== undefined) {
+          throw new Error(
+            `fate: Client memo field '${name}.${key}' cannot use server argument schemas.`,
+          );
+        }
         if (isComputed(field) && field.authorize) {
           throw new Error(
             `fate: Client memo field '${name}.${key}' cannot use server authorization.`,

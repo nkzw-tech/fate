@@ -1,3 +1,4 @@
+import type { ReadSchema, SchemaArgs, SchemaLike } from '../argument-schema.ts';
 import type { FieldError } from '../error-boundary.ts';
 import { isFieldError, publicFieldError } from '../field-errors.ts';
 import { createLiveSelection } from '../liveSelection.ts';
@@ -20,7 +21,9 @@ import { isRecord } from '../record.ts';
 import type { SelectionArgs, AnyRecord } from '../types.ts';
 import {
   createComplexityCheck,
-  mutationSelectionArgs,
+  prepareSelectionArgs,
+  type Operation,
+  type Root,
   type ComplexityLimits,
 } from './complexity.ts';
 import {
@@ -34,6 +37,9 @@ import {
 import {
   getBaseDataView,
   isDataView,
+  isComputedField,
+  isResolverField,
+  isReference,
   isOwnerList,
   type ContextView,
   type DataView,
@@ -58,13 +64,7 @@ import {
   type SourceInput,
   type SourceOrder,
 } from './source.ts';
-import {
-  parseArgs,
-  parseFilters,
-  parseInput,
-  parseListArgs,
-  type SchemaLike,
-} from './validation.ts';
+import { isPromise, parseArgs, parseFilters, parseInput, parseListArgs } from './validation.ts';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -264,10 +264,6 @@ type MutationResolver<Context, Input = unknown, Output = unknown> = (
   options: ResolverContext<Context, Input> & { mutationId?: string; selectionArgs?: SelectionArgs },
 ) => MaybePromise<Output>;
 
-type ReadSchema =
-  | { parse: NonNullable<SchemaLike['parse']> }
-  | { '~standard': NonNullable<SchemaLike['~standard']> };
-
 type QueryDefinition<Context, Args = Record<string, unknown> | undefined, Output = unknown> = {
   /** Validate and transform this query's root arguments before resolving. */
   args?: ReadSchema | undefined;
@@ -390,18 +386,6 @@ type PageArgs = {
   first?: number | undefined;
   last?: number | undefined;
 };
-
-type SchemaArgs<S, Side extends 'input' | 'output'> = S extends {
-  '~standard': { types?: { input: infer I; output: infer O } | undefined };
-}
-  ? Side extends 'input'
-    ? I
-    : O
-  : Side extends 'output'
-    ? S extends { parse: (value: unknown) => infer R }
-      ? Awaited<R>
-      : AnyRecord
-    : AnyRecord;
 
 type ClientArgs<D, Fallback, Page = unknown> = D extends { args: infer S extends SchemaLike }
   ? SchemaArgs<S, 'input'> & Page
@@ -981,32 +965,52 @@ export function createFateServer<
       ? Math.floor(maxQueueSize)
       : 1000;
   let ownerLists: Set<string> | undefined;
-  const liveListTypes = liveBus && complexity?.complexity ? new Map<string, string>() : undefined;
+  const liveListTypes = liveBus && new Map<string, string>();
+  let validateFields = false;
   const nested = authorize ? new Map<string, string>() : undefined;
   const visitedViews = new Set<DataView<AnyRecord>>();
-  const visit = (view: DataView<AnyRecord>) => {
-    if (visitedViews.has(view)) {
+  const checked = new Set<DataView<AnyRecord>>();
+  // References and result-only views can contain schemas without being
+  // registered as public by-ID sources. Stop inspecting those on the first hit.
+  const visit = (view: DataView<AnyRecord>, register: boolean) => {
+    const base = getBaseDataView(view);
+    if (visitedViews.has(base) || (!register && (validateFields || checked.has(base)))) {
       return;
     }
-    visitedViews.add(view);
-    const source = sources.getSource(view);
-    registerSourceByType(source);
+    if (register) {
+      visitedViews.add(base);
+      registerSourceByType(sources.getSource(view));
+    } else {
+      checked.add(base);
+    }
 
     for (const [name, field] of Object.entries(view.fields)) {
+      if (field === true) {
+        continue;
+      }
       if (isOwnerList(field)) {
-        const procedure = `${view.typeName}.${name}`;
-        nested?.set(procedure, view.typeName);
-        (ownerLists ??= new Set()).add(procedure);
+        if (register) {
+          const procedure = `${view.typeName}.${name}`;
+          nested?.set(procedure, view.typeName);
+          (ownerLists ??= new Set()).add(procedure);
+        }
         for (const member of Object.values(field.views)) {
-          sources.getSource(member);
+          if (register) {
+            sources.getSource(member);
+          }
+          visit(member, false);
         }
       } else if (isDataView(field)) {
-        if (field.kind === 'list' && (nested || liveListTypes)) {
+        if (register && field.kind === 'list' && (nested || liveListTypes)) {
           const procedure = `${view.typeName}.${name}`;
           nested?.set(procedure, view.typeName);
           liveListTypes?.set(procedure, field.typeName);
         }
-        visit(field);
+        visit(field, register);
+      } else if (isReference(field)) {
+        visit(field.view, false);
+      } else if (isResolverField(field) || isComputedField(field)) {
+        validateFields ||= field.args !== undefined;
       }
     }
   };
@@ -1018,11 +1022,12 @@ export function createFateServer<
       rootLists.set(procedure, config.view);
       for (const member of Object.values<DataView<AnyRecord>>(config.view.views)) {
         sources.getSource(member);
+        visit(member, false);
       }
       continue;
     }
     const source = sources.getSource(config.view);
-    visit(config.view);
+    visit(config.view, true);
 
     if (config.view.kind === 'list') {
       rootLists.set(procedure, {
@@ -1035,21 +1040,31 @@ export function createFateServer<
     }
   }
 
-  // Result-only views participate in limits without gaining a by-ID endpoint.
-  const mutationViews = new Map<string, Set<DataView<AnyRecord>>>();
-  if (mutations && (maxPageSize !== undefined || complexity?.complexity)) {
-    for (const { type } of Object.values(mutations)) {
-      mutationViews.set(type, new Set());
+  // Custom operations can return registered views without exposing them by ID.
+  const resultViews = new Map<string, Set<DataView<AnyRecord>>>();
+  for (const { type } of [
+    ...Object.values(mutations ?? {}),
+    ...Object.values(queries ?? {}),
+    ...Object.values(lists ?? {}),
+  ]) {
+    if (type) {
+      resultViews.set(type, new Set());
     }
+  }
+  if (resultViews.size) {
     for (const { view } of sources.registry.keys()) {
-      mutationViews.get(view.typeName)?.add(getBaseDataView(view));
+      const views = resultViews.get(view.typeName);
+      if (views) {
+        views.add(getBaseDataView(view));
+        visit(view, false);
+      }
     }
     for (const view of visitedViews) {
-      mutationViews.get(view.typeName)?.add(getBaseDataView(view));
+      resultViews.get(view.typeName)?.add(view);
     }
     if (maxPageSize !== undefined) {
-      for (const [type, views] of mutationViews) {
-        if (!views.size) {
+      for (const { type } of Object.values(mutations ?? {})) {
+        if (!resultViews.get(type)?.size) {
           throw new Error(
             `fate: maxPageSize requires a registered mutation result view for '${type}'.`,
           );
@@ -1106,6 +1121,10 @@ export function createFateServer<
         selectionArgs: operation.selectionArgs,
       };
 
+      if (validateFields && operation.kind !== 'mutation') {
+        const args = prepareSelectionArgs(operation, rootFor(operation), true);
+        input.selectionArgs = isPromise(args) ? await args : args;
+      }
       if (operation.kind === 'byId') {
         if (!operation.type || !operation.ids) {
           throw new FateRequestError('BAD_REQUEST', 'byId operations require type and ids.');
@@ -1217,9 +1236,14 @@ export function createFateServer<
       // receipt even if the configured page limit has changed since the write.
       const resolve = async (context: Context) => {
         const selectionArgs =
-          maxPageSize === undefined
+          maxPageSize === undefined && !validateFields
             ? operation.selectionArgs
-            : mutationSelectionArgs(operation, mutationViews.get(mutation.type)!, maxPageSize);
+            : await prepareSelectionArgs(
+                operation,
+                rootFor(operation),
+                validateFields,
+                maxPageSize,
+              );
         return mutation.resolve({
           ctx: context,
           input: await parseInput(mutation.input, operation.input),
@@ -1303,41 +1327,45 @@ export function createFateServer<
     ),
   };
 
-  const checkComplexity =
-    complexity &&
-    createComplexityCheck(complexity, maxPageSize, (operation) => {
-      switch (operation.kind) {
-        case 'list': {
-          const name = operation.name!;
-          const root = rootLists.get(name);
-          const view = root && 'views' in root ? root : root?.source.view;
-          return {
-            defaultSize: lists?.[name]?.defaultSize,
-            view: view ?? sourcesByType.get(manifest.lists[name]?.type)?.view,
-          };
-        }
-        case 'query': {
-          const name = operation.name!;
-          return {
-            view:
-              rootQueries.get(name)?.view ?? sourcesByType.get(manifest.queries[name]?.type)?.view,
-          };
-        }
-        case 'mutation':
-          return { members: mutationViews.get(manifest.mutations[operation.name!]?.type) };
-        case 'subscribeConnection': {
-          // Events can supply the list's node type or fall back to the subscriber's type.
-          const { procedure, type } = operation;
-          const declared = liveListTypes?.get(procedure) ?? manifest.lists[procedure]?.type;
-          return {
-            fallback: sourcesByType.get(type)?.view,
-            view: sourcesByType.get(declared)?.view,
-          };
-        }
-        default:
-          return { view: sourcesByType.get(operation.type!)?.view };
+  const rootFor = (operation: Operation): Root => {
+    switch (operation.kind) {
+      case 'list': {
+        const name = operation.name!;
+        const root = rootLists.get(name);
+        const view = root && 'views' in root ? root : root?.source.view;
+        const type = manifest.lists[name]?.type;
+        return {
+          defaultSize: lists?.[name]?.defaultSize,
+          members: resultViews.get(type),
+          view: view ?? (validateFields ? undefined : sourcesByType.get(type)?.view),
+        };
       }
-    });
+      case 'query': {
+        const name = operation.name!;
+        const type = manifest.queries[name]?.type;
+        return {
+          members: resultViews.get(type),
+          view:
+            rootQueries.get(name)?.view ??
+            (validateFields ? undefined : sourcesByType.get(type)?.view),
+        };
+      }
+      case 'mutation':
+        return { members: resultViews.get(manifest.mutations[operation.name!]?.type) };
+      case 'subscribeConnection': {
+        // Events can supply the list's node type or fall back to the subscriber's type.
+        const { procedure, type } = operation;
+        const declared = liveListTypes?.get(procedure) ?? manifest.lists[procedure]?.type;
+        return {
+          fallback: sourcesByType.get(type)?.view,
+          view: sourcesByType.get(declared)?.view,
+        };
+      }
+      default:
+        return { view: sourcesByType.get(operation.type!)?.view };
+    }
+  };
+  const checkComplexity = complexity && createComplexityCheck(complexity, maxPageSize, rootFor);
 
   const policy =
     authorize && nested
@@ -1783,6 +1811,10 @@ export function createFateServer<
           subscription = { controller: new AbortController(), pending: 0 };
           connection.subscriptions.set(id, subscription);
           const { signal } = subscription.controller;
+          if (validateFields) {
+            const selectionArgs = await prepareSelectionArgs(operation, rootFor(operation), true);
+            operation = { ...operation, selectionArgs };
+          }
           if (operation.kind === 'subscribe') {
             if (
               check &&

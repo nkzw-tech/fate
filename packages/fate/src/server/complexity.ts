@@ -13,8 +13,8 @@ import {
 } from '../protocol.ts';
 import type { AnyRecord, SelectionArgs } from '../types.ts';
 import { connectionWindow, isPaginated, pageArgs, requestedPageSize } from './connection.ts';
-import { visitMemoInputs, isComputedField, type Ancestors } from './dataView.ts';
-import { getScopedArgs } from './queryArgs.ts';
+import { visitMemoInputs, isComputedField, isResolverField, type Ancestors } from './dataView.ts';
+import { getScopedArgs, prepareFieldArgs, type FieldSchemas } from './queryArgs.ts';
 
 export type ComplexityLimits = {
   /** Total selected fields across the batch, including operation roots. */
@@ -25,9 +25,9 @@ export type ComplexityLimits = {
   depth?: number;
 };
 
-type Operation = FateOperation | Exclude<FateLiveControlOperation, { kind: 'unsubscribe' }>;
+export type Operation = FateOperation | Exclude<FateLiveControlOperation, { kind: 'unsubscribe' }>;
 type View = DataView<AnyRecord>;
-type Root = {
+export type Root = {
   defaultSize?: number;
   fallback?: View;
   members?: Set<View>;
@@ -39,10 +39,10 @@ type Root = {
 type Selection = {
   children?: Map<string, Selection>;
   computedId?: true;
+  computeds?: Array<View>;
   implicit?: true;
   list?: true;
   members?: Map<View, Selection>;
-  memos?: Array<View>;
   views?: [View] | Set<View>;
   weight: number;
 };
@@ -79,6 +79,7 @@ function childSelection(
   key: string,
   args?: AnyRecord,
   maxPageSize?: number,
+  includeResolvers = false,
 ): Selection {
   const child: Selection = { weight: parent.weight };
   if (!parent.views) {
@@ -97,8 +98,8 @@ function childSelection(
     if (field === true) {
       continue;
     }
-    if (isComputedField(field)) {
-      (child.memos ??= []).push(view);
+    if (isComputedField(field) || (includeResolvers && isResolverField(field))) {
+      (child.computeds ??= []).push(view);
       continue;
     }
     if (isOwnerList(field)) {
@@ -110,7 +111,10 @@ function childSelection(
       continue;
     } else if (isDataView(field)) {
       addView(child, field);
-      if (field.kind === 'list' && isComputedField(field.fields.id)) {
+      if (
+        field.kind === 'list' &&
+        (isComputedField(field.fields.id) || (includeResolvers && isResolverField(field.fields.id)))
+      ) {
         child.computedId = true;
       }
     } else {
@@ -137,9 +141,18 @@ type Budget = {
 // Only normalize defaults when actually executing a write, never on replay.
 function walkSelection(
   root: Selection,
-  { select, selectionArgs }: Operation,
-  maxPageSize?: number,
-  budget?: Budget,
+  { select, selectionArgs }: Pick<Operation, 'select' | 'selectionArgs'>,
+  {
+    budget,
+    fields,
+    inputs,
+    maxPageSize,
+  }: {
+    budget?: Budget;
+    fields?: Map<string, FieldSchemas>;
+    inputs?: Set<string>;
+    maxPageSize?: number;
+  },
 ) {
   let normalized: SelectionArgs | undefined;
   let chain: Ancestors | undefined;
@@ -157,13 +170,16 @@ function walkSelection(
         if (!child) {
           const prefix = end < 0 || (budget && !selectionArgs) ? path : path.slice(0, end);
           const args = selectionArgs && getScopedArgs(selectionArgs, prefix);
-          child = childSelection(node, key, args, maxPageSize);
+          child = childSelection(node, key, args, maxPageSize, !!fields || !!inputs);
+          if (inputs && implicit && (child.computeds || child.views)) {
+            inputs.add(prefix);
+          }
           if (budget?.charge) {
             budget.charge(child.weight, implicit);
             if (implicit) {
               child.implicit = true;
             }
-          } else if (child.list) {
+          } else if (child.list && maxPageSize !== undefined) {
             const bounded = pageArgs(args, connectionWindow(args, 20, maxPageSize));
             if (bounded !== args) {
               normalized ??= { ...selectionArgs };
@@ -171,19 +187,6 @@ function walkSelection(
             }
           }
           children.set(key, child);
-          // A memo reads its dependencies even when the client only selects
-          // its result. Share the same windows and charges as explicit fields.
-          if (child.memos) {
-            const name = schemaField(key);
-            for (const view of child.memos) {
-              const field = view.fields[name];
-              if (isComputedField(field)) {
-                visitMemoInputs((chain ??= []), view, name, field, (dep) =>
-                  visit(path.slice(0, start) + dep, memberSelection(node, view), start, true),
-                );
-              }
-            }
-          }
           if (child.computedId) {
             const parent = end < 0 ? path : path.slice(0, end);
             visit(parent + '.id', child, parent.length + 1, true);
@@ -193,6 +196,32 @@ function walkSelection(
           child.implicit = undefined;
           budget?.charge?.(0);
         }
+        // A scalar on one member can be a relationship on another. Only
+        // execute its schema and dependencies when the field itself is selected.
+        if (child.computeds && end < 0) {
+          const views = child.computeds;
+          child.computeds = undefined;
+          const name = schemaField(key);
+          for (const view of views) {
+            const field = view.fields[name];
+            if (
+              fields &&
+              (isComputedField(field) || isResolverField(field)) &&
+              field.args !== undefined
+            ) {
+              let schemas = fields.get(path);
+              if (!schemas) {
+                fields.set(path, (schemas = new Map()));
+              }
+              schemas.set(view.fields, field.args);
+            }
+            if (isComputedField(field)) {
+              visitMemoInputs((chain ??= []), view, name, field, (dep) =>
+                visit(path.slice(0, start) + dep, memberSelection(node, view), start, true),
+              );
+            }
+          }
+        }
         node = child;
       }
       if (end < 0 || (!budget && !node.views)) {
@@ -201,9 +230,9 @@ function walkSelection(
       start = end + 1;
     }
   };
-  if (root.views) {
+  if (!inputs && root.views) {
     for (const view of root.views) {
-      if (isComputedField(view.fields.id)) {
+      if (isComputedField(view.fields.id) || (fields && isResolverField(view.fields.id))) {
         visit('id', root, 0, true);
         break;
       }
@@ -215,12 +244,35 @@ function walkSelection(
   return normalized ?? selectionArgs;
 }
 
-export function mutationSelectionArgs(
-  operation: FateOperation,
-  views: Set<View>,
-  maxPageSize: number,
+// Aliased mixed-list reads reserve the same inputs that the source plan uses.
+export function memoInputs(view: View, name: string) {
+  const inputs = new Set<string>();
+  walkSelection({ views: [view], weight: 1 }, { select: [name] }, { inputs });
+  return inputs;
+}
+
+function rootSelection({ fallback, members, view }: Root): Selection {
+  const root: Selection = { views: members, weight: 1 };
+  if (view) {
+    root.views = 'views' in view ? new Set(Object.values(view.views)) : [view];
+  }
+  if (fallback) {
+    addView(root, fallback);
+  }
+  return root;
+}
+
+// Share the dependency walk with mutation result pagination. Defer validation
+// until after complexity checks and, for durable writes, receipt lookup.
+export function prepareSelectionArgs(
+  operation: Operation,
+  root: Root,
+  validate: boolean,
+  maxPageSize?: number,
 ) {
-  return walkSelection({ views, weight: 1 }, operation, maxPageSize);
+  const fields = validate ? new Map<string, FieldSchemas>() : undefined;
+  const args = walkSelection(rootSelection(root), operation, { fields, maxPageSize });
+  return fields?.size ? prepareFieldArgs(args, fields) : args;
 }
 
 export function createComplexityCheck(
@@ -246,16 +298,10 @@ export function createComplexityCheck(
       if (operation.kind === 'unsubscribe') {
         continue;
       }
-      const root: Selection = { weight: 1 };
-      if (complexity !== Infinity) {
-        const { defaultSize, fallback, members, view } = rootFor(operation);
-        root.views = members;
-        if (view) {
-          root.views = 'views' in view ? new Set(Object.values(view.views)) : [view];
-        }
-        if (fallback) {
-          addView(root, fallback);
-        }
+      const definition = complexity !== Infinity ? rootFor(operation) : undefined;
+      const root: Selection = definition ? rootSelection(definition) : { weight: 1 };
+      if (definition) {
+        const { defaultSize } = definition;
         if (operation.kind === 'list') {
           root.weight = Math.max(
             1,
@@ -266,7 +312,7 @@ export function createComplexityCheck(
         }
       }
       charge(root.weight);
-      walkSelection(root, operation, maxPageSize, budget);
+      walkSelection(root, operation, { budget, maxPageSize });
     }
   };
 }
