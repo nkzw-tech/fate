@@ -73,3 +73,18 @@ test('validates nested post pages before adding or deleting a comment', async ()
     ok: true,
   });
 });
+
+test('validates comment, post and profile lengths before writing', async () => {
+  const invalid = { error: { code: 'VALIDATION_ERROR' }, ok: false };
+  expect(
+    await mutate('comment.add', { content: 'x'.repeat(5001), postId: 'post-1' }, 1),
+  ).toMatchObject(invalid);
+  expect(
+    await mutate('post.add', { content: 'x'.repeat(50_001), title: 'Title' }, 1),
+  ).toMatchObject(invalid);
+  expect(await mutate('post.add', { content: 'Text', title: 'x'.repeat(201) }, 1)).toMatchObject(
+    invalid,
+  );
+  expect(await mutate('user.update', { name: 'x'.repeat(51) }, 1)).toMatchObject(invalid);
+  expect(sqlite.prepare('SELECT id FROM Comment').all()).toHaveLength(0);
+});

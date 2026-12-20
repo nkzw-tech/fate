@@ -21,6 +21,7 @@ import {
   unlikePostRecord,
 } from '../../db/queries.ts';
 import schema, { comment, user as userTable } from '../../db/schema.ts';
+import { displayName } from '../lib/displayName.ts';
 import { assertCanDeleteComment, getCommentDeleteFetchSelection } from './commentPermissions.ts';
 import { createContext, type AppContext } from './context.ts';
 import { commentDataView, postDataView, Root, userDataView, type Post } from './views.ts';
@@ -127,7 +128,10 @@ export const fateServer = createFateServer({
   mutations: {
     'comment.add': {
       input: z.object({
-        content: z.string().min(1, 'Content is required'),
+        content: z
+          .string()
+          .min(1, 'Content is required')
+          .max(5000, 'Comment must be at most 5000 characters.'),
         postId: z.string().min(1, 'Post id is required'),
       }),
       resolve: async ({
@@ -242,8 +246,14 @@ export const fateServer = createFateServer({
     },
     'post.add': {
       input: z.object({
-        content: z.string().min(1, 'Content is required'),
-        title: z.string().min(1, 'Title is required'),
+        content: z
+          .string()
+          .min(1, 'Content is required')
+          .max(50_000, 'Post must be at most 50000 characters.'),
+        title: z
+          .string()
+          .min(1, 'Title is required')
+          .max(200, 'Title must be at most 200 characters.'),
       }),
       resolve: async ({
         ctx,
@@ -353,11 +363,7 @@ export const fateServer = createFateServer({
     },
     'user.update': {
       input: z.object({
-        name: z
-          .string()
-          .trim()
-          .min(2, 'Name must be at least 2 characters.')
-          .max(50, 'Name must be at most 32 characters.'),
+        name: displayName,
       }),
       resolve: async ({ ctx, input, select, selectionArgs }: ResolverOptions<{ name: string }>) => {
         const user = requireUser(ctx);

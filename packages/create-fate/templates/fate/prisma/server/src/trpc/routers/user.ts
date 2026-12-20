@@ -2,6 +2,7 @@ import { createResolver, selectionArgs } from '@nkzw/fate/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { auth } from '../../lib/auth.ts';
+import { displayName } from '../../lib/displayName.ts';
 import type { UserFindUniqueArgs } from '../../prisma/prisma-client/models.ts';
 import { maxPageSize, procedure, router } from '../init.ts';
 import { userDataView } from '../views.ts';
@@ -10,11 +11,7 @@ export const userRouter = router({
   update: procedure
     .input(
       z.object({
-        name: z
-          .string()
-          .trim()
-          .min(2, 'Name must be at least 2 characters.')
-          .max(50, 'Name must be at most 32 characters.'),
+        name: displayName,
         select: z.array(z.string()),
         selectionArgs,
       }),

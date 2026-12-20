@@ -19,6 +19,7 @@ const titleValue = ref('');
 const missingOptimisticContent = ref(false);
 const missingMutationSelection = ref(false);
 const isPending = ref(false);
+const error = ref('');
 
 const postingIsDisabled = computed(
   () =>
@@ -37,7 +38,8 @@ const submit = async () => {
 
   isPending.value = true;
   try {
-    await fate.mutations.post.add({
+    error.value = '';
+    const result = await fate.mutations.post.add({
       input: { content, title },
       insert: 'before',
       optimistic: missingOptimisticContent.value
@@ -59,6 +61,10 @@ const submit = async () => {
       ...(missingMutationSelection.value ? null : { view: PostView }),
     });
 
+    if (result.error) {
+      error.value = result.error.message;
+      return;
+    }
     contentValue.value = '';
     titleValue.value = '';
   } finally {
@@ -81,6 +87,7 @@ const maybeSubmitPost = (event: KeyboardEvent) => {
         v-model="titleValue"
         class="w-full"
         :disabled="isPending"
+        maxlength="200"
         placeholder="Post Title"
         @keydown="maybeSubmitPost"
       />
@@ -88,6 +95,7 @@ const maybeSubmitPost = (event: KeyboardEvent) => {
         v-model="contentValue"
         class="squircle border-input flex min-h-20 w-full border bg-background px-3 py-2 text-sm text-foreground shadow-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0 focus-visible:ring-offset-background focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-neutral-900/40"
         :disabled="isPending"
+        maxlength="50000"
         placeholder="Share your thoughts about fate..."
         @keydown="maybeSubmitPost"
       />
@@ -102,6 +110,7 @@ const maybeSubmitPost = (event: KeyboardEvent) => {
           Missing optimistic content
         </label>
       </div>
+      <p v-if="error" role="alert">{{ error }}</p>
       <div class="flex items-center justify-end gap-4">
         <Button :disabled="postingIsDisabled" size="sm" type="submit" variant="secondary">
           Post comment

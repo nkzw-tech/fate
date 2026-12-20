@@ -16,7 +16,7 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
   const [missingOptimisticContent, setMissingOptimisticContent] = useState(false);
   const [missingMutationSelection, setMissingMutationSelection] = useState(false);
 
-  const [, createPost, isPending] = useFateAction(async () => {
+  const [error, createPost, isPending] = useFateAction(async () => {
     const content = contentValue.trim();
     const title = titleValue.trim();
 
@@ -51,7 +51,7 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
       setTitleValue('');
     }
 
-    return result;
+    return result.error?.message;
   }, null);
 
   const maybeSubmitPost = (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
@@ -70,6 +70,7 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
         <Input
           className="w-full"
           disabled={isPending}
+          maxLength={200}
           onChange={(event) => setTitleValue(event.target.value)}
           onKeyDown={maybeSubmitPost}
           placeholder="Post Title"
@@ -78,6 +79,7 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
         <textarea
           className="squircle border-input flex min-h-20 w-full border bg-background px-3 py-2 text-sm text-foreground shadow-sm transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0 focus-visible:ring-offset-background focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:bg-neutral-900/40"
           disabled={isPending}
+          maxLength={50_000}
           onChange={(event) => setContentValue(event.target.value)}
           onKeyDown={maybeSubmitPost}
           placeholder={'Share your thoughts about fate...'}
@@ -102,6 +104,7 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
             Missing optimistic content
           </Stack>
         </Stack>
+        {error && !isPending && <p role="alert">{error}</p>}
         <Stack alignCenter end gap={16}>
           <Button disabled={postingIsDisabled} size="sm" type="submit" variant="secondary">
             Post comment

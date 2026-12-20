@@ -22,7 +22,10 @@ export const commentRouter = router({
   add: procedure
     .input(
       z.object({
-        content: z.string().min(1, 'Content is required'),
+        content: z
+          .string()
+          .min(1, 'Content is required')
+          .max(5000, 'Comment must be at most 5000 characters.'),
         postId: z.string().min(1, 'Post id is required'),
         select: z.array(z.string()),
         selectionArgs,

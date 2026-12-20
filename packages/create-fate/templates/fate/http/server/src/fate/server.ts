@@ -12,6 +12,7 @@ import {
 } from '../drizzle/queries.ts';
 import schema from '../drizzle/schema.ts';
 import { auth } from '../lib/auth.ts';
+import { displayName } from '../lib/displayName.ts';
 import { createContext, type AppContext } from './context.ts';
 import type { CommentItem } from './views.ts';
 import { commentDataView, postDataView, postSummaryDataView, Root, userDataView } from './views.ts';
@@ -122,7 +123,10 @@ export const fateServer = createFateServer({
   mutations: {
     'comment.add': {
       input: z.object({
-        content: z.string().min(1, 'Content is required'),
+        content: z
+          .string()
+          .min(1, 'Content is required')
+          .max(5000, 'Comment must be at most 5000 characters.'),
         postId: z.string().min(1, 'Post id is required'),
       }),
       resolve: async ({
@@ -232,11 +236,7 @@ export const fateServer = createFateServer({
     },
     'user.update': {
       input: z.object({
-        name: z
-          .string()
-          .trim()
-          .min(2, 'Name must be at least 2 characters.')
-          .max(50, 'Name must be at most 32 characters.'),
+        name: displayName,
       }),
       resolve: async ({ ctx, input, select, selectionArgs }: ResolverOptions<{ name: string }>) => {
         const user = requireUser(ctx);

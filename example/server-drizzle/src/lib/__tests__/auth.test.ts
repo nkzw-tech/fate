@@ -21,7 +21,7 @@ test('keeps session checks backed by the database', async () => {
   expect(options).not.toHaveProperty('session.cookieCache.enabled', true);
 });
 
-test('pins the production auth origin and enables rate limits', async () => {
+test('pins the production auth origin and validates names on registration and update', async () => {
   vi.resetModules();
   vi.stubEnv('NODE_ENV', 'production');
   vi.stubEnv('DEV', true);
@@ -37,4 +37,12 @@ test('pins the production auth origin and enables rate limits', async () => {
   const { baseURL, rateLimit } = await auth.$context;
   expect(baseURL).toBe('https://api.example.com/api/auth');
   expect(rateLimit.enabled).toBe(true);
+
+  const { create, update } = auth.options.databaseHooks.user;
+  await expect(create.before({ name: '  Ada ' })).resolves.toEqual({ data: { name: 'Ada' } });
+  await expect(create.before({ name: ' ' })).rejects.toMatchObject({ status: 'BAD_REQUEST' });
+  await expect(update.before({ name: 'a'.repeat(51) })).rejects.toMatchObject({
+    status: 'BAD_REQUEST',
+  });
+  await expect(update.before({})).resolves.toBeUndefined();
 });

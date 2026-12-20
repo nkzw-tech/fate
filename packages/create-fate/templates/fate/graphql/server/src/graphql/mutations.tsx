@@ -1,7 +1,17 @@
+import { GraphQLError } from 'graphql';
 import { auth } from '../lib/auth.tsx';
+import { parseDisplayName } from '../lib/displayName.ts';
 import prisma from '../prisma/prisma.tsx';
 import builder, { JSONScalar } from './builder.tsx';
 import { live } from './fate.ts';
+
+function validateText(value: string, label: string, max: number) {
+  if (!value.length || value.length > max) {
+    throw new GraphQLError(`${label} must be between 1 and ${max} characters.`, {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+}
 
 const PostAddInput = builder.inputType('PostAddInput', {
   fields: (t) => ({
@@ -58,6 +68,9 @@ builder.mutationField('postAdd', (t) =>
       if (!sessionUser) {
         throw new Error('You must be logged in to add a post.');
       }
+
+      validateText(input.title, 'Title', 200);
+      validateText(input.content, 'Post', 50_000);
 
       const post = await prisma.post.create({
         ...query,
@@ -174,6 +187,8 @@ builder.mutationField('commentAdd', (t) =>
         throw new Error('You must be logged in to add a comment.');
       }
 
+      validateText(input.content, 'Comment', 5000);
+
       const post = await prisma.post.findUnique({
         where: {
           id: input.postId,
@@ -242,10 +257,11 @@ builder.mutationField('userUpdate', (t) =>
         throw new Error('You must be logged in to update your name.');
       }
 
-      const name = input.name.trim();
-
-      if (name.length < 2 || name.length > 50) {
-        throw new Error('Name must be between 2 and 50 characters.');
+      const name = parseDisplayName(input.name);
+      if (!name) {
+        throw new GraphQLError('Name must be between 2 and 50 characters.', {
+          extensions: { code: 'BAD_USER_INPUT' },
+        });
       }
 
       await auth.api.updateUser({

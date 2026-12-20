@@ -74,3 +74,21 @@ test('checks root and nested page limits before querying posts', async () => {
     }),
   );
 });
+
+test('enforces title and post body limits before creation', async () => {
+  const create = vi.fn().mockResolvedValue({ id: 'post-1' });
+  const caller = router({ post: postRouter }).createCaller({
+    headers: {},
+    prisma: { post: { create } } as never,
+    sessionUser: { id: 'user-1', role: '', username: 'user-1' },
+  });
+  const input = { content: 'x'.repeat(50_000), select: ['id'], title: 'x'.repeat(200) };
+  await expect(caller.post.add({ ...input, title: input.title + 'x' })).rejects.toMatchObject({
+    code: 'BAD_REQUEST',
+  });
+  await expect(caller.post.add({ ...input, content: input.content + 'x' })).rejects.toMatchObject({
+    code: 'BAD_REQUEST',
+  });
+  await caller.post.add(input);
+  expect(create).toHaveBeenCalledOnce();
+});

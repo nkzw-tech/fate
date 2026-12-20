@@ -16,10 +16,16 @@ export const postRouter = router({
   add: procedure
     .input(
       z.object({
-        content: z.string().min(1, 'Content is required'),
+        content: z
+          .string()
+          .min(1, 'Content is required')
+          .max(50_000, 'Post must be at most 50000 characters.'),
         select: z.array(z.string()),
         selectionArgs,
-        title: z.string().min(1, 'Title is required'),
+        title: z
+          .string()
+          .min(1, 'Title is required')
+          .max(200, 'Title must be at most 200 characters.'),
       }),
     )
     .mutation(async ({ ctx, input }) => {
