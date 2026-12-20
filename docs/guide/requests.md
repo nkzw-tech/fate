@@ -317,6 +317,10 @@ unsubscribe();
 
 The snapshot contains `data`, `error`, `isFetching`, `status`, and `refetch`. Data contains the same refs as `useRequest`. During a refresh, cached data stays available and `isFetching` is true. A failed refresh sets `error` and keeps the previous data.
 
+`isFetching` describes whether the observer is processing a request. Even a cache hit can briefly set it to `true`. Finishing a request does not guarantee that every selected field was fetched from the server or that a pending mutation has been applied.
+
+After a known change, use [record invalidation](/guide/actions#invalidating-records) to mark cached fields stale. The next `cache-first` request refreshes the fields it selects. Use [optimistic reconciliation](/integrations/server#optimistic-reconciliation) to identify pending mutations already reflected in a server snapshot.
+
 Reading a snapshot does not start a request. The first subscription starts an enabled request and retains its data; the last unsubscribe releases it. Use `enabled: false` to disable fetching, or `mode: 'cache-only'` to observe cached data without fetching missing fields. The possible statuses are:
 
 | Status     | Meaning                                                          |
