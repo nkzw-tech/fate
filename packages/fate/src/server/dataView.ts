@@ -20,7 +20,9 @@ import { FateRequestError } from '../protocol.ts';
 import { isDate, isRecord, setRecordValue } from '../record.ts';
 import { SelectionArgs, AnyRecord } from '../types.ts';
 import {
+  connectionPage,
   isConnectionResult,
+  limitPage,
   nestedWindow,
   pageLimit,
   arrayToConnection,
@@ -408,6 +410,7 @@ type CursorInputs<Context> = {
   batches: Array<FieldBatch<Context>>;
   references: Map<string, Set<string>>;
   relations: Map<string, CursorInputs<Context>>;
+  storedColumns: Array<string>;
 };
 
 // Capture only the ID's dependencies before other selections extend the same
@@ -427,7 +430,7 @@ function cursorInputs<Context>(
   for (const [name, child] of node.relations) {
     relations.set(name, cursorInputs(child, root, references));
   }
-  return { batches: fieldBatches(node), references, relations };
+  return { batches: fieldBatches(node), references, relations, storedColumns: storedColumns(node) };
 }
 
 type PlanningOptions<Context> = {
@@ -747,13 +750,14 @@ const checkResolverInputs = (item: unknown, select: AnyRecord, type: string, fie
   }
 };
 
-function storedColumns<Context>(node: SelectedViewNode<Context>) {
+// Cursor inputs are captured before planPolicies adds policy-only columns.
+function storedColumns<Context>(node: SelectedViewNode<Context>, policyOnly?: Set<string>) {
   const columns: Array<string> = [];
   for (const path of node.selectedFields) {
     const dot = path.indexOf('.');
     const key = dot < 0 ? path : path.slice(0, dot);
     const config = node.view.fields[key];
-    if ((!config || config === true) && !node.policyOnly?.has(key)) {
+    if ((!config || config === true) && !policyOnly?.has(key)) {
       columns.push(key);
     }
   }
@@ -787,7 +791,8 @@ const resolveNode = async <Item extends AnyRecord, Context>(
   if (Object.hasOwn(item, optimisticSnapshotKey)) {
     result[optimisticSnapshotKey] = item[optimisticSnapshotKey];
   }
-  for (const key of (node.storedColumns ??= storedColumns(node))) {
+  for (const key of cursor?.storedColumns ??
+    (node.storedColumns ??= storedColumns(node, node.policyOnly))) {
     if (key in item && (!options.prepared || !Object.hasOwn(options.prepared, key))) {
       result[key] = item[key];
     }
@@ -810,14 +815,10 @@ const resolveNode = async <Item extends AnyRecord, Context>(
     if (list && relationNode.window && Array.isArray(raw)) {
       if (relationNode.view.fields.id === true) {
         current = page(raw);
-      } else if (
-        relationNode[cursorPlan] &&
-        resolverOptions.references &&
-        !resolverOptions.nestedCursorApplied
-      ) {
+      } else if (relationNode[cursorPlan] && resolverOptions.nestedCursorApplied !== true) {
         current = await referencePage(raw, relationNode, {
           ...resolverOptions,
-          references: resolverOptions.references,
+          references: (resolverOptions.references ??= new Map()),
         });
       }
     }
@@ -853,6 +854,16 @@ const resolveNode = async <Item extends AnyRecord, Context>(
           })),
         ),
       };
+    } else if (list && relationNode.window && Array.isArray(current)) {
+      // Without a cursor, or after an adapter applied it, we already know
+      // the visible rows. Only these need their logical IDs and fields.
+      const rows = await Promise.all(limitPage(current, relationNode.window).map(resolve));
+      result[field] = connectionPage(
+        rows,
+        (row) => String(row.id),
+        relationNode.window,
+        current.length,
+      );
     } else if (Array.isArray(current)) {
       const rows = await Promise.all(current.map(resolve));
       result[field] = list ? page(rows) : rows;
@@ -970,7 +981,7 @@ export function referencePage<Context>(
   reads?: Map<string, Promise<void>>,
 ) {
   const cursor = node[cursorPlan];
-  if (!cursor || !rows.length || options.nestedCursorApplied) {
+  if (!cursor || !rows.length || options.nestedCursorApplied === true) {
     return arrayToConnection(rows as Array<{ id: string }>, {
       cursorApplied: options.nestedCursorApplied,
       window: node.window,
@@ -990,6 +1001,7 @@ export function referencePage<Context>(
       await Promise.all(rows.map((item) => resolveNode({ item, node, options }, cursor)));
       const fields = options.references.cursorFields!.get(node.path!)!;
       return arrayToConnection(rows as Array<{ id: string }>, {
+        cursorApplied: options.nestedCursorApplied,
         getCursor: (row) => String(fields.get(row)!.id),
         window: node.window,
       })!;

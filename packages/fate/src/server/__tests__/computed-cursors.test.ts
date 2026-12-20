@@ -1,7 +1,7 @@
 import { initTRPC } from '@trpc/server';
 import { test, expect, vi } from 'vite-plus/test';
 import { resolveConnection, withConnection } from '../connection.ts';
-import { dataView, list, memo, reference, resolver } from '../dataView.ts';
+import { createResolver, dataView, list, memo, reference, resolver } from '../dataView.ts';
 import { createSourceRegistry, resolveSourcePage } from '../executor.ts';
 import { toPrismaSelect } from '../prismaSelect.ts';
 import { createSourcePlan } from '../source.ts';
@@ -502,3 +502,59 @@ test('a pre-paged relation fetches its visible fields together', async () => {
   });
   expect(calls).toEqual([{ fields: ['id', 'key', 'text'], ids: ['b'] }]);
 });
+
+test.each([
+  { args: { first: 1 }, expected: 'a', next: true, previous: false },
+  { args: { last: 1 }, expected: 'c', next: false, previous: true },
+  { args: { after: 'public-a', first: 1 }, expected: 'b', next: true, previous: true },
+  { args: { before: 'public-c', last: 1 }, expected: 'b', next: true, previous: true },
+])(
+  'computed IDs do not run visible fields on off-page rows for $args',
+  async ({ args, expected, next, previous }) => {
+    const posts = ['a', 'b', 'c'].map((id) => ({
+      id,
+      slug: id,
+      get text() {
+        if (id !== expected) {
+          throw new Error('off-page stored field');
+        }
+        return id;
+      },
+    }));
+    const title = vi.fn(({ id }: { id: string }) => {
+      if (id !== expected) {
+        throw new Error('off-page field');
+      }
+      return id;
+    });
+    const article = dataView<{ id: string; slug: string; text: string }>('Article')({
+      id: memo({
+        authorize: { check: () => true, select: { slug: true } },
+        resolve: (_, { slug }) => 'public-' + slug,
+        select: { slug: true },
+      }),
+      slug: true,
+      text: true,
+      title: resolver({ resolve: title }),
+    });
+    const view = dataView<{ id: string; posts: typeof posts }>('Feed')({
+      id: true,
+      posts: list(article),
+    });
+    const input = { select: ['posts.text', 'posts.title'], selectionArgs: { posts: args } };
+    const cursor = 'public-' + expected;
+    for (const plan of [
+      createSourcePlan({ ...input, source: { id: 'id', view } }),
+      createResolver({ ...input, view }),
+    ]) {
+      title.mockClear();
+      expect(await plan.resolve({ id: 'feed', posts })).toMatchObject({
+        posts: {
+          items: [{ cursor, node: { text: expected, title: expected } }],
+          pagination: { hasNext: next, hasPrevious: previous, nextCursor: cursor },
+        },
+      });
+      expect(title).toHaveBeenCalledOnce();
+    }
+  },
+);
