@@ -889,7 +889,10 @@ export class PersistenceCache {
         if (fetchedAt === undefined || fetchedAt + maxAge <= Date.now()) {
           continue;
         }
-        const { nodes } = await this.collect(request, 'network', edited);
+        const { nodes } = await this.collect(request, 'network', {
+          ids: edited,
+          type: command.entity,
+        });
         for (const id of edited) {
           const node = nodes.get(recordKey(id));
           if (node) {
@@ -1299,7 +1302,7 @@ export class PersistenceCache {
   private async collect(
     request: RequestDescriptor,
     source: CollectionSource,
-    focus?: ReadonlySet<string>,
+    focus?: { ids: ReadonlySet<string>; type: string },
   ) {
     const readsMemory = source !== 'disk';
     const prefersNetworkResult = source === 'network';
@@ -1433,11 +1436,45 @@ export class PersistenceCache {
       }
       return typeof value === 'string' && deleted(value) ? null : value;
     };
+    const types = this.client.getPersistenceTypes();
+    // Only edited records can contribute claims to a mutation base. Siblings
+    // matter if a selected relation can lead back to one of those records.
+    const relatedType = (type: string, name: string) => {
+      const config = types.get(type);
+      const field = config?.fields?.[schemaField(name)];
+      if (
+        !config?.possibleTypes &&
+        field &&
+        field !== 'scalar' &&
+        !('embedded' in field) &&
+        !field.possibleTypes
+      ) {
+        return 'type' in field ? field.type : field.listOf;
+      }
+    };
+    const restrictToEdits = (type: string | undefined, paths: Array<string>) => {
+      if (!focus) {
+        return;
+      }
+      for (let path of paths) {
+        let current = type;
+        let dot;
+        while ((dot = path.indexOf('.')) !== -1) {
+          current = current && relatedType(current, path.slice(0, dot));
+          if (!current || current === focus.type || types.get(current)?.possibleTypes) {
+            return;
+          }
+          path = path.slice(dot + 1);
+        }
+      }
+      return focus.ids;
+    };
     const addList = async (
       key: string,
       paths: Array<string>,
       plan: SelectionPlan,
       prefix: string,
+      allowed: ReadonlySet<string> | undefined,
     ) => {
       const list = (await readNode(listKey(key))) as List | undefined;
       if (!list) {
@@ -1445,7 +1482,6 @@ export class PersistenceCache {
         return;
       }
       nodes.set(listKey(key), { paths: new Set(), value: list });
-      const terminal = focus && !paths.some((path) => path.includes('.'));
       for (const id of [
         ...list.ids,
         ...(list.pendingBeforeIds ?? []),
@@ -1453,13 +1489,12 @@ export class PersistenceCache {
         ...(list.liveBeforeIds ?? []),
         ...(list.liveAfterIds ?? []),
       ]) {
-        if (!terminal || focus.has(id)) {
+        if (!allowed || allowed.has(id)) {
           queue.push({ id, paths, plan, prefix });
         }
       }
     };
     // Saved requests and child IDs can still name memory-only types from another tab.
-    const types = this.client.getPersistenceTypes();
     for (const item of request.items) {
       // A raw entity value can include unnormalized children of any type.
       if (
@@ -1473,9 +1508,16 @@ export class PersistenceCache {
         continue;
       }
       const paths = [...this.client.getPersistenceSelection(item.type, item.plan.paths, item.plan)];
+      const allowed = restrictToEdits(item.type, paths);
+      if (allowed && item.type !== focus?.type && !types.get(item.type)?.possibleTypes) {
+        continue;
+      }
       if (item.kind === 'node' || item.kind === 'nodes') {
-        for (const id of item.ids) {
-          queue.push({ id: toEntityId(item.type, id), paths, plan: item.plan, prefix: '' });
+        for (const rawId of item.ids) {
+          const id = toEntityId(item.type, rawId);
+          if (!allowed || allowed.has(id)) {
+            queue.push({ id, paths, plan: item.plan, prefix: '' });
+          }
         }
       } else if (item.kind === 'query') {
         const clientRoot = this.client.getPersistenceClientRoot(item);
@@ -1508,13 +1550,13 @@ export class PersistenceCache {
         if (nullValue !== undefined) {
           nodes.set(key, { paths: new Set(), value: nullValue });
         } else {
-          await addList(item.listKey, paths, item.plan, '');
+          await addList(item.listKey, paths, item.plan, '', allowed);
         }
       }
     }
     for (let index = 0; index < queue.length; index++) {
       const { id, plan, prefix } = queue[index];
-      if (focus && !focus.has(id) && !queue[index].paths.some((path) => path.includes('.'))) {
+      if (focus && !focus.ids.has(id) && !queue[index].paths.some((path) => path.includes('.'))) {
         continue;
       }
       const { type } = parseEntityId(id);
@@ -1622,7 +1664,8 @@ export class PersistenceCache {
             const node = nodes.get(key)!;
             const projected = node.value as RecordValue;
             projected.record[storageKey] = list.ids.map(createNodeRef);
-            await addList(nestedKey, children, plan, childPrefix);
+            const allowed = focus && restrictToEdits(relatedType(type, field), children);
+            await addList(nestedKey, children, plan, childPrefix, allowed);
           } else {
             walk(value, children, childPrefix);
           }

@@ -1,4 +1,4 @@
-import { expect, test } from 'vite-plus/test';
+import { expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import { mutation } from '../mutation.ts';
 import { persistenceEntrySize } from '../persistence-utils.ts';
@@ -101,6 +101,34 @@ const bytesPerEdit = async (list: 'nested' | 'root') => {
   const journal = await app.storage.scan(JSON.stringify(['account:1', 'journal']));
   return journal.reduce((bytes, { key, value }) => bytes + persistenceEntrySize(key, value), 0);
 };
+
+test.each(['root', 'nested'])(
+  'an edit skips unrelated rows in a pending %s list with nested selections',
+  async (list) => {
+    const storage = memoryStorage();
+    {
+      using app = open(storage);
+      const task = view<Task>()({ id: true, project: { id: true }, title: true });
+      await (list === 'root'
+        ? app.client.request({ tasks: { list: task } })
+        : app.client.request({
+            project: {
+              id: 'project',
+              view: view<Project>()({ id: true, tasks: { items: { node: task } } }),
+            },
+          }));
+      const read = vi.spyOn(app.client, 'readRemotePersistenceRecord');
+      await app.checkOff('1');
+      expect(
+        read.mock.calls.filter(([id]) => id.startsWith('Task:') && id !== 'Task:1'),
+      ).toHaveLength(0);
+    }
+    using restored = open(storage);
+    await restored.session.ready;
+    await restored.session.discard(restored.session.getSnapshot().mutations[0].id);
+    expect(restored.client.store.read('Task:1')?.title).toBe(tasks.items[1].node.title);
+  },
+);
 
 test('an edit in a root list doesn’t save the other items', async () => {
   expect(await bytesPerEdit('root')).toBeLessThan(JSON.stringify(tasks).length / 3);
