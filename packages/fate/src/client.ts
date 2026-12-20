@@ -5640,7 +5640,12 @@ export class FateClient<
       const data = source.getRequestResultFromDescriptor(descriptor, this);
       return cacheOnly ? this.cacheOnlyRequestResult(descriptor, data) : data;
     };
-    const getSnapshot = () => read(this);
+    const getSnapshot = (checkErrors = false) => {
+      if (checkErrors && this.hasFieldFailures) {
+        this.checkFieldErrors(descriptor);
+      }
+      return read(this);
+    };
     return {
       getServerSnapshot: reader ? () => read(reader) : getSnapshot,
       getSnapshot,
