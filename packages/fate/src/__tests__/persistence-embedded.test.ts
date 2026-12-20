@@ -235,3 +235,60 @@ test('a fresh client writing a saved field persists the new optimistic revision'
     offline.persistence!.dispose();
   }
 });
+
+test('a saved embedded field excludes siblings selected only in memory', async () => {
+  const storage = memoryStorage();
+  const app = openProfileClient(storage, {
+    id: '1',
+    profile: { bio: 'Saved bio', name: 'Unsaved name' },
+  });
+  try {
+    await app.request(
+      { note: { id: '1', view: view<ProfileNote>()({ id: true, profile: { name: true } }) } },
+      { persist: { maxAge: 0 } },
+    );
+    await app.request(bioRequest, { mode: 'network-only' });
+    await app.persistence!.flush();
+    expect(app.store.read('Note:1')?.profile).toMatchObject({ name: 'Unsaved name' });
+    expect(JSON.stringify(await storage.scan(''))).not.toContain('Unsaved name');
+  } finally {
+    app.persistence!.dispose();
+  }
+  const offline = openProfileClient(storage);
+  try {
+    await offline.request(bioRequest);
+    expect(offline.store.read('Note:1')?.profile).toEqual({ bio: 'Saved bio' });
+  } finally {
+    offline.persistence!.dispose();
+  }
+});
+
+test('a partial embedded claim narrows broad coverage until the full field is saved', async () => {
+  const storage = memoryStorage();
+  const note = { id: '1', profile: { bio: 'Bio', name: 'Name' } };
+  const first = openProfileClient(storage, note);
+  const full = { note: { id: '1', view: view<ProfileNote>()({ id: true, profile: true }) } };
+  try {
+    first.write('Note', note, new Set(['id', 'profile']));
+    await first.request(bioRequest, { mode: 'network-only' });
+    await first.persistence!.flush();
+  } finally {
+    first.persistence!.dispose();
+  }
+  const second = openProfileClient(storage, note);
+  try {
+    await second.request(bioRequest);
+    expect(second.store.readConfirmed('Note:1')?.paths).toContain('profile.bio');
+    await second.request(full);
+    await second.persistence!.flush();
+  } finally {
+    second.persistence!.dispose();
+  }
+  const offline = openProfileClient(storage);
+  try {
+    await offline.request(full);
+    expect(offline.store.read('Note:1')?.profile).toEqual(note.profile);
+  } finally {
+    offline.persistence!.dispose();
+  }
+});

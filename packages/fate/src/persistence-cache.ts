@@ -11,6 +11,7 @@ import {
 } from './hydration.ts';
 import { keyPart, keyParts } from './key.ts';
 import { getListEntries } from './list.ts';
+import { fromPaths, isCovered, type FieldMask } from './mask.ts';
 import type { MutationCommand } from './mutation.ts';
 import { createNodeRef, getNodeRefId, isNodeRef } from './node-ref.ts';
 import {
@@ -138,26 +139,64 @@ const queryKey = (id: string) => `q:${id}`;
 const valueKey = (id: string) => `v:${id}`;
 const pathsOverlap = (path: string, selected: string) =>
   path === selected || path.startsWith(`${selected}.`) || selected.startsWith(`${path}.`);
+// Normalized references have their own claims. Embedded values share their
+// parent's storage entry, so apply its selection down to the individual leaves.
+const projectEmbedded: (value: unknown, fields: FieldMask) => unknown = (value, fields) => {
+  if (fields.all || !value || typeof value !== 'object' || isNodeRef(value)) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.every(isNodeRef) ? value : value.map((item) => projectEmbedded(item, fields));
+  }
+  const result: AnyRecord = {};
+  for (const [field, children] of fields.children) {
+    if (Object.hasOwn(value, field)) {
+      setRecordValue(result, field, projectEmbedded((value as AnyRecord)[field], children));
+    }
+  }
+  return result;
+};
+
 const projectRecord = (value: RecordValue, paths: Array<string>): RecordValue => {
   if (optimisticDeletionRevision(value.record) !== undefined) {
     return value;
   }
-  const fields = new Set(['id', '__typename', ...paths.map((path) => path.split('.')[0])]);
-  const stale = value.stale?.filter((path) =>
-    paths.some((selected) => pathsOverlap(path, selected)),
-  );
+  const fields = fromPaths(paths);
+  const record: AnyRecord = {};
+  for (const [field, entry] of Object.entries(value.record)) {
+    const children = fields.children.get(field);
+    if (children) {
+      setRecordValue(record, field, projectEmbedded(entry, children));
+    } else if (
+      field === 'id' ||
+      field === '__typename' ||
+      field === optimisticSnapshotKey ||
+      (isOptimisticFieldKey(field) && isCovered(fields, optimisticFieldPath(field), true))
+    ) {
+      setRecordValue(record, field, entry);
+    }
+  }
+  // A broad coverage marker (e.g. "profile") must not claim omitted siblings.
+  const intersect = (current: ReadonlyArray<string>) => {
+    const result = new Set<string>();
+    for (const path of current) {
+      if (isCovered(fields, path)) {
+        result.add(path);
+      } else if (isCovered(fields, path, true)) {
+        for (const selected of paths) {
+          if (isWithinPath(selected, path)) {
+            result.add(selected);
+          }
+        }
+      }
+    }
+    return [...result];
+  };
+  const stale = value.stale && intersect(value.stale);
   return {
     ...(stale?.length && { stale }),
-    paths: value.paths.filter((path) => paths.some((selected) => pathsOverlap(path, selected))),
-    record: Object.fromEntries(
-      Object.entries(value.record).filter(
-        ([field]) =>
-          field === optimisticSnapshotKey ||
-          fields.has(
-            isOptimisticFieldKey(field) ? optimisticFieldPath(field).split('.', 1)[0] : field,
-          ),
-      ),
-    ),
+    paths: intersect(value.paths),
+    record,
   };
 };
 
