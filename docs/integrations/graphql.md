@@ -64,7 +64,9 @@ export const fateGraphQL = {
 
 The `schema` option accepts schema definition language (SDL) text or a `GraphQLSchema` object. Install `graphql` in the package that generates the client when using SDL.
 
-fate derives entity types, query arguments, and mutation inputs and results from the schema. Use `field` when a fate root name differs from its GraphQL query field, for example `viewer: { field: 'currentUser' }`. The schema is used during generation and is excluded from the browser bundle.
+fate derives entity types, query arguments, and mutation inputs and results from the schema. Use `field` when a fate root name differs from its GraphQL query field, for example `viewer: { field: 'currentUser' }`.
+
+TypeScript types disappear at build time. The generated client can still include type, field, argument and enum names from the schema, even for operations you haven't mapped. Generate from a public schema and enforce access on the server.
 
 You can also define a mapping manually with [data views](/integrations/server#data-views) and a `Root` export.
 

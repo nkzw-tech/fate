@@ -43,7 +43,9 @@ Replace `src/fate/schema.graphql` with your server's schema, then edit `src/fate
 
 The sample schema includes `viewer`, `posts(first:, after:)`, `postLike(input:)`, `node(id:)`, and `nodes(ids:)`, with Relay-style connections. Replace these with your server's fields and arguments.
 
-After changing the schema or mapping, run `vp run fate:generate`. Client views use `GraphQLEntities` from the generated `.fate/client.generated.ts`. Schema types are erased from the browser bundle.
+After changing the schema or mapping, run `vp run fate:generate`. Client views use `GraphQLEntities` from the generated `.fate/client.generated.ts`.
+
+TypeScript types disappear at build time. The generated client can still include type, field, argument and enum names from the schema, even for operations you haven't mapped. Generate from a public schema and enforce access on the server.
 
 ## Development
 
