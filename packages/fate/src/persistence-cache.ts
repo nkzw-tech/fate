@@ -681,7 +681,10 @@ export class PersistenceCache {
   ) {
     const selected = new Set(command.plan?.paths);
     if (command.optimistic) {
-      for (const path of collectImplicitSelectedPaths(command.optimistic, true)) {
+      for (const path of collectImplicitSelectedPaths(command.optimistic, {
+        command,
+        types: this.client.getPersistenceTypes(),
+      })) {
         selected.add(path);
       }
     }

@@ -1,5 +1,6 @@
 import type { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
+import { schemaField } from './alias.ts';
 import type { FateClient } from './client.js';
 import { isFieldFailure } from './field-errors.ts';
 import { GraphQLRequestError } from './graphql-error.ts';
@@ -432,15 +433,18 @@ export type MutationActionsFor<Mutations extends FateMutations> = MutationTreeFr
   }
 >;
 
-export const collectImplicitSelectedPaths = (value: AnyRecord, leavesOnly = false): Set<string> => {
+export const collectImplicitSelectedPaths = (
+  value: AnyRecord,
+  durable?: { command: MutationCommand; types: ReadonlyMap<string, TypeConfig> },
+): Set<string> => {
   const paths = new Set<string>();
 
-  const walk = (current: unknown, prefix: string | null) => {
+  const walk = (current: unknown, prefix: string | null, type?: TypeConfig) => {
     if (
       !current ||
       typeof current !== 'object' ||
       isFieldFailure(current) ||
-      (leavesOnly && isDate(current))
+      (durable && isDate(current))
     ) {
       if (prefix) {
         paths.add(prefix);
@@ -449,20 +453,20 @@ export const collectImplicitSelectedPaths = (value: AnyRecord, leavesOnly = fals
     }
 
     if (Array.isArray(current)) {
-      if (prefix && (!leavesOnly || current.every((child) => child == null))) {
+      if (prefix && (!durable || current.every((child) => child == null))) {
         paths.add(prefix);
       }
 
       for (const child of current) {
         if (child != null) {
-          walk(child, prefix);
+          walk(child, prefix, type);
         }
       }
       return;
     }
 
     const entries = Object.entries(current as AnyRecord);
-    if (leavesOnly && prefix && !entries.length) {
+    if (durable && prefix && !entries.length) {
       paths.add(prefix);
     }
     for (const [key, child] of entries) {
@@ -470,14 +474,25 @@ export const collectImplicitSelectedPaths = (value: AnyRecord, leavesOnly = fals
         continue;
       }
       const next = prefix ? `${prefix}.${key}` : key;
-      if (!leavesOnly) {
+      if (!durable) {
         paths.add(next);
+        walk(child, next);
+        continue;
       }
-      walk(child, next);
+      const field = type?.fields?.[schemaField(key)];
+      // JSON scalars and explicitly selected whole values replace the entire
+      // field. Only partial objects need leaf paths to preserve siblings.
+      if (field === 'scalar' || durable.command.plan?.paths.has(next)) {
+        paths.add(next);
+        continue;
+      }
+      const related =
+        field && ('type' in field ? field.type : 'listOf' in field ? field.listOf : field.embedded);
+      walk(child, next, related ? durable.types.get(related) : undefined);
     }
   };
 
-  walk(value, null);
+  walk(value, null, durable?.types.get(durable.command.entity));
   return paths;
 };
 
@@ -751,7 +766,10 @@ export function prepareMutation(
               client.writeMutationResult(
                 entity,
                 snapshot,
-                collectImplicitSelectedPaths(snapshot, durable),
+                collectImplicitSelectedPaths(
+                  snapshot,
+                  durable ? { command, types: client.getPersistenceTypes() } : undefined,
+                ),
                 plan,
                 position,
               );

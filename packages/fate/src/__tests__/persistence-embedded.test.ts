@@ -330,3 +330,79 @@ test('confirming an embedded leaf preserves a pending write to a sibling', async
     next.persistence!.dispose();
   }
 });
+
+type JsonNote = {
+  __typename: 'Note';
+  id: string;
+  profile: { bio?: string; name?: string };
+};
+const jsonView = view<JsonNote>()({ id: true, profile: true });
+const oldNote = { id: '1', profile: { bio: 'Old' } };
+const newNote = { id: '1', profile: { name: 'New' } };
+
+function jsonClient(storage: ReturnType<typeof memoryStorage>, scalar: boolean, online = false) {
+  const roots = { note: clientRoot('Note') };
+  const mutations = { edit: mutation<JsonNote, { id: string }, JsonNote>('Note') };
+  const fetchById = vi.fn(async () => [oldNote]);
+  const client = createClient<[typeof roots, typeof mutations]>({
+    mutations,
+    persistence: createPersistence({ key: 'profile', online: () => online, storage }),
+    roots,
+    transport: { fetchById, mutateDurably: vi.fn().mockResolvedValue(newNote) },
+    types: [
+      {
+        fields: { profile: scalar ? 'scalar' : { embedded: 'Profile' } },
+        type: 'Note',
+      },
+    ],
+  });
+  const session = client.persistence!;
+  return { client, fetchById, session, [Symbol.dispose]: () => session.dispose() };
+}
+
+test('a discarded JSON scalar replacement restores all old keys after restart', async () => {
+  const storage = memoryStorage();
+  {
+    using first = jsonClient(storage, true);
+    await first.session.ready;
+    first.client.write('Note', oldNote, new Set(['id', 'profile']));
+    const pending = first.client.mutations.edit({
+      input: { id: '1' },
+      optimistic: { profile: newNote.profile },
+    });
+    void pending.catch(() => {});
+    await pending.locallyPersisted;
+  }
+  using next = jsonClient(storage, true);
+  await next.session.ready;
+  expect(next.client.store.read('Note:1')?.profile).toEqual(newNote.profile);
+  await next.session.discard(next.session.getSnapshot().mutations[0].id);
+  expect(next.client.store.read('Note:1')?.profile).toEqual(oldNote.profile);
+});
+
+test.each([true, false])(
+  'a confirmed whole object on an uncached record covers an offline read (scalar=%s)',
+  async (scalar) => {
+    using app = jsonClient(memoryStorage(), scalar, true);
+    await app.client.mutations.edit({ input: { id: '1' }, view: scalar ? undefined : jsonView });
+    await app.client.request({ note: { id: '1', view: jsonView } });
+    expect(app.fetchById).not.toHaveBeenCalled();
+    expect(app.client.store.read('Note:1')?.profile).toEqual(newNote.profile);
+  },
+);
+
+test('a confirmed JSON replacement does not retain old keys on disk', async () => {
+  const storage = memoryStorage();
+  const request = { note: { id: '1', view: jsonView } };
+  {
+    using first = jsonClient(storage, true, true);
+    await first.client.request(request);
+    await first.session.flush();
+    await first.client.mutations.edit({ input: { id: '1' }, view: jsonView });
+    await first.session.flush();
+  }
+  using second = jsonClient(storage, true);
+  await second.client.request(request);
+  expect(second.fetchById).not.toHaveBeenCalled();
+  expect(second.client.store.read('Note:1')?.profile).toEqual(newNote.profile);
+});
