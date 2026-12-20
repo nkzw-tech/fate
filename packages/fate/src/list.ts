@@ -335,18 +335,25 @@ export function createConnectionReader(
       const pagination = getSnapshot()?.pagination;
       const forward = direction === 'forward';
       const cursor = forward ? pagination?.nextCursor : pagination?.previousCursor;
-      if (cursor === undefined || !(forward ? pagination?.hasNext : pagination?.hasPrevious)) {
+      if (!(forward ? pagination?.hasNext : pagination?.hasPrevious)) {
         return Promise.resolve();
       }
       const { after: _after, before: _before, first, last, ...values } = metadata.args ?? {};
       const size = forward ? (first ?? last) : (last ?? first);
-      const args = {
-        ...values,
-        after: forward ? cursor : undefined,
-        before: forward ? undefined : cursor,
-        first: forward ? size : undefined,
-        last: forward ? undefined : size,
-      };
+      if (cursor === undefined && size === 0) {
+        return Promise.resolve();
+      }
+      // With no surviving boundary, recover the original page before continuing.
+      const args =
+        cursor === undefined
+          ? (metadata.args ?? {})
+          : {
+              ...values,
+              after: forward ? cursor : undefined,
+              before: forward ? undefined : cursor,
+              first: forward ? size : undefined,
+              last: forward ? undefined : size,
+            };
       const loading = client
         .loadConnection(view, metadata, args, { direction })
         .then(() => {})

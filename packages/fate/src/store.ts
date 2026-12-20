@@ -412,14 +412,24 @@ const areListIdsEqual = (
   left === right ||
   (left?.length === right?.length && !!left && left.every((id, index) => id === right?.[index]));
 
-export function withoutListMembers(list: List, targetIds: ReadonlySet<EntityId>): List {
-  const { ids } = list;
+export function withoutListMembers(list: List, targetIds: EntityId | ReadonlySet<EntityId>): List {
+  const { ids, pagination } = list;
+  const keep = (id: EntityId) =>
+    typeof targetIds === 'string' ? id !== targetIds : !targetIds.has(id);
+  let removedNext = false;
+  let removedPrevious = false;
   const entityIds: Array<EntityId> = [];
   const cursors = list.cursors ? ([] as Array<string | undefined>) : undefined;
 
   for (let index = 0; index < ids.length; index++) {
     const id = ids[index];
-    if (targetIds.has(id)) {
+    if (!keep(id)) {
+      // Page tokens can be opaque. Only replace a cursor owned by the removed edge.
+      const cursor = list.cursors?.[index];
+      if (cursor !== undefined) {
+        removedNext ||= cursor === pagination?.nextCursor;
+        removedPrevious ||= cursor === pagination?.previousCursor;
+      }
       continue;
     }
 
@@ -429,22 +439,42 @@ export function withoutListMembers(list: List, targetIds: ReadonlySet<EntityId>)
     }
   }
 
+  // Keep an explicit cap for shared previews. They check the remaining
+  // size against the cap, even after another reader loads more rows.
+  const coverage = (limit?: number) =>
+    limit !== undefined &&
+    list.initialPageSize === undefined &&
+    entityIds.length < ids.length &&
+    entityIds.length < limit
+      ? undefined
+      : limit;
   return {
-    acknowledgedInsertions: list.acknowledgedInsertions?.filter((id) => !targetIds.has(id)),
+    acknowledgedInsertions: list.acknowledgedInsertions?.filter(keep),
     afterCursor: list.afterCursor,
-    backwardPageLimit: list.backwardPageLimit,
+    backwardPageLimit: coverage(list.backwardPageLimit),
     beforeCursor: list.beforeCursor,
     cursors,
-    forwardPageLimit: list.forwardPageLimit,
+    forwardPageLimit: coverage(list.forwardPageLimit),
     ids: entityIds,
     initialPageSize: list.initialPageSize,
-    insertedAfterIds: list.insertedAfterIds?.filter((id) => !targetIds.has(id)),
-    insertedBeforeIds: list.insertedBeforeIds?.filter((id) => !targetIds.has(id)),
-    liveAfterIds: list.liveAfterIds?.filter((id) => !targetIds.has(id)),
-    liveBeforeIds: list.liveBeforeIds?.filter((id) => !targetIds.has(id)),
-    pagination: list.pagination,
-    pendingAfterIds: list.pendingAfterIds?.filter((id) => !targetIds.has(id)),
-    pendingBeforeIds: list.pendingBeforeIds?.filter((id) => !targetIds.has(id)),
+    insertedAfterIds: list.insertedAfterIds?.filter(keep),
+    insertedBeforeIds: list.insertedBeforeIds?.filter(keep),
+    liveAfterIds: list.liveAfterIds?.filter(keep),
+    liveBeforeIds: list.liveBeforeIds?.filter(keep),
+    pagination:
+      pagination && (removedNext || removedPrevious)
+        ? {
+            ...pagination,
+            nextCursor: removedNext
+              ? (cursors?.findLast((cursor) => cursor !== undefined) ?? list.afterCursor)
+              : pagination.nextCursor,
+            previousCursor: removedPrevious
+              ? (cursors?.find((cursor) => cursor !== undefined) ?? list.beforeCursor)
+              : pagination.previousCursor,
+          }
+        : pagination,
+    pendingAfterIds: list.pendingAfterIds?.filter(keep),
+    pendingBeforeIds: list.pendingBeforeIds?.filter(keep),
     stale: list.stale,
     unloaded: list.unloaded,
     windows: list.windows,

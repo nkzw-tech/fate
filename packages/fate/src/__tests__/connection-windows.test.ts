@@ -1708,3 +1708,126 @@ test('an implicit cursor refresh preserves explicit coverage', async () => {
   expect((await client.request(explicit)).items.items).toHaveLength(5);
   expect(fetchList).toHaveBeenCalledTimes(2);
 });
+
+for (const backward of [false, true]) {
+  const direction = backward ? 'backward' : 'forward';
+  const edge = backward ? 'b' : 'c';
+  const survivor = backward ? 'c' : 'b';
+  test.each(['record', 'edge'] as const)(
+    `a shortened capped ${direction} page refetches after a %s deletion`,
+    async (kind) => {
+      const { client, fetchList, subscribeConnection } = setup();
+      fetchList
+        .mockResolvedValueOnce(middlePage(['b', 'c']))
+        .mockResolvedValueOnce(middlePage(backward ? ['a', 'c'] : ['b', 'd']));
+      const read = () => client.request(cursorRequest(backward, 5));
+      const { items } = await read();
+      const stop = client.subscribeLiveListView(ItemView, windowMetadata(items));
+      try {
+        await read();
+        expect(fetchList).toHaveBeenCalledOnce();
+        if (kind === 'edge') {
+          subscribeConnection.mock.calls[0][5].onEvent({
+            id: edge,
+            nodeType: 'Item',
+            type: 'deleteEdge',
+          });
+        } else {
+          client.deleteRecord('Item', edge);
+        }
+        expect((await read()).items.items.map(({ node }) => node.id)).toEqual(
+          backward ? ['a', 'c'] : ['b', 'd'],
+        );
+        await read();
+        expect(fetchList).toHaveBeenCalledTimes(2);
+      } finally {
+        stop();
+      }
+    },
+  );
+
+  test.each(['one', 'all', 'head'])(
+    `a ${direction} reader never continues from a deleted boundary (%s)`,
+    async (mode) => {
+      const { client, fetchList, subscribeConnection } = setup();
+      const args =
+        mode === 'head'
+          ? backward
+            ? { last: 2 }
+            : { first: 2 }
+          : cursorRequest(backward, 2).items.args;
+      const initial = middlePage(['b', 'c']);
+      if (mode === 'head') {
+        initial.pagination.hasPrevious = backward;
+        initial.pagination.hasNext = !backward;
+      }
+      fetchList
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(page([backward ? 'a' : 'd'], false));
+      const { items } = await client.request({ items: { args, list: Selection } });
+      const meta = windowMetadata(items);
+      const stop = client.subscribeLiveListView(ItemView, meta);
+      const reader = createConnectionReader(client, meta);
+      try {
+        for (const id of mode === 'one' ? [edge] : [edge, survivor]) {
+          subscribeConnection.mock.calls[0][5].onEvent({
+            id,
+            nodeType: 'Item',
+            type: 'deleteEdge',
+          });
+        }
+        await reader.load(ItemView, direction);
+        const cursor = mode === 'one' ? survivor : mode === 'head' ? undefined : 'origin';
+        expect(fetchList).toHaveBeenCalledTimes(2);
+        expect(fetchList.mock.calls[1][2]?.[backward ? 'before' : 'after']).toBe(cursor);
+        expect(reader.getSnapshot()?.ids).toContain(backward ? 'Item:a' : 'Item:d');
+      } finally {
+        stop();
+      }
+    },
+  );
+}
+
+test.each([false, true])(
+  'a deleted boundary resumes at the nearest surviving cursor (backward: %s)',
+  async (backward) => {
+    const { client, fetchList } = setup();
+    const original = cursorRequest(backward, 3);
+    fetchList
+      .mockResolvedValueOnce(withoutCursors(['b', 'c', 'd']))
+      .mockResolvedValueOnce(withoutCursors(backward ? ['a', 'c'] : ['c', 'e']));
+    const { items } = await client.request(original);
+    const reader = createConnectionReader(client, windowMetadata(items));
+    client.deleteRecord('Item', backward ? 'b' : 'd');
+    await reader.load(ItemView, backward ? 'backward' : 'forward');
+    expect(fetchList.mock.calls[1][2]).toEqual(
+      backward ? { before: 'd', last: 3 } : { after: 'b', first: 3 },
+    );
+    expect(reader.getSnapshot()?.ids).toContain(backward ? 'Item:a' : 'Item:e');
+  },
+);
+
+test('deleting from a continuation does not expand another capped reader', async () => {
+  const { client, fetchList, ids, read } = setup();
+  fetchList.mockResolvedValueOnce(page(['1', '2'])).mockResolvedValueOnce(page(['3', '4']));
+  await client.request(request(8));
+  await client.request(request(5));
+  await createConnectionReader(client, windowMetadata(read(8))).load(ItemView, 'forward');
+  client.deleteRecord('Item', '4');
+  expect(ids(5)).toEqual(['1', '2']);
+  expect(ids(8)).toEqual(['1', '2', '3']);
+});
+
+test('loading after a deletion keeps the server cap for other readers', async () => {
+  const { client, fetchList, ids, read } = setup();
+  fetchList.mockResolvedValueOnce(page(['1', '2'])).mockResolvedValueOnce(page(['3', '4']));
+  await client.request(request(8));
+  await client.request(request(5));
+  const reader = createConnectionReader(client, windowMetadata(read(8)));
+  client.deleteRecord('Item', '2');
+  await reader.load(ItemView, 'forward');
+  expect(ids(5)).toEqual(['1', '3']);
+  expect(ids(8)).toEqual(['1', '3', '4']);
+  await client.request(request(8));
+  expect(fetchList).toHaveBeenCalledTimes(2);
+});

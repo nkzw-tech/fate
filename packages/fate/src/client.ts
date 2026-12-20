@@ -189,6 +189,7 @@ import {
   readRecordPath,
   Store,
   type StorePreview,
+  withoutListMembers,
 } from './store.ts';
 import { IsolatedRead, LiveAliasPaths, type Transport } from './transport.ts';
 import {
@@ -601,7 +602,12 @@ const hasConnectionPageSize = (
   }
   const forward = direction === 'forward';
   const fetchedLimit = forward ? listState.forwardPageLimit : listState.backwardPageLimit;
-  if (fetchedLimit != null && fetchedLimit >= limit) {
+  if (
+    fetchedLimit != null &&
+    fetchedLimit >= limit &&
+    (listState.initialPageSize === undefined ||
+      listState.ids.length >= Math.min(limit, listState.initialPageSize))
+  ) {
     return true;
   }
   const page = cursorPage ? getListWindow(listState, args) : listState;
@@ -4151,7 +4157,7 @@ export class FateClient<
       return;
     }
 
-    const next = this.removeEntityFromListState(listState, entityId);
+    const next = withoutListMembers(listState, entityId);
     if (!areListStatesEqual(listState, next)) {
       this.store.setList(connection.key, next);
     }
@@ -4212,7 +4218,7 @@ export class FateClient<
       return;
     }
 
-    const withoutExisting = this.removeEntityFromListState(listState, entityId);
+    const withoutExisting = withoutListMembers(listState, entityId);
     const keepLiveBeforeHidden =
       isPrependEvent &&
       prependMode !== 'visible' &&
@@ -4411,34 +4417,6 @@ export class FateClient<
     }
 
     return null;
-  }
-
-  private removeEntityFromListState(listState: List, entityId: EntityId): List {
-    const ids: Array<EntityId> = [];
-    const cursors = listState.cursors ? ([] as Array<string | undefined>) : undefined;
-
-    listState.ids.forEach((id, index) => {
-      if (id === entityId) {
-        return;
-      }
-      ids.push(id);
-      if (cursors) {
-        cursors.push(listState.cursors?.[index]);
-      }
-    });
-
-    return {
-      ...listState,
-      acknowledgedInsertions: removeListId(listState.acknowledgedInsertions, entityId),
-      cursors,
-      ids,
-      insertedAfterIds: removeListId(listState.insertedAfterIds, entityId),
-      insertedBeforeIds: removeListId(listState.insertedBeforeIds, entityId),
-      liveAfterIds: removeListId(listState.liveAfterIds, entityId),
-      liveBeforeIds: removeListId(listState.liveBeforeIds, entityId),
-      pendingAfterIds: removeListId(listState.pendingAfterIds, entityId),
-      pendingBeforeIds: removeListId(listState.pendingBeforeIds, entityId),
-    };
   }
 
   private mergeListState(
