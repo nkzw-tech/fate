@@ -97,13 +97,25 @@ test.each([['children.id'], ['filtered'], ['children.tag.id']])(
   },
 );
 
+test('unpaginated many-to-many reads batch the distinct parent keys', async () => {
+  const fixture = paginationFixture(120);
+  try {
+    const { queries, result } = await fixture.run({ args: {}, fields: ['tags.id'] });
+    expect(queries.map((query) => query.split('?').length - 1)).toEqual([100, 20, 100, 20]);
+    expect(result[100].tags).toContainEqual(expect.objectContaining({ id: 8, parentKey: 101 }));
+    expect(result[119].tags).toEqual([]);
+  } finally {
+    fixture.close();
+  }
+});
+
 test('grouped pagination bounds the rows fetched and chunks large parent sets', async () => {
   const fixture = paginationFixture(260);
   try {
     const before = await fixture.run({ batching: false });
     const after = await fixture.run({ batching: true });
     expect(after.result).toEqual(before.result);
-    expect(after.queries).toHaveLength(4); // Parent query plus three windows.
+    expect(after.queries).toHaveLength(6); // Three parent queries plus three windows.
     expect(after.rowsRead).toBe(260 + 259 * 3);
   } finally {
     fixture.close();

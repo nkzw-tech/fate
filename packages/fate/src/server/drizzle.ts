@@ -32,7 +32,7 @@ import {
 } from 'drizzle-orm';
 import type { AnyColumn, SQLWrapper, Table, TableRelationalConfig } from 'drizzle-orm';
 import { PgColumn, PgTimestamp } from 'drizzle-orm/pg-core';
-import { SQLiteSyncDialect, SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { BaseSQLiteDatabase, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { policyKeys } from '../field-authorization.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
@@ -430,27 +430,47 @@ const whereFromCountSelection = (columns: ColumnMap, where?: unknown) => {
 
 // D1 accepts 100 bindings per statement, including filters alongside the IN list.
 const sqliteBindings = 100;
-let sqliteDialect: SQLiteSyncDialect | undefined;
+
+// db.with(...) can bind parameters before the query's own WHERE clause.
+// Compile just the fixed part, without executing it or expanding the keys.
+const fixedBindings = (db: DrizzleDatabase, table: Table, where?: SQLWrapper): number => {
+  if (!where && is(db, BaseSQLiteDatabase)) {
+    return 0;
+  }
+  return (
+    db
+      .select({ value: sql`1` })
+      .from(table)
+      .where(where)
+      .toSQL?.().params.length ?? 0
+  );
+};
+
 const readKeyBatches = async <Key>(
   keys: Array<Key>,
+  db: DrizzleDatabase,
   table: Table,
   where: SQLWrapper | undefined,
   read: (batch: Array<Key>) => Promise<Array<AnyRecord>>,
+  parentKey?: string,
 ) => {
-  if ((!where && keys.length <= sqliteBindings) || !is(table, SQLiteTable)) {
+  if (!is(table, SQLiteTable)) {
     return read(keys);
   }
-  const reserved = where
-    ? (sqliteDialect ??= new SQLiteSyncDialect()).sqlToQuery(where.getSQL()).params.length
-    : 0;
-  const limit = Math.max(1, sqliteBindings - reserved);
+  const limit = Math.max(1, sqliteBindings - fixedBindings(db, table, where));
   if (keys.length <= limit) {
     return read(keys);
   }
   const items: Array<AnyRecord> = [];
   for (let i = 0; i < keys.length; i += limit) {
-    for (const item of await read(keys.slice(i, i + limit))) {
-      items.push(item);
+    const batch = keys.slice(i, i + limit);
+    // SQLite collations can match the same child in two batches. Keep it
+    // only for the exact key used to attach it to a parent.
+    const parents = parentKey && new Set<unknown>(batch);
+    for (const item of await read(batch)) {
+      if (!parents || parents.has(item[parentKey!])) {
+        items.push(item);
+      }
     }
   }
   return items;
@@ -1027,24 +1047,40 @@ export function createDrizzleSourceAdapter<Context>({
   const queryRows = async ({
     ctx,
     extraFields,
+    key,
+    keys,
     node,
     runQuery = queryImmediately,
     where,
   }: {
     ctx?: Context;
     extraFields?: Array<string>;
+    key: string;
+    keys: Array<unknown>;
     node: SourcePlanNode<any, any>;
     runQuery?: RunQuery;
-    where?: any;
+    where?: SQLWrapper;
   }) => {
     const config = getSourceConfig(node.source);
-    return (await runQuery(() =>
-      getDb(ctx)
-        .select(buildSelection(node, extraFields))
-        .from(config.table)
-        .where(where)
-        .orderBy(...getQueryOrder('forward', node, config.columns)),
-    )) as Array<AnyRecord>;
+    const currentDb = getDb(ctx);
+    const selection = buildSelection(node, extraFields);
+    const column = getColumn(config.columns, key);
+    const order = getQueryOrder('forward', node, config.columns);
+    return readKeyBatches(
+      keys,
+      currentDb,
+      config.table,
+      where,
+      (batch) =>
+        runQuery(() =>
+          currentDb
+            .select(selection)
+            .from(config.table)
+            .where(and(inArray(column, batch), where))
+            .orderBy(...order),
+        ),
+      node.path ? key : undefined,
+    );
   };
 
   const queryNodePage = async ({
@@ -1163,9 +1199,10 @@ export function createDrizzleSourceAdapter<Context>({
         const parentKey = through?.localColumn ?? column;
         const table = through?.table ?? childConfig.table;
         const where = whereFromCountSelection(childConfig.columns, selection.where);
-        const rows = await readKeyBatches(parentKeys, table, where, (keys) =>
+        const currentDb = getDb(ctx);
+        const rows = await readKeyBatches(parentKeys, currentDb, table, where, (keys) =>
           runQuery(() => {
-            const query = getDb(ctx)
+            const query = currentDb
               .select({ count: sql<number>`count(*)`.mapWith(Number), parentKey })
               .from(table);
             const joined = through
@@ -1198,8 +1235,6 @@ export function createDrizzleSourceAdapter<Context>({
     runQuery: RunQuery;
     sourceRelation: Relation;
   }) => {
-    const childSource = resolveSource(sourceRelation.source);
-    const childConfig = getSourceConfig(childSource);
     const parentKeys = compactKeys(items.map((item) => item[sourceRelation.localKey]));
 
     if (parentKeys.length === 0) {
@@ -1209,9 +1244,10 @@ export function createDrizzleSourceAdapter<Context>({
     const rows = await queryRows({
       ctx,
       extraFields: [sourceRelation.foreignKey],
+      key: sourceRelation.foreignKey,
+      keys: parentKeys,
       node: relationNode,
       runQuery,
-      where: inArray(getColumn(childConfig.columns, sourceRelation.foreignKey), parentKeys),
     });
     const hydrated = await hydrateRows(rows, relationNode, ctx, runQuery);
     const byParentKey = new Map<unknown, Array<AnyRecord>>();
@@ -1398,20 +1434,28 @@ export function createDrizzleSourceAdapter<Context>({
       return new Map<unknown, Array<AnyRecord>>();
     }
 
-    const rows = (await runQuery(() =>
-      getDb(ctx)
-        .select({
-          ...buildSelection(relationNode),
-          parentKey: through.localColumn,
-        })
-        .from(through.table)
-        .innerJoin(
-          childConfig.table,
-          eq(through.foreignColumn, getColumn(childConfig.columns, sourceRelation.foreignKey)),
-        )
-        .where(inArray(through.localColumn, parentKeys))
-        .orderBy(...getQueryOrder('forward', relationNode, childConfig.columns)),
-    )) as Array<AnyRecord & { parentKey: unknown }>;
+    const currentDb = getDb(ctx);
+    const selection = { ...buildSelection(relationNode), parentKey: through.localColumn };
+    const order = getQueryOrder('forward', relationNode, childConfig.columns);
+    const rows = await readKeyBatches(
+      parentKeys,
+      currentDb,
+      through.table,
+      undefined,
+      (keys) =>
+        runQuery(() =>
+          currentDb
+            .select(selection)
+            .from(through.table)
+            .innerJoin(
+              childConfig.table,
+              eq(through.foreignColumn, getColumn(childConfig.columns, sourceRelation.foreignKey)),
+            )
+            .where(inArray(through.localColumn, keys))
+            .orderBy(...order),
+        ),
+      'parentKey',
+    );
     const hydrated = await hydrateRows(rows, relationNode, ctx, runQuery);
     const byParentKey = new Map<unknown, Array<AnyRecord>>();
 
@@ -1484,16 +1528,17 @@ export function createDrizzleSourceAdapter<Context>({
       return undefined;
     }
     const result = new Map<unknown, ConnectionResult<AnyRecord>>();
-    // Reserve a binding for the cursor lookup or rank limit on D1.
-    const budget = is(config.table, SQLiteTable) ? sqliteBindings - 1 : 500;
+    // The ranked subquery and its outer select both carry the scoped CTEs.
+    // One additional binding is needed for the rank limit or cursor lookup.
+    const budget = is(config.table, SQLiteTable)
+      ? sqliteBindings - 1 - 2 * fixedBindings(currentDb, config.table)
+      : 500;
     const orderSize = node.orderBy.length;
-    const batchSize = Math.max(
-      1,
-      Math.min(
-        128,
-        Math.floor(budget / (cursor ? (orderSize * (orderSize + 1)) / 2 + orderSize + 1 : 1)),
-      ),
-    );
+    const perParent = cursor ? (orderSize * (orderSize + 1)) / 2 + orderSize + 1 : 1;
+    const batchSize = Math.min(128, Math.floor(budget / perParent));
+    if (batchSize < 1) {
+      return undefined;
+    }
     for (let offset = 0; offset < keys.length; offset += batchSize) {
       const parents = keys.slice(offset, offset + batchSize);
       const parentKeys = new Set<unknown>(parents);
@@ -1579,15 +1624,6 @@ export function createDrizzleSourceAdapter<Context>({
     ctx?: Context,
     runQuery: RunQuery = createQueryLimiter(nestedPaginationLimit),
   ): Promise<Array<AnyRecord>> => {
-    // A page of parents can expand into many more keys at the next level.
-    if (node.path && node.relations.size && rows.length > sqliteBindings) {
-      const { table } = getSourceConfig(node.source);
-      if (is(table, SQLiteTable)) {
-        return readKeyBatches(rows, table, undefined, (batch) =>
-          hydrateRows(batch, node, ctx, runQuery),
-        );
-      }
-    }
     const items = rows.map((row) => ({ ...row }));
 
     await attachComputedCounts(items, node, ctx, runQuery);
@@ -1602,18 +1638,15 @@ export function createDrizzleSourceAdapter<Context>({
         }
 
         if (sourceRelation.kind === 'one') {
-          const childConfig = getSourceConfig(resolveSource(sourceRelation.source));
           const childKeys = compactKeys(items.map((item) => item[sourceRelation.localKey]));
           const childRows = childKeys.length
             ? await queryRows({
                 ctx,
                 extraFields: [sourceRelation.foreignKey],
+                key: sourceRelation.foreignKey,
+                keys: childKeys,
                 node: relationNode,
                 runQuery,
-                where: inArray(
-                  getColumn(childConfig.columns, sourceRelation.foreignKey),
-                  childKeys,
-                ),
               })
             : [];
           const children = await hydrateRows(childRows, relationNode, ctx, runQuery);
@@ -1770,15 +1803,13 @@ export function createDrizzleSourceAdapter<Context>({
       return [];
     }
 
-    const config = getSourceConfig(plan.source as Source);
     const rows = await queryRows({
       ctx,
       extraFields: extra?.extraFields,
+      key: plan.source.id,
+      keys: [...new Set(ids)],
       node: plan.root,
-      where: and(
-        inArray(getColumn(config.columns, plan.source.id), [...new Set(ids)]),
-        extra?.where,
-      ),
+      where: extra?.where,
     });
     return reorderByIds(
       ids,
@@ -1835,10 +1866,7 @@ export function createDrizzleSourceAdapter<Context>({
         batchByIds: true,
         byId: ({ ctx, extra, id, plan }) =>
           fetchById({ ctx, extra: extra as DrizzleQueryExtra | undefined, id, plan }),
-        byIds: ({ ctx, extra, ids, plan }) =>
-          readKeyBatches(ids, getSourceConfig(plan.source).table, extra?.where, (ids) =>
-            fetchByIds({ ctx, extra, ids, plan }),
-          ),
+        byIds: ({ ctx, extra, ids, plan }) => fetchByIds({ ctx, extra, ids, plan }),
         connection: ({ ctx, cursor, direction, extra, plan, take }) =>
           fetchConnection({
             ctx,
