@@ -74,13 +74,14 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
       data.value = null;
     }
     const currentRequest = toValue(request);
+    const observer = client.observeRequestForRender(currentRequest, null, false, options);
     const prepared = refresh
       ? {
           mode: 'network-only' as const,
           promise: client.request(currentRequest, { ...options, mode: 'network-only' }),
           requestKey: null,
         }
-      : client.prepareRequestForRender(currentRequest, options);
+      : observer.prepare(options);
     const { mode, promise, requestKey } = prepared;
     const releasePreparation =
       requestKey !== null && mode !== 'cache-first'
@@ -99,14 +100,15 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     ).dispose;
     pending.value = true;
     errorState.value = null;
-    const observer = client.observeRequestResult(currentRequest, options);
-    let resolved = false;
+    // Hydration renders synchronously, even when preparing a cached request returns a promise.
+    let resolved = mode !== 'network-only' && observer.isComplete('resume');
     const updateResult = () => {
       if (!disposed && currentToken === token && resolved) {
-        data.value = markRaw(observer.getSnapshot()) as RequestResult<O, R>;
+        data.value = markRaw(observer.getSnapshot() as RequestResult<O, R>);
       }
     };
     unsubscribe = observer.subscribe(updateResult);
+    updateResult();
 
     currentPromise = Promise.resolve(promise).then(
       (value) => {
