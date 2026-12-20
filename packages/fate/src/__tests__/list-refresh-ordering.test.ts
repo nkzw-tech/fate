@@ -156,13 +156,15 @@ const setup = async ({
         type: 'appendNode',
       });
     },
+    cachedList: () => client.store.getListState(metadata.key),
+    connection,
     /** Delay the next read. The server reads the list `before` or `after` the delay. */
     delete: (id: string) => {
       server.ids.splice(server.ids.indexOf(id), 1);
       client.deleteRecord('Comment', id);
     },
-    empty: () => {
-      server.empty = true;
+    empty: (empty = true) => {
+      server.empty = empty;
     },
     hold: (reads: 'after' | 'before' = 'after') => {
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -185,6 +187,7 @@ const setup = async ({
       });
     },
     loadMore: () => createConnectionReader(client, metadata).load(CommentView, 'forward'),
+    mutate,
     prepend: (id: string) => {
       server.ids.unshift(id);
       server.revision++;
@@ -194,6 +197,7 @@ const setup = async ({
         type: 'prependNode',
       });
     },
+    reader: () => createConnectionReader(client, metadata),
     reads: () => fetchComments.mock.calls.length,
     recover: async () => handlers.onRecover!(new AbortController().signal),
     refresh,
@@ -414,6 +418,72 @@ describe.each([
   });
 
   const paged = { first: 2, missed: [], nested, stored: complete };
+
+  test('a mounted reader drops its original rows and pagination when the connection becomes null', async () => {
+    const scenario = await setup(paged);
+    const reader = scenario.reader();
+    const changed = vi.fn(() => reader.getSnapshot());
+    cleanups.push(reader.subscribe(changed));
+    expect(reader.getSnapshot()?.pagination?.hasNext).toBe(true);
+    scenario.empty();
+    await scenario.refresh();
+    expect(changed.mock.results.at(-1)?.value).toMatchObject({
+      ids: [],
+      pagination: { hasNext: false, hasPrevious: false },
+    });
+    expect(reader.getSnapshot()).toBe(reader.getSnapshot());
+    scenario.append('5');
+    expect(reader.getSnapshot()?.ids).toEqual([]);
+    expect(scenario.cachedList()).toBeUndefined();
+    scenario.empty(false);
+    await scenario.refresh();
+    expect(reader.getSnapshot()?.ids).toEqual(['Comment:1', 'Comment:2']);
+  });
+
+  test('a refresh reopening a null list reconciles arrivals during the read', async () => {
+    const scenario = await setup({ nested });
+    scenario.empty();
+    await scenario.refresh();
+    scenario.empty(false);
+    expect(await during(scenario, scenario.refresh, () => scenario.append('5'), 'before')).toEqual(
+      withArrival,
+    );
+  });
+
+  test('a pending insertion cannot reopen a list cleared by a newer read', async () => {
+    const scenario = await setup(paged);
+    const response = Promise.withResolvers<Comment>();
+    scenario.mutate.mockReturnValueOnce(response.promise);
+    const mutation = scenario.add('5');
+    await waitFor(() => expect(scenario.mutate).toHaveBeenCalledOnce());
+    scenario.empty();
+    await scenario.refresh();
+    response.resolve(comment('5'));
+    await mutation;
+    expect(scenario.cachedList()).toBeUndefined();
+    expect(await scenario.connection()).toBeNull();
+  });
+
+  test('a reconnect returning null clears the previous connection', async () => {
+    const scenario = await setup({ nested });
+    scenario.empty();
+    await scenario.recover();
+    expect(await scenario.connection()).toBeNull();
+    expect(scenario.cachedList()).toBeUndefined();
+  });
+
+  test('a refresh returning null prevents a pending page from restoring old rows', async () => {
+    const scenario = await setup(paged);
+    const { release, started } = scenario.hold('before');
+    const page = scenario.loadMore();
+    await started();
+    scenario.empty();
+    await scenario.refresh();
+    release();
+    await page;
+    expect(await scenario.connection()).toBeNull();
+    expect(scenario.cachedList()).toBeUndefined();
+  });
 
   test('"Load more" adds its page', async () => {
     const scenario = await setup(paged);

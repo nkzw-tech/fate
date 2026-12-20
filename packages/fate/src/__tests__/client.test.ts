@@ -6246,6 +6246,29 @@ test(`'linkParentLists' maintains list registrations for parent entities`, () =>
   expect(client.store.getList(getListKey(postId, 'comments'))).toEqual([commentId]);
 });
 
+test('implicit inserts respect a null parent field while updating loaded filtered lists', () => {
+  const client = createClient({
+    types: [
+      { fields: { comments: { listOf: 'Comment' } }, type: 'Post' },
+      { fields: { post: { type: 'Post' } }, type: 'Comment' },
+    ],
+  });
+  const post = toEntityId('Post', '1');
+  client.store.merge(post, { comments: null, id: '1' }, new Set(['comments', 'id']));
+  const filtered = getListKey(post, 'comments', 'filtered');
+  client.store.setList(filtered, { ids: [] });
+  client.write(
+    'Comment',
+    { id: '2', post: { id: '1' } },
+    new Set(['id', 'post', 'post.id']),
+    undefined,
+    'after',
+  );
+  expect(client.store.getList(filtered)).toEqual([toEntityId('Comment', '2')]);
+  expect(client.store.read(post)?.comments).toBeNull();
+  expect(client.store.getListState(getListKey(post, 'comments'))).toBeUndefined();
+});
+
 test(`'linkParentLists' keeps unresolved inserts pending across scoped lists`, () => {
   const client = createClient({
     roots: {},

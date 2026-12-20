@@ -276,6 +276,10 @@ type ConnectionReader = {
   subscribe: (listener: () => void) => () => void;
 };
 
+// A mounted reader may still hold its original connection. A null response
+// must clear both rows and cursors instead of falling back to that input.
+const clearedList: List = { ids: [], pagination: { hasNext: false, hasPrevious: false } };
+
 /** @internal */
 export function createConnectionReader(
   client: FateClient<any, any>,
@@ -286,11 +290,9 @@ export function createConnectionReader(
   let previous: List | undefined;
   let projection: ReturnType<typeof client.readBoundedRows> | undefined;
   const getSnapshot = () => {
-    const list = getListWindow(
-      client.store.getListState(metadata.key),
-      metadata.args,
-      metadata.windowKey,
-    );
+    const list =
+      getListWindow(client.store.getListState(metadata.key), metadata.args, metadata.windowKey) ??
+      (client.isNullConnection(metadata) ? clearedList : undefined);
     if (!rowView) {
       return list;
     }

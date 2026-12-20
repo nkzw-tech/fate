@@ -2725,10 +2725,7 @@ export class FateClient<
       if (metadata.type !== type && !this.types.get(metadata.type)?.possibleTypes?.includes(type)) {
         throw new Error(`fate: Cannot insert '${type}' into a '${metadata.type}' list.`);
       }
-      if (
-        !metadata.root &&
-        this.store.read(metadata.owner)?.[argumentFieldKey(metadata.field, metadata.hash)] === null
-      ) {
+      if (this.isNullConnection(metadata)) {
         continue;
       }
       const previous = positions.get(metadata.key);
@@ -2791,10 +2788,7 @@ export class FateClient<
       return;
     }
     for (const { list, position } of targets) {
-      if (
-        !list.root &&
-        this.store.read(list.owner)?.[argumentFieldKey(list.field, list.hash)] === null
-      ) {
+      if (this.isNullConnection(list)) {
         continue;
       }
       const previous = this.store.getListState(list.key) ?? { ids: [], unloaded: true };
@@ -3336,6 +3330,14 @@ export class FateClient<
       );
     }
     return this.stableRefWithViewNames(type, id, getRootViewNames(rootView));
+  }
+
+  /** @internal Distinguish a known null connection from a cache miss. */
+  isNullConnection(connection: ConnectionMetadata) {
+    return connection.root
+      ? this.rootValues.get(`list:${connection.key}`) === null
+      : this.store.read(connection.owner)?.[argumentFieldKey(connection.field, connection.hash)] ===
+          null;
   }
 
   /** @internal Track the fields that decide whether each visible row succeeds. */
@@ -4317,7 +4319,7 @@ export class FateClient<
       if (!this.canReferenceEntity(entityId, nodeRecord)) {
         return;
       }
-      const list = this.store.getListState(connection.key) ?? { ids: [] };
+      const previous = this.store.getListState(connection.key);
       const action = {
         connection,
         cursor: event.edge.cursor,
@@ -4325,6 +4327,13 @@ export class FateClient<
         type: event.type,
         view,
       };
+      // A late edge cannot reopen a null connection. A pending read may
+      // return a page, so keep the edge for that read's reconciliation.
+      if (!previous && this.isNullConnection(connection)) {
+        this.recordListEdit(connection.key, entityId, action);
+        return;
+      }
+      const list = previous ?? { ids: [] };
       const next = this.insertConnectionEdge(list, entityId, action);
       if (!next) {
         this.invalidateLiveConnection(view, connection);
@@ -5292,14 +5301,24 @@ export class FateClient<
         const value = parentInput
           ? parentInput.get(record as AnyRecord, connection.field)
           : (record as AnyRecord)[connection.field];
-        if (isFieldFailure(value)) {
+        if (
+          isFieldFailure(value) ||
+          (value === null && replacing && !this.newerListEdits(connection.key, generation))
+        ) {
           const key = argumentFieldKey(connection.field, connection.hash);
           if (
             acceptsList() &&
             (this.writeVersions.get(`record:${connection.owner}`) ?? 0) <= generation &&
             this.acceptFieldWrite(connection.owner, key, generation)
           ) {
-            applyResponse(() => this.store.merge(connection.owner, { [key]: value }, [key]));
+            applyResponse(() =>
+              this.store.update(() => {
+                if (value === null) {
+                  this.store.restoreList(connection.key);
+                }
+                this.store.merge(connection.owner, { [key]: value }, [key]);
+              }),
+            );
           }
           return;
         }
@@ -8040,18 +8059,16 @@ export class FateClient<
       const listKey = `list:${item.listKey}`;
       if (connection === null) {
         const acceptList = this.acceptWrite(listKey, generation);
-        const stale = this.store.getListState(item.listKey)?.stale;
+        const previous = this.store.getListState(item.listKey);
         if (
           acceptList &&
           !this.newerListEdits(item.listKey, generation) &&
-          !(stale && getPaginationArgsInfo(item.argsPayload).hasCursorArg)
+          !(previous?.stale && getPaginationArgsInfo(item.argsPayload).hasCursorArg)
         ) {
           this.rootValues.set(listKey, null);
           this.restoredRoots.delete(`value:list:${item.listKey}`);
-          if (stale) {
-            this.withWriteGeneration(generation, () =>
-              this.store.restoreList(item.listKey, undefined),
-            );
+          if (previous) {
+            this.withWriteGeneration(generation, () => this.store.restoreList(item.listKey));
           }
         }
         return;
@@ -8556,8 +8573,8 @@ export class FateClient<
             !(refreshStale && getPaginationArgsInfo(fieldArgs?.value).hasCursorArg)
           ) {
             setRecordValue(result, storageKey, null);
-            if (refreshStale) {
-              this.store.restoreList(listKey, undefined);
+            if (previousList) {
+              this.store.restoreList(listKey);
             }
           }
           continue;
@@ -8997,6 +9014,23 @@ export class FateClient<
 
       const defaultListKey = getListKey(parentId, parent.field);
       this.recordListEdit(defaultListKey, entityId, insert);
+      const registeredLists = this.store
+        .getListsForField(parentId, parent.field)
+        .filter(([key]) => key !== defaultListKey);
+
+      for (const [listKey, listState] of registeredLists) {
+        this.recordListEdit(listKey, entityId, insert);
+        const nextListState = this.applyListInsert(listState, entityId, insert).list;
+        if (nextListState === listState) {
+          continue;
+        }
+
+        this.store.setList(listKey, nextListState);
+      }
+
+      if (existing[parent.field] === null) {
+        continue;
+      }
       const defaultListState = this.store.getListState(defaultListKey);
       let nextField: typeof current;
       if (defaultListState) {
@@ -9022,20 +9056,6 @@ export class FateClient<
 
         this.store.setList(defaultListKey, nextDefaultListState);
         nextField = createNodeRefsForIds(nextDefaultListState.ids, current);
-      }
-
-      const registeredLists = this.store
-        .getListsForField(parentId, parent.field)
-        .filter(([key]) => key !== defaultListKey);
-
-      for (const [listKey, listState] of registeredLists) {
-        this.recordListEdit(listKey, entityId, insert);
-        const nextListState = this.applyListInsert(listState, entityId, insert).list;
-        if (nextListState === listState) {
-          continue;
-        }
-
-        this.store.setList(listKey, nextListState);
       }
 
       this.store.merge(parentId, { [parent.field]: nextField }, [parent.field]);
