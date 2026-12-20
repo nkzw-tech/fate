@@ -24,6 +24,7 @@ import {
 } from '@nkzw/fate/server';
 import type { createDrizzleSourceAdapter, DrizzleQueryExtra } from '@nkzw/fate/server/drizzle';
 import { createPrismaSourceAdapter } from '@nkzw/fate/server/prisma';
+import { z } from 'zod';
 // oxlint-enable workspaces/no-absolute-imports
 
 type User = { __typename: 'User'; id: string; name: string };
@@ -108,3 +109,39 @@ type Args = InferFateAPI<typeof byName>['queries']['byName']['input']['args'];
 export const args: Args = { name: 'Ada' };
 // @ts-expect-error The argument type is preserved.
 export const invalidArgs: Args = { name: 1 };
+
+const reads = createFateServer({
+  lists: {
+    search: {
+      args: z.object({ limit: z.string().transform(Number) }),
+      resolve: ({ input }) => {
+        const limit: number = input.args.limit;
+        return { items: [], pagination: { hasNext: limit > 0, hasPrevious: false } };
+      },
+    },
+  },
+  queries: {
+    legacy: {
+      args: undefined,
+      resolve: ({ input }: { input: { args?: { name: string } } }) => input.args?.name,
+    },
+  },
+  roots: {},
+  sources: createPrismaSourceAdapter({ views: [] }),
+});
+type Reads = InferFateAPI<typeof reads>;
+export const filter: Reads['lists']['search']['input']['args'] = { after: undefined, limit: '10' };
+// @ts-expect-error Clients send the schema input, before transformation.
+export const invalidFilter: Reads['lists']['search']['input']['args'] = { limit: 10 };
+export const legacy: Reads['queries']['legacy']['input']['args'] = { name: 'Ada' };
+// @ts-expect-error Explicit undefined keeps the existing resolver argument type.
+export const invalidLegacy: Reads['queries']['legacy']['input']['args'] = { name: 1 };
+
+createFateServer({
+  queries: {
+    // @ts-expect-error A schema needs a parse method or a Standard Schema validator.
+    invalid: { args: {}, resolve: () => null },
+  },
+  roots: {},
+  sources: createPrismaSourceAdapter({ views: [] }),
+});

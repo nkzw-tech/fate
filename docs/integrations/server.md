@@ -314,6 +314,39 @@ Native request batches and live control POSTs require `Content-Type: application
 
 By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The native client batches reads and mutations separately. Each batch has its own limits.
 
+### Validating query and list arguments
+
+On native and Void servers, add an optional `args` schema to a custom query or list in `createFateServer`. This uses the same validation as a mutation's `input`. You can use any Standard Schema validator or an object with a `parse(value)` method. Both can be asynchronous.
+
+```ts
+import { z } from 'zod';
+
+const server = createFateServer({
+  queries: {
+    userByName: {
+      args: z.strictObject({ username: z.string().trim().min(1) }),
+      resolve: ({ input }) => findUser(input.args.username),
+    },
+  },
+  lists: {
+    search: {
+      args: z.strictObject({ term: z.string().trim().min(1) }),
+      resolve: ({ input }) => searchPosts(input),
+    },
+  },
+  roots: Root,
+  sources,
+});
+```
+
+The schema receives the root arguments, or `{}` when omitted, and must return a plain object. The resolver receives that result as `input.args`, including defaults and transforms. With a typed Standard Schema, `InferFateAPI` uses the schema's input type and the resolver sees its output type. If validation fails, fate skips that resolver and returns `VALIDATION_ERROR` for the operation. Other reads in the batch can still succeed.
+
+For lists, declare only the application filters. fate handles `first`, `last`, `after`, `before` and `cursor` separately and adds pagination back to the validated filters, honoring `maxPageSize`. Keep these keys out of the schema's output.
+
+Live list subscriptions also validate filters before authorization. Void chooses its channel before the server checks the filters, so send filters in their final form. For example, trim the search term before subscribing. Void refuses a subscription if applying defaults or transforms would change its channel.
+
+Omitting `args` keeps the existing behavior. Field arguments in `input.selectionArgs` are separate and remain unchanged.
+
 ### Reporting unexpected errors
 
 A batch can return HTTP 200 even when one operation fails. Pass `onError` to `createFateServer` to send the original error to your monitoring service. The response to the client stays the same.

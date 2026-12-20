@@ -1,7 +1,7 @@
 import type { FieldError } from '../error-boundary.ts';
 import { isFieldError, publicFieldError } from '../field-errors.ts';
 import { createLiveSelection } from '../liveSelection.ts';
-import { normalizeConnectionArgs } from '../liveTopics.ts';
+import { liveConnectionTopic, normalizeConnectionArgs } from '../liveTopics.ts';
 import type {
   FateLiveControlOperation,
   FateLiveControlRequest,
@@ -58,6 +58,13 @@ import {
   type SourceInput,
   type SourceOrder,
 } from './source.ts';
+import {
+  parseArgs,
+  parseFilters,
+  parseInput,
+  parseListArgs,
+  type SchemaLike,
+} from './validation.ts';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -246,33 +253,34 @@ const operationResult = (
 };
 
 type QueryResolver<Context, Args = Record<string, unknown> | undefined, Output = unknown> = (
-  options: ResolverContext<Context, SourceInput<Args> & { select: Array<string> }>,
+  options: ResolverContext<Context, SourceInput<Args> & { args: Args; select: Array<string> }>,
 ) => MaybePromise<Output>;
 
 type ListResolver<Context, Args = Record<string, unknown> | undefined, Output = unknown> = (
-  options: ResolverContext<Context, SourceInput<Args> & { select: Array<string> }>,
+  options: ResolverContext<Context, SourceInput<Args> & { args: Args; select: Array<string> }>,
 ) => MaybePromise<ConnectionResult<Output> | PartialData<ConnectionResult<Output>>>;
 
 type MutationResolver<Context, Input = unknown, Output = unknown> = (
   options: ResolverContext<Context, Input> & { mutationId?: string; selectionArgs?: SelectionArgs },
 ) => MaybePromise<Output>;
 
+type ReadSchema =
+  | { parse: NonNullable<SchemaLike['parse']> }
+  | { '~standard': NonNullable<SchemaLike['~standard']> };
+
 type QueryDefinition<Context, Args = Record<string, unknown> | undefined, Output = unknown> = {
+  /** Validate and transform this query's root arguments before resolving. */
+  args?: ReadSchema | undefined;
   resolve: QueryResolver<Context, Args, Output>;
   type?: string | undefined;
 };
 
 type ListDefinition<Context, Args = Record<string, unknown> | undefined, Output = unknown> = {
+  /** Validate list filters independently of pagination. */
+  args?: ReadSchema | undefined;
   defaultSize?: number | undefined;
   resolve: ListResolver<Context, Args, Output>;
   type?: string | undefined;
-};
-
-type SchemaLike = {
-  '~standard'?: {
-    validate: (value: unknown) => unknown;
-  };
-  parse?: (value: unknown) => unknown;
 };
 
 type MutationDefinition<Context, Input = unknown, Output = unknown> = {
@@ -357,6 +365,8 @@ export type ContextServer<Context> = <
   Mutations extends Record<string, MutationDefinition<Context, any, any>> = Record<never, never>,
   AdapterContext = unknown,
   SourceContext = Context,
+  QuerySchemas = Record<string, SchemaLike | undefined>,
+  ListSchemas = Record<string, SchemaLike | undefined>,
 >(
   options: FateServerOptions<
     Context,
@@ -365,15 +375,61 @@ export type ContextServer<Context> = <
     Lists,
     Mutations,
     AdapterContext,
-    SourceContext
+    SourceContext,
+    QuerySchemas,
+    ListSchemas
   > & {
     context: (options: ContextOptions<AdapterContext>) => MaybePromise<Context>;
   },
 ) => FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext>;
 
+type PageArgs = {
+  after?: string | undefined;
+  before?: string | undefined;
+  cursor?: string | undefined;
+  first?: number | undefined;
+  last?: number | undefined;
+};
+
+type SchemaArgs<S, Side extends 'input' | 'output'> = S extends {
+  '~standard': { types?: { input: infer I; output: infer O } | undefined };
+}
+  ? Side extends 'input'
+    ? I
+    : O
+  : Side extends 'output'
+    ? S extends { parse: (value: unknown) => infer R }
+      ? Awaited<R>
+      : AnyRecord
+    : AnyRecord;
+
+type ClientArgs<D, Fallback, Page = unknown> = D extends { args: infer S extends SchemaLike }
+  ? SchemaArgs<S, 'input'> & Page
+  : Fallback;
+
+type WithMetadata<D> = D | (D & AnyRecord);
+
+type ParsedArgs<S, Page> = undefined extends S ? any : SchemaArgs<S, 'output'> & Page;
+
+// Infer schemas independently of return types. Keep the context constraint
+// separate so annotated resolvers can be mixed with inline and conditional ones.
+type ContextualReads<Definitions, Schemas, Context, Page = unknown> = Definitions &
+  (
+    | {
+        [K in keyof Schemas]?: WithMetadata<{
+          args?: (Schemas[K] & ReadSchema) | undefined;
+          resolve: Page extends PageArgs
+            ? ListResolver<Context, ParsedArgs<Schemas[K], Page>>
+            : QueryResolver<Context, ParsedArgs<Schemas[K], Page>>;
+        }>;
+      }
+    | Record<string, never>
+  ) &
+  Record<string, { resolve: (options: ResolverContext<Context, never>) => unknown }>;
+
 // Contextually type inline callbacks while retaining each operation's signature and metadata.
 type ContextualDefinitions<Definitions, Definition> = Definitions &
-  Record<string, Definition | (Definition & AnyRecord)>;
+  Record<string, WithMetadata<Definition>>;
 
 type FateServerOptions<
   Context,
@@ -383,6 +439,8 @@ type FateServerOptions<
   Mutations extends Record<string, MutationDefinition<Context, any, any>>,
   AdapterContext,
   SourceContext,
+  QuerySchemas,
+  ListSchemas,
 > = {
   /** Optional limits on native request and live subscription batches. */
   complexity?: ComplexityLimits | undefined;
@@ -393,7 +451,7 @@ type FateServerOptions<
   /** Collect sanitized resolver failures in native reads. Authorization and source failures stay fatal. */
   fieldErrors?: boolean | undefined;
   idempotency?: MutationIdempotency<Context> | undefined;
-  lists?: ContextualDefinitions<Lists, ListDefinition<Context, any, any>> | undefined;
+  lists?: ContextualReads<Lists, ListSchemas, Context, PageArgs> | undefined;
   live?: false | LiveConfig<Context> | undefined;
   /** Maximum bytes per native HTTP or live control POST. Defaults to 1 MiB. */
   maxBodyBytes?: number | undefined;
@@ -404,7 +462,7 @@ type FateServerOptions<
   mutations?: ContextualDefinitions<Mutations, MutationDefinition<Context, any, any>> | undefined;
   /** Observe unexpected failures without changing the response or waiting for the handler. */
   onError?: ((error: unknown, failure: FateServerFailure) => MaybePromise<void>) | undefined;
-  queries?: ContextualDefinitions<Queries, QueryDefinition<Context, any, any>> | undefined;
+  queries?: ContextualReads<Queries, QuerySchemas, Context> | undefined;
   roots: Roots;
   sources: SourceResolver<SourceContext>;
 };
@@ -453,7 +511,7 @@ type RootQueries<Roots extends RootMap> = {
 type QueryAPI<Queries extends Record<string, QueryDefinition<any, any, any>>> = {
   [K in keyof Queries]: Queries[K] extends QueryDefinition<any, infer Args, infer Output>
     ? {
-        input: OperationInput<Args>;
+        input: OperationInput<ClientArgs<Queries[K], Args>>;
         output: Resolved<Awaited<Output>>;
       }
     : never;
@@ -462,7 +520,7 @@ type QueryAPI<Queries extends Record<string, QueryDefinition<any, any, any>>> = 
 type ListAPI<Lists extends Record<string, ListDefinition<any, any, any>>> = {
   [K in keyof Lists]: Lists[K] extends ListDefinition<any, infer Args, infer Output>
     ? {
-        input: OperationInput<Args>;
+        input: OperationInput<ClientArgs<Lists[K], Args, PageArgs>>;
         output: ConnectionResult<Awaited<Output>>;
       }
     : never;
@@ -623,51 +681,6 @@ const parseJSON = async (request: Request, maxBodyBytes: number, maxOperations: 
     throw tooLarge(`Request exceeds ${maxOperations} operations.`);
   }
   return value;
-};
-
-const validationError = (issues?: unknown) =>
-  new FateRequestError('VALIDATION_ERROR', 'Validation failed.', { issues });
-
-const parseInput = async (schema: SchemaLike | undefined, value: unknown): Promise<unknown> => {
-  if (schema === undefined) {
-    return value;
-  }
-
-  const standard = schema['~standard'];
-  if (standard !== undefined) {
-    let result: unknown;
-    try {
-      result = await standard.validate(value);
-    } catch (error) {
-      if (error instanceof FateRequestError) {
-        throw error;
-      }
-      throw validationError(isRecord(error) ? error.issues : undefined);
-    }
-    if (
-      result &&
-      typeof result === 'object' &&
-      'issues' in result &&
-      Array.isArray(result.issues)
-    ) {
-      // An issues array can itself be the failure object, complete with validator internals.
-      throw validationError(Array.isArray(result) ? undefined : result.issues);
-    }
-    if (isRecord(result) && result.issues === undefined && 'value' in result) {
-      return result.value;
-    }
-    throw new Error('fate: Invalid Standard Schema validation result.');
-  }
-
-  if (schema.parse) {
-    try {
-      return await schema.parse(value);
-    } catch (error) {
-      throw validationError(isRecord(error) ? error.issues : undefined);
-    }
-  }
-
-  throw new Error('fate: Expected a mutation input schema with ~standard.validate or parse.');
 };
 
 const isProtocolId = (value: unknown): value is string | number =>
@@ -898,6 +911,8 @@ export function createFateServer<
   >,
   AdapterContext = unknown,
   SourceContext = RequestContext,
+  QuerySchemas = Record<string, SchemaLike | undefined>,
+  ListSchemas = Record<string, SchemaLike | undefined>,
 >({
   complexity,
   context,
@@ -920,7 +935,9 @@ export function createFateServer<
   Lists,
   Mutations,
   AdapterContext,
-  SourceContext
+  SourceContext,
+  QuerySchemas,
+  ListSchemas
 >): FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext> {
   type Context = RequestContext & SourceContext;
   const maxPageSize = pageLimit(limitPerPage, sources.maxPageSize);
@@ -1126,7 +1143,17 @@ export function createFateServer<
       if (operation.kind === 'list' || operation.kind === 'query') {
         const custom = (operation.kind === 'list' ? lists : queries)?.[operation.name];
         if (custom) {
-          if (operation.kind === 'list' && maxPageSize !== undefined) {
+          if (custom.args !== undefined) {
+            input.args =
+              operation.kind === 'list'
+                ? await parseListArgs(
+                    custom.args,
+                    input.args,
+                    lists?.[operation.name]?.defaultSize,
+                    maxPageSize,
+                  )
+                : await parseArgs(custom.args, input.args);
+          } else if (operation.kind === 'list' && maxPageSize !== undefined) {
             input.args = pageArgs(
               input.args,
               connectionWindow(input.args, lists?.[operation.name]?.defaultSize, maxPageSize),
@@ -1773,13 +1800,17 @@ export function createFateServer<
           } else {
             const { procedure } = operation;
             let scopedOnly = false;
-            if (check) {
-              const args = normalizeConnectionArgs(operation.args) ?? {};
-              if (!(await check({ args, kind: 'connection', procedure }))) {
+            const schema = lists?.[procedure]?.args;
+            if (check || schema !== undefined) {
+              const filters =
+                schema === undefined ? operation.args : await parseFilters(schema, operation.args);
+              const args = normalizeConnectionArgs(filters) ?? {};
+              if (check && !(await check({ args, kind: 'connection', procedure }))) {
                 throw new FateRequestError('FORBIDDEN', 'Live subscription refused.');
               }
               operation = { ...operation, args };
-              scopedOnly = !signal.aborted && !(await check({ kind: 'global', procedure }));
+              scopedOnly =
+                !!check && !signal.aborted && !(await check({ kind: 'global', procedure }));
             }
             if (!signal.aborted) {
               subscribeLiveConnectionOperation(
@@ -1817,6 +1848,21 @@ export function createFateServer<
       const target = parseLiveTopic(topic);
       if (!target) {
         return false;
+      }
+      if (target.kind === 'connection') {
+        const schema = lists?.[target.procedure]?.args;
+        if (schema !== undefined) {
+          try {
+            const args = await parseFilters(schema, target.args);
+            // The connector already chose its channel. Never approve a different one.
+            if (liveConnectionTopic(target.procedure, args) !== topic) {
+              return false;
+            }
+          } catch (error) {
+            report(error, target);
+            return false;
+          }
+        }
       }
       let control = controls.get(request);
       if (!control || control.adapterContext !== adapterContext) {
