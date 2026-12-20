@@ -44,7 +44,13 @@ import {
   type ConnectionWindow,
 } from './connection.ts';
 import type { ConnectionResult } from './connection.ts';
-import { attachComputedState, isDataView, isResolverField, type DataView } from './dataView.ts';
+import {
+  attachComputedState,
+  isDataView,
+  isResolverField,
+  type DataField,
+  type DataView,
+} from './dataView.ts';
 import {
   createSourceRegistry,
   resolveSourceById,
@@ -303,10 +309,18 @@ const getRequiredFields = (node: SourcePlanNode<any, any>, extraFields: Array<st
     addColumnField(fields, order.field);
   }
 
-  for (const [field] of node.relations) {
+  const addLocalKey = (field: string) => {
     const sourceRelation = node.source.relations?.[field];
     if (sourceRelation) {
       addColumnField(fields, sourceRelation.localKey);
+    }
+  };
+  for (const field of node.relations.keys()) {
+    addLocalKey(field);
+  }
+  if (node.counts) {
+    for (const field of getComputedCountRelations(node.computeds.values())) {
+      addLocalKey(field);
     }
   }
 
@@ -649,10 +663,8 @@ const inferDirectRelation = ({
   };
 };
 
-const getComputedCountRelations = (view: DataView<AnyRecord>): Set<string> => {
-  const relations = new Set<string>();
-
-  for (const field of Object.values(view.fields)) {
+function* getComputedCountRelations(fields: Iterable<DataField<AnyRecord>>) {
+  for (const field of fields) {
     if (!isRecord(field) || field.kind !== 'computed' || !isRecord(field.select)) {
       continue;
     }
@@ -663,13 +675,11 @@ const getComputedCountRelations = (view: DataView<AnyRecord>): Set<string> => {
         selection.kind === 'count' &&
         typeof selection.relation === 'string'
       ) {
-        relations.add(selection.relation);
+        yield selection.relation;
       }
     }
   }
-
-  return relations;
-};
+}
 
 const getTableConfigIfAvailable = ({
   config,
@@ -912,7 +922,7 @@ export function createDrizzleSourceAdapter<Context>({
     for (const [index, config] of viewConfigs.entries()) {
       const source = sourceDefinitions[index] as Source;
 
-      for (const field of getComputedCountRelations(config.view)) {
+      for (const field of getComputedCountRelations(Object.values(config.view.fields))) {
         if (source.relations?.[field]) {
           continue;
         }

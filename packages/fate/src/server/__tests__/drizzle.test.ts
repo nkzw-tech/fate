@@ -358,7 +358,7 @@ test('Drizzle nested paginated relations limit concurrent child queries', async 
   expect(maxActiveChildQueries).toBeLessThanOrEqual(10);
 });
 
-test('Drizzle one relations can join on an unselected unique column', async () => {
+test('Drizzle relations and counts can join on an unselected unique column', async () => {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`
     CREATE TABLE User (id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT);
@@ -382,13 +382,25 @@ test('Drizzle one relations can join on an unselected unique column', async () =
       id: sqliteText('id').primaryKey(),
     });
     type User = { email: string; id: string; name: string };
-    const userView = dataView<User>('User')({ id: true, name: true });
+    const userView = dataView<User>('User')({
+      id: true,
+      name: true,
+      postCount: memo({ resolve: (_, { total }) => total, select: { total: count('posts') } }),
+    });
     const postView = dataView<{ author: User; authorEmail: string; id: string }>('Post')({
       author: userView,
       id: true,
     });
     const adapter = createDrizzleSourceAdapter({
       db,
+      schema: {
+        postRelations: relations(posts, ({ one }) => ({
+          author: one(users, { fields: [posts.authorEmail], references: [users.email] }),
+        })),
+        posts,
+        userRelations: relations(users, ({ many }) => ({ posts: many(posts) })),
+        users,
+      },
       views: [
         { table: users, view: userView },
         {
@@ -407,6 +419,14 @@ test('Drizzle one relations can join on an unselected unique column', async () =
         view: postView,
       }),
     ).toEqual({ author: { id: 'user', name: 'Ada' }, id: 'post' });
+    expect(
+      await adapter.resolveById({
+        ctx: {},
+        id: 'user',
+        input: { select: ['postCount'] },
+        view: userView,
+      }),
+    ).toEqual({ id: 'user', postCount: 1 });
   } finally {
     sqlite.close();
   }
