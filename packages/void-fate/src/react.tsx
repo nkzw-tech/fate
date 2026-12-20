@@ -23,6 +23,7 @@ import {
   Suspense,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -236,13 +237,19 @@ function ManagedClient<const S extends ClientSchema>({
     ],
   );
 
+  // Child layout effects can start a durable mutation during this commit.
   useLayoutEffect(() => {
     fate.persistence?.setConnected?.(true);
-    return () => {
+  }, [fate]);
+
+  // Suspense cleans up layout effects while live subscriptions stay mounted.
+  useEffect(
+    () => () => {
       fate.closeLiveSubscriptions();
       fate.persistence?.setConnected?.(false);
-    };
-  }, [fate]);
+    },
+    [fate],
+  );
 
   return (
     <PageClient client={fate} key={sessionKeyPart(userId) + sessionKeyPart(persistenceKey)}>

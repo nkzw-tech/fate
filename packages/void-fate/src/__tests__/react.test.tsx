@@ -108,6 +108,28 @@ test('changing the durable mutation list replaces the client', () => {
   expect(clients).toHaveLength(3);
 });
 
+test('persistence is connected by the end of the layout commit for immediate saves', () => {
+  vi.stubGlobal('indexedDB', {});
+  const root = createRoot(document.createElement('div'));
+  let connected: boolean | undefined;
+  function Layout() {
+    useLayoutEffect(() => {
+      connected = clients.at(-1)?.persistence?.setConnected.mock.lastCall?.[0];
+    }, []);
+    return (
+      <VoidFateClient persistence userId="u1">
+        {null}
+      </VoidFateClient>
+    );
+  }
+  try {
+    act(() => root.render(<Layout />));
+    expect(connected).toBe(true);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 test('only the committed Strict Mode client stays connected until unmount', () => {
   vi.stubGlobal('indexedDB', {});
   const { root } = render({ persistence: true, userId: 'u1' }, true);
