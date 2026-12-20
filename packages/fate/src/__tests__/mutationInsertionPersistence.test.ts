@@ -140,6 +140,15 @@ test('restored multi-list optimistic insertions roll back on a terminal refusal'
 test('durable insertion restores a nested owner and preserves its argument scope', async () => {
   const storage = memoryStorage();
   let online = false;
+  const stale = makeClient(storage, () => false);
+  const plan = getSelectionPlan(FolderView({ category: 'draft' }), null);
+  stale.client.write(
+    'Folder',
+    { id: 'folder', notes: [{ id: 'old', title: 'Old' }] },
+    plan.paths,
+    plan,
+  );
+  await stale.session.flush();
   const before = makeClient(storage, () => online);
   const read = (client: typeof before.client, category: string) => {
     const selection = FolderView({ category });
@@ -170,6 +179,11 @@ test('durable insertion restores a nested owner and preserves its argument scope
   await before.session.flush();
   before.session.dispose();
   await submission;
+  // A checkpoint in another tab must use the journal's membership, not
+  // the stale tab's copy of the same argument-scoped list.
+  stale.client.write('Note', { id: 'unrelated', title: 'New' }, new Set(['id', 'title']));
+  await stale.session.flush();
+  stale.session.dispose();
   const after = makeClient(storage, () => online);
   await after.session.ready;
   expect((await read(after.client, 'draft')).data.notes.items.map(({ node }) => node.id)).toEqual([

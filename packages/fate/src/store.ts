@@ -1069,7 +1069,14 @@ export class Store {
   }
 
   /** @internal Indexed owners needed for mutation rollback. */
-  getPersistenceOwners(id: EntityId) {
+  getPersistenceOwners(id: EntityId, visit?: (owner: EntityId, field: string) => void) {
+    if (visit) {
+      for (const [owner, fields] of this.recordReferencesByTarget.get(id) ?? []) {
+        for (const field of indexValues(fields)) {
+          visit(owner, field);
+        }
+      }
+    }
     return {
       lists: copyIndexValues(this.listKeysByReferencedEntity.get(id)),
       records: [...(this.recordReferencesByTarget.get(id)?.keys() ?? [])],

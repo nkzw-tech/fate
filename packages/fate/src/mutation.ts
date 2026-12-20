@@ -432,11 +432,16 @@ export type MutationActionsFor<Mutations extends FateMutations> = MutationTreeFr
   }
 >;
 
-export const collectImplicitSelectedPaths = (value: AnyRecord): Set<string> => {
+export const collectImplicitSelectedPaths = (value: AnyRecord, leavesOnly = false): Set<string> => {
   const paths = new Set<string>();
 
   const walk = (current: unknown, prefix: string | null) => {
-    if (!current || typeof current !== 'object' || isFieldFailure(current)) {
+    if (
+      !current ||
+      typeof current !== 'object' ||
+      isFieldFailure(current) ||
+      (leavesOnly && isDate(current))
+    ) {
       if (prefix) {
         paths.add(prefix);
       }
@@ -444,22 +449,30 @@ export const collectImplicitSelectedPaths = (value: AnyRecord): Set<string> => {
     }
 
     if (Array.isArray(current)) {
-      if (prefix) {
+      if (prefix && (!leavesOnly || current.every((child) => child == null))) {
         paths.add(prefix);
       }
 
       for (const child of current) {
-        walk(child, prefix);
+        if (child != null) {
+          walk(child, prefix);
+        }
       }
       return;
     }
 
-    for (const [key, child] of Object.entries(current as AnyRecord)) {
+    const entries = Object.entries(current as AnyRecord);
+    if (leavesOnly && prefix && !entries.length) {
+      paths.add(prefix);
+    }
+    for (const [key, child] of entries) {
       if (key === optimisticSnapshotKey) {
         continue;
       }
       const next = prefix ? `${prefix}.${key}` : key;
-      paths.add(next);
+      if (!leavesOnly) {
+        paths.add(next);
+      }
       walk(child, next);
     }
   };

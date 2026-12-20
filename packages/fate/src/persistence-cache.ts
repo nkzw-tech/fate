@@ -1,7 +1,7 @@
 import { fieldAppliesTo, schemaField } from './alias.ts';
 import { filterConnectionArgs } from './args.ts';
 import type { FateClient } from './client.ts';
-import { getFieldKey, getStoragePath } from './field-key.ts';
+import { argumentFieldKey, getFieldKey, getStoragePath } from './field-key.ts';
 import {
   decodeClientHydrationState,
   decodeHydrationValue,
@@ -12,7 +12,7 @@ import {
 import { keyPart, keyParts } from './key.ts';
 import { getListEntries } from './list.ts';
 import { fromPaths, isCovered, type FieldMask } from './mask.ts';
-import type { MutationCommand } from './mutation.ts';
+import { collectImplicitSelectedPaths, type MutationCommand } from './mutation.ts';
 import { createNodeRef, getNodeRefId, isNodeRef } from './node-ref.ts';
 import {
   hasNewerOptimisticDescendant,
@@ -43,6 +43,7 @@ import {
   expandStalePaths,
   getListKey,
   type List,
+  parseListKey,
   type StoreChange,
 } from './store.ts';
 import type { AnyRecord, ServerTypeName } from './types.ts';
@@ -664,6 +665,180 @@ export class PersistenceCache {
     }
   }
 
+  private mutationDependencies(
+    command: MutationCommand,
+    previousRecords: ReadonlyMap<string, AnyRecord>,
+    previousLists: ReadonlyMap<string, List>,
+  ) {
+    const selected = new Set(command.plan?.paths);
+    if (command.optimistic) {
+      for (const path of collectImplicitSelectedPaths(command.optimistic, true)) {
+        selected.add(path);
+      }
+    }
+    const edited = new Set<string>();
+    const config =
+      command.entity === '__value__' ? undefined : this.client.getTypeConfig(command.entity);
+    for (const input of [command.input, command.optimistic]) {
+      if (input) {
+        try {
+          const id = config?.getId(input);
+          if (id != null) {
+            edited.add(toEntityId(command.entity, id));
+          }
+        } catch {
+          /* Creates can omit the ID. */
+        }
+      }
+    }
+    // A field selected by the mutation may lead to another recovery record.
+    // Read-cache claims only widen the snapshot on the record they belong to.
+    type Dependency = {
+      edges?: Array<readonly [string, string]>;
+      paths: Set<string>;
+      value?: RecordValue;
+    };
+    const dependencies = new Map<string, Dependency>();
+    const include = (id: string) => {
+      let entry = dependencies.get(id);
+      if (!entry) {
+        entry = { paths: new Set(['id', '__typename']) };
+        dependencies.set(id, entry);
+      }
+      return entry;
+    };
+    const visit = (value: unknown, path: string, prefix: string, owner?: string) => {
+      if (isNodeRef(value)) {
+        select(getNodeRefId(value), path, prefix);
+      } else if (Array.isArray(value)) {
+        for (const item of value) {
+          visit(item, path, prefix);
+        }
+      } else if (path && isRecord(value)) {
+        const dot = path.indexOf('.');
+        const field = dot < 0 ? path : path.slice(0, dot);
+        const next = prefix ? prefix + '.' + field : field;
+        const child = value[getFieldKey(next, command.plan)];
+        if (owner && Array.isArray(child)) {
+          lists.add(getListKey(owner, schemaField(field), command.plan?.args.get(next)?.hash));
+        }
+        visit(child, dot < 0 ? '' : path.slice(dot + 1), next);
+      }
+    };
+    const select = (id: string, path: string, prefix = '') => {
+      if (this.skipRecord(id)) {
+        return;
+      }
+      const entry = include(id);
+      if (
+        !path ||
+        (command.plan?.hasTypeBranches &&
+          !fieldAppliesTo(path.split('.', 1)[0], parseEntityId(id).type))
+      ) {
+        return;
+      }
+      const storagePath = getStoragePath(path, command.plan, prefix);
+      if (entry.paths.has(storagePath)) {
+        return;
+      }
+      entry.paths.add(storagePath);
+      if (entry.value) {
+        visit(entry.value.record, path, prefix, id);
+      } else {
+        (entry.edges ??= []).push([path, prefix]);
+      }
+    };
+    // Resolve the actual rollback value before following links. Another tab's
+    // checkpoint or a disk-only read can have different links from local memory.
+    const resolve = (id: string, entry: Dependency, value: RecordValue) => {
+      entry.value = value;
+      for (const [path, prefix] of entry.edges ?? []) {
+        visit(value.record, path, prefix, id);
+      }
+    };
+    const includeEdit = (id: string) => {
+      include(id);
+      for (const path of selected) {
+        select(id, path);
+      }
+    };
+    for (const id of edited) {
+      includeEdit(id);
+    }
+    for (const id of command.invalidateRecords ?? []) {
+      include(id);
+    }
+    const insertions = typeof command.insert === 'string' ? [] : command.insert;
+    const removals = command.remove ?? [];
+    const lists = new Set([
+      ...(command.delete ? previousLists.keys() : []),
+      ...(command.invalidate ?? []),
+      ...(typeof command.insert === 'string' && command.insert !== 'none'
+        ? this.client.getPersistenceRootLists(command.entity)
+        : []),
+    ]);
+    for (const { node } of removals) {
+      include(node);
+    }
+    const readList = (key: string) => {
+      const storageKey = listKey(key);
+      if (this.pendingNodes.values.has(storageKey)) {
+        return this.pendingNodes.values.get(storageKey) as List | undefined;
+      }
+      if (this.recoveryUpdates.has(storageKey)) {
+        return this.recoveryUpdates.get(storageKey)!.value as List | undefined;
+      }
+      return previousLists.get(key) ?? this.client.store.readConfirmedList(key);
+    };
+    for (const { list } of [...insertions, ...removals]) {
+      lists.add(list.key);
+      if (!list.root) {
+        const owner = include(list.owner).paths;
+        // Keep the same argument scopes and membership on every checkpoint.
+        const scopes = previousLists.size
+          ? previousLists
+          : this.client.store.getListsForField(list.owner, list.field);
+        for (const [key] of scopes) {
+          const parsed = parseListKey(key);
+          if (parsed?.ownerId !== list.owner || parsed.field !== list.field) {
+            continue;
+          }
+          const field = argumentFieldKey(list.field, parsed.hash);
+          if (owner.has(field)) {
+            continue;
+          }
+          lists.add(key);
+          owner.add(field);
+          for (const { id } of getListEntries(readList(key))) {
+            include(id);
+          }
+        }
+      }
+      const state = readList(list.key);
+      if (state?.unloaded) {
+        for (const { id } of getListEntries(state)) {
+          includeEdit(id);
+        }
+      }
+    }
+    if (command.delete) {
+      for (const id of edited) {
+        const owners = this.client.store.getPersistenceOwners(id, (owner, field) =>
+          include(owner).paths.add(field),
+        );
+        for (const key of owners.lists) {
+          lists.add(key);
+        }
+      }
+      // Optimistic deletion can detach confirmed owners before checkpointing.
+      for (const id of previousRecords.keys()) {
+        include(id);
+      }
+    }
+
+    return { dependencies, edited, lists, readList, resolve };
+  }
+
   /** Save only recovery dependencies, never an unrelated read-cache snapshot. */
   async mutationBase(
     command: MutationCommand,
@@ -676,81 +851,56 @@ export class PersistenceCache {
     const previousCoverage = new Map(previous?.coverage);
     const previousLists = new Map(previous?.lists);
     const previousStale = new Map(previous?.stale);
-    const ids = new Set<string>([...previousRecords.keys(), ...(command.invalidateRecords ?? [])]);
-    const config =
-      command.entity === '__value__' ? undefined : this.client.getTypeConfig(command.entity);
-    for (const input of [command.input, command.optimistic]) {
-      if (input) {
-        try {
-          const id = config?.getId(input);
-          if (id != null) {
-            ids.add(toEntityId(command.entity, id));
+    const { dependencies, edited, lists, readList, resolve } = this.mutationDependencies(
+      command,
+      previousRecords,
+      previousLists,
+    );
+    // Reads can still be waiting for their first cache write when an edit is
+    // queued. Use the same selection walk as save(), without flushing the cache.
+    const includeClaim = (id: string, claim: Iterable<string>) => {
+      const { paths } = dependencies.get(id)!;
+      const fields = this.client.getPersistenceTypes().get(parseEntityId(id).type)?.fields;
+      for (const path of claim) {
+        // Saving an unselected link without its destination would create a
+        // dangling reference on restart. Explicit links are handled above.
+        const descriptor = fields?.[path.split(/[.(]/, 1)[0]];
+        if (!descriptor || descriptor === 'scalar' || 'embedded' in descriptor) {
+          paths.add(path);
+        }
+      }
+    };
+    const replaced = new Set<string>();
+    if (!base && edited.size) {
+      for (const { fetchedAt, maxAge, request } of this.pendingRequests.values()) {
+        if (!maxAge || fetchedAt !== undefined) {
+          replaced.add(request.key);
+          replaced.add((await this.compactRequest(request)).key);
+        }
+        if (fetchedAt === undefined || fetchedAt + maxAge <= Date.now()) {
+          continue;
+        }
+        const { nodes } = await this.collect(request, 'network', edited);
+        for (const id of edited) {
+          const node = nodes.get(recordKey(id));
+          if (node) {
+            includeClaim(id, node.paths);
           }
-        } catch {
-          /* Creates can omit the ID. */
         }
-      }
-    }
-    const insertions = typeof command.insert === 'string' ? [] : command.insert;
-    const removals = command.remove ?? [];
-    for (const { node } of removals) {
-      ids.add(node);
-    }
-    const targets = [...insertions, ...removals];
-    for (const { list } of targets) {
-      if (!list.root) {
-        ids.add(list.owner);
-      }
-      // Pending members of an unloaded list have no owner-field references yet.
-      // Save their confirmed records as dependencies of this insertion too.
-      const state = this.client.store.readConfirmedList(list.key);
-      if (state?.unloaded) {
-        for (const { id } of getListEntries(state)) {
-          ids.add(id);
-        }
-      }
-    }
-    const lists = new Set([
-      ...previousLists.keys(),
-      ...(command.invalidate ?? []),
-      ...targets.map(({ list }) => list.key),
-      ...(typeof command.insert === 'string' && command.insert !== 'none'
-        ? this.client.getPersistenceRootLists(command.entity)
-        : []),
-    ]);
-    for (const id of ids) {
-      const owners = this.client.store.getPersistenceOwners(id);
-      for (const owner of owners.records) {
-        ids.add(owner);
-      }
-      for (const key of owners.lists) {
-        lists.add(key);
       }
     }
     const records: Array<readonly [string, AnyRecord]> = [];
     const coverage: Array<readonly [string, Array<string>]> = [];
     const stale: Array<readonly [string, ReadonlyArray<string>]> = [];
-    const visit = (value: unknown) => {
-      if (isNodeRef(value)) {
-        ids.add(getNodeRefId(value));
-      } else if (Array.isArray(value)) {
-        for (const item of value) {
-          visit(item);
-        }
-      } else if (value && typeof value === 'object') {
-        for (const item of Object.values(value)) {
-          visit(item);
-        }
-      }
-    };
-    for (const id of ids) {
+    for (const [id, entry] of dependencies) {
+      const { paths } = entry;
       if (this.skipRecord(id)) {
         continue;
       }
       const key = recordKey(id);
       const saved = previousRecords.get(id);
       const memory = this.client.readRemotePersistenceRecord(id);
-      const disk = memory || saved ? undefined : await this.node(key);
+      const disk = saved || (memory && !edited.has(id)) ? undefined : await this.liveNode(key);
       const before = saved
         ? {
             paths: [...(previousCoverage.get(id) ?? [])],
@@ -758,7 +908,7 @@ export class PersistenceCache {
             stale: previousStale.get(id),
           }
         : disk
-          ? (this.decodeCacheValue(disk.value) as RecordValue)
+          ? this.projectNode(disk)
           : undefined;
       const recovery = this.recoveryUpdates.get(key);
       const changed = this.pendingNodes.values.has(key);
@@ -784,34 +934,56 @@ export class PersistenceCache {
                 update.fields ? new Set(update.fields) : undefined,
               )
             : incoming)
-        : (before ?? memory);
+        : disk && before && memory
+          ? applyRecordUpdate(before, memory)
+          : (before ?? memory);
       if (value) {
-        records.push([id, value.record]);
-        coverage.push([id, value.paths]);
-        if (value.stale) {
-          stale.push([id, value.stale]);
+        resolve(id, entry, value);
+        const config = this.client.getPersistenceTypes().get(parseEntityId(id).type);
+        for (const path of getRefetchFields(config?.refetch)) {
+          paths.add(path);
         }
-        visit(value.record);
-        for (const [field, entry] of Object.entries(value.record)) {
-          if (Array.isArray(entry)) {
-            for (const [key] of this.client.store.getListsForField(id, field)) {
-              lists.add(key);
+        for (const path of previousCoverage.get(id) ?? []) {
+          paths.add(path);
+        }
+        if (disk && edited.has(id)) {
+          for (const [root, claim] of Object.entries(disk.claims)) {
+            if (!replaced.has(root)) {
+              includeClaim(id, claim.paths);
             }
           }
         }
       }
       await this.step();
     }
+    for (const [id, { paths, value }] of dependencies) {
+      if (!value) {
+        continue;
+      }
+      const kept = projectRecord(value, [...paths]);
+      records.push([id, kept.record]);
+      coverage.push([id, kept.paths]);
+      if (kept.stale) {
+        stale.push([id, kept.stale]);
+      }
+    }
     const listValues: Array<readonly [string, List]> = [];
     for (const key of lists) {
       if (this.client.isClientStateList(key)) {
         continue;
       }
-      const value = this.pendingNodes.values.has(listKey(key))
-        ? (this.pendingNodes.values.get(listKey(key)) as List | undefined)
-        : this.recoveryUpdates.has(listKey(key))
-          ? (this.recoveryUpdates.get(listKey(key))!.value as List | undefined)
-          : (previousLists.get(key) ?? this.client.store.readConfirmedList(key));
+      const storageKey = listKey(key);
+      let value = readList(key);
+      if (
+        !value &&
+        !this.pendingNodes.values.has(storageKey) &&
+        !this.recoveryUpdates.has(storageKey)
+      ) {
+        const disk = await this.node(storageKey);
+        if (disk) {
+          value = this.decodeCacheValue(disk.value) as List;
+        }
+      }
       if (value) {
         listValues.push([key, value]);
       }
@@ -1053,7 +1225,17 @@ export class PersistenceCache {
     });
   }
 
-  private async node(key: string, prefetched?: Map<string, unknown>): Promise<Node | undefined> {
+  private projectNode(node: Node) {
+    return projectRecord(
+      this.decodeCacheValue(node.value) as RecordValue,
+      Object.values(node.claims).flatMap((claim) => claim.paths),
+    );
+  }
+
+  private async liveNode(
+    key: string,
+    prefetched?: Map<string, unknown>,
+  ): Promise<Node | undefined> {
     const node = prefetched?.has(key)
       ? decodeStoredValue<Node>(prefetched.get(key))?.value
       : await this.read<Node>(this.nodeKey(key));
@@ -1064,20 +1246,23 @@ export class PersistenceCache {
     node.claims = Object.fromEntries(
       Object.entries(node.claims).filter(([, claim]) => claim.expiresAt > Date.now()),
     );
-    if (!Object.keys(node.claims).length) {
-      return;
-    }
-    if (key.startsWith('r:')) {
-      const paths = Object.values(node.claims).flatMap((claim) => claim.paths);
-      node.value = this.encodeCacheValue(
-        projectRecord(this.decodeCacheValue(node.value) as RecordValue, paths),
-      );
+    return Object.keys(node.claims).length ? node : undefined;
+  }
+
+  private async node(key: string, prefetched?: Map<string, unknown>) {
+    const node = await this.liveNode(key, prefetched);
+    if (node && key.startsWith('r:')) {
+      node.value = this.encodeCacheValue(this.projectNode(node));
     }
     return node;
   }
 
   /** Walk only the requested selection, yielding between small pieces of work. */
-  private async collect(request: RequestDescriptor, source: CollectionSource) {
+  private async collect(
+    request: RequestDescriptor,
+    source: CollectionSource,
+    focus?: ReadonlySet<string>,
+  ) {
     const readsMemory = source !== 'disk';
     const prefersNetworkResult = source === 'network';
     const nodes = new Map<string, { paths: Set<string>; value: unknown }>();
@@ -1222,6 +1407,7 @@ export class PersistenceCache {
         return;
       }
       nodes.set(listKey(key), { paths: new Set(), value: list });
+      const terminal = focus && !paths.some((path) => path.includes('.'));
       for (const id of [
         ...list.ids,
         ...(list.pendingBeforeIds ?? []),
@@ -1229,7 +1415,9 @@ export class PersistenceCache {
         ...(list.liveBeforeIds ?? []),
         ...(list.liveAfterIds ?? []),
       ]) {
-        queue.push({ id, paths, plan, prefix });
+        if (!terminal || focus.has(id)) {
+          queue.push({ id, paths, plan, prefix });
+        }
       }
     };
     // Saved requests and child IDs can still name memory-only types from another tab.
@@ -1288,6 +1476,9 @@ export class PersistenceCache {
     }
     for (let index = 0; index < queue.length; index++) {
       const { id, plan, prefix } = queue[index];
+      if (focus && !focus.has(id) && !queue[index].paths.some((path) => path.includes('.'))) {
+        continue;
+      }
       const { type } = parseEntityId(id);
       const config = this.excluded ? types.get(type) : this.client.getTypeConfig(type);
       if (!config || this.excluded?.has(type)) {
