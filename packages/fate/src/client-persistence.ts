@@ -3,6 +3,7 @@ import type { FateClient } from './client.ts';
 import { decodeHydrationValue, encodeHydrationValue } from './hydration.ts';
 import type { PersistenceAccount } from './persistence-account.ts';
 import type { PersistenceCache } from './persistence-cache.ts';
+import type { ClientMutationRun } from './persistence-types.ts';
 import {
   persistenceEntrySize,
   persistencePageSize,
@@ -717,40 +718,60 @@ export class ClientPersistence {
     return { changes, counts };
   }
 
-  mutate<T>(run: (commit: (apply: () => void) => Promise<void>) => Promise<T>) {
-    return this.storage.exclusive(this.storageKey, async () => {
-      // Read under the same lock as the write so read-modify-write actions see
-      // commits from other tabs even when the tab never got a notification.
+  async mutate<T>(run: ClientMutationRun<T>) {
+    const { result } = await this.storage.exclusive(this.storageKey, async () => {
+      // Keep ordinary read-modify-write actions serialized even across tabs.
       await this.load();
-      return run(async (apply) => {
-        const { changes, counts } = this.client.previewClientMutation(apply, (preview) =>
-          this.collectChanges(preview),
-        );
-        const dirty = this.dirtyReferences;
-        this.dirtyReferences = new Set();
-        if (!changes.records.size && !changes.lists.size && !changes.references.size) {
-          apply();
-          return;
-        }
-        try {
-          await this.write(changes);
-        } catch (error) {
-          for (const id of dirty) {
-            this.dirtyReferences.add(id);
-          }
-          throw error;
-        }
-        this.client.assertPersistenceActive();
-        try {
-          apply();
-        } finally {
-          applyEntries(this.saved.lists, changes.lists);
-          applyEntries(this.saved.records, changes.records);
-          applyEntries(this.saved.references, changes.references);
-          applyEntries(this.referenceCounts, counts);
-          this.client.restoreClientState(this.saved, emptySnapshot());
-        }
-      });
+      const remote = Promise.withResolvers<void>();
+      let released = false;
+      const result = run(
+        (apply) =>
+          released
+            ? this.storage.exclusive(this.storageKey, async () => {
+                await this.load();
+                return this.commit(apply);
+              })
+            : this.commit(apply),
+        () => {
+          released = true;
+          remote.resolve();
+        },
+      );
+      // Network calls can take arbitrarily long. Reconcile under a fresh lock
+      // before committing the staged writes, without rerunning the resolver.
+      await Promise.race([result, remote.promise]);
+      return { result };
     });
+    return result;
+  }
+
+  private async commit(apply: () => void) {
+    const { changes, counts } = this.client.previewClientMutation(apply, (preview) =>
+      this.collectChanges(preview),
+    );
+    const dirty = this.dirtyReferences;
+    this.dirtyReferences = new Set();
+    if (!changes.records.size && !changes.lists.size && !changes.references.size) {
+      apply();
+      return;
+    }
+    try {
+      await this.write(changes);
+    } catch (error) {
+      for (const id of dirty) {
+        this.dirtyReferences.add(id);
+      }
+      throw error;
+    }
+    this.client.assertPersistenceActive();
+    try {
+      apply();
+    } finally {
+      applyEntries(this.saved.lists, changes.lists);
+      applyEntries(this.saved.records, changes.records);
+      applyEntries(this.saved.references, changes.references);
+      applyEntries(this.referenceCounts, counts);
+      this.client.restoreClientState(this.saved, emptySnapshot());
+    }
   }
 }

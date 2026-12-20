@@ -38,7 +38,12 @@ import {
   type JournalEntry,
   type PendingJournalEntry,
 } from './persistence-journal.ts';
-import type { Persistence, PersistenceRuntime, PersistenceSnapshot } from './persistence-types.ts';
+import type {
+  ClientMutationRun,
+  Persistence,
+  PersistenceRuntime,
+  PersistenceSnapshot,
+} from './persistence-types.ts';
 import { persistencePageSize, yieldPersistenceTask } from './persistence-utils.ts';
 import {
   errorCodeFromStatus,
@@ -816,9 +821,7 @@ class Session implements PersistenceRuntime {
     return result;
   }
 
-  async mutateClient<T>(
-    run: (commit: (apply: () => void) => Promise<void>) => Promise<T>,
-  ): Promise<T> {
+  async mutateClient<T>(run: ClientMutationRun<T>): Promise<T> {
     await this.ready;
     this.assertConnected();
     return this.clientState.mutate(run);

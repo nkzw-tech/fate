@@ -1127,3 +1127,23 @@ test('erase clears client state without waiting for or accepting a late client c
     writer.persistence!.dispose();
   }
 });
+
+test('concurrent increments see the latest saved value even without tab notifications', async () => {
+  const { subscribe: _, ...storage } = memoryStorage();
+  const a = makeNoteClient(storage);
+  const b = makeNoteClient(storage);
+  try {
+    await Promise.all([a.persistence!.ready, b.persistence!.ready]);
+    await Promise.all([a.mutations.increment(), b.mutations.increment()]);
+    const c = makeNoteClient(storage);
+    try {
+      await c.persistence!.ready;
+      expect(c.store.read('Note:main')?.count).toBe(2);
+    } finally {
+      c.persistence!.dispose();
+    }
+  } finally {
+    a.persistence!.dispose();
+    b.persistence!.dispose();
+  }
+});

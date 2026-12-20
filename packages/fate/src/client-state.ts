@@ -40,10 +40,11 @@ import {
   type ViewCoverage,
 } from './view-coverage.ts';
 
+type WriteKind = 'create' | 'update' | 'nested' | 'remote';
 export type ClientStateWrite = { id: EntityId } & (
   | { append: { field: string; members: ReadonlySet<EntityId> } }
   | { remove: { field: string; members: ReadonlySet<EntityId> } }
-  | { data: AnyRecord | null; plan?: SelectionPlan; prefix?: string; remote?: boolean }
+  | { data: AnyRecord | null; kind?: WriteKind; plan?: SelectionPlan; prefix?: string }
 );
 
 export const recordPaths = (
@@ -781,7 +782,7 @@ export default class ClientState {
       type: string,
       id: string | number,
       value: AnyRecord,
-      remote = false,
+      kind: WriteKind,
       visiting = new WeakSet<AnyRecord>(),
       plan?: SelectionPlan,
       prefix?: string,
@@ -792,6 +793,7 @@ export default class ClientState {
         return ref;
       }
       visiting.add(value);
+      const remote = kind === 'remote';
       const previous = patches.get(entityId);
       const existing = this.client.store.confirmedRecord(entityId);
       const initial =
@@ -808,7 +810,7 @@ export default class ClientState {
       patches.set(entityId, { data });
       // Preserve each write's selection while the overlay uses normalized field keys.
       const write: AnyRecord = { __typename: type, id: storedId };
-      writes.push({ data: write, id: entityId, plan, prefix, remote });
+      writes.push({ data: write, id: entityId, kind, plan, prefix });
       const config = this.client.getTypeConfig(type);
       const fields = initial ? { ...initial, ...value } : value;
       for (const key of Object.keys(fields)) {
@@ -841,7 +843,7 @@ export default class ClientState {
           if (typeof childId !== 'string' && typeof childId !== 'number') {
             throw new Error(`fate: A related '${concrete}' record needs an id.`);
           }
-          return stage(concrete, childId, node, remote, visiting, plan, path);
+          return stage(concrete, childId, node, remote ? 'remote' : 'nested', visiting, plan, path);
         };
         const connection =
           descriptor &&
@@ -982,7 +984,7 @@ export default class ClientState {
           throw new Error(`fate: '${type}.${name}' is not a stored client field.`);
         }
       }
-      stage(type, id, data);
+      stage(type, id, data, create ? 'create' : 'update');
       return snapshot ? get(type, id) : undefined;
     };
     const changeList = (
@@ -1044,18 +1046,19 @@ export default class ClientState {
           : { id: owner, remove: { field, members: changed } },
       );
     };
-    const execute = () =>
+    const execute = (onRemote?: () => void) =>
       definition.resolve({
         input: definition.input ? definition.input.parse(input) : input,
         mutateRemote: async (name, remoteInput, options) => {
           assertActive();
+          onRemote?.();
           const { plan, result } = await executeRemoteMutation(name, remoteInput, options);
           assertActive();
           const type = this.client.getMutationEntity(name);
           if (type && type !== '__value__' && isRecord(result)) {
             const concrete = this.client.resolveEntityType(type, result);
             const id = this.client.getTypeConfig(concrete).getId(result);
-            stage(concrete, id, result, true, undefined, plan);
+            stage(concrete, id, result, 'remote', undefined, plan);
           }
           return result as any;
         },

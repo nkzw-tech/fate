@@ -575,7 +575,12 @@ export function prepareMutation(
   client: FateClient<any, any>,
   command: MutationCommand,
   config: TypeConfig | undefined,
-  options: { durable?: boolean; id?: string; updater?: RecordUpdater } = {},
+  options: {
+    durable?: boolean;
+    id?: string;
+    onRemote?: (() => void) | undefined;
+    updater?: RecordUpdater;
+  } = {},
 ) {
   const { delete: deleteRecord, entity, input, insert, key, optimistic, plan, remove } = command;
   const { durable, id: mutationId } = options;
@@ -828,7 +833,7 @@ export function prepareMutation(
     entityId: optimisticEntityId,
     execute: (identity?: MutationIdentity) =>
       local
-        ? local.execute()
+        ? local.execute(options.onRemote)
         : client.executeMutation(key, input, selection, { identity, mutationId, plan }),
     rollback: () => {
       try {
@@ -938,7 +943,10 @@ export function wrapMutation<
         if (client.persistence) {
           await client.withPersistenceLifecycle(() => waitForRestore(client.persistence!));
         }
-        const run = async (commit: (apply: () => void) => void | Promise<void>) => {
+        const run = async (
+          commit: (apply: () => void) => void | Promise<void>,
+          onRemote?: () => void,
+        ) => {
           client.assertPersistenceActive();
           // Preparation failures reject directly, as they did before persistence.
           const operation = prepareMutation(client, command, config, {
@@ -946,6 +954,7 @@ export function wrapMutation<
               !local && (updater || command.optimisticUpdater)
                 ? globalThis.crypto?.randomUUID?.()
                 : undefined,
+            onRemote,
             updater,
           });
           const performMutation = async () => {

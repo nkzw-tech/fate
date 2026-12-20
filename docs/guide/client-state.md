@@ -413,6 +413,8 @@ Use a stable `key` for each app or account. When we open the app again, fate res
 
 Before a saved mutation runs, fate reconciles changes made by other tabs under the same storage lock. Recent changes use a bounded revision history to load only affected entries. A new client, an older revision, or a schema migration uses a full restore. This also works when a suspended tab misses change notifications. Memory-only edits to unrelated fields remain local.
 
+Calling `mutateRemote` releases the lock so that other actions and tabs can keep saving while the server responds. Before committing, fate takes the lock again and loads intervening changes. Staged edits to different fields are preserved. If two actions assign the same field, the last commit wins. If another action has created a record with a staged new ID or deleted a record the mutation updates, the local commit fails. Keep read-modify-write operations such as a local counter increment in their own client mutation so the read and write stay under one lock.
+
 Saved client state survives remote cache expiration and `clearCache()`. Adding fields with defaults preserves existing values. For other changes to saved data, we can define a [migration](#migrations). Server fields still follow the ordinary [read cache lifetime](/guide/persistence#cache-lifetime).
 
 When a mutation changes client data, fate saves the changed objects and lists in a single transaction, including deletions. Views receive the confirmed state after the save succeeds. If saving fails, the mutation reports the error and keeps the previous confirmed state. We can still use optimistic updates to show a change while it is being saved.

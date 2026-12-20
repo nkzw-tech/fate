@@ -2868,18 +2868,18 @@ export class FateClient<
 
   /** @internal */
   persistClientMutation<T>(
-    run: (commit: (apply: () => void) => void | Promise<void>) => Promise<T>,
+    run: (commit: (apply: () => void) => void | Promise<void>, onRemote?: () => void) => Promise<T>,
     persistence: Pick<PromiseWithResolvers<void>, 'reject' | 'resolve'>,
   ) {
     if (!this.persistenceRuntime?.mutateClient) {
       persistence.reject(new Error('fate: This mutation is not persisted locally.'));
       return run((apply) => apply());
     }
-    return this.persistenceRuntime.mutateClient((commit) =>
+    return this.persistenceRuntime.mutateClient((commit, onRemote) =>
       run(async (apply) => {
         await commit(apply);
         persistence.resolve();
-      }),
+      }, onRemote),
     );
   }
 
@@ -3055,13 +3055,24 @@ export class FateClient<
         }
         continue;
       }
-      const { data, plan, prefix, remote } = operation;
+      const { data, kind, plan, prefix } = operation;
+      const remote = kind === 'remote';
       if (data === null) {
         deleted.add(entityId);
         continue;
       }
       // Preserve staged ordering: later replacements may recreate a deleted ID.
       flushDeleted();
+      // Another tab can have created or deleted the target during mutateRemote.
+      // Check staged operations in order, before persisting any part of the action.
+      if (this.store.isPreviewing) {
+        if (kind === 'create' && this.store.confirmedRecord(entityId)) {
+          throw new Error(`fate: Client record '${entityId}' already exists.`);
+        }
+        if (kind === 'update' && !this.store.confirmedRecord(entityId)) {
+          throw new Error(`fate: Cannot update missing client record '${entityId}'.`);
+        }
+      }
       // Repeated relationship replacements often include unchanged scalar leaves.
       // Compare at commit time: a resolver may have awaited while other writes landed.
       if (

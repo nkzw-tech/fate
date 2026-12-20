@@ -52,13 +52,19 @@ export interface PersistenceSession {
   subscribe(listener: () => void): () => void;
 }
 
+/** @internal */
+export type ClientMutationRun<T> = (
+  commit: (apply: () => void) => Promise<void>,
+  onRemote: () => void,
+) => Promise<T>;
+
 /** Contract used internally by fate to drive an attached persistence session. @internal */
 export interface PersistenceRuntime extends PersistenceSession {
   changed(change?: StoreChange): void;
   clientRecordCollected?(id: EntityId, record: AnyRecord | undefined): void;
   fetched(request: RequestDescriptor, options?: RequestPersistenceOptions): void;
   mutate(command: MutationCommand, onPersisted: () => void): Promise<unknown>;
-  mutateClient?<T>(run: (commit: (apply: () => void) => Promise<void>) => Promise<T>): Promise<T>;
+  mutateClient?<T>(run: ClientMutationRun<T>): Promise<T>;
   restoreRequest(request: RequestDescriptor): Promise<void>;
   /** @internal */
   used(request: RequestDescriptor, options?: RequestPersistenceOptions): void;
