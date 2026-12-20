@@ -10,6 +10,7 @@ type Note = { __typename: 'Note'; body: string; id: string; title: string };
 
 const NoteView = view<Note>()({ id: true, title: true });
 const NoteWithBody = view<Note>()({ body: defer(true), id: true, title: true });
+const NoteDetail = view<Note>()({ body: true, id: true, title: true });
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -125,6 +126,21 @@ for (const tab of ['the same tab', 'another tab'] as const) {
     expect((await read).note?.id).toBe('2');
   });
 }
+
+// Note 1 is on disk without its body, so there is nothing complete to restore.
+test.fails('a read of a new field on a saved record is sent during a save', async () => {
+  const { hold, storage, writing } = createHeldStorage();
+  const tab = await openTab(storage);
+  await requestNote(tab, '1');
+  await tab.persistence.flush();
+  hold();
+  await requestNote(tab, '2');
+  void tab.persistence.flush();
+  await vi.waitFor(() => expect(writing).toHaveBeenCalled());
+  tab.fetchById.mockClear();
+  void tab.client.request({ note: { id: '1', view: NoteDetail } }).catch(() => {});
+  await expectSent(tab, '1');
+});
 
 test('a deferred field is sent during a save', async () => {
   const reading = await readDuringSave('the same tab');
