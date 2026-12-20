@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
+import { mutation } from '../mutation.ts';
 import { readOptimisticField, withOptimisticSnapshot } from '../optimistic-snapshot.ts';
 import { createPersistence } from '../persistence.ts';
 import { clientRoot } from '../root.ts';
@@ -290,5 +291,42 @@ test('a partial embedded claim narrows broad coverage until the full field is sa
     expect(offline.store.read('Note:1')?.profile).toEqual(note.profile);
   } finally {
     offline.persistence!.dispose();
+  }
+});
+
+test('confirming an embedded leaf preserves a pending write to a sibling', async () => {
+  const storage = memoryStorage();
+  const roots = { note: clientRoot('Note') };
+  const mutations = { edit: mutation<ProfileNote, { id: string }, ProfileNote>('Note') };
+  const full = { note: { id: '1', view: view<ProfileNote>()({ id: true, profile: true }) } };
+  const first = createClient<[typeof roots, typeof mutations]>({
+    mutations,
+    persistence: createPersistence({ key: 'profile', online: () => true, storage }),
+    roots,
+    transport: {
+      fetchById: async () => [{ id: '1', profile: { bio: 'Old bio', name: 'Old name' } }],
+      mutateDurably: vi.fn().mockResolvedValue({ id: '1', profile: { bio: 'Confirmed bio' } }),
+    },
+    types: [{ fields: { profile: { embedded: 'Profile' } }, type: 'Note' }],
+  });
+  try {
+    await first.request(full);
+    await first.persistence!.flush();
+    first.write(
+      'Note',
+      { id: '1', profile: { bio: 'Old bio', name: 'New name' } },
+      new Set(['id', 'profile']),
+    );
+    await first.mutations.edit({ input: { id: '1' }, view: bioView });
+    await first.persistence!.flush();
+  } finally {
+    first.persistence!.dispose();
+  }
+  const next = openProfileClient(storage);
+  try {
+    await next.request(full);
+    expect(next.store.read('Note:1')?.profile).toEqual({ bio: 'Confirmed bio', name: 'New name' });
+  } finally {
+    next.persistence!.dispose();
   }
 });

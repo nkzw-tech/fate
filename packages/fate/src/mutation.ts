@@ -751,7 +751,7 @@ export function prepareMutation(
               client.writeMutationResult(
                 entity,
                 snapshot,
-                collectImplicitSelectedPaths(snapshot),
+                collectImplicitSelectedPaths(snapshot, durable),
                 plan,
                 position,
               );

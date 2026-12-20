@@ -2367,3 +2367,35 @@ test('a read finishing after its mounted observer leaves skips the buffer', asyn
   client.gc();
   expect(client.store.read(noteId)).toBeUndefined();
 });
+
+test.each([true, false])(
+  'a confirmation journals only its own fields (flushed=%s)',
+  async (flushed) => {
+    const app = setup({ online: () => true });
+    await app.session.ready;
+    app.client.write(
+      'Note',
+      { extra: 'Private field', id: '1', title: 'Original' },
+      new Set(['id', 'title', 'extra']),
+    );
+    if (flushed) {
+      await app.session.flush();
+    }
+    const writes: Array<string> = [];
+    const write = app.storage.writeBatch;
+    app.storage.writeBatch = async (entries) => {
+      for (const [key, value] of entries) {
+        if (key.includes('journal') && value) {
+          writes.push(JSON.stringify(value));
+        }
+      }
+      await write(entries);
+    };
+    await app.client.mutations.edit({
+      input: { id: '1', title: 'Saved' },
+      optimistic: { title: 'Saved' },
+    });
+    expect(writes.some((value) => value.includes('"confirmed"'))).toBe(true);
+    expect(writes.some((value) => value.includes('Private field'))).toBe(false);
+  },
+);

@@ -204,6 +204,17 @@ const projectRecord = (value: RecordValue, paths: Array<string>): RecordValue =>
 const isWithinPath = (path: string, field: string) =>
   path === field || path.startsWith(`${field}.`);
 
+// A changed revision carries its value even when it was unchanged in this tab.
+const patchPaths = (fields: Iterable<string>) => {
+  const paths = new Set(fields);
+  for (const field of paths) {
+    if (isOptimisticFieldKey(field)) {
+      paths.add(optimisticFieldPath(field));
+    }
+  }
+  return [...paths];
+};
+
 const patchRecord = (
   before: AnyRecord,
   after: AnyRecord,
@@ -212,17 +223,10 @@ const patchRecord = (
   prefix = '',
 ): AnyRecord => {
   if (!prefix) {
-    // A changed revision carries its value even when it was unchanged in this tab.
-    const paths = new Set(fields);
-    for (const field of fields) {
-      if (isOptimisticFieldKey(field)) {
-        paths.add(optimisticFieldPath(field));
-      }
-    }
     // Compare the two snapshots before merging: inherited metadata can otherwise
     // hide an older parent replacing a child, or an older child replacing a parent.
     fields = new Set(
-      [...paths].filter((path) => {
+      patchPaths(fields).filter((path) => {
         const field = isOptimisticFieldKey(path) ? optimisticFieldPath(path) : path;
         const incoming = readOptimisticField(after, field);
         return (
@@ -1162,15 +1166,44 @@ export class PersistenceCache {
     // Confirmed mutation writes belong to the receipt journal. Keeping a second
     // dirty copy here could replay them after another tab checkpoints the receipt.
     for (const [key, update] of changes) {
+      if (key.startsWith('r:') && update.fields && update.value) {
+        const fields = patchPaths(update.fields);
+        const value = update.value as RecordValue;
+        update.value = {
+          ...projectRecord(value, fields),
+          ...(value.invalidate && { invalidate: true }),
+        };
+        // Leave unrelated, unflushed reads in the normal cache pipeline. They
+        // are subject to their own retention policies, even on the same record.
+        const dirty = this.pendingNodes.recordFields.get(key) ?? value.paths;
+        const remaining = new Set<string>();
+        for (const path of dirty) {
+          if (fields.some((field) => isWithinPath(path, field))) {
+            continue;
+          }
+          if (fields.some((field) => isWithinPath(field, path))) {
+            // A pending whole-object write can include independent siblings.
+            for (const leaf of expandStalePaths(value.record, [path])) {
+              if (!fields.some((field) => pathsOverlap(leaf, field))) {
+                remaining.add(leaf);
+              }
+            }
+          } else {
+            remaining.add(path);
+          }
+        }
+        if (remaining.size) {
+          this.pendingNodes.recordFields.set(key, remaining);
+          continue;
+        }
+      }
       changes.set(key, {
-        fields: this.pendingNodes.recordFields.get(key)
-          ? [...this.pendingNodes.recordFields.get(key)!]
-          : undefined,
+        fields: update.fields,
         previousList: this.pendingNodes.listBases.has(key)
           ? this.pendingNodes.listBases.get(key)
           : update.previousList,
         referencesChanged: this.pendingNodes.referenceChanges.has(key),
-        value: this.pendingNodes.values.get(key),
+        value: update.value,
       });
       this.pendingNodes.values.delete(key);
       this.pendingNodes.recordFields.delete(key);
