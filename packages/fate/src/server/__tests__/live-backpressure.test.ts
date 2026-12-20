@@ -7,7 +7,7 @@ import { createLiveEventBus } from '../live.ts';
 import type { SourceDefinition } from '../source.ts';
 import { openLiveStream } from './fixtures/live.ts';
 
-const setup = async (iterable: boolean, connection: boolean, finite = false) => {
+const setup = async (iterable: boolean, connection: boolean, finite: boolean | 'error' = false) => {
   const postView = dataView<{ id: string; title: string }>('Post')({ id: true, title: true });
   const source: SourceDefinition = { id: 'id', view: postView };
   const bus = createLiveEventBus();
@@ -26,6 +26,9 @@ const setup = async (iterable: boolean, connection: boolean, finite = false) => 
                       yield [
                         { eventId: `event-${index}`, id: '1', type: 'update' as const },
                       ] as const;
+                      if (finite === 'error') {
+                        throw new Error('Iterator failed');
+                      }
                     }
                   },
                   async *subscribeConnection() {
@@ -170,5 +173,17 @@ test('does not allocate a live connection when the request aborts during context
   } finally {
     await response.body?.cancel();
     vi.useRealTimers();
+  }
+});
+
+test('iterator errors follow pending events even if the reader pauses', async () => {
+  const { control, reader } = await setup(true, false, 'error');
+  try {
+    const decode = new TextDecoder();
+    expect(decode.decode((await reader.read()).value)).toContain('event-1');
+    expect(decode.decode((await reader.read()).value)).toContain('event: error');
+    expect((await control([])).status).toBe(200);
+  } finally {
+    await reader.cancel();
   }
 });

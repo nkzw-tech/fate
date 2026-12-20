@@ -52,6 +52,12 @@ import type { SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveReadByIds, resolveSourcePage } from './executor.ts';
 import type { MutationIdempotency } from './idempotency-types.ts';
 import { createLiveAuthorization, type LiveAuthorization } from './live-authorization.ts';
+import {
+  createLiveScheduler,
+  type LiveQueue,
+  type LiveQueueItem,
+  type LiveServerSubscription,
+} from './live-scheduler.ts';
 import { parseLiveTopic, type LiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
@@ -295,6 +301,8 @@ type LiveConfig<Context> =
       /** Decide once for each subscription and resubscription. */
       authorize?: LiveAuthorization<Context> | undefined;
       bus: LiveEventBus;
+      /** Concurrent live event reads across native streams on this server. Defaults to 16. */
+      maxConcurrentReads?: number | undefined;
       /** Maximum number of simultaneous native streams on this server. */
       maxConnections?: number | undefined;
       maxQueueSize?: number | undefined;
@@ -307,15 +315,12 @@ type ContextOptions<AdapterContext> = {
   request: Request;
 };
 
-type LiveServerSubscription = {
-  completed?: true;
-  controller: AbortController;
-  pending: number;
-  unsubscribe?: () => void;
-};
-
-const abortSubscription = (subscription: LiveServerSubscription) => {
+const abortSubscription = <Context>(
+  connection: LiveConnection<Context>,
+  subscription: LiveServerSubscription,
+) => {
   subscription.controller.abort();
+  connection.queue?.cancel(subscription);
   subscription.unsubscribe?.();
 };
 
@@ -324,32 +329,11 @@ type LiveConnection<Context> = {
   closed: boolean;
   controller?: ReadableStreamDefaultController<Uint8Array>;
   ctx: Context;
-  draining?: boolean;
-  drainInterval?: ReturnType<typeof setInterval>;
-  drainTimeout?: ReturnType<typeof setTimeout>;
   heartbeat?: ReturnType<typeof setInterval>;
   id: string;
-  lastHeartbeat: number;
-  queue: Array<LiveQueueItem>;
-  queueHead: number;
+  queue?: LiveQueue;
   subscriptions: Map<string, LiveServerSubscription>;
 };
-
-type LiveQueueItem =
-  | {
-      event: LiveSourceEvent;
-      filter: ReturnType<typeof createLiveSelection>;
-      kind: 'entity';
-      operation: FateLiveSubscribeOperation;
-      source: SourceDefinition<AnyRecord>;
-      subscription: LiveServerSubscription;
-    }
-  | {
-      event: LiveConnectionSourceEvent;
-      kind: 'connection';
-      operation: FateLiveConnectionSubscribeOperation;
-      subscription: LiveServerSubscription;
-    };
 
 type WaitUntil = (promise: Promise<unknown>) => void;
 
@@ -571,31 +555,6 @@ const normalizeRootConfig = (root: RootConfig): { procedure?: string; view: Serv
 
 const rootProcedureName = (name: string, _root: RootConfig): string => {
   return name;
-};
-
-const compactLiveQueue = <Context>(connection: LiveConnection<Context>) => {
-  if (connection.queueHead === 0) {
-    return;
-  }
-
-  connection.queue = connection.queue.slice(connection.queueHead);
-  connection.queueHead = 0;
-};
-
-const getLiveQueueSize = <Context>(connection: LiveConnection<Context>) =>
-  connection.queue.length - connection.queueHead;
-
-const dequeueLiveItem = <Context>(connection: LiveConnection<Context>): LiveQueueItem | null => {
-  if (connection.queueHead >= connection.queue.length) {
-    compactLiveQueue(connection);
-    return null;
-  }
-
-  const item = connection.queue[connection.queueHead++]!;
-  if (connection.queueHead > 64 && connection.queueHead * 2 >= connection.queue.length) {
-    compactLiveQueue(connection);
-  }
-  return item;
 };
 
 const getWaitUntil = <AdapterContext>(adapterContext?: AdapterContext): WaitUntil | undefined => {
@@ -943,6 +902,7 @@ export function createFateServer<
   const {
     authorize,
     bus: liveBus,
+    maxConcurrentReads = 16,
     maxConnections = Number.MAX_SAFE_INTEGER,
     maxQueueSize,
     maxSubscriptions = 250,
@@ -950,6 +910,7 @@ export function createFateServer<
   for (const [name, limit] of Object.entries({
     ...complexity,
     maxBodyBytes,
+    maxConcurrentReads,
     maxConnections,
     maxIds,
     maxOperations,
@@ -1394,6 +1355,7 @@ export function createFateServer<
       >()
     : undefined;
 
+  const createQueue = createLiveScheduler(maxConcurrentReads);
   const liveConnections = new Map<string, LiveConnection<Context>>();
   const encoder = new TextEncoder();
 
@@ -1407,22 +1369,12 @@ export function createFateServer<
     liveConnections.delete(connectionId);
     for (const subscription of connection.subscriptions.values()) {
       try {
-        abortSubscription(subscription);
+        abortSubscription(connection, subscription);
       } catch {
         // A broken custom bus disposer must not strand the remaining listeners.
       }
     }
     connection.subscriptions.clear();
-    connection.queue = [];
-    connection.queueHead = 0;
-    if (connection.drainInterval) {
-      clearInterval(connection.drainInterval);
-      connection.drainInterval = undefined;
-    }
-    if (connection.drainTimeout) {
-      clearTimeout(connection.drainTimeout);
-      connection.drainTimeout = undefined;
-    }
     if (connection.heartbeat) {
       clearInterval(connection.heartbeat);
       connection.heartbeat = undefined;
@@ -1476,14 +1428,18 @@ export function createFateServer<
       return;
     }
 
-    if (getLiveQueueSize(connection) >= liveMaxQueueSize) {
+    const queue = (connection.queue ??= createQueue({
+      finish: (item) => finishLiveSubscription(connection, item.operation.id, item.subscription),
+      resolve: (item) => resolveLiveItem(connection, item),
+      send: (message, eventId) => sendLiveMessage(connection, message, eventId),
+      writable: () => !connection.closed && (connection.controller?.desiredSize ?? 0) > 0,
+    }));
+    if (queue.size >= liveMaxQueueSize) {
       cleanupLiveConnection(connection.id);
       return;
     }
 
-    item.subscription.pending++;
-    connection.queue.push(item);
-    scheduleLiveDrain(connection);
+    queue.add(item);
   };
 
   const finishLiveSubscription = (
@@ -1493,172 +1449,117 @@ export function createFateServer<
   ) => {
     if (
       subscription.completed &&
-      subscription.pending === 0 &&
+      !subscription.items?.size &&
       connection.subscriptions.get(id) === subscription
     ) {
       connection.subscriptions.delete(id);
     }
   };
 
-  const drainLiveConnection = async (connection: LiveConnection<Context>) => {
-    if (connection.closed || connection.draining) {
-      return;
-    }
-
-    connection.draining = true;
+  const resolveLiveItem = async (
+    connection: LiveConnection<Context>,
+    item: LiveQueueItem,
+  ): Promise<FateLiveMessage | undefined> => {
     try {
-      let item: LiveQueueItem | null;
-      while (
-        !connection.closed &&
-        (connection.controller?.desiredSize ?? 0) > 0 &&
-        (item = dequeueLiveItem(connection))
-      ) {
-        try {
-          if (
-            item.subscription.controller.signal.aborted ||
-            connection.subscriptions.get(item.operation.id) !== item.subscription
-          ) {
-            continue;
-          }
-
-          if (item.kind === 'entity') {
-            const { event, operation, source } = item;
-            const select = item.filter(event.changed);
-            if (select?.length === 0) {
-              continue;
-            }
-
-            const input = {
-              [aliasBudget]: createAliasBudget(),
-              maxPageSize,
-              select: select ?? operation.select,
-              selectionArgs: operation.selectionArgs,
-            };
-            const capture =
-              fieldErrors && operation.fieldErrors === true
-                ? sourceFailures(operation, report)
-                : undefined;
-            const data =
-              event.type === 'delete'
-                ? null
-                : await resolveLiveSourceData({
-                    ctx: connection.ctx,
-                    id: event.id,
-                    input: capture ? { ...input, fieldFailure: capture.fieldFailure } : input,
-                    registry: sources.registry,
-                    source,
-                  });
-
-            if (item.subscription.controller.signal.aborted) {
-              continue;
-            }
-            sendLiveMessage(
-              connection,
-              {
-                event: livePayload(
-                  event,
-                  capture ? capture.collect(data) : data,
-                  select ?? undefined,
-                ),
-                id: operation.id,
-                kind: 'next',
-              },
-              event.eventId,
-            );
-            continue;
-          }
-
-          const { event, operation } = item;
-          const root = rootLists.get(operation.procedure);
-          if ((root && 'views' in root) || ownerLists?.has(operation.procedure)) {
-            // Membership is decided by the list query in the subscriber's context.
-            sendLiveMessage(
-              connection,
-              { event: { type: 'invalidate' }, id: operation.id, kind: 'connection' },
-              event.eventId,
-            );
-            continue;
-          }
-          const nodeType = event.nodeType ?? operation.type;
-          const source = nodeType ? sourcesByType.get(nodeType) : null;
-          const capture =
-            fieldErrors && operation.fieldErrors === true
-              ? sourceFailures(operation, report)
-              : undefined;
-          const node =
-            event.type === 'deleteEdge' || event.type === 'invalidate'
-              ? null
-              : source
-                ? await resolveLiveSourceData({
-                    ctx: connection.ctx,
-                    id: event.id,
-                    input: {
-                      ...(capture && { fieldFailure: capture.fieldFailure }),
-                      [aliasBudget]: createAliasBudget(),
-                      maxPageSize,
-                      select: operation.select,
-                      selectionArgs: operation.selectionArgs,
-                    },
-                    registry: sources.registry,
-                    source,
-                  })
-                : null;
-
-          if (item.subscription.controller.signal.aborted) {
-            continue;
-          }
-          if (
-            event.type !== 'invalidate' &&
-            (!nodeType || (event.type !== 'deleteEdge' && node == null))
-          ) {
-            throw new FateRequestError(
-              'NOT_FOUND',
-              `No source registered for live connection node type '${nodeType}'.`,
-            );
-          }
-
-          sendLiveMessage(
-            connection,
-            {
-              event: liveConnectionPayload(event, capture ? capture.collect(node) : node),
-              id: operation.id,
-              kind: 'connection',
-            },
-            event.eventId,
-          );
-        } catch (error) {
-          if (!item.subscription.controller.signal.aborted) {
-            sendLiveMessage(connection, {
-              error: operationError(error, item.operation),
-              id: item.operation.id,
-              kind: 'error',
-            });
-          }
-        } finally {
-          item.subscription.pending--;
-          finishLiveSubscription(connection, item.operation.id, item.subscription);
+      if (item.kind === 'error') {
+        throw item.error;
+      }
+      if (item.kind === 'entity') {
+        const { event, operation, source } = item;
+        const select = item.filter(event.changed);
+        if (select?.length === 0) {
+          return;
         }
+
+        const input = {
+          [aliasBudget]: createAliasBudget(),
+          maxPageSize,
+          select: select ?? operation.select,
+          selectionArgs: operation.selectionArgs,
+        };
+        const capture =
+          fieldErrors && operation.fieldErrors === true
+            ? sourceFailures(operation, report)
+            : undefined;
+        const data =
+          event.type === 'delete'
+            ? null
+            : await resolveLiveSourceData({
+                ctx: connection.ctx,
+                id: event.id,
+                input: capture ? { ...input, fieldFailure: capture.fieldFailure } : input,
+                registry: sources.registry,
+                source,
+              });
+
+        if (item.subscription.controller.signal.aborted) {
+          return;
+        }
+        return {
+          event: livePayload(event, capture ? capture.collect(data) : data, select ?? undefined),
+          id: operation.id,
+          kind: 'next',
+        };
       }
 
-      const now = Date.now();
-      if (!connection.closed && now - connection.lastHeartbeat >= 25_000) {
-        connection.lastHeartbeat = now;
-        sendLiveComment(connection, 'heartbeat');
+      const { event, operation } = item;
+      const root = rootLists.get(operation.procedure);
+      if ((root && 'views' in root) || ownerLists?.has(operation.procedure)) {
+        // Membership is decided by the list query in the subscriber's context.
+        return { event: { type: 'invalidate' }, id: operation.id, kind: 'connection' };
       }
-    } finally {
-      connection.draining = false;
-    }
-  };
+      const nodeType = event.nodeType ?? operation.type;
+      const source = nodeType ? sourcesByType.get(nodeType) : null;
+      const capture =
+        fieldErrors && operation.fieldErrors === true
+          ? sourceFailures(operation, report)
+          : undefined;
+      const node =
+        event.type === 'deleteEdge' || event.type === 'invalidate'
+          ? null
+          : source
+            ? await resolveLiveSourceData({
+                ctx: connection.ctx,
+                id: event.id,
+                input: {
+                  ...(capture && { fieldFailure: capture.fieldFailure }),
+                  [aliasBudget]: createAliasBudget(),
+                  maxPageSize,
+                  select: operation.select,
+                  selectionArgs: operation.selectionArgs,
+                },
+                registry: sources.registry,
+                source,
+              })
+            : null;
 
-  const scheduleLiveDrain = (connection: LiveConnection<Context>) => {
-    if (connection.closed || connection.drainTimeout) {
-      return;
-    }
+      if (item.subscription.controller.signal.aborted) {
+        return;
+      }
+      if (
+        event.type !== 'invalidate' &&
+        (!nodeType || (event.type !== 'deleteEdge' && node == null))
+      ) {
+        throw new FateRequestError(
+          'NOT_FOUND',
+          `No source registered for live connection node type '${nodeType}'.`,
+        );
+      }
 
-    connection.drainTimeout = setTimeout(() => {
-      connection.drainTimeout = undefined;
-      void drainLiveConnection(connection);
-    }, 0);
+      return {
+        event: liveConnectionPayload(event, capture ? capture.collect(node) : node),
+        id: operation.id,
+        kind: 'connection',
+      };
+    } catch (error) {
+      if (!item.subscription.controller.signal.aborted) {
+        return {
+          error: operationError(error, item.operation),
+          id: item.operation.id,
+          kind: 'error',
+        };
+      }
+    }
   };
 
   const subscribeLiveOperation = (
@@ -1702,13 +1603,7 @@ export function createFateServer<
           enqueue(event);
         }
       } catch (error) {
-        if (!subscription.controller.signal.aborted) {
-          sendLiveMessage(connection, {
-            error: operationError(error, operation),
-            id: operation.id,
-            kind: 'error',
-          });
-        }
+        enqueueLiveItem(connection, { error, kind: 'error', operation, subscription });
       } finally {
         subscription.completed = true;
         finishLiveSubscription(connection, operation.id, subscription);
@@ -1724,6 +1619,7 @@ export function createFateServer<
     scopedOnly: boolean,
     waitUntil?: WaitUntil,
   ) => {
+    subscription.topic = liveConnectionTopic(operation.procedure, operation.args);
     const bus = liveBus!;
     const listen = scopedOnly ? bus.listenScopedConnection : bus.listenConnection;
     if (scopedOnly && !listen) {
@@ -1763,13 +1659,7 @@ export function createFateServer<
           enqueueLiveItem(connection, { event, kind: 'connection', operation, subscription });
         }
       } catch (error) {
-        if (!subscription.controller.signal.aborted) {
-          sendLiveMessage(connection, {
-            error: operationError(error, operation),
-            id: operation.id,
-            kind: 'error',
-          });
-        }
+        enqueueLiveItem(connection, { error, kind: 'error', operation, subscription });
       } finally {
         subscription.completed = true;
         finishLiveSubscription(connection, operation.id, subscription);
@@ -1809,7 +1699,7 @@ export function createFateServer<
           const previous = connection.subscriptions.get(id);
           if (previous) {
             connection.subscriptions.delete(id);
-            abortSubscription(previous);
+            abortSubscription(connection, previous);
           }
           if (operation.kind === 'unsubscribe') {
             return { data: null, id, ok: true };
@@ -1821,7 +1711,10 @@ export function createFateServer<
 
           // Reserve the ID before awaiting policy. A replacement, unsubscribe
           // or disconnect while authorization is pending must win.
-          subscription = { controller: new AbortController(), pending: 0 };
+          subscription = {
+            controller: new AbortController(),
+            nested: operation.select.some((path) => path.includes('.')),
+          };
           connection.subscriptions.set(id, subscription);
           const { signal } = subscription.controller;
           if (validateFields) {
@@ -1876,7 +1769,7 @@ export function createFateServer<
         } catch (error) {
           if (subscription && !subscription.controller.signal.aborted) {
             connection.subscriptions.delete(id);
-            abortSubscription(subscription);
+            abortSubscription(connection, subscription);
           }
           return { error: operationError(error, operation), id, ok: false };
         }
@@ -1954,10 +1847,7 @@ export function createFateServer<
         const stream = new ReadableStream<Uint8Array>({
           cancel: abortLive,
           pull() {
-            const connection = liveConnections.get(connectionId);
-            if (connection) {
-              void drainLiveConnection(connection);
-            }
+            liveConnections.get(connectionId)?.queue?.pull();
           },
           start(controller) {
             const connection: LiveConnection<Context> = {
@@ -1966,12 +1856,12 @@ export function createFateServer<
               controller,
               ctx,
               id: connectionId,
-              lastHeartbeat: Date.now(),
-              queue: [],
-              queueHead: 0,
               subscriptions: new Map(),
             };
-            connection.drainInterval = setInterval(() => void drainLiveConnection(connection), 100);
+            connection.heartbeat = setInterval(
+              () => sendLiveComment(connection, 'heartbeat'),
+              25_000,
+            );
             liveConnections.set(connectionId, connection);
             controller.enqueue(encoder.encode(`event: ready\ndata: ${connectionId}\n\n`));
           },

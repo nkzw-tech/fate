@@ -15,7 +15,7 @@ const viewerSource: SourceDefinition<Viewer> = { id: 'id', view: viewerView };
 
 const createServer = (
   limits: { maxBodyBytes?: number; maxIds?: number; maxOperations?: number } = {},
-  live: { maxConnections?: number; maxSubscriptions?: number } = {},
+  live: { maxConcurrentReads?: number; maxConnections?: number; maxSubscriptions?: number } = {},
 ) => {
   const resolve = vi.fn(() => ({ __typename: 'Viewer' as const, id: 'v1' }));
   const context = vi.fn(() => ({}));
@@ -225,6 +225,7 @@ test.each([0, -1, 1.5, Infinity, Number.NaN])('rejects invalid limits (%s)', (li
   expect(() => createServer({ maxIds: limit })).toThrow('maxIds');
   expect(() => createServer({ maxOperations: limit })).toThrow('maxOperations');
   expect(() => createServer({}, { maxConnections: limit })).toThrow('maxConnections');
+  expect(() => createServer({}, { maxConcurrentReads: limit })).toThrow('maxConcurrentReads');
   expect(() => createServer({}, { maxSubscriptions: limit })).toThrow('maxSubscriptions');
 });
 
