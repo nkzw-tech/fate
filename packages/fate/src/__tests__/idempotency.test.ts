@@ -23,7 +23,7 @@ afterEach(() => {
 const setup = (
   enabled = true,
   options: Omit<Parameters<typeof createMutationIdempotency>[0], 'scope' | 'store'> = {},
-  complexity?: number,
+  complexity?: number | { breadth?: number; complexity: number; depth?: number },
 ) => {
   const db = new DatabaseSync(':memory:');
   databases.push(db);
@@ -80,7 +80,7 @@ const setup = (
     store,
   });
   const server = createFateServer({
-    complexity: complexity ? { complexity } : undefined,
+    complexity: typeof complexity === 'number' ? { complexity } : complexity,
     context: () => ({ db, scope: 'account:1' }),
     idempotency: enabled ? idempotency : undefined,
     mutations: { increment: { resolve, type: 'Counter' } },
@@ -98,7 +98,7 @@ const setup = (
   const transport = createHTTPTransport<{
     mutations: { increment: { input: { fail?: boolean }; output: { id: string; value: number } } };
   }>({ fetch, url: 'http://fate.test/' });
-  return { db, fetch, resolve, transport };
+  return { db, fetch, resolve, store, transport };
 };
 const identity = { id: 'logical-mutation-1', scope: 'account:1' };
 
@@ -547,4 +547,58 @@ test('invalid receipt keys fail at setup instead of falling back to unkeyed rece
   ]) {
     expect(() => setup(true, { receiptKeys })).toThrow(/receiptKeys/);
   }
+});
+
+test('durable retries recover a saved result above the execution budget, without admitting a miss', async () => {
+  const original = setup();
+  const select = new Set(['value', 'id']);
+  const result = await original.transport.mutateDurably!('increment', {}, select, identity);
+  const { db, resolve, store, transport } = setup(true, {}, 2);
+  seedReceipt(db, savedReceipt(original.db));
+  const lookup = vi.spyOn(store, 'transaction');
+  const send = (mutation: MutationIdentity) =>
+    transport.mutateDurably!('increment', {}, select, mutation);
+  await expect(send(identity)).resolves.toEqual(result);
+  await expect(send({ ...identity, replayOnly: true })).resolves.toEqual(result);
+  await expect(send({ ...identity, id: 'new' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  await expect(send({ ...identity, id: 'new', replayOnly: true })).rejects.toMatchObject({
+    code: 'NOT_FOUND',
+  });
+  expect(lookup).toHaveBeenCalledTimes(4);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT COUNT(*) AS count FROM receipts').get()!.count).toBe(1);
+});
+
+test.each([{ breadth: 1 }, { depth: 1 }])(
+  'retains structural limits before receipt lookup with %o',
+  async (limits) => {
+    const { store, transport } = setup(true, {}, { ...limits, complexity: 1 });
+    const lookup = vi.spyOn(store, 'transaction');
+    await expect(
+      transport.mutateDurably!('increment', {}, new Set(['value']), identity),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(lookup).not.toHaveBeenCalled();
+  },
+);
+
+test('batch complexity includes every outstanding write and returns completed receipts in order', async () => {
+  const { db, resolve, transport } = setup(true, {}, 2);
+  const select = new Set(['value']);
+  const send = (id: string) =>
+    transport.mutateDurably!('increment', {}, select, { ...identity, id });
+  const saved = await send('saved');
+  const batch = await Promise.allSettled([
+    send('new'),
+    send('saved'),
+    transport.mutate!('increment', {}, select),
+  ]);
+  const rejected = { reason: { code: 'BAD_REQUEST' }, status: 'rejected' };
+  expect(batch).toMatchObject([rejected, { status: 'fulfilled', value: saved }, rejected]);
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(db.prepare('SELECT COUNT(*) AS count FROM receipts').get()!.count).toBe(1);
+  await expect(Promise.all([send('new'), send('saved')])).resolves.toEqual([
+    { id: 'counter', value: 2 },
+    saved,
+  ]);
+  expect(resolve).toHaveBeenCalledTimes(2);
 });

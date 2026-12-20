@@ -240,42 +240,49 @@ test('page limits require a known result view without exposing it by ID', () => 
   ).toThrow(/registered mutation result view for 'User'/);
 });
 
-test('replay keeps the original selection even if the limit changed', async () => {
-  const resolve = vi.fn();
-  const server = createFateServer({
-    idempotency: {
-      async execute<Result>({ selectionArgs }: MutationIdempotencyOptions<unknown, Result>) {
-        expect(selectionArgs).toEqual({ posts: { first: 5 } });
-        return { id: 'previous' } as Result;
+test.each([
+  ['posts.id', undefined],
+  ['postIds', { breadth: 2, complexity: 2, depth: 2 }],
+] as const)(
+  'replay keeps the original selection for %s when limits change',
+  async (path, complexity) => {
+    const resolve = vi.fn();
+    const server = createFateServer({
+      complexity,
+      idempotency: {
+        async execute<Result>({ selectionArgs }: MutationIdempotencyOptions<unknown, Result>) {
+          expect(selectionArgs).toEqual({ posts: { first: 5 } });
+          return { id: 'previous' } as Result;
+        },
       },
-    },
-    maxPageSize: 2,
-    mutations: { save: { resolve, type: 'User' } },
-    roots: {},
-    sources,
-  });
-  const response = await server.handleRequest(
-    new Request('http://local/fate', {
-      body: JSON.stringify({
-        operations: [
-          {
-            id: '1',
-            kind: 'mutation',
-            mutation: { id: 'save-1', scope: 'me' },
-            name: 'save',
-            select: ['posts.id'],
-            selectionArgs: { posts: { first: 5 } },
-          },
-        ],
-        version: 4,
+      maxPageSize: 2,
+      mutations: { save: { resolve, type: 'User' } },
+      roots: {},
+      sources,
+    });
+    const response = await server.handleRequest(
+      new Request('http://local/fate', {
+        body: JSON.stringify({
+          operations: [
+            {
+              id: '1',
+              kind: 'mutation',
+              mutation: { id: 'save-1', scope: 'me' },
+              name: 'save',
+              select: [path],
+              selectionArgs: { posts: { first: 5 } },
+            },
+          ],
+          version: 4,
+        }),
+        headers: { 'content-type': 'application/json' },
+        method: 'POST',
       }),
-      headers: { 'content-type': 'application/json' },
-      method: 'POST',
-    }),
-  );
-  expect(await response.json()).toMatchObject({ results: [{ data: { id: 'previous' } }] });
-  expect(resolve).not.toHaveBeenCalled();
-});
+    );
+    expect(await response.json()).toMatchObject({ results: [{ data: { id: 'previous' } }] });
+    expect(resolve).not.toHaveBeenCalled();
+  },
+);
 
 test('a result-only view uses the same page default in cost and execution', async () => {
   const over = setup(4, ['posts.id'], false);

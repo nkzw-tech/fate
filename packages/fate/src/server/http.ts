@@ -1220,6 +1220,9 @@ export function createFateServer<
       // Validate only on execution. A durable retry can replay an existing
       // receipt even if the configured page limit has changed since the write.
       const resolve = async (context: Context) => {
+        if (operation.mutation?.replayOnly) {
+          throw new FateRequestError('NOT_FOUND', 'Mutation receipt was not found.');
+        }
         const selectionArgs =
           maxPageSize === undefined && !validateFields
             ? operation.selectionArgs
@@ -1351,6 +1354,51 @@ export function createFateServer<
     }
   };
   const checkComplexity = complexity && createComplexityCheck(complexity, maxPageSize, rootFor);
+
+  // A changed cost estimate must not hide a committed result. Only probe
+  // receipts on overflow, after the usual request and structural limits.
+  const recoverBatch = async (
+    operations: Array<FateOperation>,
+    ctx: Context,
+    overflow: FateRequestError,
+  ) => {
+    const results = await Promise.all(
+      operations.map(async (operation) => {
+        const { mutation } = operation;
+        if (!mutation) {
+          return;
+        }
+        const result = await executeOperation(
+          { ...operation, mutation: { ...mutation, replayOnly: true } },
+          ctx,
+        );
+        if (result.ok || mutation.replayOnly || result.error.code !== 'NOT_FOUND') {
+          return result;
+        }
+      }),
+    );
+    if (!results.some(Boolean)) {
+      throw overflow;
+    }
+    // Never hold one receipt lock while acquiring another. A miss that fits
+    // the remaining budget rechecks its receipt in the write transaction.
+    try {
+      checkComplexity!(operations.filter((_, index) => !results[index]));
+    } catch (error) {
+      if (!(error instanceof FateRequestError)) {
+        throw error;
+      }
+      return operations.map(
+        (operation, index) =>
+          results[index] ?? {
+            error: operationError(error, operation),
+            id: operation.id,
+            ok: false as const,
+          },
+      );
+    }
+    return results;
+  };
 
   const policy =
     authorize && nested
@@ -1990,14 +2038,35 @@ export function createFateServer<
           await parseJSON(request, maxBodyBytes, maxOperations),
           maxIds,
         );
-        checkComplexity?.(body.operations);
+        let overflow: FateRequestError | undefined;
+        try {
+          checkComplexity?.(body.operations);
+        } catch (error) {
+          if (
+            !(error instanceof FateRequestError) ||
+            !idempotency ||
+            !complexity?.complexity ||
+            !body.operations.some((op) => op.mutation)
+          ) {
+            throw error;
+          }
+          const { breadth, depth } = complexity;
+          if (breadth || depth) {
+            createComplexityCheck({ breadth, depth }, maxPageSize, rootFor)(body.operations);
+          }
+          overflow = error;
+        }
         const ctx = await getContext(request, adapterContext);
+        const receipts = overflow ? await recoverBatch(body.operations, ctx, overflow) : undefined;
         const scope = !body.operations.some((op) => op.kind === 'mutation')
           ? { batchByIds: body.operations.length > 1, ctx, registry: sources.registry }
           : undefined;
         const results = await Promise.all(
-          body.operations.map(async (operation) =>
-            operationResult(operation, await executeOperation(operation, ctx, scope)),
+          body.operations.map(async (operation, index) =>
+            operationResult(
+              operation,
+              receipts?.[index] ?? (await executeOperation(operation, ctx, scope)),
+            ),
           ),
         );
 
