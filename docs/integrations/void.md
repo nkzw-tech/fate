@@ -404,6 +404,8 @@ export const fateServer = createFateServer({
 
 `scope` must return exactly the client's persistence key for the signed-in user. If you pass a custom `key` to `VoidFateClient`, return the same value here. The server rejects mutations from any other scope.
 
+`createVoidMutationIdempotency` uses SHA-256 for new receipt fingerprints by default. To use HMAC-SHA-256, pass [`receiptKeys`](/guide/persistence#receipt-fingerprints) alongside `db`, `scope` and `table`. The same option works with all three databases.
+
 ### PostgreSQL and MySQL
 
 On PostgreSQL and MySQL, each durable mutation runs in a database transaction with its receipt. A retry waits for the first attempt to finish and then returns its saved result, and a mutation that throws leaves no changes behind.

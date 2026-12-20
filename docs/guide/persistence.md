@@ -251,6 +251,28 @@ Your app supplies the database and receipt helpers. Lock each `(scope, id)` acro
 
 Keep receipts for as long as an offline client might retry. For mutations with an expiry, we can clean up their receipts as described in [Receipt Retention](#receipt-retention). For effects outside the database, such as payments or emails, use the destination's idempotency support and a transactional outbox.
 
+### Receipt fingerprints
+
+For each durable mutation, fate stores a fingerprint of the request and the original result. A retry with the same scope, mutation ID, input and selection gets that result back, even if the record has changed since the write. Reusing the ID for a different request fails.
+
+By default, fate uses SHA-256. No secret is required. To prevent someone with only a database copy from checking guesses against the fingerprint, pass `receiptKeys` to `createMutationIdempotency` or [`createVoidMutationIdempotency`](/integrations/void#server). This switches new receipts to HMAC-SHA-256.
+
+```ts
+const idempotency = createMutationIdempotency({
+  receiptKeys: [{ id: 'v1', key: config.receiptKey }],
+  scope: (ctx) => `workspace:${ctx.workspace.id}:user:${ctx.user.id}`,
+  store,
+});
+```
+
+Generate a dedicated random secret, for example with `openssl rand -hex 32`. Keep it outside the database and share it across server instances. fate only uses keys you pass explicitly. Omit `receiptKeys` to use SHA-256. An empty list, duplicate IDs or secrets shorter than 32 UTF-8 bytes fail at setup.
+
+**The result remains readable, and the offline queue stores the input on the device.** Keep passwords, tokens and other secrets out of durable mutations. Use [`durableMutations`](#choosing-which-mutations-to-save) to list only operations safe to save, or send an individual call with `persist: false`.
+
+#### Rotating keys
+
+Give every new secret a new ID using letters, digits, dots, dashes or underscores. A changed secret under the same ID looks like a different request. The first key signs new receipts. For a rolling rotation, add the new key second on every server, then move it first. Keep previous keys while their receipts can still be retried. If a key is unavailable, fate returns a retryable server error without running the mutation again.
+
 ## Receipt Retention
 
 Let's say a user likes a post, but closes the app before receiving the server response. When they return, fate retries the mutation with the same ID. The server reads its saved receipt and returns the result without adding another like.
@@ -276,6 +298,10 @@ For our like button, the server may have applied the like before the user closed
 When the receipt and database changes share a transaction, the server applies each mutation ID at most once within its lifetime. A mutation can still expire before reaching the server. Effects outside that transaction need their own idempotency support.
 
 ### Existing Receipts
+
+Upgrade all servers sharing a receipt store together. Older servers cannot replay the new fingerprints. No database migration or client update is required for this change. Treat the store's `fingerprint` string as opaque.
+
+fate can replay receipts saved before fingerprinting changed, including after you enable `receiptKeys`. Upgrading leaves existing rows untouched. Older receipts can still contain the original input until you prune them. Deleting a receipt early can let a retry repeat the write.
 
 Older mutation IDs have no expiry. `createMutationIdempotency` accepts them by default, so their receipts need to stay saved. After retiring older clients, set `allowLegacyIdentities: false` to reject these mutations with the same expiry error. Once all server instances use that setting, their receipts can be deleted too.
 

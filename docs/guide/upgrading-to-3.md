@@ -91,3 +91,7 @@ Vite leaves `.fate/client.d.ts` untouched. If an early generator created this fi
 1. Let pending offline mutations finish against the old server before switching clients. Keep their receipts and avoid clearing the mutation journal.
 2. Upgrade all fate packages and regenerate the client with `fate generate`. Rebuild the browser and SSR bundles together. Discard old SSR snapshots. The built-in persistence layer invalidates the old read cache automatically.
 3. Switch clients and servers together or use a new endpoint for 3.0 while older clients finish on the old endpoint. The new native server rejects 2.x requests before running resolvers. Old native servers also reject the new requests. Refresh open tabs and reconnect live subscriptions.
+
+### Upgrading durable mutation servers
+
+If you're upgrading from 3.2.1 or earlier to a version with [receipt fingerprints](/guide/persistence#receipt-fingerprints), upgrade every server sharing the receipt table together. Keep [existing receipts](/guide/persistence#existing-receipts) so retries can recover completed writes. New receipts use SHA-256 automatically. You can opt into HMAC-SHA-256 with `receiptKeys` without changing the schema or the client.

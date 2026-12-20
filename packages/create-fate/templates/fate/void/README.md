@@ -60,6 +60,8 @@ Migrations install the schema without demo accounts. Keep `db:seed` local. To cr
 
 Better Auth accepts public email registration by default, even without a sign-up form. To keep registration private, set `emailAndPassword.disableSignUp` to `true` in `auth.ts`.
 
+If you enable durable mutations, consider passing a dedicated server secret in [`receiptKeys`](https://fate.technology/guide/persistence#receipt-fingerprints) to `createVoidMutationIdempotency`. Keep passwords and tokens out of the offline queue.
+
 Deploy directly to your own Cloudflare account:
 
 ```sh
