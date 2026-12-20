@@ -1,7 +1,7 @@
 import type { FieldError } from './error-boundary.ts';
 import { readErrorResponse } from './error-response.ts';
 import { getPartial, isFieldError, partialError } from './field-errors.ts';
-import { liveRetry } from './live-retry.ts';
+import { liveRetry, isTransientStatus } from './live-retry.ts';
 import { createLiveSelection } from './liveSelection.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
 import type {
@@ -256,12 +256,12 @@ const isLiveRefusal = (error: unknown) =>
 
 const liveRefusal = { code: 'FORBIDDEN', message: 'Live subscription refused.' } as const;
 
-const reportRegistrationFailure = (
+const registrationError = (
   subscription: LiveSubscription,
   { code, issues, message }: FateProtocolError = liveRefusal,
 ) => {
   const ErrorType = 'onData' in subscription.handlers ? FateEntityError : FateLiveListError;
-  reportSubscriptionError(subscription, new ErrorType(code, message, { issues }));
+  return new ErrorType(code, message, { issues });
 };
 
 const notifyLiveData = (
@@ -702,7 +702,7 @@ export function createHTTPTransport<
           if (!isLiveRefusal(error)) {
             reportSubscriptionError(subscription, error);
           } else if (id === liveId) {
-            reportRegistrationFailure(subscription);
+            reportSubscriptionError(subscription, registrationError(subscription));
           }
         };
         let refused = false;
@@ -746,10 +746,8 @@ export function createHTTPTransport<
       }
 
       let connectionId: string | undefined;
-      const operations = new Map<
-        string,
-        FateLiveConnectionSubscribeOperation | FateLiveSubscribeOperation
-      >();
+      type Registration = FateLiveConnectionSubscribeOperation | FateLiveSubscribeOperation;
+      const operations = new Map<string, Registration>();
       const lastEventIds = new Map<string, string>();
       const registering = new Map<string, number>();
       const cleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -757,7 +755,7 @@ export function createHTTPTransport<
       // Closing the stream ends all of its subscriptions on the server, which
       // then rejects requests for this connection.
       let closed = false;
-      let opened = false;
+      let resuming = false;
       const sourceUrl = new URL(
         liveEndpointUrl,
         typeof globalThis.location === 'object' ? globalThis.location.href : 'http://local',
@@ -772,14 +770,31 @@ export function createHTTPTransport<
         clearTimeout(cleanupTimers.get(id));
         cleanupTimers.delete(id);
       };
-      const additions = new Map<string, FateLiveControlOperation>();
+      const additions = new Map<string, Registration>();
       let removals: Array<FateLiveControlOperation> = [];
       let scheduled = false;
+      const failed = new Set<string>();
+      const resume = (operation: Registration) => ({
+        ...operation,
+        lastEventId: lastEventIds.get(operation.id),
+        resume: true as const,
+      });
       const retries = liveRetry(() => {
-        source = openSource();
+        if (!source) {
+          source = openSource();
+        } else {
+          for (const id of failed) {
+            const operation = operations.get(id);
+            if (operation) {
+              stage(resume(operation));
+            }
+          }
+          failed.clear();
+        }
       }, liveRetryMs);
       const resetControl = () => {
         retries.cancel();
+        failed.clear();
         additions.clear();
         removals.length = 0;
         controlController.abort();
@@ -790,6 +805,39 @@ export function createHTTPTransport<
         }
       };
 
+      const refuse = (
+        id: string,
+        subscription: LiveSubscription,
+        error: unknown,
+        release = false,
+      ) => {
+        registering.delete(id);
+        if (detach(id) && release) {
+          // The previous POST may have reached the server before its response was lost.
+          stage({ id, kind: 'unsubscribe' });
+        }
+        try {
+          reportSubscriptionError(subscription, error);
+        } finally {
+          subscription.handlers.onClose?.();
+        }
+      };
+      const retryRegistration = (id: string) => {
+        if (operations.has(id)) {
+          failed.add(id);
+          retries.schedule();
+        }
+      };
+      const reconnect = () => {
+        connectionId = undefined;
+        resetControl();
+        const previous = source;
+        source = undefined;
+        previous?.close();
+        // A failed initial open can also leave a gap since the original read.
+        resuming = true;
+        retries.schedule();
+      };
       const control = async (controlOperations: Array<FateLiveControlOperation>) => {
         if (closed || !connectionId) {
           return;
@@ -857,28 +905,10 @@ export function createHTTPTransport<
             ]);
             return;
           }
-          let results: FateProtocolResponse['results'];
-          if (response.ok) {
-            results = assertProtocolResponse(await abortable(response.json(), signal)).results;
-          } else {
-            const error = await abortable(responseError(response), signal);
-            // Only a single registration can be attributed to one subscription.
-            if (
-              activeOperations.length !== 1 ||
-              !registrations.size ||
-              (response.status !== 400 && response.status !== 413)
-            ) {
-              throw error;
-            }
-            results = [
-              {
-                error: { code: 'BAD_REQUEST', message: error.message },
-                id: activeOperations[0].id,
-                ok: false,
-              },
-            ];
+          if (!response.ok) {
+            throw await abortable(responseError(response), signal);
           }
-
+          const { results } = assertProtocolResponse(await abortable(response.json(), signal));
           for (const result of results) {
             if (!isCurrentConnection() || !registrations.has(result.id)) {
               continue;
@@ -888,18 +918,14 @@ export function createHTTPTransport<
               continue;
             }
             if (!result.ok) {
-              if (result.error.code === 'BAD_REQUEST') {
-                // A rejected registration has no server listener to remove.
-                // Retrying it on reconnect could displace an active view.
-                registering.delete(result.id);
-                detach(result.id);
-                try {
-                  reportRegistrationFailure(subscription, result.error);
-                } finally {
-                  subscription.handlers.onClose?.();
-                }
+              if (result.error.code !== 'INTERNAL_ERROR' && result.error.code !== 'UNAUTHORIZED') {
+                refuse(result.id, subscription, registrationError(subscription, result.error));
               } else {
-                reportRegistrationFailure(subscription, result.error);
+                retryRegistration(result.id);
+                reportSubscriptionError(
+                  subscription,
+                  registrationError(subscription, result.error),
+                );
               }
             } else if (isRecord(result.data) && result.data.missed === true) {
               // Native events already contain data. Only allocate a queue on a gap.
@@ -915,7 +941,35 @@ export function createHTTPTransport<
           // Requests already in flight can fail after shutdown; their errors
           // must not reach subscriptions on a replacement connection.
           if (isCurrentConnection()) {
-            throw error;
+            const missing = error instanceof FateHTTPError && error.status === 404;
+            const terminal =
+              error instanceof FateHTTPError && !missing && !isTransientStatus(error.status);
+            const released = controlOperations.some(({ kind }) => kind === 'unsubscribe');
+            // Report only to the failed batch. Rethrowing through a split
+            // registration would retry its successful siblings too.
+            if (!missing) {
+              for (const operation of controlOperations) {
+                if (operation.kind === 'unsubscribe') {
+                  continue;
+                }
+                const { id } = operation;
+                const subscription = liveSubscriptions.get(id);
+                if (!subscription) {
+                  continue;
+                }
+                if (terminal) {
+                  refuse(id, subscription, error, operation.resume);
+                } else if (!released) {
+                  retryRegistration(id);
+                  reportSubscriptionError(subscription, error);
+                }
+              }
+            }
+            if (isCurrentConnection() && (missing || released)) {
+              // An uncertain release can leave a server slot occupied.
+              reconnect();
+              reportError(error);
+            }
           }
         } finally {
           for (const id of signal.aborted ? [] : (registrations ?? [])) {
@@ -963,9 +1017,13 @@ export function createHTTPTransport<
           return;
         }
         if (operation.kind === 'unsubscribe') {
-          // An unsent registration never occupied a server slot.
-          if (additions.delete(operation.id)) {
-            return;
+          // An unsent first registration never occupied a server slot.
+          const pending = additions.get(operation.id);
+          if (pending) {
+            additions.delete(operation.id);
+            if (!pending.resume) {
+              return;
+            }
           }
           removals.push(operation);
         } else {
@@ -977,24 +1035,13 @@ export function createHTTPTransport<
         }
       };
       const handleReady = (id: string) => {
-        if (opened) {
+        if (resuming) {
           resetControl();
         }
         connectionId = id;
-        if (!opened) {
-          opened = true;
-          void control([...operations.values()]).catch(reportError);
-          return;
-        }
-
-        const resubscribe = Array.from(operations.values(), (operation) => ({
-          ...operation,
-          lastEventId: lastEventIds.get(operation.id),
-          resume: true as const,
-        }));
-        if (resubscribe.length > 0) {
-          void control(resubscribe).catch(reportError);
-        }
+        const batch = resuming ? Array.from(operations.values(), resume) : [...operations.values()];
+        resuming = true;
+        void control(batch).catch(reportError);
       };
       const receive = (data: string, lastEventId?: string) => {
         const message = JSON.parse(data) as FateLiveMessage;
@@ -1026,7 +1073,7 @@ export function createHTTPTransport<
       const stop = (error: unknown) => {
         closed = true;
         resetControl();
-        source.close();
+        source?.close();
         nativeLiveClient = undefined;
         const subscriptions = [...liveSubscriptions.values()];
         liveSubscriptions.clear();
@@ -1059,18 +1106,11 @@ export function createHTTPTransport<
             if (controller.signal.aborted) {
               return;
             }
-            if (
-              error instanceof FateHTTPError &&
-              error.status < 500 &&
-              error.status !== 408 &&
-              error.status !== 429
-            ) {
+            if (error instanceof FateHTTPError && !isTransientStatus(error.status)) {
               stop(error);
               return;
             }
-            connectionId = undefined;
-            resetControl();
-            retries.schedule();
+            reconnect();
             if (error) {
               reportError(error);
             }
@@ -1088,11 +1128,15 @@ export function createHTTPTransport<
             handleReady(data);
           } else if ('data' in event) {
             receive(data, lastEventId);
-          } else if (stream.readyState === 2) {
-            stop(event);
           } else {
-            connectionId = undefined;
-            resetControl();
+            if (stream.readyState === 2) {
+              reconnect();
+            } else {
+              // An EventSource in CONNECTING owns its own reconnect.
+              connectionId = undefined;
+              resetControl();
+              resuming = true;
+            }
             reportError(event);
           }
         };
@@ -1101,7 +1145,7 @@ export function createHTTPTransport<
         }
         return stream;
       };
-      let source = openSource();
+      let source: ReturnType<typeof openSource> | undefined = openSource();
 
       const detach = (id: string) => {
         const subscription = liveSubscriptions.get(id);
@@ -1111,11 +1155,12 @@ export function createHTTPTransport<
         liveSubscriptions.delete(id);
         subscription.nativeQueue?.reset();
         operations.delete(id);
+        failed.delete(id);
         lastEventIds.delete(id);
         if (operations.size === 0) {
           closed = true;
           resetControl();
-          source.close();
+          source?.close();
           nativeLiveClient = undefined;
           return false;
         }
@@ -1145,7 +1190,7 @@ export function createHTTPTransport<
                 // against the old one. Keep replay cursors for active readers.
                 connectionId = undefined;
                 resetControl();
-                source.close();
+                source?.close();
                 source = openSource();
               }, liveRegistrationCleanupTimeout),
             );

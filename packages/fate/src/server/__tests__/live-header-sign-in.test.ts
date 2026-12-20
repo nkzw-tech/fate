@@ -247,3 +247,40 @@ test('a throwing subscriber does not interrupt the next message in the same chun
   await waitFor(() => expect(onData).toHaveBeenCalledWith({ id: '2' }));
   expect(onError).toHaveBeenCalledExactlyOnceWith(error);
 });
+
+test('a failed first GET recovers changes made before the first registration', async () => {
+  let attempts = 0;
+  const transport = createHTTPTransport({
+    fetch: async (_, init) => {
+      if (init?.method === 'POST') {
+        const { operations } = JSON.parse(String(init.body)) as FateLiveControlRequest;
+        return Response.json({
+          results: operations.map((op) => ({
+            data: { missed: 'resume' in op && op.resume },
+            id: op.id,
+            ok: true,
+          })),
+          version: 4,
+        });
+      }
+      if (++attempts === 1) {
+        return new Response(null, { status: 502 });
+      }
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('event: ready\ndata: test\n\n'));
+          },
+        }),
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    },
+    liveRetryMs: 5,
+    url: '/fate',
+  });
+  const onRecover = vi.fn();
+  onTestFinished(
+    transport.subscribeById!('Post', 'a', ['id'], undefined, { onData: vi.fn(), onRecover }),
+  );
+  await waitFor(() => expect(onRecover).toHaveBeenCalledOnce());
+});

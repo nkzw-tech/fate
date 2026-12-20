@@ -329,7 +329,9 @@ Custom buses can opt into the same refresh by setting `recoverOnReconnect: true`
 
 When a record is deleted, fate ends its live view subscription. The HTTP transport also ends the subscription when a refetch or live event returns `FORBIDDEN` or `NOT_FOUND` for that record. Subscribe again to watch a recreated record or regain live updates after access is restored.
 
-A per-operation `UNAUTHORIZED` or a shared control request failure leaves the client subscription open. If the server closes the whole stream, the browser tries to reconnect. When the server refuses that connection with HTTP 401, the native transport ends its subscriptions. Start a new subscription after signing in again.
+Native HTTP and GraphQL retry temporary connection failures while a view has readers. Retries share one timer per transport and back off with jitter up to 30 seconds. Removing the last reader cancels pending retries.
+
+Native HTTP retries interrupted registrations on the same stream when possible, including a per-operation `UNAUTHORIZED`. A missing connection opens a fresh stream. If the server refuses the stream itself with HTTP 401, fate ends its subscriptions. Start a new subscription after signing in again.
 
 Live errors leave the last cached data visible. Pass `onLiveError` to report them to your logger or monitoring system:
 

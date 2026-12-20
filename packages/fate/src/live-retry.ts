@@ -1,6 +1,10 @@
+export const isTransientStatus = (status: number) =>
+  status === 408 || status === 429 || status >= 500;
+
 // One timer per transport. Let a healthy interval reset the backoff, even
 // for quiet subscriptions that get no data between disconnects.
 export function liveRetry(retry: () => void, base = 1000) {
+  const initial = Number.isFinite(base) ? Math.max(100, base) : 1000;
   let attempts = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let last = 0;
@@ -18,7 +22,7 @@ export function liveRetry(retry: () => void, base = 1000) {
         attempts = 0;
       }
       last = now;
-      const delay = Math.min(30_000, base * 2 ** Math.min(attempts++, 10));
+      const delay = Math.min(30_000, initial * 2 ** Math.min(attempts++, 10));
       timer = setTimeout(
         () => {
           timer = undefined;

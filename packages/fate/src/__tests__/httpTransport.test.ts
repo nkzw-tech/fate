@@ -368,7 +368,7 @@ test('subscribes after the native SSE stream recovers from an initial error', as
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     const [, init] = fetch.mock.calls[0]!;
     expect(JSON.parse(String(init?.body)).operations).toEqual([
-      { entityId: '1', id: '1', kind: 'subscribe', select: ['id'], type: 'Post' },
+      { entityId: '1', id: '1', kind: 'subscribe', resume: true, select: ['id'], type: 'Post' },
     ]);
     source.message({ event: { data: { id: '1' } }, id: '1', kind: 'next' }, 'next');
     expect(handlers.onData).toHaveBeenCalledWith({ id: '1' });
@@ -1390,7 +1390,7 @@ test('a native entity refusal ends only its view, and shared control errors end 
   const fetch = liveControlFetch();
   const error = { code: 'NOT_FOUND', message: 'Missing.' };
   fetch.mockResolvedValueOnce(
-    Response.json({ results: [{ error, id: 'live', ok: false }], version: 4 }, { status: 404 }),
+    Response.json({ results: [{ error, id: 'live', ok: false }], version: 4 }, { status: 503 }),
   );
   const onLiveError = vi.fn();
   const client = createClient({
@@ -1708,7 +1708,7 @@ test('native recovery orders new events after the snapshot and cancels on delete
   }
 });
 
-test('a terminal native stream error retires the stream before the next subscription', async () => {
+test('a closed native stream keeps active readers during replacement', async () => {
   const fetch = liveControlFetch();
   const transport = createHTTPTransport({
     eventSource: resetMockEventSource(),
@@ -1727,10 +1727,14 @@ test('a terminal native stream error retires the stream before the next subscrip
   source.readyState = 2;
   source.emit('error');
   expect(handlers.onError).toHaveBeenCalledOnce();
-  expect(handlers.onClose).toHaveBeenCalledOnce();
+  expect(handlers.onClose).not.toHaveBeenCalled();
   dispose();
+  await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(2), { timeout: 2000 });
   MockEventSource.instances[1]!.ready();
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  expect(JSON.parse(String(fetch.mock.calls[0]![1]!.body)).operations).toMatchObject([
+    { entityId: '3' },
+  ]);
   next!();
 });
 
@@ -1922,3 +1926,155 @@ test('a pending registration cleanup does not block a separate slot replacement'
     later();
   }
 });
+
+test.each([404, 502])('control HTTP %i recovery respects disposal', async (status) => {
+  vi.useFakeTimers();
+  try {
+    const fetch = liveControlFetch();
+    fetch.mockResolvedValueOnce(new Response('unavailable', { status }));
+    const tr = createHTTPTransport({ eventSource: resetMockEventSource(), fetch, url: '/fate' });
+    const off = tr.subscribeById!('Post', 'a', ['id'], undefined, { onData: vi.fn() });
+    const source = MockEventSource.instances[0]!;
+    source.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(source.closed).toBe(status === 404);
+    off();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('404 reopens stream, 502 retries only failed registrations', async () => {
+  vi.useFakeTimers();
+  try {
+    const fetch = liveControlFetch();
+    const tr = createHTTPTransport({ eventSource: resetMockEventSource(), fetch, url: '/fate' });
+    const off = tr.subscribeById!('Post', 'a', ['id'], undefined, { onData: vi.fn() });
+    const source = MockEventSource.instances[0]!;
+    source.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    fetch.mockResolvedValueOnce(new Response('unavailable', { status: 502 }));
+    const off2 = tr.subscribeById!('Post', 'b', ['id'], undefined, { onData: vi.fn() });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(source.closed).toBe(false);
+    expect(JSON.parse(String(fetch.mock.calls[2]![1]!.body)).operations).toMatchObject([
+      { entityId: 'b', resume: true },
+    ]);
+    fetch.mockResolvedValueOnce(new Response('unavailable', { status: 404 }));
+    const off3 = tr.subscribeById!('Post', 'c', ['id'], undefined, { onData: vi.fn() });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(source.closed).toBe(true);
+    MockEventSource.instances[1]!.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(JSON.parse(String(fetch.mock.calls[4]![1]!.body)).operations).toHaveLength(3);
+    off();
+    off2();
+    off3();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([403, 502])(
+  'isolates an HTTP %i after splitting a registration batch',
+  async (status) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = liveControlFetch();
+      fetch
+        .mockResolvedValueOnce(new Response(null, { status: 413 }))
+        .mockResolvedValueOnce(new Response(null, { status }));
+      const transport = createHTTPTransport({
+        eventSource: resetMockEventSource(),
+        fetch,
+        url: '/fate',
+      });
+      const first = { onClose: vi.fn(), onData: vi.fn(), onError: vi.fn() };
+      const second = { onClose: vi.fn(), onData: vi.fn(), onError: vi.fn() };
+      const disposeFirst = transport.subscribeById!('Post', 'a', ['id'], undefined, first);
+      const disposeSecond = transport.subscribeById!('Post', 'b', ['id'], undefined, second);
+      const source = MockEventSource.instances[0]!;
+      source.ready();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(source.closed).toBe(false);
+      expect(second.onError).not.toHaveBeenCalled();
+      expect(second.onClose).not.toHaveBeenCalled();
+      expect(first.onError).toHaveBeenCalledOnce();
+      expect(first.onClose).toHaveBeenCalledTimes(status === 403 ? 1 : 0);
+      expect(fetch).toHaveBeenCalledTimes(status === 403 ? 3 : 4);
+      if (status === 502) {
+        expect(JSON.parse(String(fetch.mock.calls[3]![1]!.body)).operations).toMatchObject([
+          { entityId: 'a', resume: true },
+        ]);
+      }
+      disposeFirst();
+      disposeSecond();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each([403, 413])(
+  'cleans up an unconfirmed registration when its retry is rejected (%i)',
+  async (status) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = liveControlFetch();
+      const transport = createHTTPTransport({
+        eventSource: resetMockEventSource(),
+        fetch,
+        url: '/fate',
+      });
+      const watch = (id: string) =>
+        transport.subscribeById!('Post', id, ['id'], undefined, { onData: vi.fn() });
+      const first = watch('a');
+      const source = MockEventSource.instances[0]!;
+      source.ready();
+      await vi.advanceTimersByTimeAsync(0);
+      fetch
+        .mockRejectedValueOnce(new TypeError('lost response'))
+        .mockResolvedValueOnce(new Response(null, { status }));
+      const second = watch('b');
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(source.closed).toBe(false);
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(JSON.parse(String(fetch.mock.calls[3]![1]?.body)).operations).toEqual([
+        { id: '2', kind: 'unsubscribe' },
+      ]);
+      second();
+      first();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each([0, -1, Number.NaN])(
+  'liveRetryMs=%s still backs off during an outage',
+  async (liveRetryMs) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = liveControlFetch();
+      fetch.mockImplementation(async () => new Response(null, { status: 503 }));
+      const transport = createHTTPTransport({
+        eventSource: resetMockEventSource(),
+        fetch,
+        liveRetryMs,
+        url: '/fate',
+      });
+      const dispose = transport.subscribeById!('Post', 'a', ['id'], undefined, { onData: vi.fn() });
+      MockEventSource.instances[0]!.ready();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetch.mock.calls.length).toBeGreaterThan(1);
+      expect(fetch.mock.calls.length).toBeLessThan(10);
+      dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

@@ -18,6 +18,7 @@ import {
   type GraphQLArgumentSchema,
   type GraphQLByIdConfig,
 } from './graphqlSchema.ts';
+import { liveRetry, isTransientStatus } from './live-retry.ts';
 import {
   isNormalizationRead,
   registerNormalizationTransport,
@@ -28,7 +29,7 @@ import type { MutationIdentity } from './persistence-types.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isDate, isRecord } from './record.ts';
 import { encodeRefetchArgs, getRefetchFields } from './refetch.ts';
-import type { ReadContext, Transport } from './transport.ts';
+import type { LiveHandlers, ReadContext, Transport } from './transport.ts';
 import type {
   SelectionArgs,
   AnyRecord,
@@ -191,7 +192,7 @@ const createSelectionTree = (): SelectionTree => ({
 
 type GraphQLSSEExecutionResult<T> = {
   data?: T;
-  errors?: Array<{ message?: string }>;
+  errors?: Array<{ extensions?: { code?: string }; message?: string }>;
 };
 
 type GraphQLSSESink<T> = {
@@ -201,6 +202,7 @@ type GraphQLSSESink<T> = {
 };
 
 type GraphQLSSEClient = {
+  dispose(): void;
   subscribe<T>(
     request: { query: string; variables?: Record<string, unknown> },
     sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, T>>>,
@@ -213,6 +215,7 @@ type GraphQLSSEModule = {
     fetchFn: FetchLike;
     headers: () => Promise<Record<string, string>>;
     lazy: boolean;
+    retryAttempts: number;
     singleConnection: boolean;
     url: string;
   }): GraphQLSSEClient;
@@ -828,17 +831,14 @@ const graphQLRequest = async ({
   return response;
 };
 
-const reportExecutionError = (
-  result: GraphQLSSEExecutionResult<unknown> | undefined,
-  handlers: { onError?: (error: unknown) => void },
-) => {
-  if (!result?.errors?.length) {
-    return false;
-  }
-
-  handlers.onError?.(new GraphQLRequestError(result.errors));
-  return true;
-};
+const terminalLiveErrors = new Set([
+  'BAD_REQUEST',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'UNAUTHORIZED',
+  'GRAPHQL_VALIDATION_FAILED',
+  'GRAPHQL_PARSE_FAILED',
+]);
 
 export function graphqlMutation<T extends Entity, Input, Output>(
   entity: T['__typename'],
@@ -1350,6 +1350,12 @@ export function createGraphQLTransport<
     const liveOptions = typeof live === 'object' ? live : {};
     const errorSelection = liveOptions.fieldErrors ? ' fieldErrors' : '';
     const liveUrl = liveOptions.url ?? `${endpoint.replace(/\/$/, '')}/stream`;
+    let readers = 0;
+    const disposeClient = () => {
+      const previous = graphQLLiveClient;
+      graphQLLiveClient = undefined;
+      previous?.dispose();
+    };
     const getLiveClient = async () => {
       if (graphQLLiveClient) {
         return graphQLLiveClient;
@@ -1357,46 +1363,144 @@ export function createGraphQLTransport<
 
       const graphQLSSE = await (graphQLSSEModule ??= importGraphQLSSE());
       const { createClient } = graphQLSSE;
-      return (graphQLLiveClient ??= createClient({
+      if (graphQLLiveClient) {
+        return graphQLLiveClient;
+      }
+      const client: GraphQLSSEClient = createClient({
         credentials: liveOptions.withCredentials === false ? 'same-origin' : 'include',
-        fetchFn: fetchImpl,
+        fetchFn: async (url, init) => {
+          // A disposed client can still try to unregister its operations. The
+          // stream is already closed, so never send controls for that client.
+          if (graphQLLiveClient !== client) {
+            throw new DOMException('Live stream closed.', 'AbortError');
+          }
+          return fetchImpl(url, init);
+        },
         headers: async () => headersToRecord(await requestHeaders({}, headers)),
         lazy: true,
+        retryAttempts: 0,
         singleConnection: true,
         url: String(liveUrl),
-      }));
+      });
+      return (graphQLLiveClient = client);
     };
+    // graphql-sse retries operations independently, even in single connection
+    // mode. Restart interrupted subscriptions together on one shared stream.
+    const interrupted = new Set<() => void>();
+    const retries = liveRetry(() => {
+      for (const resume of interrupted) {
+        resume();
+      }
+      interrupted.clear();
+    });
     const subscribeLive = <Data>(
       query: string,
-      sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, Data>>>,
+      field: string,
+      handlers: LiveHandlers,
+      deliver: (event: Data) => void,
       selectionArgs?: SelectionArgs,
     ) => {
+      readers++;
       let disposed = false;
       let unsubscribe: (() => void) | undefined;
-      void getLiveClient()
-        .then((client) => {
-          if (disposed) {
-            return;
-          }
-
-          unsubscribe = client.subscribe(
-            { query, variables: { selectionArgs: selectionArgs ?? null } },
-            sink,
-          );
-          if (disposed) {
-            unsubscribe();
-          }
-        })
-        .catch((error) => {
-          if (!disposed) {
-            sink.error(error);
-          }
-        });
-
-      return () => {
+      const report = (error: unknown) => handlers.onError?.(error);
+      const dispose = () => {
+        if (disposed) {
+          return;
+        }
         disposed = true;
+        if (interrupted.delete(start) && !interrupted.size) {
+          retries.cancel();
+        }
         unsubscribe?.();
+        // graphql-sse cannot finish unsubscribing until its pending GET settles.
+        if (--readers === 0) {
+          disposeClient();
+        }
       };
+      const finish = () => {
+        dispose();
+        handlers.onClose?.();
+      };
+      const retry = () => {
+        if (disposed) {
+          return;
+        }
+        interrupted.add(start);
+        retries.schedule();
+      };
+      const start = () =>
+        void getLiveClient()
+          .then((client) => {
+            if (disposed) {
+              return;
+            }
+            unsubscribe = client.subscribe<Data>(
+              { query, variables: { selectionArgs: selectionArgs ?? null } },
+              {
+                complete: retry,
+                error(error) {
+                  if (disposed) {
+                    return;
+                  }
+                  // On POST failure graphql-sse forgets the stream without closing it.
+                  // Dispose it so siblings join the same reconnect.
+                  if (graphQLLiveClient === client) {
+                    disposeClient();
+                  } else if (!isRecord(error) || !error.response) {
+                    retry();
+                    return;
+                  }
+                  report(error);
+                  if (
+                    isRecord(error) &&
+                    isRecord(error.response) &&
+                    typeof error.response.status === 'number' &&
+                    error.response.status !== 404 &&
+                    !isTransientStatus(error.response.status)
+                  ) {
+                    finish();
+                  } else {
+                    retry();
+                  }
+                },
+                next(result) {
+                  if (disposed) {
+                    return;
+                  }
+                  const event = result.data?.[field];
+                  if (result.errors?.length) {
+                    report(new GraphQLRequestError(result.errors));
+                    if (
+                      event == null &&
+                      result.errors.some(({ extensions }) =>
+                        terminalLiveErrors.has(extensions?.code ?? ''),
+                      )
+                    ) {
+                      finish();
+                    }
+                  } else if (isRecord(event)) {
+                    try {
+                      deliver(event);
+                    } catch (error) {
+                      report(error);
+                    }
+                  }
+                },
+              },
+            );
+            if (disposed) {
+              unsubscribe();
+            }
+          })
+          .catch((error) => {
+            if (!disposed) {
+              report(error);
+              finish();
+            }
+          });
+      start();
+      return dispose;
     };
 
     transport.subscribeById = (type, id, select, args, handlers) => {
@@ -1406,45 +1510,29 @@ export function createGraphQLTransport<
       )}, id: ${graphQLLiteral(encodeNodeId(type, id))}, select: ${graphQLLiteral([
         ...select,
       ])}, args: $selectionArgs) { data delete id select${errorSelection} } }`;
-      const sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, LiveEntityPayload>>> = {
-        complete() {},
-        error: (error) => handlers.onError?.(error),
-        next(result) {
-          try {
-            if (reportExecutionError(result, handlers)) {
-              return;
-            }
-
-            const value = result.data?.[field];
-            if (!isRecord(value)) {
-              return;
-            }
-
-            const eventPayload = value as LiveEntityPayload;
-            if (eventPayload.delete) {
-              handlers.onDelete?.(
-                eventPayload.id == null ? id : decodeNodeId(type, eventPayload.id),
-              );
-              return;
-            }
-
-            handlers.onData(
-              normalizeGraphQLValue({
-                decodeNodeId,
-                type,
-                types,
-                value: eventPayload.data,
-              }),
-              eventPayload.select,
-              ...(eventPayload.fieldErrors ? [eventPayload.fieldErrors] : []),
-            );
-          } catch (error) {
-            handlers.onError?.(error);
+      return subscribeLive<LiveEntityPayload>(
+        query,
+        field,
+        handlers,
+        (eventPayload) => {
+          if (eventPayload.delete) {
+            handlers.onDelete?.(eventPayload.id == null ? id : decodeNodeId(type, eventPayload.id));
+            return;
           }
-        },
-      };
 
-      return subscribeLive(query, sink, args);
+          handlers.onData(
+            normalizeGraphQLValue({
+              decodeNodeId,
+              type,
+              types,
+              value: eventPayload.data,
+            }),
+            eventPayload.select,
+            ...(eventPayload.fieldErrors ? [eventPayload.fieldErrors] : []),
+          );
+        },
+        args,
+      );
     };
 
     transport.subscribeConnection = (procedure, type, args, select, selectionArgs, handlers) => {
@@ -1459,60 +1547,45 @@ export function createGraphQLTransport<
       )}, type: ${graphQLLiteral(type)}, args: ${graphQLLiteral(
         args ?? null,
       )}, select: ${graphQLLiteral(refreshMembership ? [] : [...select])}, selectionArgs: $selectionArgs) { cursor id node nodeType targetCursor type${errorSelection} } }`;
-      const sink: GraphQLSSESink<GraphQLSSEExecutionResult<Record<string, LiveConnectionPayload>>> =
-        {
-          complete() {},
-          error: (error) => handlers.onError?.(error),
-          next(result) {
-            try {
-              if (reportExecutionError(result, handlers)) {
-                return;
-              }
+      return subscribeLive<LiveConnectionPayload>(
+        query,
+        field,
+        handlers,
+        (eventPayload) => {
+          if (refreshMembership || eventPayload.type === 'invalidate') {
+            handlers.onEvent({ type: 'invalidate' });
+            return;
+          }
 
-              const value = result.data?.[field];
-              if (!isRecord(value)) {
-                return;
-              }
-
-              const eventPayload = value as LiveConnectionPayload;
-              if (refreshMembership || eventPayload.type === 'invalidate') {
-                handlers.onEvent({ type: 'invalidate' });
-                return;
-              }
-
-              if (eventPayload.type === 'deleteEdge') {
-                if (eventPayload.id != null) {
-                  handlers.onEvent({
-                    id: decodeNodeId(eventPayload.nodeType ?? type, eventPayload.id),
-                    nodeType: eventPayload.nodeType ?? type,
-                    type: 'deleteEdge',
-                  });
-                }
-                return;
-              }
-
+          if (eventPayload.type === 'deleteEdge') {
+            if (eventPayload.id != null) {
               handlers.onEvent({
-                edge: {
-                  cursor: eventPayload.cursor,
-                  node: normalizeGraphQLValue({
-                    decodeNodeId,
-                    type: eventPayload.nodeType ?? type,
-                    types,
-                    value: eventPayload.node,
-                  }),
-                },
+                id: decodeNodeId(eventPayload.nodeType ?? type, eventPayload.id),
                 nodeType: eventPayload.nodeType ?? type,
-                ...(eventPayload.fieldErrors && { fieldErrors: eventPayload.fieldErrors }),
-                targetCursor: eventPayload.targetCursor,
-                type: eventPayload.type,
+                type: 'deleteEdge',
               });
-            } catch (error) {
-              handlers.onError?.(error);
             }
-          },
-        };
+            return;
+          }
 
-      return subscribeLive(query, sink, refreshMembership ? undefined : selectionArgs);
+          handlers.onEvent({
+            edge: {
+              cursor: eventPayload.cursor,
+              node: normalizeGraphQLValue({
+                decodeNodeId,
+                type: eventPayload.nodeType ?? type,
+                types,
+                value: eventPayload.node,
+              }),
+            },
+            nodeType: eventPayload.nodeType ?? type,
+            ...(eventPayload.fieldErrors && { fieldErrors: eventPayload.fieldErrors }),
+            targetCursor: eventPayload.targetCursor,
+            type: eventPayload.type,
+          });
+        },
+        refreshMembership ? undefined : selectionArgs,
+      );
     };
   }
 

@@ -116,7 +116,7 @@ test('preserves JSON scalar fields containing connection-shaped data', async () 
 beforeEach(() => {
   graphQLSSE.createClient.mockReset();
   graphQLSSE.subscribe.mockReset();
-  graphQLSSE.createClient.mockReturnValue({ subscribe: graphQLSSE.subscribe });
+  graphQLSSE.createClient.mockReturnValue({ dispose: vi.fn(), subscribe: graphQLSSE.subscribe });
   graphQLSSE.subscribe.mockReturnValue(vi.fn());
 });
 
