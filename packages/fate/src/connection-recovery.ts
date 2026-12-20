@@ -80,7 +80,6 @@ export async function recoverConnection(
   args: AnyRecord | undefined,
   backward: boolean,
   read: (args: AnyRecord | undefined, isolated: boolean) => Promise<ConnectionPage | undefined>,
-  current: () => boolean,
   { readers, signal }: LiveRecovery,
   key: string,
 ) {
@@ -154,8 +153,7 @@ export async function recoverConnection(
         if (
           !widened ||
           (error instanceof FateRequestError && error.code !== 'BAD_REQUEST') ||
-          (status !== 400 && status !== 413) ||
-          !current()
+          (status !== 400 && status !== 413)
         ) {
           throw error;
         }
@@ -164,7 +162,7 @@ export async function recoverConnection(
         useDefault = limit === undefined;
         cap = limit ?? Infinity;
       }
-      if (!page || !current()) {
+      if (!page) {
         return;
       }
       pages.push(page);

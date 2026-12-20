@@ -5154,13 +5154,14 @@ export class FateClient<
         initialArgs,
         backward,
         readPage,
-        acceptsList,
         recovery,
         connection.key,
       );
       throwIfAborted(recoverySignal);
       this.assertPersistenceActive();
-      if (result && acceptsList()) {
+      // Different live selections share list membership. Normalize every
+      // projection under its field generations before testing list ownership.
+      if (result) {
         applyPages(result);
       }
     } else {

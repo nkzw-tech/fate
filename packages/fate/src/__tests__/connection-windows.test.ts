@@ -1910,3 +1910,66 @@ test('loading after a deletion keeps the server cap for other readers', async ()
   await client.request(request(8));
   expect(fetchList).toHaveBeenCalledTimes(2);
 });
+
+test.each(['name first', 'title first', 'live update', 'delete'])(
+  'recovery merges concurrent projections and preserves newer writes (%s)',
+  async (order) => {
+    const { client, fetchList, read, subscribeConnection } = setup();
+    fetchList.mockResolvedValueOnce(page(['1', '2'], false));
+    await client.request(request(2));
+    const metadata = windowMetadata(read(2));
+    const titleView = view<Item & { title: string }>()({ id: true, title: true });
+    const stopName = client.subscribeLiveListView(ItemView, metadata);
+    const stopTitle = client.subscribeLiveListView(titleView, metadata);
+    try {
+      const name = Promise.withResolvers<unknown>();
+      const title = Promise.withResolvers<unknown>();
+      fetchList.mockReturnValueOnce(name.promise).mockReturnValueOnce(title.promise);
+      const [nameDone, titleDone] = subscribeConnection.mock.calls.map((call) =>
+        call[5].onRecover!(new AbortController().signal),
+      );
+      const finishTitle = async () => {
+        title.resolve({
+          items: [{ cursor: '1', node: { __typename: 'Item', id: '1', title: 'New' } }],
+          pagination: page([], false).pagination,
+        });
+        await titleDone;
+      };
+      if (order !== 'name first') {
+        await finishTitle();
+      }
+      if (order === 'live update') {
+        subscribeConnection.mock.calls[0][5].onEvent({
+          edge: { cursor: '1', node: { __typename: 'Item', id: '1', name: 'Live' } },
+          nodeType: 'Item',
+          type: 'appendEdge',
+        });
+      } else if (order === 'delete') {
+        client.deleteRecord('Item', '1');
+      }
+      // The name projection needs a second page to refresh item 1.
+      const lastPage = page(['1'], false);
+      lastPage.items[0].node.name = 'Fresh';
+      fetchList.mockResolvedValueOnce(lastPage);
+      name.resolve(page(['2']));
+      await nameDone;
+      if (order === 'name first') {
+        await finishTitle();
+      }
+      if (order === 'delete') {
+        expect(client.store.read('Item:1')).toBeUndefined();
+      } else {
+        expect(client.store.read('Item:1')).toMatchObject({
+          name: order === 'live update' ? 'Live' : 'Fresh',
+          title: 'New',
+        });
+      }
+      expect(client.store.getListState(metadata.key)?.ids).toEqual(
+        order === 'delete' ? [] : ['Item:1'],
+      );
+    } finally {
+      stopName();
+      stopTitle();
+    }
+  },
+);
