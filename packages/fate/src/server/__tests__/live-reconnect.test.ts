@@ -24,7 +24,7 @@ test.each([true, false])(
     });
     let stream: EventTarget;
     let endpoint: string;
-    let registrations = 0;
+    let controls = 0;
     const transport = createHTTPTransport({
       eventSource: class extends EventTarget {
         constructor(url: string) {
@@ -38,7 +38,7 @@ test.each([true, false])(
         const request = new Request(url, init);
         if (request.url.endsWith('/live')) {
           const response = await server.handleLiveRequest(request);
-          registrations++;
+          controls++;
           return response;
         }
         return server.handleRequest(request);
@@ -64,14 +64,14 @@ test.each([true, false])(
     };
     let body = await open();
     try {
-      await waitFor(() => expect(registrations).toBe(2));
+      await waitFor(() => expect(controls).toBe(1));
       expect(byIds).not.toHaveBeenCalled();
       expect(onRecover).not.toHaveBeenCalled();
       await body.cancel();
       bus.update('Post', '1');
       bus.connection('posts').invalidate();
       body = await open();
-      await waitFor(() => expect(registrations).toBe(3));
+      await waitFor(() => expect(controls).toBe(2));
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(onRecover).toHaveBeenCalledTimes(inMemory ? 1 : 0);
       expect(byIds).toHaveBeenCalledTimes(inMemory ? 1 : 0);

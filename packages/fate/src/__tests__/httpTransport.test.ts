@@ -395,13 +395,13 @@ test('closes the native SSE stream without unsubscribing from a closed connectio
   const disposeA = transport.subscribeById?.('Post', '1', new Set(['id']), undefined, handlers);
   const disposeB = transport.subscribeById?.('Post', '2', new Set(['id']), undefined, handlers);
   const source = await openLiveStream();
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
 
   const operations = () =>
     fetch.mock.calls.flatMap(([, init]) => JSON.parse(String(init?.body)).operations);
 
   disposeA?.();
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
   expect(operations()[2]).toMatchObject({ kind: 'unsubscribe' });
   expect(source.closed).toBe(false);
 
@@ -410,7 +410,7 @@ test('closes the native SSE stream without unsubscribing from a closed connectio
   disposeB?.();
   expect(source.closed).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(2);
   expect(handlers.onError).not.toHaveBeenCalled();
 
   // Disposing two subscriptions in the same tick closes the stream too.
@@ -418,12 +418,12 @@ test('closes the native SSE stream without unsubscribing from a closed connectio
   const disposeD = transport.subscribeById?.('Post', '4', new Set(['id']), undefined, handlers);
   await waitFor(() => expect(MockEventSource.instances).toHaveLength(2));
   MockEventSource.instances[1]!.ready();
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
   disposeC?.();
   disposeD?.();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(MockEventSource.instances[1]!.closed).toBe(true);
-  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(fetch).toHaveBeenCalledTimes(3);
   expect(handlers.onError).not.toHaveBeenCalled();
 });
 
@@ -443,7 +443,7 @@ test.each(['subscribe', 'unsubscribe', 'reconnect'] as const)(
     const disposeA = transport.subscribeById?.('Post', '1', new Set(['id']), undefined, handlers);
     const disposeB = transport.subscribeById?.('Post', '2', new Set(['id']), undefined, handlers);
     const source = await openLiveStream();
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
 
     headers.mockImplementationOnce(() => pendingHeaders.promise);
     let disposeC: (() => void) | undefined;
@@ -454,7 +454,7 @@ test.each(['subscribe', 'unsubscribe', 'reconnect'] as const)(
     } else {
       source.ready();
     }
-    await waitFor(() => expect(headers).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(headers).toHaveBeenCalledTimes(2));
 
     disposeA?.();
     disposeB?.();
@@ -462,7 +462,7 @@ test.each(['subscribe', 'unsubscribe', 'reconnect'] as const)(
     expect(source.closed).toBe(true);
     pendingHeaders.resolve({});
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(handlers.onError).not.toHaveBeenCalled();
 
     const disposeNext = transport.subscribeById?.(
@@ -473,7 +473,7 @@ test.each(['subscribe', 'unsubscribe', 'reconnect'] as const)(
       handlers,
     );
     MockEventSource.instances[1]!.ready();
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(MockEventSource.instances[1]!.closed).toBe(false);
     disposeNext?.();
   },
@@ -498,11 +498,11 @@ test.each([
     const disposeA = transport.subscribeById?.('Post', '1', new Set(['id']), undefined, handlers);
     const disposeB = transport.subscribeById?.('Post', '2', new Set(['id']), undefined, handlers);
     const source = await openLiveStream();
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
 
     fetch.mockImplementationOnce(() => pendingResponse.promise);
     disposeA?.();
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     if (closed) {
       disposeB?.();
     }
@@ -519,7 +519,7 @@ test.each([
     if (closed) {
       MockEventSource.instances[1]!.ready();
     }
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
 
     const message = 'Live connection not found.';
     if (failure === 'response') {
@@ -1411,11 +1411,11 @@ test('a native entity refusal ends only its view, and shared control errors end 
   const second = watch('2');
   const source = await openLiveStream();
   await waitFor(() => expect(onLiveError).toHaveBeenCalledTimes(2));
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(1);
   expect(source.closed).toBe(false);
   source.message({ error, id: '1', kind: 'error' }, 'error');
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
-  expect(JSON.parse(String(fetch.mock.calls[2]![1]?.body)).operations).toEqual([
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  expect(JSON.parse(String(fetch.mock.calls[1]![1]?.body)).operations).toEqual([
     { id: '1', kind: 'unsubscribe' },
   ]);
   expect(source.closed).toBe(false);
@@ -1496,6 +1496,32 @@ test.each(['entity', 'connection'])(
   },
 );
 
+test('batches initial native subscriptions and splits oversized batches without requesting replay', async () => {
+  const fetch = liveControlFetch();
+  fetch.mockResolvedValueOnce(new Response(null, { status: 413 }));
+  const transport = createHTTPTransport({
+    eventSource: resetMockEventSource(),
+    fetch,
+    url: 'http://local/fate',
+  });
+  const handlers = { onData: vi.fn(), onError: vi.fn() };
+  const disposeA = transport.subscribeById!('Post', '1', new Set(['id']), undefined, handlers);
+  const disposeB = transport.subscribeById!('Post', '2', new Set(['id']), undefined, handlers);
+  try {
+    await openLiveStream();
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    const batches = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).operations);
+    expect(batches).toMatchObject([[{ id: '1' }, { id: '2' }], [{ id: '1' }], [{ id: '2' }]]);
+    for (const operation of batches.flat()) {
+      expect(operation).not.toHaveProperty('resume');
+    }
+    expect(handlers.onError).not.toHaveBeenCalled();
+  } finally {
+    disposeA();
+    disposeB();
+  }
+});
+
 test('splits oversized native reconnect batches and preserves replay cursors', async () => {
   const fetch = liveControlFetch();
   const transport = createHTTPTransport({
@@ -1508,7 +1534,7 @@ test('splits oversized native reconnect batches and preserves replay cursors', a
   const disposeB = transport.subscribeById!('Post', '2', new Set(['id']), undefined, handlers);
   const source = await openLiveStream();
   try {
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     source.emit(
       'next',
       new MessageEvent('next', {
@@ -1518,9 +1544,9 @@ test('splits oversized native reconnect batches and preserves replay cursors', a
     );
     fetch.mockResolvedValueOnce(new Response(null, { status: 413 }));
     source.ready();
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
     const batches = fetch.mock.calls
-      .slice(2)
+      .slice(1)
       .map(([, init]) => JSON.parse(String(init?.body)).operations);
     expect(batches).toMatchObject([
       [{ id: '1' }, { id: '2' }],
@@ -1541,7 +1567,7 @@ test('a native control refusal on reconnect reaches only the denied subscription
     const { operations } = JSON.parse(String(init?.body));
     return jsonResponse({
       results: operations.map(({ id }: { id: string }) =>
-        operations.length === 2 && id === '1'
+        operations[0].resume && id === '1'
           ? { error: { code: 'FORBIDDEN', message: 'Refused' }, id, ok: false }
           : { data: null, id, ok: true },
       ),
@@ -1559,7 +1585,7 @@ test('a native control refusal on reconnect reaches only the denied subscription
   });
   const second = transport.subscribeById!('Post', 'b', new Set(['id']), undefined, allowed);
   const source = await openLiveStream();
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   source.ready();
   await waitFor(() => expect(denied).toHaveBeenCalledOnce());
   expect(denied.mock.calls[0][0]).toBeInstanceOf(FateEntityError);

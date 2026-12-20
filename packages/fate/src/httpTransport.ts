@@ -825,7 +825,7 @@ export function createHTTPTransport<
             }),
             signal,
           );
-          // A reconnect combines subscriptions that fit separately. A 413 rejects
+          // A batch may combine subscriptions that fit separately. A 413 rejects
           // the entire batch before registration, so it is safe to split it.
           if (response.status === 413 && activeOperations.length > 1 && isCurrentConnection()) {
             void response.body?.cancel().catch(() => {});
@@ -906,9 +906,7 @@ export function createHTTPTransport<
         connectionId = (event as MessageEvent<string>).data;
         if (!opened) {
           opened = true;
-          for (const operation of operations.values()) {
-            void control([operation]).catch(reportError);
-          }
+          void control([...operations.values()]).catch(reportError);
           return;
         }
 
