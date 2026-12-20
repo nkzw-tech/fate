@@ -20,7 +20,15 @@ export type LiveServerSubscription = {
 
 export type LiveQueue = ReturnType<ReturnType<typeof createLiveScheduler>>;
 
+type MembershipQueue = {
+  active: number;
+  kind: LiveQueueItem['kind'];
+  pending: Set<LiveQueueItem>;
+  type: string;
+};
+
 export type LiveQueueItem = {
+  membership?: MembershipQueue;
   record?: string;
   subscription: LiveServerSubscription;
 } & (
@@ -76,6 +84,7 @@ export function createLiveScheduler(maxConcurrentReads: number) {
     const ready = new Set<LiveQueueItem>();
     const blocked = new Set<LiveQueueItem>();
     let admitted = 0;
+    const memberships = new Map<string, MembershipQueue>();
     const groups = new Map<string, Set<LiveQueueItem>>();
     const running = new Set<LiveQueueItem>();
     const buffered = new Map<LiveQueueItem, FateLiveMessage>();
@@ -88,6 +97,7 @@ export function createLiveScheduler(maxConcurrentReads: number) {
         item &&
         !running.has(item) &&
         !blocked.has(item) &&
+        !item.membership?.pending.has(item) &&
         first(item.subscription.items!) === item &&
         (!item.record || first(groups.get(item.record)!) === item) &&
         (!item.subscription.topic || first(groups.get(item.subscription.topic)!) === item)
@@ -136,6 +146,24 @@ export function createLiveScheduler(maxConcurrentReads: number) {
       }
       if (subscription.topic) {
         leave(item, subscription.topic);
+      }
+      const group = item.membership;
+      if (group) {
+        if (!group.pending.delete(item)) {
+          group.active--;
+        }
+        for (const next of group.pending) {
+          if (group.active && group.kind !== next.kind) {
+            break;
+          }
+          group.pending.delete(next);
+          group.kind = next.kind;
+          group.active++;
+          consider(next);
+        }
+        if (!group.active) {
+          memberships.delete(group.type);
+        }
       }
       if (!blocked.delete(item)) {
         admitted--;
@@ -199,13 +227,28 @@ export function createLiveScheduler(maxConcurrentReads: number) {
       add(item: LiveQueueItem) {
         queued++;
         (item.subscription.items ??= new Set()).add(item);
-        if (item.kind !== 'error' && item.event.id != null) {
+        if (item.kind !== 'error') {
           const type =
             item.kind === 'entity'
               ? item.operation.type
               : (item.event.nodeType ?? item.operation.type);
-          item.record = keyPart(type) + item.event.id;
-          join(item, item.record);
+          if (item.event.id != null) {
+            item.record = keyPart(type) + item.event.id;
+            join(item, item.record);
+          }
+          // A missing entity can free a slot in any list of its type. Allow
+          // parallel reads until switching between entity and list events.
+          let group = memberships.get(type);
+          if (!group) {
+            group = { active: 0, kind: item.kind, pending: new Set(), type };
+            memberships.set(type, group);
+          }
+          item.membership = group;
+          if (group.pending.size || group.kind !== item.kind) {
+            group.pending.add(item);
+          } else {
+            group.active++;
+          }
         }
         if (item.subscription.topic) {
           join(item, item.subscription.topic);

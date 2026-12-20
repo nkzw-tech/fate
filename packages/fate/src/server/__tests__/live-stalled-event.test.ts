@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
-import { singleSource } from '../../__tests__/fixtures/single-source.ts';
 import { dataView, list } from '../dataView.ts';
 import { createSourceRegistry } from '../executor.ts';
 import { createFateServer } from '../http.ts';
@@ -30,13 +29,17 @@ const watchPosts = async (maxConcurrentReads = 16, maxQueueSize = 1000) => {
   const related = dataView<{ id: string; title: string }>('Post')({ id: true, title: true });
   const postView = dataView<Post>('Post')({ id: true, related, title: true });
   const source: SourceDefinition = { id: 'id', view: postView };
+  const note: SourceDefinition = {
+    id: 'id',
+    view: dataView<Post>('Note')({ id: true, title: true }),
+  };
   const server = createFateServer({
     live: { bus: live, maxConcurrentReads, maxQueueSize },
-    roots: { posts: list(postView) },
+    roots: { notes: list(note.view), posts: list(postView) },
     sources: {
-      getSource: singleSource(source),
-      registry: createSourceRegistry([
-        [
+      getSource: (view) => (view.typeName === 'Note' ? note : source),
+      registry: createSourceRegistry(
+        [source, note].map((source) => [
           source,
           {
             byIds: async ({ ids: [id] }) => {
@@ -44,11 +47,14 @@ const watchPosts = async (maxConcurrentReads = 16, maxQueueSize = 1000) => {
               if (id.startsWith('slow')) {
                 await new Promise<void>((resolve) => pendingLoads.push(resolve));
               }
+              if (id === 'slow-missing') {
+                return [];
+              }
               return [{ id, related: { id: 'fast', title: 'Previous' }, title: 'Post' }];
             },
           },
-        ],
-      ]),
+        ]),
+      ),
     },
   });
   const { control, reader } = await openLiveStream(server);
@@ -140,6 +146,30 @@ const listSubscription = {
   type: 'Post',
 };
 
+test.each(['delete', 'missing row'])(
+  'a replacement append follows the event freeing its list slot (%s)',
+  async (reason) => {
+    const posts = await watchPosts();
+    const id = reason === 'delete' ? 'slow' : 'slow-missing';
+    await posts.control([
+      listSubscription,
+      { entityId: id, id, kind: 'subscribe', select: ['id'], type: 'Post' },
+    ]);
+    posts.update(id, 'read');
+    await vi.advanceTimersByTimeAsync(0);
+    const expected = ['read'];
+    if (reason === 'delete') {
+      posts.live.delete('Post', id, { eventId: 'delete' });
+      expected.push('delete');
+    }
+    posts.live.connection('posts').appendNode('Post', 'new', { eventId: 'append' });
+    await vi.advanceTimersByTimeAsync(0);
+    posts.finishLoads();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts.events()).toEqual([...expected, 'append']);
+  },
+);
+
 test('a list cannot overtake an entity read of the same record', async () => {
   const posts = await watchPosts();
   await posts.control([listSubscription]);
@@ -208,11 +238,14 @@ test('a cancelled read retains its server slot until it settles, then streams ta
   expect(posts.events()).toEqual(['two', 'three']);
 });
 
+// Use a different type so list membership does not depend on the pending post.
+const notes = { ...listSubscription, procedure: 'notes', type: 'Note' };
+
 test('each stream is limited to two concurrent event reads', async () => {
   const posts = await watchPosts();
-  await posts.control([listSubscription]);
+  await posts.control([notes]);
   posts.update('slow', 'one');
-  posts.live.connection('posts').appendNode('Post', 'slow-list', { eventId: 'two' });
+  posts.live.connection('notes').appendNode('Note', 'slow-list', { eventId: 'two' });
   posts.update('fast', 'three');
   await vi.advanceTimersByTimeAsync(0);
   expect(posts.reads).toEqual(['slow', 'slow-list']);
@@ -223,10 +256,10 @@ test('each stream is limited to two concurrent event reads', async () => {
 
 test('cancellation frees queued capacity immediately', async () => {
   const posts = await watchPosts(16, 2);
-  await posts.control([listSubscription]);
+  await posts.control([notes]);
   posts.update('slow', 'one');
   await vi.advanceTimersByTimeAsync(0);
-  posts.live.connection('posts').appendNode('Post', 'a', { eventId: 'two' });
+  posts.live.connection('notes').appendNode('Note', 'a', { eventId: 'two' });
   posts.update('fast', 'three');
   await vi.advanceTimersByTimeAsync(0);
   expect(posts.events()).toEqual(['two', 'three']);
@@ -269,3 +302,19 @@ test.each([false, true])(
     expect(await read()).toContain('event-c');
   },
 );
+
+test('cancelling a queued list event unblocks independent entity reads', async () => {
+  const posts = await watchPosts();
+  await posts.control([listSubscription]);
+  posts.update('slow', 'first');
+  posts.live.connection('posts').appendNode('Post', 'new', { eventId: 'second' });
+  posts.update('fast', 'third');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(posts.events()).toEqual([]);
+  await posts.unsubscribe('list');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(posts.events()).toEqual(['third']);
+  posts.finishLoads();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(posts.events()).toEqual(['third', 'first']);
+});
