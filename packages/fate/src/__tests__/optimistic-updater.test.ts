@@ -1156,3 +1156,57 @@ test('native HTTP carries a mutation ID through live updates, refetches, and a d
     await pending.catch(() => undefined);
   }
 });
+
+test.each([true, false])(
+  'a confirmed deletion supersedes an in-flight edit without readers (optimistic: %s)',
+  async (optimistic) => {
+    const response = Promise.withResolvers<Post>();
+    const client = makeClient({ fetchById: async () => [], mutate: () => response.promise });
+    client.write('Post', record(1), new Set(['id', 'likes']));
+    const edit = client.mutations.edit({
+      input: { by: 1, id },
+      optimistic: optimistic ? { likes: 2 } : undefined,
+    });
+    client.deleteRecord('Post', id);
+    expect(client.store.read('Post:1')).toBeUndefined();
+    client.write('Post', record(10), new Set(['id', 'likes']));
+    response.resolve(record(2));
+    await edit;
+    expect(client.store.read('Post:1')?.likes).toBe(10);
+  },
+);
+
+test('rolling back a temporary deletion preserves the pending edit', async () => {
+  const response = Promise.withResolvers<Post>();
+  const client = makeClient({ fetchById: async () => [], mutate: () => response.promise });
+  client.write('Post', record(1), new Set(['id', 'likes']));
+  const edit = client.mutations.edit({ input: { by: 1, id }, optimistic: true });
+  const rollback = client.store.optimisticUpdate(() => client.deleteRecord('Post', id));
+  rollback();
+  expect(client.store.read('Post:1')?.likes).toBe(2);
+  response.resolve(record(3));
+  await edit;
+  expect(client.store.read('Post:1')?.likes).toBe(3);
+});
+
+test.each([false, true])(
+  'a deletion supersedes an edit identified by its patch (versioned response: %s)',
+  async (versioned) => {
+    const response = Promise.withResolvers<Post>();
+    const mutations = { patch: mutation<Post, { postId: string }, Post>('Post') };
+    const client = createClient<[typeof roots, typeof mutations]>({
+      mutations,
+      roots,
+      transport: { fetchById: async () => [], mutate: vi.fn().mockReturnValue(response.promise) },
+      types: [{ type: 'Post' }],
+    });
+    client.write('Post', record(1), new Set(['id', 'likes']));
+    const edit = client.mutations.patch({ input: { postId: id }, optimistic: { id, likes: 2 } });
+    expect(client.store.read('Post:1')?.likes).toBe(2);
+    client.deleteRecord('Post', id);
+    expect(client.store.read('Post:1')).toBeUndefined();
+    response.resolve(versioned ? snapshot(2, 2) : record(2));
+    await edit;
+    expect(client.store.read('Post:1')).toBeUndefined();
+  },
+);

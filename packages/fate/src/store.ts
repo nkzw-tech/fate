@@ -70,10 +70,12 @@ type Snapshot = { assigned?: AnyRecord; deleted: boolean; mask?: FieldMask; reco
 type OptimisticWrite = { partial: AnyRecord; paths: Set<string>; replacedPaths?: Set<string> };
 
 type OptimisticLayer = {
-  apply: () => void;
+  apply: (deleted: boolean) => void;
   durable?: boolean;
   recompute?: boolean;
   settled?: boolean;
+  // null marks an edit overtaken by a confirmed deletion of its target.
+  target?: EntityId | null;
   writes: Map<EntityId, OptimisticWrite>;
 };
 
@@ -663,6 +665,7 @@ export class Store {
       apply: layer.apply,
       layer,
       settled: layer.settled,
+      target: layer.target,
       writes: new Map(layer.writes),
     }));
     const baseRecords = new Map(this.optimisticBase.records);
@@ -726,9 +729,10 @@ export class Store {
           }
         }
         this.optimisticLayers.clear();
-        for (const { apply, layer, settled, writes } of layers) {
+        for (const { apply, layer, settled, target, writes } of layers) {
           layer.apply = apply;
           layer.settled = settled;
+          layer.target = target;
           layer.writes = writes;
           this.optimisticLayers.add(layer);
         }
@@ -835,7 +839,7 @@ export class Store {
         for (const layer of this.optimisticLayers) {
           layer.writes.clear();
           this.recordingLayer = layer;
-          layer.apply();
+          layer.apply(layer.target === null);
         }
       } finally {
         this.recordingLayer = undefined;
@@ -921,12 +925,13 @@ export class Store {
 
   /** Returns an idempotent settlement function; omit its update to roll back. */
   optimisticUpdate(
-    apply: () => void,
+    apply: (deleted: boolean) => void,
     durable = false,
     recompute = false,
-  ): (commit?: () => void) => void {
-    const layer: OptimisticLayer = { apply, durable, recompute, writes: new Map() };
-    const settle = (commit?: () => void) => {
+    target?: EntityId,
+  ): (commit?: (deleted: boolean) => void) => void {
+    const layer: OptimisticLayer = { apply, durable, recompute, target, writes: new Map() };
+    const settle = (commit?: (deleted: boolean) => void) => {
       if (!this.optimisticLayers.has(layer) || layer.settled) {
         return;
       }
@@ -957,7 +962,7 @@ export class Store {
           }
           this.optimisticLayers.delete(pending);
         }
-        commit?.();
+        commit?.(layer.target === null);
       });
     };
     this.optimisticLayers.add(layer);
@@ -1457,7 +1462,7 @@ export class Store {
         for (const layer of this.optimisticLayers) {
           layer.writes.clear();
           this.recordingLayer = layer;
-          layer.apply();
+          layer.apply(layer.target === null);
         }
       }
     } finally {
@@ -1795,6 +1800,11 @@ export class Store {
       this.coverage.delete(id);
       this.restoreRecordDeletion(id, true);
       if (!this.recordingLayer) {
+        for (const layer of this.optimisticLayers) {
+          if (layer.target === id) {
+            layer.target = null;
+          }
+        }
         this.stalePaths.delete(id);
         this.publishChange({ key: id, kind: 'record', referencesChanged: true });
         if (record && !this.rebase && !this.previewing && this.subscriptions.has(id)) {

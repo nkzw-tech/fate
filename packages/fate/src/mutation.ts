@@ -687,8 +687,8 @@ export function prepareMutation(
   let firstApply = true;
   try {
     settle = client.store.optimisticUpdate(
-      () => {
-        if (updater && id != null) {
+      (deleted) => {
+        if (!deleted && updater && id != null) {
           const ignoreFailure = Boolean(durable) || !firstApply;
           const patch = firstApply ? initialPatch : replayPatch();
           initialPatch = undefined;
@@ -709,7 +709,7 @@ export function prepareMutation(
             );
           }
         }
-        if (optimisticRecord && optimisticEntityId && optimisticRecordId != null) {
+        if (!deleted && optimisticRecord && optimisticEntityId && optimisticRecordId != null) {
           const paths = optimisticSelection ?? emptySet;
           if (optimisticId == null) {
             client.writeOptimistic(
@@ -734,6 +734,7 @@ export function prepareMutation(
       },
       durable,
       Boolean(updater),
+      !local && !deleteRecord && insert === 'none' ? (optimisticEntityId ?? undefined) : undefined,
     );
   } catch (error) {
     release();
@@ -745,10 +746,10 @@ export function prepareMutation(
         (local
           ? (apply: () => void) => client.store.transaction(apply)
           : (apply: () => void) => apply())(() =>
-          settle(() => {
+          settle((deleted) => {
             const receipt =
               result && typeof result === 'object' ? (result as AnyRecord) : undefined;
-            const snapshot = !deleteRecord || plan ? receipt : undefined;
+            let snapshot = !deleteRecord || plan ? receipt : undefined;
             const receiptRevision =
               deleteRecord && !local && receipt
                 ? readOptimisticSnapshot(receipt)?.revision
@@ -762,6 +763,16 @@ export function prepareMutation(
               resultEntityId === undefined || resultEntityId === inputEntityId
                 ? receiptRevision
                 : undefined;
+            if (deleted && snapshot && resultEntityId === optimisticEntityId) {
+              // Only comparable revisions can prove that the result is newer than
+              // the deletion. Normalization will compare them before writing.
+              const floor =
+                client.store.deletionRevision(resultEntityId) ??
+                client.store.incarnationFloor(resultEntityId);
+              if (floor === undefined || !readOptimisticSnapshot(snapshot)) {
+                snapshot = undefined;
+              }
+            }
             if (snapshot && !local) {
               client.writeMutationResult(
                 entity,
