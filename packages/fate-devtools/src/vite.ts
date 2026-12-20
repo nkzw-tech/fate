@@ -8,7 +8,7 @@
  * import { fateDevtools } from '@nkzw/fate-devtools/vite';
  *
  * export default defineConfig({
- *   devtools: true,
+ *   devtools: { apply: 'serve' },
  *   plugins: [fateDevtools()],
  * });
  *

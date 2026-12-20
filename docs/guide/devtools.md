@@ -47,7 +47,7 @@ import { fate } from 'react-fate/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  devtools: true,
+  devtools: { apply: 'serve' },
   plugins: [
     fate({
       module: '@your-org/server/trpc/router.ts',
