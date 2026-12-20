@@ -22,7 +22,8 @@ test('journal updates encode and write only changed entries, preserving order ac
   const stringify = vi.spyOn(JSON, 'stringify');
   const writeBatch = vi.spyOn(storage, 'writeBatch');
   const plan = await journal.prepare(data);
-  expect(stringify.mock.calls.length).toBeLessThan(6);
+  // Measure the modified entry and the journal header once each.
+  expect(stringify).toHaveBeenCalledTimes(2);
   stringify.mockRestore();
   await journal.commit(plan);
   expect(writeBatch).toHaveBeenCalledTimes(1);

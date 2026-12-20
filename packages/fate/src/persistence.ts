@@ -11,6 +11,7 @@ import {
   decodeClientHydrationState,
   decodeHydrationValue,
   encodeHydrationValue,
+  HydrationEncodingError,
 } from './hydration.ts';
 import {
   createMutationId,
@@ -138,13 +139,16 @@ export type PersistenceOptions = Readonly<{
 }>;
 
 const encodeCommand = (command: MutationCommand) =>
-  encodeHydrationValue({
-    ...command,
-    plan: command.plan ? serializePlan(command.plan) : undefined,
-  });
+  encodeHydrationValue(
+    {
+      ...command,
+      plan: command.plan ? serializePlan(command.plan) : undefined,
+    },
+    'persistence',
+  );
 
 const decodeCommand = (value: Encoded): MutationCommand => {
-  const command = decodeHydrationValue(value) as Omit<MutationCommand, 'plan'> & {
+  const command = decodeHydrationValue(value, 'persistence') as Omit<MutationCommand, 'plan'> & {
     plan?: ReturnType<typeof serializePlan>;
   };
   if (
@@ -401,7 +405,7 @@ class Session implements PersistenceRuntime {
       cached = {
         command: decodeCommand(entry.command),
         // Snapshot consumers must not be able to change the queued invocation.
-        input: (decodeHydrationValue(entry.command) as { input: unknown }).input,
+        input: (decodeHydrationValue(entry.command, 'persistence') as { input: unknown }).input,
         value: entry.command,
       };
       this.commands.set(entry.id, cached);
@@ -530,7 +534,7 @@ class Session implements PersistenceRuntime {
     for (const entry of data.mutations) {
       if (isPendingMutation(entry)) {
         if (entry.base && this.client.isPersistenceScopeCompatible(entry.base.scope)) {
-          this.cache.restoreBase(decodeClientHydrationState(entry.base.data, undefined, true));
+          this.cache.restoreBase(decodeClientHydrationState(entry.base.data, 'persistence', true));
         }
       }
     }
@@ -601,7 +605,7 @@ class Session implements PersistenceRuntime {
           }
           const result =
             operation || this.waiters.has(entry.id)
-              ? decodeHydrationValue(encoded, undefined, false, () =>
+              ? decodeHydrationValue(encoded, 'persistence', false, () =>
                   this.client.noteFieldFailure(),
                 )
               : undefined;
@@ -624,7 +628,7 @@ class Session implements PersistenceRuntime {
         this.client.isPersistenceScopeCompatible(entry.scope)
       ) {
         if (entry.base) {
-          this.cache.restoreBase(decodeClientHydrationState(entry.base.data, undefined, true));
+          this.cache.restoreBase(decodeClientHydrationState(entry.base.data, 'persistence', true));
         }
         const command = this.command(entry);
         if (
@@ -760,7 +764,7 @@ class Session implements PersistenceRuntime {
     // The write committed even if we disconnected or the next journal read fails.
     onPersisted();
     this.assertConnected();
-    this.cache.restoreBase(decodeClientHydrationState(entry.base.data, undefined, true));
+    this.cache.restoreBase(decodeClientHydrationState(entry.base.data, 'persistence', true));
     const result = new Promise((resolve, reject) => this.waiters.set(id, { reject, resolve }));
     try {
       if (!this.operations.has(id)) {
@@ -914,7 +918,14 @@ class Session implements PersistenceRuntime {
     }
     for (const entry of data.mutations) {
       if (isPendingMutation(entry) && this.client.isPersistenceScopeCompatible(entry.scope)) {
-        entry.base = await this.cache.mutationBase(this.command(entry), entry.base);
+        try {
+          entry.base = await this.cache.mutationBase(this.command(entry), entry.base);
+        } catch (error) {
+          // Keep the last recoverable base if a later read cannot be stored.
+          if (!entry.base || !(error instanceof HydrationEncodingError)) {
+            throw error;
+          }
+        }
       }
     }
     const plan = await this.journal.prepare(data);
@@ -1174,7 +1185,7 @@ class Session implements PersistenceRuntime {
 
     let encodedResult: Encoded;
     try {
-      encodedResult = encodeHydrationValue(result);
+      encodedResult = encodeHydrationValue(result, 'persistence');
       operation.commit(result);
     } catch (error) {
       // A receipt exists, so repeating delivery cannot fix a local codec or

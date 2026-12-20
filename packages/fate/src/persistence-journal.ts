@@ -2,6 +2,7 @@ import type { FateDehydratedState, encodeHydrationValue } from './hydration.ts';
 import {
   persistenceEntrySize,
   persistencePageSize,
+  withPersistenceSize,
   yieldPersistenceTask,
 } from './persistence-utils.ts';
 import type { PersistenceStorage } from './persistence.ts';
@@ -166,12 +167,7 @@ export class PersistenceJournal {
         const key =
           previous?.key ??
           `${this.prefix}${String(header.nextSequence++).padStart(16, '0')}:${entry.id}`;
-        const value = { bytes: 0, entry };
-        let measured = persistenceEntrySize(key, value);
-        while (measured !== value.bytes) {
-          value.bytes = measured;
-          measured = persistenceEntrySize(key, value);
-        }
+        const value = withPersistenceSize(key, { bytes: 0, entry });
         stored = { ...value, entry: { ...entry }, key };
         writes.push([key, value]);
       }

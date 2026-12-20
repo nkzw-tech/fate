@@ -116,6 +116,8 @@ Use `cache-first` to fetch only missing data, or `network-only` to require a fre
 
 When storage reaches `maxBytes`, fate removes expired data and the least recently used saved requests. Shared objects remain available while another saved request needs them. The budget includes account metadata. Even with a very small budget, fate keeps a generation token so an old tab cannot restore erased data.
 
+String values in cached reads and queued mutations count toward `maxBytes`. The string length limit for hydration snapshots does not apply to these values. If fate cannot serialize a read, it skips that request and continues saving other requests, including narrower selections on the same record.
+
 Pending mutations are never evicted to make room for cached data. If a new mutation cannot fit, it fails before being applied optimistically or sent to the server. Already accepted mutations can still finish, even if their saved results temporarily exceed the budget.
 
 ## Actions & Mutations

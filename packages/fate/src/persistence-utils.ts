@@ -25,6 +25,18 @@ const encoder = new TextEncoder();
 export const persistenceEntrySize = (key: string, value: unknown): number =>
   encoder.encode(JSON.stringify([key, value])).byteLength;
 
+// The byte count includes its own decimal digits. Measure the payload once
+// with a one-digit placeholder, then adjust only the width of the count.
+export const withPersistenceSize = <T extends { bytes: number }>(key: string, item: T): T => {
+  let bytes = persistenceEntrySize(key, item);
+  const base = bytes - String(item.bytes).length;
+  while (bytes !== item.bytes) {
+    item.bytes = bytes;
+    bytes = base + String(bytes).length;
+  }
+  return item;
+};
+
 export const yieldPersistenceTask = (): Promise<void> =>
   new Promise((resolve) => {
     // Posted tasks yield to the browser without nested timers' minimum delay.

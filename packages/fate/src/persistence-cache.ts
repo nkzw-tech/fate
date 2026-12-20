@@ -6,6 +6,7 @@ import {
   decodeClientHydrationState,
   decodeHydrationValue,
   encodeHydrationValue,
+  HydrationEncodingError,
   type ClientHydrationState,
   type FateDehydratedState,
 } from './hydration.ts';
@@ -29,6 +30,7 @@ import { decodeRequests, encodeRequests } from './persistence-codec.ts';
 import {
   persistenceEntrySize,
   persistencePageSize,
+  withPersistenceSize,
   readPersistenceBatch,
   yieldPersistenceTask,
 } from './persistence-utils.ts';
@@ -121,18 +123,8 @@ const mergeCacheUpdate = (
         )
       : after.value,
 });
-// The stored byte count contributes to its own encoded size, so measure until
-// the value reaches a fixed point (normally one extra pass at a digit boundary).
-const withStoredSize = (key: string, value: unknown): StoredValue<unknown> => {
-  const item = { bytes: 0, value };
-  for (;;) {
-    const bytes = persistenceEntrySize(key, item);
-    if (bytes === item.bytes) {
-      return item;
-    }
-    item.bytes = bytes;
-  }
-};
+const withStoredSize = (key: string, value: unknown): StoredValue<unknown> =>
+  withPersistenceSize(key, { bytes: 0, value });
 const stampWidth = 16;
 const stamp = (time: number) => String(time).padStart(stampWidth, '0');
 const recordKey = (id: string) => `r:${id}`;
@@ -524,11 +516,11 @@ export class PersistenceScopeError extends Error {}
 /** Independently addressable normalized disk data. No in-memory retention roots. */
 export class PersistenceCache {
   private encodeCacheValue(value: unknown) {
-    return encodeHydrationValue(value, undefined, this.client.hasOptimisticSnapshots);
+    return encodeHydrationValue(value, 'persistence', this.client.hasOptimisticSnapshots);
   }
 
   private decodeCacheValue(value: Encoded) {
-    return decodeHydrationValue(value, undefined, true);
+    return decodeHydrationValue(value, 'persistence', true);
   }
 
   readonly prefix: string;
@@ -643,7 +635,7 @@ export class PersistenceCache {
   }
 
   filterBase(base: FateDehydratedState): FateDehydratedState {
-    const state = decodeClientHydrationState(base.data, undefined, true);
+    const state = decodeClientHydrationState(base.data, 'persistence', true);
     const { store } = state;
     const keep = ([id]: readonly [string, unknown]) => !this.skipRecord(id);
     const records = store.records.filter(keep);
@@ -857,7 +849,7 @@ export class PersistenceCache {
     base?: FateDehydratedState,
   ): Promise<FateDehydratedState> {
     const previous = base
-      ? decodeClientHydrationState(base.data, undefined, true).store
+      ? decodeClientHydrationState(base.data, 'persistence', true).store
       : undefined;
     const previousRecords = new Map(previous?.records);
     const previousCoverage = new Map(previous?.coverage);
@@ -1850,20 +1842,35 @@ export class PersistenceCache {
   ) {
     const legacyKey = request.key;
     request = await this.compactRequest(request);
-    const remove = async () => {
-      await this.remove(request.key);
-      if (legacyKey !== request.key) {
-        await this.remove(legacyKey);
+    if (maxAge && fetchedAt + maxAge > Date.now()) {
+      try {
+        if (await this.saveRequest(request, legacyKey, fetchedAt, maxAge, usedAt, fromNetwork)) {
+          return;
+        }
+      } catch (error) {
+        // Retrying a storage error can help. Retrying an unsupported value cannot.
+        if (!(error instanceof HydrationEncodingError)) {
+          throw error;
+        }
       }
-    };
-    if (!maxAge || fetchedAt + maxAge <= Date.now()) {
-      await remove();
-      return;
     }
+    await this.remove(request.key);
+    if (legacyKey !== request.key) {
+      await this.remove(legacyKey);
+    }
+  }
+
+  private async saveRequest(
+    request: RequestDescriptor,
+    legacyKey: string,
+    fetchedAt: number,
+    maxAge: number,
+    usedAt: number,
+    fromNetwork: boolean,
+  ) {
     const { nodes } = await this.collect(request, fromNetwork ? 'network' : 'memory');
     if (!nodes.size) {
-      await remove();
-      return;
+      return false;
     }
     const root: Root = {
       fetchedAt,
@@ -1892,8 +1899,7 @@ export class PersistenceCache {
       await this.step();
     }
     if (minimum + this.journalBytes + this.overhead > this.maxBytes) {
-      await remove();
-      return;
+      return false;
     }
     const prepare = async () => {
       const old = await this.read<Root>(this.rootKey(request.key));
@@ -1929,14 +1935,17 @@ export class PersistenceCache {
         }
         let value = next?.value;
         if (previous && key.startsWith('r:')) {
-          const stored = this.decodeCacheValue(previous.value) as RecordValue;
-          const incoming = this.flushingNodes.values.get(key) as RecordValue | undefined;
-          const before = incoming
-            ? applyRecordUpdate(stored, incoming, this.flushingNodes.recordFields.get(key))
-            : stored;
+          // collect already applied the pending update. Reapplying it here
+          // would also copy fields belonging to other, possibly unsavable requests.
+          const before = this.decodeCacheValue(previous.value) as RecordValue;
           const after = next?.value as RecordValue | undefined;
           const combined = after
-            ? applyRecordUpdate(before, after, undefined, fromNetwork)
+            ? applyRecordUpdate(
+                before,
+                after,
+                undefined,
+                fromNetwork || this.flushingNodes.values.has(key),
+              )
             : before;
           value = projectRecord(
             combined,
@@ -1976,7 +1985,7 @@ export class PersistenceCache {
         // Defer migration if its temporary growth cannot fit. The legacy root
         // must remain readable if this attempt is interrupted or abandoned.
         await this.remove(request.key);
-        return;
+        return true;
       }
       writes = await prepare();
     }
@@ -1992,6 +2001,7 @@ export class PersistenceCache {
     if (legacyKey !== request.key) {
       await this.remove(legacyKey);
     }
+    return true;
   }
 
   private async evict(key?: string, legacyKey?: string) {
@@ -2125,40 +2135,32 @@ export class PersistenceCache {
           const before = this.decodeCacheValue(node.value) as RecordValue;
           const fields = this.flushingNodes.recordFields.get(key);
           const after = applyRecordUpdate(before, incoming as RecordValue, fields);
-          const value = this.encodeCacheValue(
-            projectRecord(
-              after,
-              Object.values(node.claims).flatMap((claim) => claim.paths),
-            ),
-          );
-          // Full snapshots can match disk exactly. Skip the write without
-          // comparing whole records for ordinary field patches.
-          if (!fields && areHydrationValuesEqual(node.value, value)) {
-            await this.step();
-            continue;
-          }
-          const next = { ...node, value };
-          const beforeSize = (await this.readStored(this.nodeKey(key)))!.bytes;
-          const growth = withStoredSize(this.nodeKey(key), next).bytes - beforeSize;
-          // The initial prune already made room for the journal.
-          if (growth <= 0) {
-            await this.put([[this.nodeKey(key), next, beforeSize]]);
-            continue;
-          }
-          await this.prune(journalBytes + growth);
-          const retained = await this.node(key);
-          if (retained) {
-            next.claims = retained.claims;
-            next.value = this.encodeCacheValue(
+          try {
+            const value = this.encodeCacheValue(
               projectRecord(
-                this.decodeCacheValue(value) as RecordValue,
-                Object.values(retained.claims).flatMap((claim) => claim.paths),
+                after,
+                Object.values(node.claims).flatMap((claim) => claim.paths),
               ),
             );
-            await this.put([[this.nodeKey(key), next]]);
+            // Only compare full snapshots. Ordinary field patches skip this walk.
+            if (!fields && areHydrationValuesEqual(node.value, value)) {
+              await this.step();
+              continue;
+            }
+            const next = { ...node, value };
+            const beforeSize = (await this.readStored(this.nodeKey(key)))!.bytes;
+            const growth = withStoredSize(this.nodeKey(key), next).bytes - beforeSize;
+            if (growth <= 0 || (await this.fits(journalBytes + growth))) {
+              await this.put([[this.nodeKey(key), next, beforeSize]]);
+              continue;
+            }
+          } catch (error) {
+            if (!(error instanceof HydrationEncodingError)) {
+              throw error;
+            }
           }
-          this.journalBytes = journalBytes;
-          continue;
+          // If the shared record cannot be saved as a whole, reconsider each
+          // request independently before evicting any unrelated data.
         }
         for (const rootId of Object.keys(node?.claims ?? {})) {
           if (pendingIds.has(rootId) || affected.has(rootId)) {

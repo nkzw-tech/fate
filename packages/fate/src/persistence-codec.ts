@@ -162,6 +162,7 @@ export const encodeRequests = (requests: ReadonlyArray<RequestDescriptor>) =>
           : { nodeRefViewNames: [...item.nodeRefViewNames] }),
       })),
     })),
+    'persistence',
   );
 
 const decodeItem = (item: SerializedRequestItem): RequestItemDescriptor =>
@@ -178,7 +179,7 @@ const decodeItem = (item: SerializedRequestItem): RequestItemDescriptor =>
       };
 
 export const decodeRequests = (value: Encoded): Array<RequestDescriptor> => {
-  const requests: unknown = decodeHydrationValue(value);
+  const requests: unknown = decodeHydrationValue(value, 'persistence');
   if (!Array.isArray(requests) || !requests.every(isSerializedRequest)) {
     throw new Error('fate: Invalid persisted request descriptors.');
   }

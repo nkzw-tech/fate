@@ -84,8 +84,15 @@ export const resolveHydrationLimits = ({
   return result;
 };
 
+// Stored string values are already budgeted in bytes. Keep structural limits
+// (including keys and bigint payloads) identical to hydration.
+type CodecLimits = HydrationLimitOptions | 'persistence';
+const storageLimits = resolveHydrationLimits();
+
+export class HydrationEncodingError extends Error {}
+
 const error = (path: string, message: string): Error =>
-  new Error(`fate: Cannot serialize hydration value at '${path}': ${message}`);
+  new HydrationEncodingError(`fate: Cannot serialize hydration value at '${path}': ${message}`);
 
 const isPlainObject = (value: object): value is AnyRecord => {
   const prototype = Object.getPrototypeOf(value);
@@ -141,10 +148,10 @@ const packOptimisticFields = (entries: Array<[string, unknown]>) => {
 
 export const encodeHydrationValue = (
   value: unknown,
-  limits?: HydrationLimitOptions,
+  limits?: CodecLimits,
   compactOptimisticFields = false,
 ): FateSerializedValue => {
-  const resolvedLimits = resolveHydrationLimits(limits);
+  const resolvedLimits = limits === 'persistence' ? storageLimits : resolveHydrationLimits(limits);
   const seen = new Set<object>();
   let nodes = 0;
 
@@ -163,7 +170,11 @@ export const encodeHydrationValue = (
 
     const type = typeof entry;
     if (typeof entry === 'string' || typeof entry === 'boolean') {
-      if (typeof entry === 'string' && entry.length > resolvedLimits.maxStringLength) {
+      if (
+        typeof entry === 'string' &&
+        limits !== 'persistence' &&
+        entry.length > resolvedLimits.maxStringLength
+      ) {
         throw error(
           path,
           `Maximum string length of ${String(resolvedLimits.maxStringLength)} exceeded.`,
@@ -308,11 +319,11 @@ const tagLengths = {
 
 export const decodeHydrationValue = (
   value: FateSerializedValue,
-  limits?: HydrationLimitOptions,
+  limits?: CodecLimits,
   compactOptimisticFields = false,
   onFailure?: () => void,
 ): unknown => {
-  const resolvedLimits = resolveHydrationLimits(limits);
+  const resolvedLimits = limits === 'persistence' ? storageLimits : resolveHydrationLimits(limits);
   let nodes = 0;
 
   type DecodedValue =
@@ -352,7 +363,10 @@ export const decodeHydrationValue = (
       case 'undefined':
         return undefined;
       case 'string':
-        if (typeof payload !== 'string' || payload.length > resolvedLimits.maxStringLength) {
+        if (
+          typeof payload !== 'string' ||
+          (limits !== 'persistence' && payload.length > resolvedLimits.maxStringLength)
+        ) {
           throw invalidPayload(path);
         }
         return payload;
@@ -601,7 +615,7 @@ const hasDuplicateEntries = (entries: ReadonlyArray<unknown>): boolean =>
 
 export const decodeClientHydrationState = (
   value: FateSerializedValue,
-  limits?: HydrationLimitOptions,
+  limits?: CodecLimits,
   compactOptimisticFields = false,
 ): ClientHydrationState => {
   let hasFailures = false;
