@@ -14,7 +14,7 @@ import {
   type GraphQLScalarTypes,
   graphQLTypeScriptType,
 } from './graphql.ts';
-import { createSchema, isDataView } from './schema.ts';
+import { createSchema, isDataView, lowerTypeName } from './schema.ts';
 
 type ModuleExports = Record<string, any>;
 type ClientModule = '@nkzw/fate' | 'react-fate' | 'vue-fate';
@@ -186,7 +186,7 @@ export const createClientSource = ({
     procedure: string;
     router: string;
   }> = [];
-  const byIdEntries: Array<{ entityType: string; router: string }> = [];
+  const byIdRouters = new Map<string, string>();
   const listEntries: Array<{
     list: string;
     procedure: string;
@@ -202,13 +202,26 @@ export const createClientSource = ({
     rootsByRouter.set(entry[1].router, list);
   }
 
+  // A router can serve queries for unrelated types. Its byId and mutations
+  // belong to the matching view, even when that view is only nested.
+  const typesByRouter = new Map<string, string | null>();
+  for (const { type } of types) {
+    const router = lowerTypeName(type);
+    typesByRouter.set(router, typesByRouter.has(router) ? null : type);
+  }
   for (const [router, procedures] of Object.entries(routerRecord)) {
-    const routerRoots = rootsByRouter.get(router);
-    if (!routerRoots?.length) {
+    const routerRoots = rootsByRouter.get(router) ?? [];
+    const matchingType = typesByRouter.get(router);
+    const entityType = matchingType ?? routerRoots[0]?.[1].type;
+    if (!entityType) {
+      if (matchingType === null) {
+        throw new Error(
+          `fate: Multiple types match tRPC router '${router}'. Specify its type in Root.`,
+        );
+      }
       continue;
     }
-
-    const entityType = routerRoots[0][1].type;
+    const ambiguous = !matchingType && routerRoots.some(([, root]) => root.type !== entityType);
 
     for (const [procedureName, procedure] of Object.entries(procedures as Record<string, any>)) {
       const type = procedure?._def?.type;
@@ -216,6 +229,11 @@ export const createClientSource = ({
         continue;
       }
 
+      if (ambiguous && (type === 'mutation' || (procedureName === 'byId' && type === 'query'))) {
+        throw new Error(
+          `fate: Cannot infer the entity type for tRPC router '${router}'. Name it after its data view or use roots of a single type.`,
+        );
+      }
       if (type === 'mutation') {
         mutationEntries.push({
           entityType,
@@ -227,7 +245,15 @@ export const createClientSource = ({
       }
 
       if (procedureName === 'byId' && type === 'query') {
-        byIdEntries.push({ entityType, router });
+        const previous = byIdRouters.get(entityType);
+        // Keep explicit routing when a matching router also exists without roots.
+        if (previous && rootsByRouter.has(previous)) {
+          if (routerRoots.length) {
+            throw new Error(`fate: Multiple tRPC routers expose byId for '${entityType}'.`);
+          }
+          continue;
+        }
+        byIdRouters.set(entityType, router);
         continue;
       }
 
@@ -264,29 +290,28 @@ export const createClientSource = ({
   }
 
   mutationEntries.sort((a, b) => a.name.localeCompare(b.name));
+  const byIdEntries = Array.from(byIdRouters, ([entityType, router]) => ({ entityType, router }));
   byIdEntries.sort((a, b) => a.entityType.localeCompare(b.entityType));
   queryEntries.sort((a, b) => a.name.localeCompare(b.name));
   listEntries.sort((a, b) => a.list.localeCompare(b.list));
 
-  const rootEntries = [
-    ...byIdEntries.map(({ entityType, router }) => ({
-      name: router,
-      type: entityType,
-      value: `'${router}': clientRoot<RouterOutputs['${router}']['byId'], '${entityType}'>('${entityType}'),`,
-    })),
-    ...queryEntries.map(({ name, procedure, router, type }) => ({
+  // Explicit queries and lists replace implicit roots, but the transport
+  // still needs the by-ID resolver for nested reads.
+  const rootEntries = new Map<string, string>();
+  const addRoot = (name: string, router: string, procedure: string, type: string) =>
+    rootEntries.set(
       name,
-      type,
-      value: `'${name}': clientRoot<RouterOutputs['${router}']['${procedure}'], '${type}'>('${type}'),`,
-    })),
-    ...listEntries.map(({ list, procedure, router, type }) => ({
-      name: list,
-      type,
-      value: `'${list}': clientRoot<RouterOutputs['${router}']['${procedure}'], '${type}'>('${type}'),`,
-    })),
-  ];
-
-  rootEntries.sort((a, b) => a.name.localeCompare(b.name));
+      `'${name}': clientRoot<RouterOutputs['${router}']['${procedure}'], '${type}'>('${type}'),`,
+    );
+  for (const { entityType, router } of byIdEntries) {
+    addRoot(router, router, 'byId', entityType);
+  }
+  for (const { name, procedure, router, type } of queryEntries) {
+    addRoot(name, router, procedure, type);
+  }
+  for (const { list, procedure, router, type } of listEntries) {
+    addRoot(list, router, procedure, type);
+  }
 
   const viewTypes = Array.from([
     'AppRouter',
@@ -344,7 +369,10 @@ export const createClientSource = ({
   const mutationResolverBlock = indentBlock(mutationResolverLines.join('\n'), 4);
   const mutationConfigBlock = indentBlock(mutationConfigLines.join('\n'), 2);
   const byIdBlock = indentBlock(byIdLines.join('\n'), 8);
-  const rootBlockContent = rootEntries.map((entry) => entry.value).join('\n');
+  const rootBlockContent = [...rootEntries]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, value]) => value)
+    .join('\n');
   const rootsBlock = indentBlock(rootBlockContent, 2);
   const listsBlockContent = listLines.join('\n');
   const listsBlock = listLines.length
@@ -447,8 +475,6 @@ ${liveTransportAssignment}
 ${clientModuleAugmentation(clientModule, types)}
 `;
 };
-
-const lowerTypeName = (type: string) => type[0]?.toLowerCase() + type.slice(1);
 
 const graphQLConfigExportName = 'fateGraphQL';
 

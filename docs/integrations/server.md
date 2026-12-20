@@ -837,6 +837,10 @@ export const commentRouter = router({
 });
 ```
 
+Register this router as `comment` in `appRouter`. The generated client matches the router name to the data view type with its first letter lowercased, so `Comment` can be read by ID and updated through its mutations even when it only appears under another view. Export the entity type for any router with mutations.
+
+For a custom router name, set `router` on the entries in `Root`. If no view matches the router name, the generator can infer the type for `byId` and mutations only when all those entries return the same type.
+
 ## Custom Queries
 
 You can add custom root queries next to generated procedures. Define the root in `Root`, implement a matching tRPC procedure, and call `fate.resolveConnection`:

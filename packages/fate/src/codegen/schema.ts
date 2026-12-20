@@ -35,6 +35,8 @@ type RootConfig =
       view: DataView<AnyRecord> | PolymorphicList;
     };
 
+export const lowerTypeName = (type: string) => type[0]?.toLowerCase() + type.slice(1);
+
 const conflictingType = (name: string) =>
   new Error(`fate: Conflicting definitions for mixed list type '${name}'.`);
 
@@ -151,7 +153,7 @@ export const createSchema = (
     }
     const isList = view.kind === 'list';
 
-    const router = config.router ?? view.typeName[0]?.toLowerCase() + view.typeName.slice(1);
+    const router = config.router ?? lowerTypeName(type);
 
     if (!router) {
       throw new Error(`Root "${name}" is missing a router name.`);

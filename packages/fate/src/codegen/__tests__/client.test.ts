@@ -169,6 +169,84 @@ test('generates nullable connection result types from GraphQL schema', () => {
   expect(source).toContain("} | null, 'Post'");
 });
 
+test('infers a custom tRPC router from its roots and skips unrelated routers', () => {
+  const comment = dataView<{ id: string }>('Comment')({ id: true });
+  const post = dataView<{ id: string }>('Post')({ id: true });
+  const query = { _def: { type: 'query' } };
+  const generate = (Root: Record<string, unknown>) =>
+    createClientSource({
+      moduleExports: {
+        appRouter: {
+          _def: {
+            record: {
+              comment: { byId: query },
+              feedback: { byId: query, list: query },
+              unrelated: { update: { _def: { type: 'mutation' } } },
+            },
+          },
+        },
+        Root,
+      },
+      moduleName: '@org/app',
+    });
+  const comments = { router: 'feedback', view: list(comment) };
+  const source = generate({ comments });
+  expect(source).toContain(
+    "'feedback': clientRoot<RouterOutputs['feedback']['byId'], 'Comment'>('Comment')",
+  );
+  expect(source).not.toContain('unrelated');
+  expect(source).not.toContain('client.comment.byId.query');
+  expect(() => generate({ comments, posts: { router: 'feedback', view: list(post) } })).toThrow(
+    /Cannot infer.*feedback/,
+  );
+});
+
+test('a root disambiguates types that map to the same tRPC router name', () => {
+  const comment = dataView<{ id: string }>('Comment')({ id: true });
+  const lower = dataView<{ id: string }>('comment')({ id: true });
+  const generate = (Root: Record<string, unknown>) =>
+    createClientSource({
+      moduleExports: {
+        appRouter: { _def: { record: { comment: { byId: { _def: { type: 'query' } } } } } },
+        comment,
+        lower,
+        Root,
+      },
+      moduleName: '@org/app',
+    });
+  expect(generate({ comments: list(comment) })).toContain(
+    "'comment': clientRoot<RouterOutputs['comment']['byId'], 'Comment'>",
+  );
+  expect(() => generate({})).toThrow(/Multiple.*comment/);
+});
+
+test('an explicit tRPC root takes precedence without losing the by-ID resolver', () => {
+  const comment = dataView<{ id: string }>('Comment')({ id: true });
+  const post = dataView<{ id: string }>('Post')({ id: true });
+  const query = { _def: { type: 'query' } };
+  const source = createClientSource({
+    moduleExports: {
+      appRouter: {
+        _def: {
+          record: {
+            comment: { byId: query },
+            post: { byId: query, latest: query, list: query },
+          },
+        },
+      },
+      Root: {
+        comment: { procedure: 'latest', router: 'post', view: comment },
+        posts: list(post),
+      },
+    },
+    moduleName: '@org/app',
+  });
+
+  expect(source.match(/'comment': clientRoot</g)).toHaveLength(1);
+  expect(source).toContain("'comment': clientRoot<RouterOutputs['post']['latest'], 'Comment'>");
+  expect(source).toContain('client.comment.byId.query');
+});
+
 test('generates the same client source for the Prisma and Drizzle examples', async () => {
   setExampleEnv();
 

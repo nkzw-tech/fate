@@ -13,7 +13,7 @@ export const appRouter = router({
   event: eventRouter,
   post: postRouter,
   search: router(fate.procedures({ view: Root.search.view })),
-  tags: tagRouter,
+  tag: tagRouter,
   user: userRouter,
 });
 
