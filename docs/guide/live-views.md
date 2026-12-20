@@ -103,6 +103,8 @@ Once this is in place, components can switch from `useView` to `useLiveView` wit
 
 Each native HTTP stream receives a fresh secret in its initial `ready` event. The client sends it in the body of each subscription request. The server rejects connection IDs in the stream URL. Keep live response bodies and control request bodies out of logs.
 
+The native client sends subscriptions waiting for the first `ready` event in one control POST. It batches active subscriptions again on reconnect. If the server rejects an oversized batch with HTTP 413, the client splits it and retries smaller batches. Each subscription still gets its own authorization decision.
+
 ## Authorizing subscriptions
 
 Even when a viewer cannot read a row, a live event can reveal that it changed or that an ID left a list. Use `live.authorize` to decide who may receive those events. Passing a bare bus leaves access unrestricted. For a complete example covering comments, counts, writes and topics, see [private posts](/integrations/server#row-level-read-access).
@@ -133,9 +135,48 @@ export const fate = createFateServer({
 
 Only an explicit `true` grants access. Unknown topics and failed checks are refused. The built-in bus can deliver a scoped list without broadcasts. A custom native bus must implement `listenScopedConnection` for this case or fate refuses the subscription.
 
-fate checks subscriptions on registration and reconnect. Source checks are lazy and shared for the same record within one control request. Events incur no additional policy calls. Keep enforcing read access in your sources. If permissions change, close affected streams to stop metadata delivery immediately.
+fate checks subscriptions on registration and reconnect. Source checks are lazy and shared for the same record within one control request. Events incur no additional policy calls. Keep enforcing read access in your sources.
 
-For Void, [install the stream hook](/integrations/void#routes) as well.
+## Live session lifetime
+
+For private native HTTP streams, add `session` alongside `authorize`. Without `session`, the stream keeps using its opening context for subscriptions and event reads until the connection closes. A cookie expiring in the browser does not close an open stream.
+
+```ts
+const fate = createFateServer({
+  context: ({ request }) => createContext({ request }),
+  live: {
+    bus: live,
+    session({ ctx }) {
+      const { session } = ctx;
+      if (!session) {
+        return null;
+      }
+      return {
+        key: session.id,
+        expiresAt: session.expiresAt.getTime(),
+        signal: session.signal,
+      };
+    },
+    authorize({ canRead, topic }) {
+      return topic.kind === 'entity' && canRead();
+    },
+  },
+  roots: Root,
+  sources,
+});
+```
+
+The application authenticates the request in `context`. The synchronous `session` callback returns `null` to refuse access or describes the authenticated session.
+
+- **`key`** identifies the session and its authorization scope on the server. Use a nonempty string that changes when the session, workspace or permissions change. A session ID works if it already distinguishes these scopes. fate never sends this key to the browser.
+- **`expiresAt`** is the absolute deadline in Unix milliseconds. A renewal takes effect on a new connection. A shorter deadline for the same key closes the old stream when fate learns of it.
+- **`signal`** is an optional `AbortSignal` from your application. Abort the signal supplied at connection time on sign-out or permission changes. In a deployment with multiple servers, notify each server holding affected streams. Without this notification, existing subscriptions can continue receiving records and metadata until expiry.
+
+fate builds fresh context once per control POST and uses it for `authorize`. A missing or different session cannot change the stream's subscriptions. Event reads keep the opening context, so delivery adds no session lookup or policy call. Expiry and revocation close the stream and discard pending updates, including results of reads still in flight.
+
+The browser can reconnect with current credentials. A refused connection (HTTP 401) stops native EventSource retries. Closing a stream leaves cached data visible. Dispose the previous account's client when switching accounts.
+
+This option applies to native HTTP. [Void](/integrations/void#live-transport) and [GraphQL](/integrations/graphql#live-views) manage their own subscriptions.
 
 ## Live List Views
 
@@ -284,7 +325,7 @@ Custom buses can opt into the same refresh by setting `recoverOnReconnect: true`
 
 When a record is deleted, fate ends its live view subscription. The HTTP transport also ends the subscription when a refetch or live event returns `FORBIDDEN` or `NOT_FOUND` for that record. Subscribe again to watch a recreated record or regain live updates after access is restored.
 
-An expired session (`UNAUTHORIZED`) or a shared connection error leaves the subscription open.
+A per-operation `UNAUTHORIZED` or a shared control request failure leaves the client subscription open. If the server closes the whole stream, the browser tries to reconnect. When the server refuses that connection with HTTP 401, the native transport ends its subscriptions. Start a new subscription after signing in again.
 
 Live errors leave the last cached data visible. Pass `onLiveError` to report them to your logger or monitoring system:
 

@@ -448,6 +448,8 @@ const fate = createFateClient({
 
 Your server must implement these subscription fields. See the [GraphQL subscription example](https://github.com/nkzw-tech/fate/blob/main/example/server-graphql/src/graphql/live.tsx) for their event shapes and resolvers. For servers without these subscriptions, set `live: false`.
 
+Your GraphQL server owns subscription lifetimes. The native `live.session` option does not apply. If a subscription captures a viewer at connection time, end it when that session expires or the viewer loses access.
+
 The starter treats topic metadata as public. It reads each changed row with the subscriber's context. Publish IDs and changed paths. For private topics, check access before subscribing to each entity or list, including deletions and invalidations. Keep private values out of cursors and shared event errors.
 
 For a list with several entity types, fate subscribes to membership events with an empty `select`. Return an event with `type: 'invalidate'` when membership changes. fate reruns the list query with the original arguments and view selection.
