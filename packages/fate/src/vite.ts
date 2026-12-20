@@ -207,10 +207,39 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
     // Reuse only module hooks from active app plugins. Starting the app's
     // plugins again would also run fate recursively inside its own runner.
     const plugins = await appPlugins;
+    // runnerImport only returns dependencies on success. Remember what it
+    // tried so edits can recover from errors before evaluation finishes.
+    const attempted = new Set<string>();
+    const missing = new Set<string>();
     const inlineConfig: InlineConfig = {
       configFile: false,
       mode: config.mode,
       plugins: [
+        {
+          enforce: 'pre',
+          load(id) {
+            if (path.isAbsolute(id)) {
+              attempted.add(path.normalize(id));
+            }
+          },
+          name: '@nkzw/fate:track-imports',
+          resolveId: {
+            handler(id, importer) {
+              if (
+                importer &&
+                path.isAbsolute(importer) &&
+                (id.startsWith('.') || path.isAbsolute(id))
+              ) {
+                // An alias can produce an absolute path, while /foo may also refer to the Vite root.
+                missing.add(path.resolve(path.dirname(importer), id));
+                if (id.startsWith('/')) {
+                  missing.add(path.resolve(config.root, '.' + id));
+                }
+              }
+            },
+            order: 'post',
+          },
+        },
         ...(config.environments.ssr?.plugins ?? config.plugins)
           .filter(
             (plugin) =>
@@ -238,7 +267,31 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       root: config.root,
     };
 
-    const result = await runnerImport<ModuleExports>(options.module, inlineConfig);
+    let result;
+    try {
+      result = await runnerImport<ModuleExports>(options.module, inlineConfig);
+    } catch (error) {
+      // Watch candidate files only. A directory watch can recursively
+      // subscribe Vite to an entire workspace. Include TS sources for JS imports.
+      for (const file of missing) {
+        const extension = path.extname(file);
+        if (extension) {
+          attempted.add(file);
+        }
+        const base = file.replace(/\.[cm]?jsx?$/, '');
+        for (const suffix of config.resolve.extensions) {
+          attempted.add(base + suffix);
+          if (!extension) {
+            attempted.add(path.join(file, 'index' + suffix));
+          }
+        }
+      }
+      for (const dependency of attempted) {
+        dependencies.add(dependency);
+      }
+      server?.watcher.add([...attempted]);
+      throw error;
+    }
     // The runner includes virtual modules which cannot be watched as files.
     dependencies = new Set(
       result.dependencies.filter(path.isAbsolute).map((file) => path.normalize(file)),
@@ -247,6 +300,7 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
     if (serverModuleFile) {
       dependencies.add(serverModuleFile);
     }
+    server?.watcher.add([...dependencies]);
     return result.module;
   };
 
@@ -265,7 +319,6 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
 
     generatedSource = source;
     await writeGeneratedFiles(moduleExports);
-    server?.watcher.add([...dependencies]);
 
     return source;
   };
