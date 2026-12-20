@@ -1,6 +1,7 @@
 import type { FieldError } from './error-boundary.ts';
 import { readErrorResponse } from './error-response.ts';
 import { getPartial, isFieldError, partialError } from './field-errors.ts';
+import { liveRetry } from './live-retry.ts';
 import { createLiveSelection } from './liveSelection.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
 import type {
@@ -578,7 +579,7 @@ export function createHTTPTransport<
 
   if (liveEnabled) {
     const liveSubscriptions = new Map<string, LiveSubscription>();
-    const reportError = (error: Error | Event) => {
+    const reportError = (error: unknown) => {
       for (const subscription of new Set(liveSubscriptions.values())) {
         reportSubscriptionError(subscription, error);
       }
@@ -744,13 +745,6 @@ export function createHTTPTransport<
         return nativeLiveClient;
       }
 
-      const EventSourceCtor =
-        eventSource ??
-        (globalThis as typeof globalThis & { EventSource?: EventSourceConstructor }).EventSource;
-      if (!EventSourceCtor) {
-        throw new Error('fate(http): EventSource is required for live views.');
-      }
-
       let connectionId: string | undefined;
       const operations = new Map<
         string,
@@ -768,7 +762,12 @@ export function createHTTPTransport<
         liveEndpointUrl,
         typeof globalThis.location === 'object' ? globalThis.location.href : 'http://local',
       );
-      sourceUrl.searchParams.delete('connectionId');
+      // Custom fetch implementations may resolve relative URLs themselves.
+      let streamUrl = liveEndpointUrl;
+      if (sourceUrl.searchParams.has('connectionId')) {
+        sourceUrl.searchParams.delete('connectionId');
+        streamUrl = liveEndpointUrl.split('?')[0] + sourceUrl.search;
+      }
       const clearCleanupTimer = (id: string) => {
         clearTimeout(cleanupTimers.get(id));
         cleanupTimers.delete(id);
@@ -776,7 +775,11 @@ export function createHTTPTransport<
       const additions = new Map<string, FateLiveControlOperation>();
       let removals: Array<FateLiveControlOperation> = [];
       let scheduled = false;
+      const retries = liveRetry(() => {
+        source = openSource();
+      }, liveRetryMs);
       const resetControl = () => {
+        retries.cancel();
         additions.clear();
         removals.length = 0;
         controlController.abort();
@@ -973,11 +976,11 @@ export function createHTTPTransport<
           queueMicrotask(() => queueMicrotask(flush));
         }
       };
-      const handleReady = (event: Event) => {
+      const handleReady = (id: string) => {
         if (opened) {
           resetControl();
         }
-        connectionId = (event as MessageEvent<string>).data;
+        connectionId = id;
         if (!opened) {
           opened = true;
           void control([...operations.values()]).catch(reportError);
@@ -993,14 +996,13 @@ export function createHTTPTransport<
           void control(resubscribe).catch(reportError);
         }
       };
-      const handleLiveMessage = (event: Event) => {
-        const message = JSON.parse((event as MessageEvent).data as string) as FateLiveMessage;
+      const receive = (data: string, lastEventId?: string) => {
+        const message = JSON.parse(data) as FateLiveMessage;
         const subscription = liveSubscriptions.get(message.id);
         if (!subscription) {
           return;
         }
 
-        const lastEventId = (event as MessageEvent).lastEventId;
         if (lastEventId) {
           lastEventIds.set(message.id, lastEventId);
         }
@@ -1014,45 +1016,88 @@ export function createHTTPTransport<
             return;
           }
         }
-        deliverNativeMessage(subscription, message);
+        try {
+          deliverNativeMessage(subscription, message);
+        } catch (error) {
+          // One reader must not interrupt other events in the same chunk.
+          reportSubscriptionError(subscription, error);
+        }
       };
-      const handleError = (event: Event) => {
-        if (closed) {
-          return;
+      const stop = (error: unknown) => {
+        closed = true;
+        resetControl();
+        source.close();
+        nativeLiveClient = undefined;
+        const subscriptions = [...liveSubscriptions.values()];
+        liveSubscriptions.clear();
+        for (const subscription of subscriptions) {
+          subscription.nativeQueue?.reset();
+          reportSubscriptionError(subscription, error);
+          subscription.handlers.onClose?.();
         }
-        if ('data' in event) {
-          handleLiveMessage(event);
-          return;
-        }
-
-        connectionId = undefined;
-        // A refused stream (e.g. at capacity) won't reconnect from CLOSED.
-        if (source.readyState === 2) {
-          closed = true;
-          resetControl();
-          nativeLiveClient = undefined;
-          const subscriptions = [...liveSubscriptions.values()];
-          liveSubscriptions.clear();
-          for (const subscription of subscriptions) {
-            subscription.nativeQueue?.reset();
-            reportSubscriptionError(subscription, event);
-            subscription.handlers.onClose?.();
-          }
-          return;
-        }
-        reportError(event);
+      };
+      const read = async (signal: AbortSignal) => {
+        const [{ readLiveStream }, custom] = await abortable(
+          Promise.all([import('./live-stream.ts'), requestHeaders({}, headers)]),
+          signal,
+        );
+        throwIfAborted(signal);
+        custom.set('accept', 'text/event-stream');
+        const response = await fetchImpl(streamUrl, {
+          cache: 'no-store',
+          credentials: 'include',
+          headers: custom,
+          method: 'GET',
+          signal,
+        });
+        await readLiveStream(response, signal, handleReady, receive);
       };
       const openSource = () => {
-        const stream = new EventSourceCtor(sourceUrl.href, { withCredentials: true });
-        const whileCurrent = (handler: (event: Event) => void) => (event: Event) => {
-          if (!closed && stream === source) {
-            handler(event);
+        if (!eventSource) {
+          const controller = new AbortController();
+          const restart = (error?: unknown) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+            if (
+              error instanceof FateHTTPError &&
+              error.status < 500 &&
+              error.status !== 408 &&
+              error.status !== 429
+            ) {
+              stop(error);
+              return;
+            }
+            connectionId = undefined;
+            resetControl();
+            retries.schedule();
+            if (error) {
+              reportError(error);
+            }
+          };
+          void read(controller.signal).then(() => restart(), restart);
+          return { close: () => controller.abort() };
+        }
+        const stream = new eventSource(sourceUrl.href, { withCredentials: true });
+        const handle = (event: Event) => {
+          if (closed || stream !== source) {
+            return;
+          }
+          const { data, lastEventId } = event as MessageEvent<string>;
+          if (event.type === 'ready') {
+            handleReady(data);
+          } else if ('data' in event) {
+            receive(data, lastEventId);
+          } else if (stream.readyState === 2) {
+            stop(event);
+          } else {
+            connectionId = undefined;
+            resetControl();
+            reportError(event);
           }
         };
-        stream.addEventListener('ready', whileCurrent(handleReady));
-        stream.addEventListener('error', whileCurrent(handleError));
-        for (const type of ['message', 'next', 'connection']) {
-          stream.addEventListener(type, whileCurrent(handleLiveMessage));
+        for (const type of ['ready', 'error', 'message', 'next', 'connection']) {
+          stream.addEventListener(type, handle);
         }
         return stream;
       };

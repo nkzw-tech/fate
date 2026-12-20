@@ -80,6 +80,7 @@
     }
   },
   "dependencies": {
+    "eventsource-parser": "^3.1.1",
     "superjson": "^2.2.7",
     "zod": "^4.6.7"
   },

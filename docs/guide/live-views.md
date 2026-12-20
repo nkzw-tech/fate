@@ -52,6 +52,8 @@ export function App() {
 }
 ```
 
+The native transport sends cookies and the configured `headers` when it opens the stream. It calls your headers function again on reconnect. A custom `fetch` must support a streaming GET as well as JSON POST requests. If you supply an `eventSource` constructor, it handles stream authentication itself.
+
 This example uses native HTTP. For a GraphQL server, see [GraphQL Live Views](/integrations/graphql#live-views).
 
 ## Server Setup

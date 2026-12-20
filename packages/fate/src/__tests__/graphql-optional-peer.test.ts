@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, expect, test } from 'vite-plus/test';
@@ -18,6 +19,7 @@ afterAll(() => rmSync(fixture, { force: true, recursive: true }));
 
 test('bundles the native client from the public barrel without GraphQL peers', async () => {
   const result = await build({
+    alias: { 'eventsource-parser': createRequire(import.meta.url).resolve('eventsource-parser') },
     bundle: true,
     external: ['@trpc/server/http'],
     format: 'esm',
