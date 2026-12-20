@@ -3,6 +3,7 @@ import type { FateClient } from './client.ts';
 import { getDeferredMetadata } from './defer.ts';
 import { boundaryMode, isBoundary, type FieldResult } from './error-boundary.ts';
 import { keyPart } from './key.ts';
+import { countPageRows, getInsertedIds, initialWindowSize } from './list-page.ts';
 import type { List } from './store.ts';
 import { isViewTag } from './types.ts';
 import type { Deferred, Pagination, ConnectionMetadata, EntityId, View } from './types.ts';
@@ -118,31 +119,7 @@ export const nestedWindowKey = (
   path: string,
 ) => getListWindowKey(args, scope === undefined ? undefined : nestedWindowScope(scope, path));
 
-const getInsertedIds = (list: List) =>
-  list.insertedBeforeIds?.length || list.insertedAfterIds?.length
-    ? new Set([...(list.insertedBeforeIds ?? []), ...(list.insertedAfterIds ?? [])])
-    : null;
-
-export const getListPageSize = (list: List, start = 0, end = list.ids.length): number => {
-  const inserted = getInsertedIds(list);
-  let size = end - start;
-  if (inserted) {
-    for (let i = start; i < end; i++) {
-      if (inserted.has(list.ids[i])) {
-        size--;
-      }
-    }
-  }
-  return size;
-};
-
-export const initialWindowSize = (list: List, requested: number) => {
-  // A default page is not evidence that an explicit request was capped.
-  const size = list.initialPageSize;
-  return size !== undefined && (list.forwardPageLimit ?? list.backwardPageLimit ?? 0) > size
-    ? Math.min(requested, size)
-    : requested;
-};
+export const getListPageSize = (list: List) => countPageRows(list);
 
 export const getListWindow = (
   list: List | undefined,

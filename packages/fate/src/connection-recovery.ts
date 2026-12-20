@@ -1,5 +1,6 @@
 import { filterConnectionArgs } from './args.ts';
-import { getListPageSize, getListWindowKey, initialWindowSize, type ListWindow } from './list.ts';
+import { countPageRows, initialWindowSize } from './list-page.ts';
+import { getListWindowKey, type ListWindow } from './list.ts';
 import { getErrorStatusCode } from './mutation.ts';
 import type { NormalizationInput } from './normalization-input.ts';
 import { FateRequestError } from './protocol.ts';
@@ -18,11 +19,7 @@ export type ConnectionPage = {
 function oppositeSize(list: List, args: AnyRecord | undefined, backward: boolean) {
   const cursor = backward ? args?.before : args?.after;
   const index = typeof cursor === 'string' ? (list.cursors?.indexOf(cursor) ?? -1) : -1;
-  return index < 0
-    ? 0
-    : backward
-      ? getListPageSize(list, index)
-      : getListPageSize(list, 0, index + 1);
+  return index < 0 ? 0 : backward ? countPageRows(list, index) : countPageRows(list, 0, index + 1);
 }
 
 function windowSpan(list: List, window: ListWindow, opposite: number, backward: boolean) {
@@ -34,7 +31,7 @@ function windowSpan(list: List, window: ListWindow, opposite: number, backward: 
   if (index < 0) {
     return 0;
   }
-  const outside = backward ? getListPageSize(list, index + 1) : getListPageSize(list, 0, index);
+  const outside = backward ? countPageRows(list, index + 1) : countPageRows(list, 0, index);
   return Math.max(0, opposite - outside);
 }
 
@@ -88,7 +85,7 @@ export async function recoverConnection(
   key: string,
 ) {
   const opposite = oppositeSize(list, args, backward);
-  const depth = getListPageSize(list) - opposite;
+  const depth = countPageRows(list) - opposite;
   const filters = filterConnectionArgs(args);
   const requested = args?.first ?? args?.last;
   const limit = typeof requested === 'number' ? requested : undefined;

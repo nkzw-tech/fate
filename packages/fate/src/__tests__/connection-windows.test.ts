@@ -5,7 +5,7 @@ import { defer, isDeferred } from '../defer.ts';
 import { errorBoundary } from '../error-boundary.ts';
 import { FieldFailure, partialError } from '../field-errors.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
-import { createConnectionReader, getListWindow, getNodeView } from '../list.ts';
+import { createConnectionReader, getListPageSize, getListWindow, getNodeView } from '../list.ts';
 import { mutation } from '../mutation.ts';
 import { FateRequestError } from '../protocol.ts';
 import { clientRoot } from '../root.ts';
@@ -40,6 +40,11 @@ const setup = () => {
   const ids = (first: number) => read(first)?.items.map(({ node }) => node.id);
   return { client, fetchList, ids, mutate, read, request, subscribeConnection };
 };
+
+test('list page size works as a map callback and excludes inserted rows', () => {
+  const lists = [{ ids: ['1'] }, { ids: ['1', '2', '3'], insertedBeforeIds: ['1'] }];
+  expect(lists.map(getListPageSize)).toEqual([1, 2]);
+});
 
 test('window projections distinguish missing, empty and delimited cursors', () => {
   const list = {
