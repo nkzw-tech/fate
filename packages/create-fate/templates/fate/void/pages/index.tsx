@@ -35,7 +35,7 @@ const PostFeed = ({
   const [showPostEditor, setShowPostEditor] = useState(false);
   const [posts, loadNext] = useListView(PostConnectionView, postsRef);
 
-  return posts.length ? (
+  return posts.length || user ? (
     <VStack gap={16}>
       <Stack alignCenter between gap={16}>
         <H2 className="pl-5">

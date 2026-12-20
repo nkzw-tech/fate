@@ -6,7 +6,6 @@ export const users = [
     email: 'alex@example.com',
     name: 'Alex',
     password: 'password-alex',
-    role: 'admin',
   },
   {
     data: {

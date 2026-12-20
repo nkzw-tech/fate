@@ -1011,6 +1011,12 @@ const main = async () => {
   const templateRoot = resolveTemplateRoot(variants[selectedVariant].template);
   fs.mkdirSync(targetPath, { recursive: true });
   fs.cpSync(templateRoot, targetPath, { recursive: true });
+  if (fs.existsSync(path.join(targetPath, 'server'))) {
+    fs.copyFileSync(
+      path.resolve(packageRoot, 'templates', 'fate', '_shared', 'local-seed.ts'),
+      path.join(targetPath, 'server', 'src', 'lib', 'local-seed.ts'),
+    );
+  }
   if (selectedVariant === 'graphql') {
     fs.copyFileSync(
       path.resolve(packageRoot, 'templates', 'fate', 'void', 'seedData.ts'),

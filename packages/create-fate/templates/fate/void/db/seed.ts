@@ -6,6 +6,10 @@ import { createEventRecord, createPostRecord } from './queries.ts';
 import { category, comment, post, tag } from './schema.ts';
 import { createSeedAuth } from './seed-auth.ts';
 
+if (process.env.NODE_ENV && process.env.NODE_ENV !== 'development') {
+  throw new Error('Demo data is only available during local development.');
+}
+
 export default defineSeed<typeof import('./schema.ts')>(async ({ db }) => {
   const auth = createSeedAuth(db);
   // oxlint-disable-next-line quality/no-chained-type-assertions -- The SQLite seed and runtime drivers share insert operations but use different session types.

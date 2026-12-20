@@ -1,4 +1,5 @@
-#!/usr/bin/env NODE_ENV=development OXC_TSCONFIG_PATH=../../tsconfig.json node --no-warnings --experimental-specifier-resolution=node --import @oxc-node/core/register --env-file .env
+#!/usr/bin/env OXC_TSCONFIG_PATH=../../tsconfig.json node --no-warnings --experimental-specifier-resolution=node --import @oxc-node/core/register --env-file .env
+import '../../../local-seed.ts';
 import { styleText } from 'node:util';
 import randomEntry from '@nkzw/core/randomEntry.js';
 import { categories, comments, events, posts, tags, users } from '../../../seedData.ts';
@@ -9,7 +10,12 @@ import { category, comment, tag } from './schema.ts';
 
 console.log(styleText('bold', '› Seeding database...'));
 
-try {
+async function seed() {
+  if (await db.query.user.findFirst({ columns: { id: true } })) {
+    console.log('Skipping demo data because this database already contains users.');
+    return;
+  }
+
   console.log(styleText('bold', `Creating users`));
 
   for (const data of users) {
@@ -146,6 +152,10 @@ try {
   );
 
   console.log(styleText(['green', 'bold'], '✓ Done.'));
+}
+
+try {
+  await seed();
 } finally {
   await closeDatabase();
 }

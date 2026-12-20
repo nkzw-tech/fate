@@ -1,4 +1,5 @@
-#!/usr/bin/env NODE_ENV=development OXC_TSCONFIG_PATH=../tsconfig.json node --no-warnings --experimental-specifier-resolution=node --import @oxc-node/core/register --env-file .env
+#!/usr/bin/env OXC_TSCONFIG_PATH=../tsconfig.json node --no-warnings --experimental-specifier-resolution=node --import @oxc-node/core/register --env-file .env
+import '../lib/local-seed.ts';
 import { styleText } from 'node:util';
 import randomEntry from '@nkzw/core/randomEntry.js';
 import { auth } from '../lib/auth.ts';
@@ -7,7 +8,12 @@ import { comments, posts, users } from './seedData.ts';
 
 console.log(styleText('bold', '› Seeding database...'));
 
-try {
+async function seed() {
+  if (await prisma.user.findFirst({ select: { id: true } })) {
+    console.log('Skipping demo data because this database already contains users.');
+    return;
+  }
+
   console.log(styleText('bold', `Creating users`));
 
   for (const data of users) {
@@ -66,6 +72,10 @@ try {
   );
 
   console.log(styleText(['green', 'bold'], '✓ Done.'));
+}
+
+try {
+  await seed();
 } finally {
   await prisma.$disconnect();
 }

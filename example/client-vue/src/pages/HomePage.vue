@@ -73,7 +73,7 @@ const [posts, loadNext] = useListView(PostConnectionView, postsRef);
       <UserCard v-if="viewer" :viewer="viewer" />
     </div>
     <div class="grid gap-8 lg:grid-cols-[1.6fr_1fr] lg:items-start">
-      <div v-if="posts.length" class="flex flex-col gap-4">
+      <div v-if="posts.length || viewer" class="flex flex-col gap-4">
         <div class="flex items-center justify-between gap-4">
           <H2 class="pl-5">Latest posts</H2>
           <div>

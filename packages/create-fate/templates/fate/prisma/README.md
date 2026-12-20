@@ -79,6 +79,12 @@ CREATE DATABASE fate;
 ALTER DATABASE fate OWNER TO fate;
 ```
 
+Generate the Prisma client and local files before running the seed script.
+
+```bash
+vp run dev:setup
+```
+
 For local development, push the Prisma schema and seed the database:
 
 ```bash
@@ -91,12 +97,6 @@ If you prefer migration files, use Prisma's migration workflow instead:
 ```bash
 vp run prisma migrate dev --name init
 vp run prisma db seed
-```
-
-Then generate local files:
-
-```bash
-vp run dev:setup
 ```
 
 Start the app:

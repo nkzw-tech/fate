@@ -80,25 +80,27 @@ export default function LoginPage() {
               </VStack>
             </Stack>
           </Card>
-          <Card className="w-84">
-            <p>
-              <fbt desc="Login details">
-                Try one of the{' '}
-                <Stack
-                  alignCenter
-                  as="a"
-                  className="inline-flex! px-1 underline hover:no-underline"
-                  gap={4}
-                  href="https://github.com/nkzw-tech/fate/blob/main/packages/create-fate/templates/fate/prisma/server/src/prisma/seedData.ts#L1"
-                  rel="noreferrer"
-                  target="_blank"
-                >
-                  Example Accounts <ExternalLinkIcon className="h-4 w-4" />
-                </Stack>{' '}
-                in the seed data.
-              </fbt>
-            </p>
-          </Card>
+          {import.meta.env.DEV && (
+            <Card className="w-84">
+              <p>
+                <fbt desc="Login details">
+                  Try one of the{' '}
+                  <Stack
+                    alignCenter
+                    as="a"
+                    className="inline-flex! px-1 underline hover:no-underline"
+                    gap={4}
+                    href="https://github.com/nkzw-tech/fate/blob/main/packages/create-fate/templates/fate/prisma/server/src/prisma/seedData.ts#L1"
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    Example Accounts <ExternalLinkIcon className="h-4 w-4" />
+                  </Stack>{' '}
+                  in the seed data.
+                </fbt>
+              </p>
+            </Card>
+          )}
         </Stack>
       </VStack>
     </Section>

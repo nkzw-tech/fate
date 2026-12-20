@@ -22,6 +22,10 @@ The HTTP, Drizzle, Prisma and GraphQL starters generate a private `BETTER_AUTH_S
 
 If you generated an app with an older template, upgrading fate leaves your server files unchanged. Check your deployed configuration. If you kept a shared example secret, replace it across all server instances, retire the old key and revoke existing sessions. Users will need to sign in again.
 
+**Check for demo accounts before deploying an existing app.** Older Void projects included `20260508120500_seed_void_demo.sql`. Other starters may have run a development seed. Keep applied migrations intact. Disable sign-in for confirmed demo accounts, remove any admin roles and revoke their sessions. Review ownership of posts and comments before deleting users. Rotating a signing secret alone leaves account passwords unchanged.
+
+New Void projects apply schema migrations without creating accounts. Use the local development seed for sample data. To provision a real admin, verify the intended user's identity and grant the admin role to that user ID through a trusted server-side operation.
+
 Older starters also enabled [Better Auth cookie caching](https://better-auth.com/docs/concepts/session-management#cookie-cache). Remove `session.cookieCache` to check the session store on each request. This adds a database read but lets the next request see a revoked session. Close open streams separately when access changes.
 
 For private data, review [row access](/integrations/server#row-level-read-access) and [live subscriptions](/guide/live-views#authorizing-subscriptions) together.

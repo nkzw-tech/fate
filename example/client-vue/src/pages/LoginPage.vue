@@ -9,6 +9,7 @@ import Input from '../ui/Input.vue';
 import Section from '../ui/Section.vue';
 import AuthClient from '../user/AuthClient.ts';
 
+const isDevelopment = import.meta.env.DEV;
 const email = ref('');
 const password = ref('');
 const session = AuthClient.useSession();
@@ -57,7 +58,7 @@ onMounted(() => {
             </div>
           </form>
         </Card>
-        <Card class="w-84">
+        <Card v-if="isDevelopment" class="w-84">
           <p>
             Try one of the
             <a

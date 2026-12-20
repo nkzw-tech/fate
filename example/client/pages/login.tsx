@@ -77,24 +77,26 @@ export default function LoginPage() {
               </VStack>
             </Stack>
           </Card>
-          <Card className="w-84">
-            <p>
-              Try one of the
-              <Stack
-                alignCenter
-                as="a"
-                className="inline-flex! px-1 underline hover:no-underline"
-                gap={4}
-                href="https://github.com/nkzw-tech/fate/blob/main/example/seedData.ts#L1"
-                rel="noreferrer"
-                target="_blank"
-              >
-                Example Accounts
-                <ExternalLinkIcon className="h-4 w-4" />
-              </Stack>{' '}
-              in the seed data.
-            </p>
-          </Card>
+          {import.meta.env.DEV && (
+            <Card className="w-84">
+              <p>
+                Try one of the
+                <Stack
+                  alignCenter
+                  as="a"
+                  className="inline-flex! px-1 underline hover:no-underline"
+                  gap={4}
+                  href="https://github.com/nkzw-tech/fate/blob/main/example/seedData.ts#L1"
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  Example Accounts
+                  <ExternalLinkIcon className="h-4 w-4" />
+                </Stack>{' '}
+                in the seed data.
+              </p>
+            </Card>
+          )}
         </Stack>
       </VStack>
     </Section>

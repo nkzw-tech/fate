@@ -163,6 +163,20 @@ describe.concurrent('create-fate templates', () => {
       ]);
       expect(stdout.trim().split('\n')).toEqual(localFiles);
 
+      if (existsSync(join(target, 'server')) || template === 'void') {
+        const adapter = template === 'http' || template === 'drizzle' ? 'drizzle' : 'prisma';
+        const seedData =
+          template === 'void' || template === 'graphql'
+            ? join(target, 'seedData.ts')
+            : join(target, 'server/src', adapter, 'seedData.ts');
+        expect(readFileSync(seedData, 'utf8')).not.toContain("role: 'admin'");
+        if (template !== 'void') {
+          const seed = readFileSync(join(target, 'server/src', adapter, 'seed.tsx'), 'utf8');
+          expect(seed).toContain("import '../lib/local-seed.ts'");
+          expect(existsSync(join(target, 'server/src/lib/local-seed.ts'))).toBe(true);
+        }
+      }
+
       const frontend = existsSync(join(target, 'client')) ? join(target, 'client') : target;
       expect(readFileSync(join(frontend, 'void.config.ts'), 'utf8')).toContain('typedRoutes: true');
       expect(existsSync(join(frontend, 'void.json'))).toBe(false);
@@ -222,11 +236,24 @@ describe.concurrent('create-fate templates', () => {
     }
   });
 
-  test('applies the Void auth migrations without losing seeded data', () => {
+  test('only seeds local development databases', async () => {
+    const guard = join(packageRoot, 'templates/fate/_shared/local-seed.ts');
+    const check = (database: string, mode = 'development') =>
+      execFileAsync(process.execPath, [guard], {
+        env: { ...process.env, DATABASE_URL: database, NODE_ENV: mode },
+      });
+    const local = 'postgresql://localhost:5432/fate';
+    await check(local);
+    await expect(check(local, 'production')).rejects.toThrow('local development');
+    await expect(check('postgresql://db.example.com/fate')).rejects.toThrow('local development');
+    await expect(check(local + '?host=db.example.com')).rejects.toThrow('local development');
+  });
+
+  test('Void migrations preserve existing data without installing demo accounts', () => {
     const migrationsRoot = join(packageRoot, 'templates/fate/void/db/migrations');
     const journal = JSON.parse(
       readFileSync(join(migrationsRoot, 'meta/_journal.json'), 'utf8'),
-    ) as { entries: Array<{ tag: string }> };
+    ) as { entries: Array<{ idx: number; tag: string }> };
     const database = new DatabaseSync(':memory:', { enableDoubleQuotedStringLiterals: false });
 
     try {
@@ -236,19 +263,21 @@ describe.concurrent('create-fate templates', () => {
           database.prepare(`SELECT id FROM "${table}" ORDER BY id`).all(),
         );
 
-      for (const { tag } of journal.entries.slice(0, -1)) {
+      for (const [index, { idx, tag }] of journal.entries.entries()) {
+        expect(idx).toBe(index);
         database.exec(readFileSync(join(migrationsRoot, `${tag}.sql`), 'utf8'));
+        if (index === 0) {
+          expect(data()).toEqual([[], [], [], []]);
+          database.exec(`
+            INSERT INTO user (id, email, name) VALUES ('u', 'test@example.com', 'Test');
+            INSERT INTO account (id, accountId, providerId, userId, issuer)
+              VALUES ('a', 'u', 'credential', 'u', 'local');
+            INSERT INTO Post (id, authorId, content, title) VALUES ('p', 'u', 'body', 'title');
+            INSERT INTO Comment (id, postId, content) VALUES ('c', 'p', 'comment');
+          `);
+        }
       }
-      const seededData = data();
-      for (const rows of seededData) {
-        expect(rows.length).toBeGreaterThan(0);
-      }
-
-      database.exec(
-        readFileSync(join(migrationsRoot, `${journal.entries.at(-1)!.tag}.sql`), 'utf8'),
-      );
-
-      expect(data()).toEqual(seededData);
+      expect(data()).toEqual(['u', 'a', 'p', 'c'].map((id) => [{ id }]));
       expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect(database.prepare('SELECT impersonatedBy FROM session').all()).toEqual([]);
       expect(
@@ -492,11 +521,6 @@ describe.concurrent('create-fate templates', () => {
 
         if (templateName === 'void') {
           const seedData = readFileSync(join(target, 'seedData.ts'), 'utf8');
-          const seedMigration = readFileSync(
-            join(target, 'db/migrations/20260508120500_seed_void_demo.sql'),
-            'utf8',
-          );
-
           expect
             .soft(readFileSync(join(target, 'src/fate/server.ts'), 'utf8'))
             .toContain('createFateServer');
@@ -510,10 +534,6 @@ describe.concurrent('create-fate templates', () => {
           expect.soft(seedData).toContain('vue-fate');
           expect.soft(seedData).not.toContain('React');
           expect.soft(seedData).not.toContain('react-fate');
-          expect.soft(seedMigration).toContain('Vue Integration');
-          expect.soft(seedMigration).toContain('vue-fate');
-          expect.soft(seedMigration).not.toContain('React');
-          expect.soft(seedMigration).not.toContain('react-fate');
         }
 
         if (templateName === 'graphql') {

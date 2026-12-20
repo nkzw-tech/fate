@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { betterAuth, type BetterAuthOptions } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import authConfig from '../auth.ts';
@@ -16,7 +17,7 @@ export const createSeedAuth = (database: Parameters<typeof drizzleAdapter>[0]) =
     emailAndPassword: {
       enabled: true,
     },
-    secret: process.env.BETTER_AUTH_SECRET ?? 'fate-void-example-development-secret',
+    secret: randomBytes(32).toString('hex'),
     trustedOrigins: [seedAuthURL],
   };
 

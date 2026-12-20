@@ -29,6 +29,13 @@
       "when": 1792036733755,
       "tag": "20261015035853_better_auth_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797724800000,
+      "tag": "20261220000000_demo_user_role",
+      "breakpoints": false
     }
   ]
 }

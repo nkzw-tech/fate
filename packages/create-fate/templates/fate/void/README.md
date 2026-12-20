@@ -56,6 +56,10 @@ Common commands from the project root:
 
 ## Cloudflare Deployment
 
+Migrations install the schema without demo accounts. Keep `db:seed` local. To create the first admin, verify the account owner and grant the admin role to that user ID from a trusted server-side script.
+
+Better Auth accepts public email registration by default, even without a sign-up form. To keep registration private, set `emailAndPassword.disableSignUp` to `true` in `auth.ts`.
+
 Deploy directly to your own Cloudflare account:
 
 ```sh
