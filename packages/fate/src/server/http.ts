@@ -295,8 +295,17 @@ type MutationDefinition<Context, Input = unknown, Output = unknown> = {
   type: string;
 };
 
+type LiveSession = {
+  /** Absolute expiration in milliseconds since the Unix epoch. */
+  expiresAt: number;
+  /** Server-only identity of this session and its authorization scope. */
+  key: string;
+  /** Abort to revoke every stream opened with this signal. */
+  signal?: AbortSignal | undefined;
+};
+
 type LiveConfig<Context> =
-  | LiveEventBus
+  | (LiveEventBus & { session?: never })
   | {
       /** Decide once for each subscription and resubscription. */
       authorize?: LiveAuthorization<Context> | undefined;
@@ -308,6 +317,8 @@ type LiveConfig<Context> =
       maxQueueSize?: number | undefined;
       /** Active or pending subscriptions per native stream. Defaults to 250. */
       maxSubscriptions?: number | undefined;
+      /** Bind native streams to a session. Checked on connect and once per control POST. Return null to deny access. */
+      session?: ((options: { ctx: Context }) => LiveSession | null) | undefined;
     };
 
 type ContextOptions<AdapterContext> = {
@@ -325,13 +336,14 @@ const abortSubscription = <Context>(
 };
 
 type LiveConnection<Context> = {
-  abort: () => void;
   closed: boolean;
   controller?: ReadableStreamDefaultController<Uint8Array>;
   ctx: Context;
-  heartbeat?: ReturnType<typeof setInterval>;
+  detach: () => void;
+  heartbeat?: ReturnType<typeof setTimeout>;
   id: string;
   queue?: LiveQueue;
+  session?: LiveSession;
   subscriptions: Map<string, LiveServerSubscription>;
 };
 
@@ -898,6 +910,9 @@ export function createFateServer<
 >): FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext> {
   type Context = RequestContext & SourceContext;
   const maxPageSize = pageLimit(limitPerPage, sources.maxPageSize);
+  if (live && 'subscribe' in live && 'session' in live) {
+    throw new Error('fate: Configure live sessions with live: { bus, session }.');
+  }
   const liveConfig = live && ('subscribe' in live ? { bus: live } : live);
   const {
     authorize,
@@ -906,6 +921,7 @@ export function createFateServer<
     maxConnections = Number.MAX_SAFE_INTEGER,
     maxQueueSize,
     maxSubscriptions = 250,
+    session,
   } = liveConfig || {};
   for (const [name, limit] of Object.entries({
     ...complexity,
@@ -1376,7 +1392,7 @@ export function createFateServer<
     }
     connection.subscriptions.clear();
     if (connection.heartbeat) {
-      clearInterval(connection.heartbeat);
+      clearTimeout(connection.heartbeat);
       connection.heartbeat = undefined;
     }
     try {
@@ -1384,7 +1400,46 @@ export function createFateServer<
     } catch {
       // The stream may already be closed by the runtime.
     }
-    connection.abort();
+    connection.detach();
+  };
+
+  const isActive = (connection: LiveConnection<Context>) => {
+    if (connection.session && Date.now() >= connection.session.expiresAt) {
+      cleanupLiveConnection(connection.id);
+    }
+    return !connection.closed;
+  };
+
+  const getLiveSession = (ctx: Context, connection?: LiveConnection<Context>) => {
+    if (session === undefined) {
+      return;
+    }
+    const value = session({ ctx });
+    // Only a matching session can change the lifetime of an open stream.
+    if (
+      !value ||
+      typeof value.key !== 'string' ||
+      !value.key ||
+      (connection && (connection.closed || value.key !== connection.session?.key))
+    ) {
+      throw new FateRequestError('UNAUTHORIZED', 'Live session unavailable.');
+    }
+    const { expiresAt, key, signal } = value;
+    const now = Date.now();
+    if (
+      !Number.isSafeInteger(expiresAt) ||
+      expiresAt <= now ||
+      (signal !== undefined && signal?.aborted !== false) ||
+      (connection?.session &&
+        (expiresAt < connection.session.expiresAt || connection.session.expiresAt <= now))
+    ) {
+      if (connection) {
+        cleanupLiveConnection(connection.id);
+      }
+      throw new FateRequestError('UNAUTHORIZED', 'Live session expired.');
+    }
+    // A renewal must open a fresh stream. Never extend the original deadline.
+    return { expiresAt, key, signal };
   };
 
   const sendLiveMessage = (
@@ -1401,7 +1456,11 @@ export function createFateServer<
       return;
     }
     try {
-      connection.controller.enqueue(encoder.encode(sse(message, report, eventId)));
+      const payload = encoder.encode(sse(message, report, eventId));
+      // A read can outlive its session even before the timer gets a turn.
+      if (isActive(connection)) {
+        connection.controller.enqueue(payload);
+      }
     } catch {
       cleanupLiveConnection(connection.id);
     }
@@ -1678,9 +1737,14 @@ export function createFateServer<
       throw new FateRequestError('NOT_FOUND', 'Live connection not found.');
     }
 
-    // Native reconnects can split an oversized control batch and retry.
+    // The native client can split an oversized control batch and retry.
     checkComplexity?.(body.operations, body.operations.length > 1 ? 413 : 400);
-    const check = policy?.(connection.ctx);
+    let ctx = connection.ctx;
+    if (connection.session) {
+      ctx = await getContext(request, adapterContext);
+      getLiveSession(ctx, connection);
+    }
+    const check = policy?.(ctx);
     const waitUntil = getWaitUntil(adapterContext);
     const results = await Promise.all(
       body.operations.map(async (operation): Promise<FateOperationResult> => {
@@ -1721,6 +1785,7 @@ export function createFateServer<
             const selectionArgs = await prepareSelectionArgs(operation, rootFor(operation), true);
             operation = { ...operation, selectionArgs };
           }
+          let scopedOnly = false;
           if (operation.kind === 'subscribe') {
             if (
               check &&
@@ -1732,12 +1797,8 @@ export function createFateServer<
             ) {
               throw new FateRequestError('FORBIDDEN', 'Live subscription refused.');
             }
-            if (!signal.aborted) {
-              subscribeLiveOperation(connection, operation, subscription, waitUntil);
-            }
           } else {
             const { procedure } = operation;
-            let scopedOnly = false;
             const schema = lists?.[procedure]?.args;
             if (check || schema !== undefined) {
               const filters =
@@ -1750,7 +1811,12 @@ export function createFateServer<
               scopedOnly =
                 !!check && !signal.aborted && !(await check({ kind: 'global', procedure }));
             }
-            if (!signal.aborted) {
+          }
+          // Context, filters and topic checks may finish after the stream ends.
+          if (!signal.aborted && isActive(connection)) {
+            if (operation.kind === 'subscribe') {
+              subscribeLiveOperation(connection, operation, subscription, waitUntil);
+            } else {
               subscribeLiveConnectionOperation(
                 connection,
                 operation,
@@ -1775,6 +1841,11 @@ export function createFateServer<
         }
       }),
     );
+    // A later registration may have closed the stream. Never ask the client
+    // to recover earlier subscriptions from an expired batch.
+    if (connection.session && !isActive(connection)) {
+      throw new FateRequestError('UNAUTHORIZED', 'Live session expired.');
+    }
     return { results, version: 4 };
   };
 
@@ -1830,6 +1901,7 @@ export function createFateServer<
         }
 
         const ctx = await getContext(request, adapterContext);
+        const binding = getLiveSession(ctx);
         if (request.signal.aborted) {
           throw new FateRequestError('BAD_REQUEST', 'Live request was aborted.', { status: 499 });
         }
@@ -1840,9 +1912,10 @@ export function createFateServer<
         }
 
         const connectionId = crypto.randomUUID();
-        const liveController = new AbortController();
-        const abortLive = () => liveController.abort();
-        request.signal.addEventListener('abort', abortLive, { once: true });
+        const abortLive = () => cleanupLiveConnection(connectionId);
+        const signal = binding?.signal
+          ? AbortSignal.any([request.signal, binding.signal])
+          : request.signal;
 
         const stream = new ReadableStream<Uint8Array>({
           cancel: abortLive,
@@ -1851,30 +1924,34 @@ export function createFateServer<
           },
           start(controller) {
             const connection: LiveConnection<Context> = {
-              abort: abortLive,
               closed: false,
               controller,
               ctx,
+              detach: () => signal.removeEventListener('abort', abortLive),
               id: connectionId,
+              session: binding,
               subscriptions: new Map(),
             };
-            connection.heartbeat = setInterval(
-              () => sendLiveComment(connection, 'heartbeat'),
-              25_000,
-            );
             liveConnections.set(connectionId, connection);
+            signal.addEventListener('abort', abortLive, { once: true });
             controller.enqueue(encoder.encode(`event: ready\ndata: ${connectionId}\n\n`));
+
+            // Wake at the earlier of the heartbeat and the session deadline.
+            const schedule = () => {
+              const delay = binding ? Math.min(25_000, binding.expiresAt - Date.now()) : 25_000;
+              connection.heartbeat = setTimeout(() => {
+                if (!isActive(connection)) {
+                  return;
+                }
+                sendLiveComment(connection, 'heartbeat');
+                if (!connection.closed) {
+                  schedule();
+                }
+              }, delay);
+            };
+            schedule();
           },
         });
-
-        liveController.signal.addEventListener(
-          'abort',
-          () => {
-            request.signal.removeEventListener('abort', abortLive);
-            cleanupLiveConnection(connectionId);
-          },
-          { once: true },
-        );
 
         return new Response(stream, { headers: sseHeaders });
       } catch (error) {
