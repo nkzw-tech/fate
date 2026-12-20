@@ -246,7 +246,7 @@ Register exactly one source with the referenced view and a `byIds` handler in th
 
 fate batches distinct IDs from the visible page at each level. A source that chooses columns can read `plan.root.selectedFields` for local fields like `authorId`. The user source receives its own selection and arguments. Forward the full resolver `input` so compatible reads can share rows within a read-only native request. Each selection still runs its own field checks.
 
-A server `memo` can select a field through a chain of references, such as `field('author.team.name')`. Select a specific field, including `id` if that's all you need. Paths that mix references with embedded relations or lists aren't supported as memo dependencies.
+A server `memo` can select a field through a chain of references, such as `select: { author: { team: { name: true } } }`. Select a specific field, including `id` if that's all you need. Paths that mix references with embedded relations or lists aren't supported as memo dependencies.
 
 ### Batching reads by ID
 
@@ -919,9 +919,11 @@ When a memo selects its own name, as in `email: true` above, it reads the stored
 
 Read these values from the second argument of `resolve`. The first argument gives server code access to the source record. Annotating it with `UserItem` or `PostItem` lets TypeScript infer dependency types from the stored fields. Handle any changes in type or nullability introduced by computed fields.
 
-Use `count('comments')` to count the post's comments, or `field('path')` to give a dependency a different name or read a specific field through a relationship. The adapters fetch the dependencies for you, while the client only receives the computed field's result. The same `dataView` and `memo` helpers are available for [client computed fields](/guide/client-state#computed-fields).
+Select specific fields on a relationship. For example, `select: { author: { name: true } }` gives the resolver `author.name` and keeps other fields private. TypeScript flags whole relationships such as `author: true` when it can infer the view and selection. The server also checks dependencies when planning a request.
 
-With `maxPageSize` enabled, a list dependency such as `field('comments.id')` reads a [bounded page](#limiting-page-sizes), even when the client selects only the memo. Use `count('comments')` for the total. Counting the returned IDs only tells you how many comments are on the page.
+`field()` is deprecated and will be removed in fate 4.0. Replace `select: { name: field('author.name') }` with the nested selection above and read `author.name` instead of `name`. For a different result name, import `alias` from `@nkzw/fate/server` and use `select: { headline: alias('title', true) }`. The same syntax works for [client computed fields](/guide/client-state#computed-fields).
+
+With `maxPageSize` enabled, a list dependency such as `select: { comments: { id: true } }` reads a [bounded page](#limiting-page-sizes), even when the client selects only the memo. The resolver receives an array of objects with an `id` each. Use `count('comments')` for the total.
 
 ### Validating field arguments
 

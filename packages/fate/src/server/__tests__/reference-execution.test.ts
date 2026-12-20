@@ -87,11 +87,12 @@ test('memos select nested dependencies privately and resolve fields once', async
     id: true,
     person: reference(target, { from: 'personId' }),
   });
+  type Story = { account: { id: string; person?: { name: string } }; id: string };
   const byline = memo({
-    resolve: (_row, { author }) => 'By ' + author,
-    select: { author: field('account.person.name') },
+    resolve: (_row: Story, { account }) => 'By ' + account.person?.name,
+    select: { account: { person: { name: true } } },
   });
-  const story = dataView<{ account: { id: string }; id: string }>('Story')({
+  const story = dataView<Story>('Story')({
     account: reference(account),
     byline,
     id: true,

@@ -1,8 +1,9 @@
-import type { MemoField, ResolverField } from '../data-view.ts';
+import type { FieldSelection, MemoField, ResolverField } from '../data-view.ts';
 import type { AnyRecord } from '../types.ts';
 import type { ViewPlanNode } from './dataView.ts';
 
 export type MemoInput = {
+  children?: FieldSelection['children'];
   kind: 'count' | 'stored' | 'resolved';
   name: string;
   path: Array<string>;
@@ -41,7 +42,12 @@ export function fieldBatches<Context>(node: ViewPlanNode<Context>) {
       const key = path[0];
       // Every other input goes through the plan, including stored fields.
       const stored = key === field;
-      inputs.push({ kind: stored ? 'stored' : 'resolved', name, path });
+      inputs.push({
+        children: selection.children,
+        kind: stored ? 'stored' : 'resolved',
+        name,
+        path,
+      });
       if (!stored && levels.has(key)) {
         level = Math.max(level, levels.get(key)! + 1);
       }

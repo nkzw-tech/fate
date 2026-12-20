@@ -1,4 +1,4 @@
-import { memo, count, dataView, field, list } from '@nkzw/fate/server';
+import { memo, count, dataView, list } from '@nkzw/fate/server';
 import type {
   Category as PrismaCategory,
   Comment as PrismaComment,
@@ -43,7 +43,7 @@ export const userDataView = dataView<PrismaUser>('User')({
     authorize: { check: ({ id }, context) => context?.sessionUser?.id === id },
     resolve: (_item, deps) => (deps.email as string | null) ?? null,
     select: {
-      email: field('email'),
+      email: true,
     },
   }),
   id: true,

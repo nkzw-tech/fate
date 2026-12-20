@@ -1,6 +1,18 @@
 import { getArgsAtPath } from '../args.ts';
-import { isReference, isOwnerList, type OwnerList } from '../data-view.ts';
-import type { MemoField, DataField, DataView, ResolverField } from '../data-view.ts';
+import {
+  memoInputs,
+  type MemoProjection,
+  isReference,
+  isOwnerList,
+  type OwnerList,
+} from '../data-view.ts';
+import type {
+  FieldSelection,
+  MemoField,
+  DataField,
+  DataView,
+  ResolverField,
+} from '../data-view.ts';
 import { policyKeys } from '../field-authorization.ts';
 import { keyPart } from '../key.ts';
 import { optimisticSnapshotKey } from '../optimistic-snapshot.ts';
@@ -91,6 +103,31 @@ const readPath = (
   return isRecord(value) ? readPath(value[name], segments, resolved, index + 1) : undefined;
 };
 
+function projectMemo(value: unknown, fields: Record<string, FieldSelection>): MemoProjection {
+  if (value == null) {
+    return value;
+  }
+  if (isConnectionResult(value)) {
+    return value.items.map(({ node }) => projectMemo(node, fields));
+  }
+  if (Array.isArray(value)) {
+    return value.map((row) => projectMemo(row, fields));
+  }
+  if (!isRecord(value)) {
+    throw new Error('fate: A memo dependency failed.');
+  }
+  const result: AnyRecord = {};
+  for (const name in fields) {
+    const { children, path } = fields[name];
+    const child = value[path];
+    if (typeof child === 'symbol') {
+      throw new Error('fate: A memo dependency failed.');
+    }
+    setRecordValue(result, name, children ? projectMemo(child, children) : child);
+  }
+  return result;
+}
+
 type ComputedState = Record<string, Record<string, unknown>>;
 
 const getComputedState = (item: AnyRecord): ComputedState | undefined =>
@@ -125,7 +162,7 @@ const getComputedDeps = <Context>(
   { item, node, options: { references } }: ResolveOptions<AnyRecord, Context>,
 ) => {
   const deps: AnyRecord = {};
-  for (const { kind, name, path } of inputs) {
+  for (const { children, kind, name, path } of inputs) {
     if (kind === 'count') {
       const attached = getComputedState(item)?.[field]?.[name];
       // A single _count value cannot satisfy separate filters on one relation.
@@ -151,6 +188,9 @@ const getComputedDeps = <Context>(
         }
         deps[name] = readPath(result, path, true);
       }
+    }
+    if (children) {
+      deps[name] = projectMemo(deps[name], children);
     }
   }
   return deps;
@@ -288,7 +328,7 @@ export function visitMemoInputs<Context>(
   node?: ViewPlanNode<Context>,
 ) {
   enterMemo(chain, view, name);
-  for (const dep of Object.values(field.select ?? {})) {
+  for (const dep of memoInputs(field)) {
     if (dep.kind === 'count') {
       if (node) {
         node.counts ??= {};
@@ -345,7 +385,7 @@ function validateDependency(
           checked.set(view.fields, fields);
         }
         enterMemo(chain, view, name);
-        for (const dep of Object.values(field.select ?? {})) {
+        for (const dep of memoInputs(field)) {
           if (dep.kind === 'field') {
             const path = dep.path.split('.');
             if (path[0] !== name) {

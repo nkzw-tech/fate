@@ -20,7 +20,7 @@ import {
   type ClientMutationDefinition,
   type ExtendedClient,
 } from './client-schema.ts';
-import ClientState, { recordPaths, type ClientStateWrite } from './client-state.ts';
+import ClientState, { memoScope, recordPaths, type ClientStateWrite } from './client-state.ts';
 import {
   recoverConnection,
   restoreWindows,
@@ -1382,17 +1382,7 @@ export class FateClient<
           if (!('select' in config)) {
             return typed;
           }
-          const select =
-            config.kind === 'computed'
-              ? Object.fromEntries(
-                  Object.entries(config.select ?? {}).map(([name, selection]) => [
-                    name,
-                    isRecord(selection) && typeof selection.args === 'function'
-                      ? { ...selection, args: 'dynamic' }
-                      : selection,
-                  ]),
-                )
-              : config.select;
+          const select = config.kind === 'computed' ? memoScope(config.select) : config.select;
           return { ...typed, select };
         }),
 

@@ -277,11 +277,21 @@ A component can now select `doubled: true` in its view. fate reads `value` for t
 
 Computed fields run when they are read. fate reuses the result until a dependency or field argument changes, so we don't need to keep the derived value in sync ourselves or provide a default for it. Computed fields can also depend on other computed fields.
 
-Just like a view, `select` uses `true` to select a field by name. Use `field('path')` to give a dependency a different name or read through a relationship. For example, `field('tasks.done')` returns an array of completion values when the task list is available.
+Use `true` for individual fields and nest selections for relationships, just like in a view. A list gives us one object per item, so fields from the same row stay together.
 
-The resolver receives the selected values in its second argument. Annotating the first argument with `CounterData` lets TypeScript infer that `value` is a number. The same inference works for relationship paths, arrays, and stored JSON objects. The result keeps its TypeScript type, including when we return a class instance.
+```ts
+progress: memo({
+  resolve: (_item: WorkspaceData, { tasks }) =>
+    `${tasks.filter(({ done }) => done).length} of ${tasks.length} complete`,
+  select: { tasks: { done: true } },
+}),
+```
 
-Other components reading the same field share its result, so treat objects received by or returned from the resolver as read-only. To read a field from a related object, select its path, such as `field('author.name')`. Selecting the whole `author` relationship as a dependency is not supported.
+The resolver receives the selected values in its second argument. Annotating the first argument with `CounterData` lets TypeScript infer that `value` is a number. The same inference works for nested selections, arrays, and stored JSON objects. The result keeps its TypeScript type, including when we return a class instance.
+
+Other components reading the same field share its result, so treat objects received by or returned from the resolver as read-only. For a related object, use `select: { author: { name: true } }` and read `author.name`. Selecting a whole relationship with `author: true` is unsupported.
+
+`field()` is deprecated and will be removed in fate 4.0. When migrating a list, replace `select: { done: field('tasks.done') }` with the nested selection above. For a different result name, use `select: { headline: alias('title', true) }`.
 
 ### Field Arguments
 
@@ -307,7 +317,7 @@ localizedTitle: memo({
 
 A component can now select `localizedTitle: { args: { locale: 'en' } }`. Components reading the same post with the same arguments share the result, including when they use different views. If a `network-only` request updates that title, components reading `localizedTitle` update too. The calculation runs when the field is read, so unused computed fields don't run just because data was fetched.
 
-For a dependency with a different name or a relationship path, use `field('author.name', { args: { locale: 'en' } })`. These arguments apply to `name`. Argument functions must be pure. Selecting dependencies with arguments is currently supported in client schemas.
+For a related field, put arguments on the leaf, as in `select: { author: { name: { args: { locale: 'en' } } } }`. To give this value a different name, use `author: { english: alias('name', { args: { locale: 'en' } }) }` and read `author.english`. Argument functions must be pure. Only client schemas support arguments on memo dependencies.
 
 Client computations must be synchronous. Circular dependencies are rejected when the schema is registered. Server authorization, asynchronous resolvers, and filtered database counts are not supported in client computed fields.
 

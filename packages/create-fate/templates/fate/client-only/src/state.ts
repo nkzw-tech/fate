@@ -1,13 +1,4 @@
-import {
-  clientSchema,
-  memo,
-  createClient,
-  dataView,
-  field,
-  list,
-  view,
-  type EntityOf,
-} from '@nkzw/fate';
+import { clientSchema, memo, createClient, dataView, list, view, type EntityOf } from '@nkzw/fate';
 import { createIndexedDBStorage } from '@nkzw/fate-indexeddb';
 import { createPersistence } from '@nkzw/fate/persistence';
 import { z } from 'zod';
@@ -18,9 +9,9 @@ const task = dataView<TaskData>('Task')({ done: true, id: true, title: true });
 const workspace = dataView<WorkspaceData>('Workspace')({
   id: true,
   progress: memo({
-    resolve: (_item: WorkspaceData, { done = [] }) =>
-      `${done.filter(Boolean).length} of ${done.length} complete`,
-    select: { done: field('tasks.done') },
+    resolve: (_item: WorkspaceData, { tasks = [] }) =>
+      `${tasks.filter(({ done }) => done).length} of ${tasks.length} complete`,
+    select: { tasks: { done: true } },
   }),
   tasks: list(task),
 });

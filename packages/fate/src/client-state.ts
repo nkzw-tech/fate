@@ -10,7 +10,13 @@ import type {
   ClientTypeDefinition,
 } from './client-schema.ts';
 import type { FateClient } from './client.ts';
-import type { MemoField, MemoSelection } from './data-view.ts';
+import {
+  memoInputs,
+  type MemoProjection,
+  type FieldSelection,
+  type MemoField,
+  type MemoSelection,
+} from './data-view.ts';
 import { isFieldFailure } from './field-errors.ts';
 import { getFieldKey } from './field-key.ts';
 import type { MutationOptions } from './mutation.ts';
@@ -77,6 +83,23 @@ const relationType = (field?: RelationDescriptor) =>
 const isComputed = (field: unknown): field is MemoField<any, any, any, any> =>
   isRecord(field) && field.kind === 'computed';
 
+// Dynamic arguments are evaluated when reading the memo, never while
+// describing the client schema for hydration.
+export function memoScope(select: Record<string, MemoSelection> = {}): AnyRecord {
+  return Object.fromEntries(
+    Object.entries(select).map(([name, input]) => [
+      name,
+      input.kind === 'count'
+        ? input
+        : input.children
+          ? { ...input, children: memoScope(input.children) }
+          : typeof input.args === 'function'
+            ? { ...input, args: 'dynamic' }
+            : input,
+    ]),
+  );
+}
+
 const dependencyPlan = (
   dependency: MemoSelection,
   args?: AnyRecord,
@@ -118,7 +141,8 @@ const dependencyPath = (
           [...plan.paths].some(
             (path) => path === `${parent}${candidate}` || path.startsWith(`${parent}${candidate}.`),
           );
-        if (occupied(field) && (plan.args.get(`${parent}${field}`)?.hash ?? 'object:{}') !== hash) {
+        const selected = occupied(field);
+        if (selected && (plan.args.get(`${parent}${field}`)?.hash ?? 'object:{}') !== hash) {
           const names = new Set(
             Array.from(plan.paths).flatMap((path) =>
               path.startsWith(parent)
@@ -140,7 +164,9 @@ const dependencyPath = (
           }
           field = alias(name);
         }
-        if (args || field.includes(':')) {
+        // Reserve default arguments too. Another memo may need this hidden
+        // field with explicit arguments before its path is added to the plan.
+        if (args || field.includes(':') || !selected) {
           plan.args.set(`${parent}${field}`, args ?? { hash, value: {} });
         }
       }
@@ -149,6 +175,44 @@ const dependencyPath = (
     })
     .join('.');
 };
+
+// Collect the inputs for the existing memo cache as we build the result.
+// A missing relationship must differ from an object whose only field is null.
+function projectMemo(
+  value: unknown,
+  fields: Record<string, FieldSelection>,
+  values: Array<unknown>,
+  read: (owner: EntityId, field: FieldSelection) => unknown,
+): MemoProjection {
+  if (isFieldFailure(value)) {
+    throw value;
+  }
+  if (value == null) {
+    values.push(value);
+    return value;
+  }
+  if (Array.isArray(value)) {
+    values.push(value.length);
+    return value.map((row) => projectMemo(row, fields, values, read));
+  }
+  values.push(fields);
+  const result: AnyRecord = {};
+  const owner = isNodeRef(value) ? getNodeRefId(value) : undefined;
+  for (const name in fields) {
+    const field = fields[name];
+    let child = owner ? read(owner, field) : isRecord(value) ? value[field.path] : undefined;
+    if (field.children) {
+      child = projectMemo(child, field.children, values, read);
+    } else {
+      if (isFieldFailure(child)) {
+        throw child;
+      }
+      values.push(child);
+    }
+    setRecordValue(result, name, child);
+  }
+  return result;
+}
 
 type ComputedValue = {
   changes: number;
@@ -351,7 +415,7 @@ export default class ClientState {
           throw new Error(`fate: Cyclic client computation at '${key}'.`);
         }
         const next = new Set(visiting).add(key);
-        for (const dependency of Object.values(definition.select ?? {}) as Array<MemoSelection>) {
+        for (const dependency of memoInputs(definition)) {
           if (dependency.kind === 'field') {
             let owner = current;
             const segments = dependency.path.split('.');
@@ -589,13 +653,32 @@ export default class ClientState {
     const deps: AnyRecord = {};
     try {
       for (const [name, dependency] of Object.entries(definition.select ?? {}) as Array<
-        [string, any]
+        [string, MemoSelection]
       >) {
         dependencies = dependencyPlan(dependency, args);
         const value = read(
           id,
           (dependency.kind === 'field' ? dependency.path : dependency.relation).split('.'),
         );
+        if (dependency.kind === 'field' && dependency.children) {
+          let plans: Map<FieldSelection, SelectionPlan> | undefined;
+          const projected = projectMemo(value, dependency.children, values, (owner, field) => {
+            let plan = dependencies;
+            if (field.args) {
+              plans ??= new Map();
+              const existing = plans.get(field);
+              if (existing) {
+                plan = existing;
+              } else {
+                plan = dependencyPlan(field, args);
+                plans.set(field, plan);
+              }
+            }
+            return this.readField(owner, field.path, plan, field.path, computedCoverage, stack);
+          });
+          setRecordValue(deps, name, projected);
+          continue;
+        }
         deps[name] =
           dependency.kind === 'count' ? (Array.isArray(value) ? value.length : 0) : value;
         if (Array.isArray(deps[name])) {

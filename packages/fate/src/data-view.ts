@@ -1,6 +1,7 @@
+import { isAliasedSelection, type AliasedSelection } from './alias.ts';
 import type { FieldSchema, FieldArgs, ReadSchema, FieldSelectionArgs } from './argument-schema.ts';
 import { fieldAuthorization, policyKeys, type Authorization } from './field-authorization.ts';
-import { isRecord } from './record.ts';
+import { isRecord, setRecordValue } from './record.ts';
 import type { AnyRecord } from './types.ts';
 
 const dataViewFieldsKey = Symbol('__fate__DataViewFields');
@@ -28,6 +29,8 @@ type MemoFieldOptions = {
 };
 
 export type FieldSelection<Path extends string = string> = MemoFieldOptions & {
+  /** @hidden */
+  children?: Record<string, FieldSelection>;
   kind: 'field';
   path: Path;
 };
@@ -49,12 +52,33 @@ export type CountSelection = {
 
 export type MemoSelection = CountSelection | FieldSelection;
 
-export type MemoSelectInput = Record<string, MemoSelection | MemoFieldOptions | true>;
-type NormalizeMemoSelection<Selection, Name extends string> = Selection extends MemoSelection
+type MemoLeaf = MemoFieldOptions & { kind?: never };
+type MemoFields = { [name: string]: MemoValue };
+type MemoValue =
+  | true
+  | MemoLeaf
+  | MemoFields
+  | AliasedSelection<string, true | MemoLeaf | MemoFields>;
+export type MemoSelectInput = Record<string, MemoSelection | MemoValue>;
+type NormalizeMemoSelection<Selection, Name extends string> = Selection extends FieldSelection
   ? Selection
-  : FieldSelection<Name>;
+  : Selection extends AliasedSelection<infer Source, infer Value>
+    ? NormalizeMemoSelection<Value, Source>
+    : Selection extends { args: AnyRecord | ((args: AnyRecord) => AnyRecord) }
+      ? FieldSelection<Name>
+      : keyof Selection extends never
+        ? FieldSelection<Name>
+        : Selection extends MemoFields
+          ? Omit<FieldSelection<Name>, 'children'> & {
+              children: {
+                [K in keyof Selection]: NormalizeMemoSelection<Selection[K], K & string>;
+              };
+            }
+          : FieldSelection<Name>;
 export type NormalizeMemoSelect<Select> = {
-  [Key in keyof Select]: NormalizeMemoSelection<Select[Key], Key & string>;
+  [Key in keyof Select]: Select[Key] extends CountSelection
+    ? Select[Key]
+    : NormalizeMemoSelection<Select[Key], Key & string>;
 };
 
 type MemoPathValue<Item, Path extends string> = string extends Path
@@ -71,10 +95,19 @@ type MemoPathValue<Item, Path extends string> = string extends Path
           ? Item[Path]
           : unknown;
 
+type MemoObject<Value, Fields> =
+  Value extends ReadonlyArray<infer Row>
+    ? Array<MemoObject<Row, Fields>>
+    : Value extends null | undefined
+      ? Value
+      : { [Key in keyof Fields]: MemoDependency<Value, Fields[Key]> };
+
 type MemoDependency<Item, Selection> = Selection extends CountSelection
   ? number
   : Selection extends FieldSelection<infer Path>
-    ? MemoPathValue<Item, Path>
+    ? Selection extends { children: infer Children }
+      ? MemoObject<MemoPathValue<Item, Path>, Children>
+      : MemoPathValue<Item, Path>
     : unknown;
 
 export type MemoDeps<Item, Select extends Record<string, MemoSelection> | undefined> =
@@ -119,6 +152,8 @@ export type MemoField<
   authorize?: ResolverAuthorize<Item, Context> | undefined;
   /** @hidden */
   kind: 'computed';
+  /** @hidden */
+  [memoPaths]?: ReadonlyArray<MemoSelection>;
   /** @hidden */
   [policyKeys]?: ReadonlyArray<string>;
   resolve: MemoResolve<Item, Result, Select, Context>;
@@ -225,9 +260,13 @@ type WholeRelation<Fields, Path extends string> = string extends Path
 
 type RelationDependency<Fields, Input> =
   Input extends FieldSelection<infer Path>
-    ? WholeRelation<Fields, Path> extends true
-      ? Path
-      : never
+    ? Input extends { children: infer Children }
+      ? Path extends keyof Fields
+        ? RelationDependency<RelationFields<Fields[Path]>, Children[keyof Children]>
+        : never
+      : WholeRelation<Fields, Path> extends true
+        ? Path
+        : never
     : never;
 
 type CheckMemoFields<Fields> = {
@@ -457,6 +496,7 @@ export function resolver<
   };
 }
 
+/** @deprecated Use nested selections or alias() in memo.select. Scheduled for removal in fate 4.0. */
 export const field = <Path extends string>(
   path: Path,
   options?: MemoFieldOptions,
@@ -471,6 +511,60 @@ export const count = (relation: string, options?: { where?: CountWhere }): Count
   relation,
   where: options?.where,
 });
+
+export type MemoProjection = AnyRecord | Array<MemoProjection> | null | undefined;
+
+const memoPaths = Symbol('fate.memoPaths');
+export function memoInputs(field: MemoField<any, any, any, any>): ReadonlyArray<MemoSelection> {
+  return field[memoPaths] ?? Object.values(field.select ?? {});
+}
+
+// Keep the result shape for projection and compile the leaves once for both
+// the server planner and client dependency tracking.
+function memoSelect(select: MemoSelectInput) {
+  let inputs: Array<MemoSelection> | undefined;
+  const fields: Record<string, MemoSelection> = {};
+  const compile = (
+    name: string,
+    value: MemoValue | MemoSelection,
+    prefix: string,
+  ): MemoSelection => {
+    if (isAliasedSelection(value)) {
+      return compile(value.field, value.selection, prefix);
+    }
+    if (value !== true && 'kind' in value && (value.kind === 'field' || value.kind === 'count')) {
+      if (prefix) {
+        throw new Error('fate: Use nested selections or alias() inside a memo relation.');
+      }
+      inputs?.push(value);
+      return value;
+    }
+    const path = prefix + name;
+    const entries = value === true ? undefined : Object.entries(value);
+    if (!entries?.length || (value !== true && 'args' in value && value.args !== true)) {
+      if (entries && entries.length > 1) {
+        throw new Error('fate: Only leaf fields can take arguments in memo selections.');
+      }
+      const leaf: FieldSelection = {
+        kind: 'field',
+        path: name,
+        ...(value !== true && (value as MemoFieldOptions)),
+      };
+      inputs?.push(prefix ? { ...leaf, path } : leaf);
+      return leaf;
+    }
+    inputs ??= Object.values(fields);
+    const children: Record<string, FieldSelection> = Object.create(null);
+    for (const [key, child] of entries) {
+      setRecordValue(children, key, compile(key, child, path + '.'));
+    }
+    return { children, kind: 'field', path: name };
+  };
+  for (const [name, value] of Object.entries(select)) {
+    setRecordValue(fields, name, compile(name, value, ''));
+  }
+  return { ...(inputs && { [memoPaths]: inputs }), select: fields };
+}
 
 type MemoConfig<
   Item extends AnyRecord,
@@ -533,19 +627,8 @@ export function memo<
     kind: 'computed' as const,
     ...fieldAuthorization<Item, Context | undefined, Key>(config.authorize),
     resolve: config.resolve,
-    ...(select && {
-      select: Object.fromEntries(
-        Object.entries(select).map(([name, selection]) => [
-          name,
-          selection === true
-            ? field(name)
-            : 'kind' in selection
-              ? selection
-              : field(name, selection),
-        ]),
-      ) as NormalizeMemoSelect<Select>,
-    }),
-  };
+    ...(select && memoSelect(select)),
+  } as MemoField<Item, Result, Context, NormalizeMemoSelect<Select>>;
 }
 
 type NonNullish<T> = Exclude<T, null | undefined>;

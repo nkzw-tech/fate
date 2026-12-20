@@ -31,11 +31,11 @@ const ui = dataView<UIData>('UI')({
     select: { count: field('count') },
   }),
   titles: memo({
-    resolve: (_item: UIData, { titles = [] }) => {
-      expectTypeOf(titles).toEqualTypeOf<Array<string>>();
-      return titles.join(', ');
+    resolve: (_item: UIData, { todos = [] }) => {
+      expectTypeOf(todos).toEqualTypeOf<Array<{ readonly title: string }>>();
+      return todos.map(({ title }) => title).join(', ');
     },
-    select: { titles: field('todos.title') },
+    select: { todos: { title: true } },
   }),
   todos: list(todo),
 });
@@ -1327,7 +1327,7 @@ test.each(['query', 'refetch', 'persisted'] as const)(
                   resolve: (_post: Post, { english, japanese, original }) =>
                     [english, japanese, original].join('/'),
                   select: {
-                    english: field('title', { args: { locale: 'en' } }),
+                    english: alias('title', { args: { locale: 'en' } }),
                     japanese: field('title', { args: { locale: 'ja' } }),
                     original: field('title'),
                   },
@@ -1553,8 +1553,12 @@ test.each(['field', 'relationship'] as const)(
             defaults: () => ({}),
             view: dataView<Post>('Post')({
               authorName: memo({
-                resolve: (_post: Post, { name }) => name,
-                select: { name: field('author.name') },
+                resolve: (_post: Post, { author }) => author.name,
+                select: { author: { name: true } },
+              }),
+              japaneseName: memo({
+                resolve: (_post: Post, { author }) => author.japanese,
+                select: { author: { japanese: alias('name', { args: () => ({ locale: 'ja' }) }) } },
               }),
             }),
           },
@@ -1569,6 +1573,7 @@ test.each(['field', 'relationship'] as const)(
         translated: { args: { locale: 'en' } },
       },
       authorName: true,
+      japaneseName: true,
     });
     const { post } = await client.request({ post: { view: PostView } });
     expect((await client.readView(PostView, post)).data).toEqual({
@@ -1581,6 +1586,7 @@ test.each(['field', 'relationship'] as const)(
         translated: 'en',
       },
       authorName: 'default',
+      japaneseName: 'ja',
     });
     expect(fetch).toHaveBeenCalledOnce();
   },
@@ -2339,4 +2345,39 @@ test('query observers follow scalar-dependent result IDs when sharing dependenci
   expect(changed).toHaveBeenCalledTimes(2);
   stopFirst();
   stopSecond();
+});
+
+test('nested memo inputs distinguish a missing relationship from a null leaf', async () => {
+  type Person = { id: string; name: string | null };
+  type Choice = { id: string; person: Person | null };
+  const person = dataView<Person>('Person')({ id: true, name: true });
+  const choice = dataView<Choice>('Choice')({
+    id: true,
+    label: memo({
+      resolve: (_: Choice, { person }) => (person ? (person.name ?? 'anonymous') : 'missing'),
+      select: { person: { name: true } },
+    }),
+    person,
+  });
+  const client = createClient().registerClientSchema(
+    clientSchema({
+      types: {
+        Choice: { defaults: (id) => ({ id, person: null }), view: choice },
+        Person: { defaults: (id) => ({ id, name: null }), view: person },
+      },
+    }),
+  );
+  client.write('Choice', { id: '1', person: null }, new Set(['id', 'person']));
+  const ChoiceView = view<EntityOf<typeof client, 'Choice'>>()({ label: true });
+  const ref = client.ref('Choice', '1', ChoiceView);
+  const read = async () => (await client.readView(ChoiceView, ref)).data.label;
+  expect(await read()).toBe('missing');
+  client.write(
+    'Choice',
+    { id: '1', person: { id: 'p', name: null } },
+    new Set(['id', 'person.id', 'person.name']),
+  );
+  expect(await read()).toBe('anonymous');
+  client.write('Choice', { id: '1', person: null }, new Set(['id', 'person']));
+  expect(await read()).toBe('missing');
 });

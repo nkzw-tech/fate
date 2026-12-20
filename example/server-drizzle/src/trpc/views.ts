@@ -1,4 +1,4 @@
-import { memo, count, dataView, field, list, type Entity } from '@nkzw/fate/server';
+import { memo, count, dataView, list, type Entity } from '@nkzw/fate/server';
 import { ilike, or } from 'drizzle-orm';
 import getMixedSearchPage from '../../../mixedSearch.ts';
 import type {
@@ -16,7 +16,7 @@ export const userDataView = dataView<UserRow>('User')({
     authorize: { check: ({ id }, context) => context?.sessionUser?.id === id },
     resolve: (_item, deps) => (deps.email as string | null) ?? null,
     select: {
-      email: field('email'),
+      email: true,
     },
   }),
   id: true,

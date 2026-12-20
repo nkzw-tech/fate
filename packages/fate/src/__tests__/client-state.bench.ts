@@ -1,7 +1,7 @@
 import { describe } from 'vite-plus/test';
 import { clientSchema, type EntityOf } from '../client-schema.ts';
 import { createClient } from '../client.ts';
-import { memo, dataView, field } from '../server/dataView.ts';
+import { memo, dataView } from '../server/dataView.ts';
 import { view } from '../view.ts';
 import bench from './bench.ts';
 import { createClientStateFixture, type State } from './fixtures/client-state.ts';
@@ -14,7 +14,7 @@ const collectedSchema = clientSchema({
         id: true,
         label: memo({
           resolve: (_item, { title }) => String(title),
-          select: { title: field('title') },
+          select: { title: true },
         }),
         title: true,
       }),

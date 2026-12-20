@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { drizzle } from 'drizzle-orm/sqlite-proxy';
-import { afterAll, expect, test, vi } from 'vite-plus/test';
+import { afterAll, expect, expectTypeOf, test, vi } from 'vite-plus/test';
+import { alias } from '../../alias.ts';
 import { isRecord } from '../../record.ts';
 import type { AnyRecord } from '../../types.ts';
 import {
@@ -14,6 +15,7 @@ import {
   reference,
   resolver,
   type DataView,
+  type DataViewResult,
 } from '../dataView.ts';
 import { createDrizzleSourceAdapter } from '../drizzle.ts';
 import { createSourceRegistry } from '../executor.ts';
@@ -392,7 +394,7 @@ test('a failed hidden list field blocks its consuming memo', async () => {
   });
   const view = dataView<{ id: string; users: Array<User> }>('Team')({
     id: true,
-    names: memo({ resolve, select: { names: field('users.name') } }),
+    names: memo({ resolve, select: { users: { name: true } } }),
     users: list(member),
   });
   const failure = Symbol('failure');
@@ -513,14 +515,88 @@ test('whole relations are rejected at declaration and while planning untyped mem
   const view = dataView<{ post: Post; posts: Array<Post> }>('Feed')({
     // @ts-expect-error A field path cannot end on an embedded relation.
     author: memo({ resolve: vi.fn(), select: { owner: field('post.author') } }),
+    // @ts-expect-error Empty options do not select a field on a relation.
+    empty: memo({ resolve: vi.fn(), select: { post: {} } }),
     link: reference(post),
     // @ts-expect-error Traversing a reference still requires a leaf field.
     linked: memo({ resolve: vi.fn(), select: { author: field('link.author') } }),
     // @ts-expect-error Lists also require a field selection.
     names: memo({ resolve: vi.fn(), select: { posts: true } }),
+    // @ts-expect-error Nested selections cannot end on a whole relation either.
+    nested: memo({ resolve: vi.fn(), select: { link: { author: true } } }),
     post,
     posts: list(post),
   });
   expect(() => createViewPlan({ select: ['byline'], view: post })).toThrow(/Post.byline.*author/);
   expect(() => createViewPlan({ select: ['names'], view })).toThrow(/Feed.names.*posts/);
+});
+
+test('nested memo inputs project only the selected resolved fields and preserve null', async () => {
+  const author = dataView<User>('Author')({
+    email: memo({
+      authorize: { check: () => false },
+      resolve: (_: User, { email }) => email.toUpperCase(),
+      select: { email: true },
+    }),
+    id: true,
+    name: true,
+  });
+  type Article = { author: DataViewResult<typeof author> | null; id: string };
+  const view = dataView<Article>('Article')({
+    author,
+    byline: memo({
+      resolve: (_: Article, { author }) => {
+        expectTypeOf(author).toEqualTypeOf<{
+          readonly display: string;
+          readonly email: string | null;
+        } | null>();
+        return author;
+      },
+      select: { author: { display: alias('name', true), email: true } },
+    }),
+    id: true,
+  });
+  const plan = createViewPlan({ select: ['author.id', 'byline'], view });
+  expect(await plan.resolve({ author: ada, id: '1' })).toEqual({
+    author: { id: 'ada' },
+    byline: { display: 'Ada', email: null },
+    id: '1',
+  });
+  expect(await plan.resolve({ author: null, id: '2' })).toEqual({
+    author: null,
+    byline: null,
+    id: '2',
+  });
+});
+
+test('nested list inputs keep rows together and use the resolved page', async () => {
+  type Team = { id: string; users: Array<User> };
+  const view = dataView<Team>('Team')({
+    id: true,
+    summary: memo({
+      resolve: (_: Team, { members }) => {
+        expectTypeOf(members).toEqualTypeOf<
+          Array<{ readonly id: string; readonly name: string }>
+        >();
+        return members;
+      },
+      select: { members: alias('users', { id: true, name: true }) },
+    }),
+    users: list(userView),
+  });
+  const plan = createViewPlan({ maxPageSize: 1, select: ['summary'], view });
+  expect(await plan.resolve({ id: 'team', users: [ada, { ...ada, id: 'bob' }] })).toEqual({
+    id: 'team',
+    summary: [{ id: 'ada', name: 'Ada' }],
+  });
+});
+
+test('nested memo aliases cannot accidentally select fields on the root', () => {
+  expect(() =>
+    memo({
+      resolve: vi.fn(),
+      // @ts-expect-error Legacy field paths are only valid at the top level.
+      select: { author: { display: field('name') } },
+    }),
+  ).toThrow(/alias/);
 });
