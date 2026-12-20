@@ -4,6 +4,7 @@ import { useGraphQLSSE as createGraphQLSSEPlugin } from '@graphql-yoga/plugin-gr
 import { createYoga } from 'graphql-yoga';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { csrf } from 'hono/csrf';
 import { Context, createContext } from './graphql/context.tsx';
 import schema from './graphql/schema.tsx';
 import { auth } from './lib/auth.tsx';
@@ -29,6 +30,7 @@ app.use(
 app.on(['POST', 'GET'], '/api/auth/*', ({ req }) => auth.handler(req.raw));
 
 const yoga = createYoga<Context>({
+  cors: false,
   graphiql: process.env.NODE_ENV === 'development',
   plugins: [
     createGraphQLDeferPlugin(),
@@ -38,6 +40,8 @@ const yoga = createYoga<Context>({
   ],
   schema,
 });
+
+app.use('/graphql/*', csrf({ origin: (origin) => !!resolveCorsOrigin(origin) }));
 
 app.on(['POST', 'GET', 'OPTIONS', 'DELETE', 'PUT'], '/graphql/*', async (context) => {
   const req = context.req.raw;
