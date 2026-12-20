@@ -435,3 +435,26 @@ test('computed cursors reuse nested list inputs when projecting the visible page
   });
   expect(code).toHaveBeenCalledTimes(rows.length);
 });
+
+test('references batch only when their remaining projection agrees', async () => {
+  const scope = { ctx: undefined, registry: new Map() };
+  const select = ['id', 'name', 'label'];
+  const narrow = vi.fn(async (ids: Array<string>) => ids.map((id) => ({ id, label: 'B' })));
+  const full = vi.fn(async (ids: Array<string>) =>
+    ids.map((id) => ({ id, label: 'B', name: 'A' })),
+  );
+  const visible = (id: string) =>
+    readReferences(scope, users, { prepared: new Set(['id', 'name']), select }, [id], narrow);
+  const records = await Promise.all([
+    visible('a'),
+    readReferences(scope, users, { select }, ['a'], full),
+    visible('b'),
+  ]);
+  expect(records).toEqual([
+    [{ id: 'a', label: 'B' }],
+    [{ id: 'a', label: 'B', name: 'A' }],
+    [{ id: 'b', label: 'B' }],
+  ]);
+  expect(narrow).toHaveBeenCalledExactlyOnceWith(['a', 'b']);
+  expect(full).toHaveBeenCalledExactlyOnceWith(['a']);
+});

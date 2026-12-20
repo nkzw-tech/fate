@@ -16,7 +16,7 @@ import type { SourceRegistry } from './executor.ts';
 import { resolveOwnerLists } from './owner-lists.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, type ReferenceScope } from './reference-reads.ts';
-import { resolveReferences } from './references.ts';
+import { resolveReferences, type CursorProjection } from './references.ts';
 import { aliasBudget, type createAliasBudget } from './selection-limits.ts';
 
 /** Forward the read resolver's input to preserve its selection, arguments and field errors. */
@@ -433,13 +433,42 @@ const attachSourceNode = <Context, Adapter = unknown>(
   };
 };
 
+type PlanOptions<Item extends AnyRecord, Context, Adapter> = SourceInput & {
+  ctx?: Context;
+  orderBy?: SourceOrder;
+  registry?: SourceRegistry<Context>;
+  source: SourceDefinition<Item, Adapter>;
+};
+
 export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adapter = unknown>(
-  options: SourceInput & {
-    ctx?: Context;
-    orderBy?: SourceOrder;
-    registry?: SourceRegistry<Context>;
-    source: SourceDefinition<Item, Adapter>;
-  },
+  options: PlanOptions<Item, Context, Adapter>,
+  window?: Parameters<typeof limitPage>[1],
+) {
+  const plan = buildSourcePlan(options, undefined, window);
+  if (window && plan.root.references) {
+    // Custom connection procedures expect the full array. Resolve the actual
+    // lookahead IDs through the view without loading their related records.
+    const resolve = plan.resolveMany;
+    plan.resolveMany = async (items) => {
+      if (items.length < window.take) {
+        return resolve(items);
+      }
+      const page = limitPage(items, window);
+      const backward = window.direction === 'backward';
+      const extra = backward
+        ? items.slice(0, items.length - page.length)
+        : items.slice(page.length);
+      const ids = buildSourcePlan({ ...options, select: ['id'] });
+      const [rows, lookahead] = await Promise.all([resolve(page), ids.resolveMany(extra)]);
+      return backward ? lookahead.concat(rows) : rows.concat(lookahead);
+    };
+  }
+  return plan;
+}
+
+export function buildSourcePlan<Item extends AnyRecord, Context, Adapter>(
+  options: PlanOptions<Item, Context, Adapter>,
+  projection?: CursorProjection<Context>,
   window?: Parameters<typeof limitPage>[1],
 ) {
   const { args, ctx, fieldFailure, orderBy, registry, select, source } = options;
@@ -450,6 +479,7 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
     fieldFailure,
     maxPageSize,
     nestedCursorApplied: source.nestedCursorApplied,
+    projection,
     select,
     selectionArgs: options.selectionArgs,
     view: source.view,
@@ -465,16 +495,10 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
       throw new Error('fate: queryByOwner and reference require a source registry.');
     }
     const input = maxPageSize === options.maxPageSize ? options : { ...options, maxPageSize };
-    result.resolveMany = async (items) => {
+    const resolveMany = async (items: Array<AnyRecord>, page?: typeof window) => {
       const values =
         references &&
-        (await resolveReferences(
-          ctx as Context,
-          input,
-          registry,
-          plan.root,
-          window ? limitPage(items, window) : items,
-        ));
+        (await resolveReferences(ctx as Context, input, registry, plan.root, items, projection));
       const rows = await plan.resolveMany(items, values);
       if (ownerLists) {
         await resolveOwnerLists(
@@ -482,12 +506,14 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
           input,
           registry,
           ownerLists,
-          window ? limitPage(rows, window) : rows,
+          page ? limitPage(rows, page) : rows,
         );
       }
       return rows;
     };
-    result.resolve = async (item) => (await result.resolveMany([item]))[0];
+    result.resolveMany =
+      window && !references ? (items) => resolveMany(items, window) : resolveMany;
+    result.resolve = async (item) => (await resolveMany([item]))[0];
   }
   return result;
 }

@@ -70,14 +70,25 @@ export type ConnectionProcedure<TInput, TOutput> = TRPCQueryProcedure<{
   output: TOutput;
 }>;
 
-type QueryFn<TContext, TItem, TInput extends ConnectionInput> = (options: {
+export type QueryOptions<TContext, TInput extends ConnectionInput> = {
   ctx: TContext;
   cursor?: ConnectionCursor;
   direction: 'forward' | 'backward';
   input: TInput;
   skip?: number;
   take: number;
-}) => Promise<Array<TItem>>;
+};
+type QueryFn<TContext, TItem, TInput extends ConnectionInput> = (
+  options: QueryOptions<TContext, TInput>,
+) => Promise<Array<TItem>>;
+
+// Sources can trim the lookahead before resolving fields. The original count
+// is still needed to compute hasNext and hasPrevious.
+type Page<T> = { count: number; nodes: Array<T> };
+export const sourcePage = Symbol('fate.sourcePage');
+type SourceQueryFn<Context, Item, Input extends ConnectionInput> = QueryFn<Context, Item, Input> & {
+  [sourcePage]?: (options: QueryOptions<Context, Input>) => Promise<Page<Item>>;
+};
 
 type MapFn<TContext, TItem, TNode, TInput extends ConnectionInput> = (options: {
   ctx: TContext;
@@ -242,7 +253,7 @@ export async function resolveConnection<TContext, TItem, TNode, TInput extends C
   input: TInput;
   map?: MapFn<TContext, TItem, TNode, TInput>;
   maxPageSize?: number;
-  query: QueryFn<TContext, TItem, TInput>;
+  query: (options: QueryOptions<TContext, TInput>) => Promise<Array<TItem> | Page<TItem>>;
 }): Promise<ConnectionResult<TNode>> {
   const window = connectionWindow(input.args, defaultSize, maxPageSize);
   if (maxPageSize !== undefined) {
@@ -252,13 +263,15 @@ export async function resolveConnection<TContext, TItem, TNode, TInput extends C
     }
   }
   const rawItems = await query({ ctx, input, ...window, skip: window.cursor ? 1 : undefined });
-  const limitedItems = limitPage(rawItems, window);
+  const { count, nodes: limitedItems } = Array.isArray(rawItems)
+    ? { count: rawItems.length, nodes: limitPage(rawItems, window) }
+    : rawItems;
   const nodes = map
     ? await map({ ctx, input, items: limitedItems })
     : // oxlint-disable-next-line quality/no-chained-type-assertions -- Without a row mapper the connection returns the original items; the public overload defaults TNode to TItem.
       (limitedItems as unknown as Array<TNode>);
 
-  return connectionPage(nodes, getCursor, window, rawItems.length);
+  return connectionPage(nodes, getCursor, window, count);
 }
 
 /**
@@ -369,7 +382,7 @@ export function withConnection(procedure: ProcedureLike, options?: { maxPageSize
       TNode,
       ConnectionInputWithAdditional<TAdditionalInput>
     >;
-    query: QueryFn<
+    query: SourceQueryFn<
       ProcedureContext<ProcedureLike>,
       TItem,
       ConnectionInputWithAdditional<TAdditionalInput>
@@ -396,7 +409,7 @@ export function withConnection(procedure: ProcedureLike, options?: { maxPageSize
         input: maxPageSize === undefined ? input : { ...input, maxPageSize },
         map,
         maxPageSize,
-        query,
+        query: query[sourcePage] ?? query,
       }).catch(rethrowProcedureError);
     }) as ConnectionProcedure<
       ConnectionInputWithAdditional<TAdditionalInput>,

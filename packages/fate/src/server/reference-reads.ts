@@ -24,6 +24,8 @@ export type ReferenceScope = {
   registry: unknown;
 };
 
+type ReferenceInput = SourceInput & { prepared?: ReadonlySet<string>; projection?: string | null };
+
 type FetchRows = (ids: Array<string>) => Promise<Array<AnyRecord>>;
 
 function schedule(group: Group, fetch: FetchRows): Batch {
@@ -54,13 +56,7 @@ function schedule(group: Group, fetch: FetchRows): Batch {
 function groupFor(
   scope: ReferenceScope,
   source: SourceDefinition,
-  {
-    args,
-    maxPageSize,
-    projection,
-    select,
-    selectionArgs,
-  }: SourceInput & { projection?: string | null },
+  { args, maxPageSize, prepared, projection, select, selectionArgs }: ReferenceInput,
 ): Group {
   if (projection === null) {
     return { reads: new Map() };
@@ -70,7 +66,10 @@ function groupFor(
   if (!bySelection) {
     groups.set(source, (bySelection = new Map()));
   }
+  // A visible read can omit columns already resolved for its cursor.
+  // Keep sharing reads among callers with the same remaining projection.
   const key =
+    (prepared ? 'c' + keyParts([...prepared].sort()) + '|' : '') +
     keyPart(projection) +
     keyPart(maxPageSize?.toString()) +
     keyPart(args && hashArgs(args)) +
@@ -89,7 +88,7 @@ function groupFor(
 export async function readReferences(
   scope: ReferenceScope,
   source: SourceDefinition,
-  input: SourceInput & { projection?: string | null },
+  input: ReferenceInput,
   ids: ReadonlyArray<string>,
   fetch: FetchRows,
   onError?: (error: unknown, ids: Array<string>) => void,

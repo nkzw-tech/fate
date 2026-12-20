@@ -2,13 +2,15 @@ import type { AnyTRPCProcedure } from '@trpc/server';
 import type { AnyRecord } from '../types.ts';
 import {
   connectionInput,
+  sourcePage,
+  type QueryOptions,
   rethrowProcedureError,
   type ConnectionInput,
   type ConnectionProcedure,
 } from './connection.ts';
 import type { DataView, ListViews, PolymorphicList } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
-import { resolveSourceByIds, resolveSourcePage } from './executor.ts';
+import { resolveSourceRows, resolveSourceByIds, resolveSourcePage } from './executor.ts';
 import { byIdInput, createByIdInput, type ByIdInput } from './input.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import { aliasBudget, createAliasBudget } from './selection-limits.ts';
@@ -20,16 +22,10 @@ type ProcedureLike = {
   };
 };
 
+type SourceQuery = QueryOptions<unknown, ConnectionInput>;
 type ConnectionProcedureLike = (options: {
   defaultSize?: number;
-  query: (options: {
-    ctx: unknown;
-    cursor?: string;
-    direction: 'backward' | 'forward';
-    input: ConnectionInput;
-    skip?: number;
-    take: number;
-  }) => Promise<Array<AnyRecord>>;
+  query: (options: SourceQuery) => Promise<Array<AnyRecord>>;
 }) => AnyTRPCProcedure;
 
 type ListConfig = {
@@ -160,21 +156,20 @@ export function createSourceProcedures<
     }
 
     const listConfig = typeof list === 'object' ? list : undefined;
-    procedures.list = createConnectionProcedure({
-      defaultSize: listConfig?.defaultSize,
-      query: async ({ ctx, cursor, direction, input, skip, take }) =>
-        resolveSourcePage({
-          ctx: ctx as Context,
-          cursor,
-          direction,
-          input: { ...input, [aliasBudget]: createAliasBudget() },
-          orderBy,
-          registry,
-          skip,
-          source,
-          take,
-        }),
+    const options = ({ ctx, input, ...window }: SourceQuery) => ({
+      ...window,
+      ctx: ctx as Context,
+      input: { ...input, [aliasBudget]: createAliasBudget() },
+      orderBy,
+      registry,
+      source,
     });
+    // A custom procedure can wrap or replace the query and still receive
+    // the full array. Only the original query can supply a pre-trimmed page.
+    const query = Object.assign((args: SourceQuery) => resolveSourceRows(options(args)), {
+      [sourcePage]: (args: SourceQuery) => resolveSourcePage(options(args)),
+    });
+    procedures.list = createConnectionProcedure({ defaultSize: listConfig?.defaultSize, query });
   }
 
   return procedures as SourceProcedureResult<ById, List, Procedure, ConnectionProcedure>;

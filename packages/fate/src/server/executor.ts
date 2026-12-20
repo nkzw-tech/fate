@@ -1,5 +1,5 @@
 import type { AnyRecord } from '../types.ts';
-import { checkPageTake } from './connection.ts';
+import { checkPageTake, limitPage } from './connection.ts';
 import { dynamicColumns } from './dataView.ts';
 import { readReferences, type ReferenceScope } from './reference-reads.ts';
 import {
@@ -189,18 +189,33 @@ type SourceConnectionOptions<Context, Item extends AnyRecord> = {
   take: number;
 };
 
-export const resolveSourceConnection = <Context, Item extends AnyRecord>(
+export async function resolveSourceConnection<Context, Item extends AnyRecord>(
   options: SourceConnectionOptions<Context, Item>,
-) => readConnection(options, false);
+) {
+  const { items, plan } = await readConnection(options);
+  return plan.resolveMany(items);
+}
 
-// The built-in pagination helpers request one extra record to establish hasMore.
-export const resolveSourcePage = <Context, Item extends AnyRecord>(
+export async function resolveSourcePage<Context, Item extends AnyRecord>(
   options: SourceConnectionOptions<Context, Item>,
-) => readConnection(options, true);
+) {
+  const { items, plan } = await readConnection(options);
+  // The lookahead is only a count. No field, reference or owner list needs
+  // to run on it, even if a nested cursor itself depends on a reference.
+  const visible = items.length >= options.take ? limitPage(items, options) : items;
+  return { count: items.length, nodes: await plan.resolveMany(visible) };
+}
+
+export async function resolveSourceRows<Context, Item extends AnyRecord>(
+  options: SourceConnectionOptions<Context, Item>,
+) {
+  const { items, plan } = await readConnection(options, true);
+  return plan.resolveMany(items);
+}
 
 async function readConnection<Context, Item extends AnyRecord>(
   options: SourceConnectionOptions<Context, Item>,
-  lookahead: boolean,
+  lookahead = false,
 ) {
   const { ctx, cursor, direction, extra, input, orderBy, registry, skip, source, take } = options;
   checkPageTake(take, input.maxPageSize);
@@ -215,17 +230,16 @@ async function readConnection<Context, Item extends AnyRecord>(
     throw new Error(`Source ${plan.source.view.typeName} does not support connection execution.`);
   }
 
-  return plan.resolveMany(
-    await executor.connection({
-      ctx,
-      cursor,
-      direction,
-      extra,
-      plan: planRecord,
-      skip,
-      take,
-    }),
-  );
+  const items = await executor.connection({
+    ctx,
+    cursor,
+    direction,
+    extra,
+    plan: planRecord,
+    skip,
+    take,
+  });
+  return { items, plan };
 }
 
 export const refetchSourceById = async <Context, Item extends AnyRecord>({

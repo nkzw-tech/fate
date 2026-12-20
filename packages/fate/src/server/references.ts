@@ -3,6 +3,7 @@ import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import {
+  cursorPlan,
   dynamicColumns,
   filterToViewFields,
   referencePage,
@@ -14,7 +15,7 @@ import { appendOwners, sourceForView } from './owner-lists.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, readReferences, type ReferenceScope } from './reference-reads.ts';
 import { aliasBudget } from './selection-limits.ts';
-import { createSourcePlan, type SourceInput, type SourceDefinition } from './source.ts';
+import { buildSourcePlan, type SourceInput, type SourceDefinition } from './source.ts';
 import { isPromise } from './validation.ts';
 
 export type ReferenceSelection = {
@@ -23,7 +24,17 @@ export type ReferenceSelection = {
   name: string;
   select: Set<string>;
 };
-type Target = { record: unknown; value: unknown };
+type Target = { prepared?: AnyRecord; record: unknown; row?: AnyRecord; value: unknown };
+// While finding the page, keep the resolved inputs for this reference and
+// its dependencies. The visible pass can then request only additional fields.
+export type CursorProjection<Context> = {
+  children?: Map<string, CursorProjection<Context>>;
+  prior?: CursorProjection<Context> | undefined;
+  root?: ViewPlanNode<Context>;
+  select: Set<string>;
+  targets: Map<string, Target>;
+  visible?: CursorProjection<Context>;
+};
 export type ReferenceValues = Map<string, Map<AnyRecord, Target | null>> & {
   cursorFields?: Map<string, Map<AnyRecord, AnyRecord>>;
   pages?: ReferencePages;
@@ -47,6 +58,7 @@ export async function resolveReferences<Context>(
   registry: SourceRegistry<Context>,
   root: ViewPlanNode<Context>,
   items: Array<AnyRecord>,
+  parentProjection?: CursorProjection<Context>,
 ): Promise<ReferenceValues> {
   const parent = input[referenceScope];
   const scope: ReferenceScope =
@@ -61,9 +73,15 @@ export async function resolveReferences<Context>(
     nestedCursorApplied: input.source.nestedCursorApplied,
     references: values,
   };
-  const read = async (path: string, selection: ReferenceSelection) => {
+  let projections: Array<() => Promise<void>> | undefined;
+  const read = async (
+    path: string,
+    selection: ReferenceSelection,
+    previous?: CursorProjection<Context>,
+  ) => {
     const { dependencies, field } = selection;
     const select = dependencies ? selection.select.union(dependencies) : selection.select;
+    let cursor: Set<string> | undefined;
     const source = sourceForView(registry, field.view);
     const executor = registry.get(source);
     if (!executor?.byIds) {
@@ -75,12 +93,22 @@ export async function resolveReferences<Context>(
     let node = root;
     for (const part of path.split('.').slice(0, -1)) {
       node = node.relations.get(part)!;
+      // A cursor input must be read for every candidate. Keep the outermost
+      // requirement when the same reference participates in multiple pages.
+      const required =
+        !previous && !options.nestedCursorApplied && node[cursorPlan]?.references.get(path);
       const next: Array<AnyRecord> = [];
       let pending: Array<unknown> | undefined;
       for (const owner of owners) {
         const raw = owner[part];
-        const value =
-          node.window && Array.isArray(raw) ? referencePage(raw, node, options, path, reads) : raw;
+        let value = raw;
+        if (node.window && Array.isArray(raw) && raw.length) {
+          if (required) {
+            cursor ??= required;
+          } else {
+            value = referencePage(raw, node, options, reads);
+          }
+        }
         // Start computed cursor reads for all owners before awaiting the first.
         if (pending || isPromise(value)) {
           (pending ??= []).push(value);
@@ -95,13 +123,26 @@ export async function resolveReferences<Context>(
       }
       owners = next;
     }
+    if (cursor?.size === select.size) {
+      cursor = undefined;
+    }
     const links = new Map<AnyRecord, Target | null>();
     values.set(path, links);
     const targets = new Map<string, Target>();
+    // A reference inside another cursor may itself have two passes. Reuse
+    // its visible inputs when the enclosing page projects it again.
+    const prepared = previous
+      ? (previous.prior?.visible ?? previous)
+      : parentProjection?.prior?.children?.get(path);
     for (const owner of owners) {
       const id = referenceId(owner, selection);
       if (id === undefined) {
         links.set(owner, null);
+        continue;
+      }
+      const prior = prepared?.targets.get(id);
+      if (prepared && !isRecord(prior?.record)) {
+        links.set(owner, prior ?? null);
         continue;
       }
       let target = targets.get(id);
@@ -116,46 +157,76 @@ export async function resolveReferences<Context>(
     }
     const { fieldFailure } = input;
     const selectionArgs = nestedArgs(input.selectionArgs, path);
-    const plan = createSourcePlan({
-      [aliasBudget]: input[aliasBudget],
-      args: getScopedArgs(input.selectionArgs, path),
-      ctx,
-      fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
-      maxPageSize: input.maxPageSize,
-      [referenceScope]: scope,
-      registry,
-      select,
-      selectionArgs,
-      source,
-    });
-    const rows = await readReferences(
-      scope,
-      source,
+    let projection: CursorProjection<Context> | undefined;
+    if (cursor || prepared || parentProjection) {
+      projection = { prior: prepared, select: cursor ?? select, targets };
+      if (previous && parentProjection) {
+        previous.visible = projection;
+      } else if (parentProjection) {
+        (parentProjection.children ??= new Map()).set(path, projection);
+      }
+    }
+    const plan = buildSourcePlan(
       {
-        args: plan.args,
+        [aliasBudget]: input[aliasBudget],
+        args: getScopedArgs(input.selectionArgs, path),
+        ctx,
+        fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
         maxPageSize: input.maxPageSize,
-        projection: plan.root[dynamicColumns],
-        select,
+        [referenceScope]: scope,
+        registry,
+        select: cursor ?? select,
         selectionArgs,
+        source,
       },
-      [...targets.keys()],
-      (ids) => executor.byIds!({ ctx, ids, plan }),
-      (error, ids) => {
-        if (!fieldFailure || error instanceof FateRequestError) {
-          throw error;
-        }
-        const failure = fieldFailure(error, path);
-        for (const id of ids) {
-          const target = targets.get(id)!;
-          target.record = target.value = failure;
-        }
-      },
+      projection,
     );
+    const { root: query } = plan;
+    const reuseRows =
+      prepared?.root &&
+      !query.resolvers.size &&
+      !projection?.root?.relations.size &&
+      !query.counts &&
+      query.selectedFields.isSubsetOf(prepared.root.selectedFields);
+    const rows = reuseRows
+      ? [...targets.keys()].map((id) => prepared!.targets.get(id)!.row!)
+      : await readReferences(
+          scope,
+          source,
+          {
+            args: plan.args,
+            maxPageSize: input.maxPageSize,
+            prepared: prepared?.select,
+            projection: plan.root[dynamicColumns],
+            select: cursor ?? select,
+            selectionArgs,
+          },
+          [...targets.keys()],
+          (ids) => executor.byIds!({ ctx, ids, plan }),
+          (error, ids) => {
+            if (!fieldFailure || error instanceof FateRequestError) {
+              throw error;
+            }
+            const failure = fieldFailure(error, path);
+            for (const id of ids) {
+              const target = targets.get(id)!;
+              target.record = target.value = failure;
+            }
+          },
+        );
+    const records = await plan.resolveMany(rows);
+
+    if (cursor) {
+      (projections ??= []).push(() => read(path, selection, projection));
+    }
     // A memo may require more fields than the client selected on this reference.
     const mask = select.size !== selection.select.size;
-    for (const record of await plan.resolveMany(rows)) {
+    for (const record of records) {
       const target = targets.get(String(record.id))!;
       target.record = record;
+      if (cursor) {
+        continue;
+      }
       target.value = mask
         ? filterToViewFields(record, field.view, selection.select, null, true)
         : record;
@@ -165,5 +236,8 @@ export async function resolveReferences<Context>(
     reads.set(path, read(path, selection));
   }
   await Promise.all(reads.values());
+  if (projections) {
+    await Promise.all(projections.map((project) => project()));
+  }
   return values;
 }
