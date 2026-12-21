@@ -14,6 +14,13 @@ if (!target || !['react', 'vue'].includes(framework)) {
   throw new Error('Usage: test-fate-template-browser.mjs <project> <react|vue> <template>');
 }
 
+const waitForPosts = (tab) =>
+  expect(tab.getByRole('heading', { exact: true, name: 'Latest posts' })).toBeVisible({
+    timeout: 30_000,
+  });
+const isLiveControl = (response) =>
+  response.request().method() === 'POST' && new URL(response.url()).pathname === '/fate-live';
+
 const portServer = createServer();
 await new Promise((resolve, reject) => {
   portServer.once('error', reject);
@@ -88,7 +95,8 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(url, { waitUntil: 'networkidle' });
+  // Live streams stay open. Wait for the UI below to signal readiness.
+  await page.goto(url);
   if (template === 'client-only') {
     const task = page.getByRole('checkbox', { name: 'Add your first task' });
     await expect(page.getByText('0 of 1 complete')).toBeVisible();
@@ -99,7 +107,7 @@ try {
     await expect(task).toBeChecked();
     await expect(page.getByText('1 of 1 complete')).toBeVisible();
   } else if (framework === 'react') {
-    await expect(page.getByText('Latest posts', { exact: true })).toBeVisible({ timeout: 30_000 });
+    await waitForPosts(page);
     const documentRequests = [];
     const liveControlErrors = [];
     if (!hasBackend) {
@@ -109,11 +117,7 @@ try {
         }
       });
       page.on('response', (response) => {
-        if (
-          new URL(response.url()).pathname === '/fate-live' &&
-          response.request().method() === 'POST' &&
-          !response.ok()
-        ) {
+        if (isLiveControl(response) && !response.ok()) {
           liveControlErrors.push(response.status());
         }
       });
@@ -124,14 +128,17 @@ try {
     await page.getByRole('button', { exact: true, name: 'Sign In' }).click();
     await page.waitForURL(url);
     await expect(page.getByText('Logout', { exact: true })).toBeVisible();
-    await expect(page.getByText('Latest posts', { exact: true })).toBeVisible({ timeout: 30_000 });
+    await waitForPosts(page);
 
     const observer = await browser.newPage();
     observer.on('pageerror', (error) => errors.push(error.message));
-    await observer.goto(url, { waitUntil: 'networkidle' });
-    await expect(observer.getByText('Latest posts', { exact: true })).toBeVisible({
-      timeout: 30_000,
-    });
+    // The Void observer must be subscribed before the other tab posts a comment.
+    await Promise.all([
+      !hasBackend &&
+        observer.waitForResponse((response) => isLiveControl(response) && response.ok()),
+      observer.goto(url),
+    ]);
+    await waitForPosts(observer);
     const comment = `Template browser test ${Date.now()}`;
     const input = page.getByPlaceholder('Share your thoughts...', { exact: true }).first();
     await input.fill(comment);
@@ -174,12 +181,12 @@ try {
     } else {
       await page.getByText('Logout', { exact: true }).click();
       await expect(page.getByRole('link', { exact: true, name: 'Login' }).first()).toBeVisible();
-      await expect(page.getByText('Latest posts', { exact: true })).toBeVisible();
+      await waitForPosts(page);
       expect(documentRequests).toEqual([]);
       expect(liveControlErrors).toEqual([]);
     }
   } else {
-    await expect(page.getByText('Latest posts', { exact: true })).toBeVisible({ timeout: 30_000 });
+    await waitForPosts(page);
     const posts = page.locator('article');
     await expect(posts).toHaveCount(10);
     await page.getByRole('button', { exact: true, name: 'Load more posts' }).click();
