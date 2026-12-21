@@ -2,6 +2,8 @@ Run `vp run test:all` to verify changes.
 
 Run `vp check --fix` to fix formatting and lint errors.
 
+Follow [WRITING-DOCS.md](./WRITING-DOCS.md) when writing or editing documentation.
+
 ## What to avoid in fate
 
 - Deep equality checks, unnecessary serialization and repeated object traversal.
