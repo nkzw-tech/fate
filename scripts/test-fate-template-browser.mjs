@@ -14,10 +14,13 @@ if (!target || !['react', 'vue'].includes(framework)) {
   throw new Error('Usage: test-fate-template-browser.mjs <project> <react|vue> <template>');
 }
 
+// The server-rendered heading can appear before the page handles clicks.
 const waitForPosts = (tab) =>
-  expect(tab.getByRole('heading', { exact: true, name: 'Latest posts' })).toBeVisible({
-    timeout: 30_000,
-  });
+  expect(
+    tab
+      .locator('#app[data-hydrated="true"]')
+      .getByRole('heading', { exact: true, name: 'Latest posts' }),
+  ).toBeVisible({ timeout: 30_000 });
 const isLiveControl = (response) =>
   response.request().method() === 'POST' && new URL(response.url()).pathname === '/fate-live';
 

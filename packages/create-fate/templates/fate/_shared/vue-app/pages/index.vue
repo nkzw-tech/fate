@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onMounted, ref } from 'vue';
 import { useListView, useRequest } from 'vue-fate';
 import { PostView, UserView } from '../src/fateViews.ts';
 import Button from '../src/ui/Button.vue';
@@ -16,6 +17,12 @@ const PostConnectionView = {
     hasNext: true,
   },
 };
+
+// The server-rendered feed is visible while this page awaits its first client request.
+const mounted = ref(false);
+onMounted(() => {
+  mounted.value = true;
+});
 
 const request = useRequest({
   posts: { list: PostConnectionView },
@@ -50,7 +57,7 @@ const [posts, loadNext] = useListView(PostConnectionView, postsRef);
         <PostCard v-for="{ node } in posts" :key="node.id" :post="node" />
       </div>
       <div v-if="loadNext" class="flex justify-center">
-        <Button :action="loadNext" variant="ghost">Load more posts</Button>
+        <Button :action="loadNext" :disabled="!mounted" variant="ghost">Load more posts</Button>
       </div>
     </div>
   </Section>
