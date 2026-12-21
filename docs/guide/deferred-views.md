@@ -61,13 +61,13 @@ function PostComments({
 
 ## Prefetching deferred fields
 
-A loader or prefetch can request all deferred fields up front, including nested selections. This lets you warm the cache before navigation while keeping the same view and component boundaries.
+If someone hovers over a link to a post, we can start loading the comments before they click. Pass `deferred: 'include'` to fetch all deferred fields in the request, including nested ones.
 
 ```ts
 await fate.request({ post: { id, view: PostView } }, { deferred: 'include' });
 ```
 
-The request waits for the comments too. `post.comments` is still a deferred value, and opening it reads the cached data. Without this option, the comments load when the component first reads them.
+Now the request waits for the comments, too. We don't have to change `PostCard` or `PostComments`. `post.comments` is still deferred, but `useListView` can read the comments from the cache. Without this option, fate waits until `PostComments` reads them to start loading them.
 
 In a Void page prefetch, pass the same option to `context.fate.request(signal, request, { deferred: 'include' })`. When managing the cache lifetime yourself, pass the option to `fate.retain(request, { deferred: 'include' })` too.
 

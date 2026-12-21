@@ -73,25 +73,7 @@ Choose a backend in the template selector: Void, tRPC with Drizzle or Prisma, Gr
 
 If you want to build an app entirely with client state, choose **Client Only** or pass `--template client-only`. This template includes Void Pages Routing and a task list saved in IndexedDB. Try editing a task and reloading the page to see persistence in action. See [Client State](/docs/guide/client-state.md).
 
-#### Deploying a starter
-
-The HTTP, Drizzle, Prisma and GraphQL starters generate independent `BETTER_AUTH_SECRET` and `FATE_RECEIPT_KEY` values in `server/.env`. The Void starter generates `FATE_RECEIPT_KEY` in the root `.env`. Use separate production secrets. If you enable durable mutations, pass the receipt key explicitly in `receiptKeys` for [HMAC fingerprints](https://fate.technology/guide/persistence#receipt-fingerprints).
-
-For the Node starters, start the server with `NODE_ENV=production` and set `BETTER_AUTH_URL` and `CLIENT_DOMAIN` to the exact HTTPS origins of the API and frontend, without trailing slashes.
-
-Configure [Better Auth rate limiting](https://better-auth.com/docs/concepts/rate-limit) for your deployment. Only trust a client IP header if a trusted proxy overwrites it and clients cannot reach the application directly. The default counters are per process. The Node starters limit request bodies to 1 MiB. Review that limit at the proxy too, especially if you add file uploads.
-
-The full-stack starters allow email registration through Better Auth even without a sign-up form. To close registration, set `emailAndPassword.disableSignUp` to `true` on the server.
-
-If you generated an app with an older template, upgrading fate leaves your server files unchanged. Check your deployed configuration. If you kept a shared example secret, replace it across all server instances, retire the old key and revoke existing sessions. Users will need to sign in again.
-
-**Check for demo accounts before deploying an existing app.** Older Void projects included `20260508120500_seed_void_demo.sql`. Other starters may have run a development seed. Keep applied migrations intact. Disable sign-in for confirmed demo accounts, remove any admin roles and revoke their sessions. Review ownership of posts and comments before deleting users. Rotating a signing secret alone leaves account passwords unchanged.
-
-New Void projects apply schema migrations without creating accounts. Use the local development seed for sample data. To provision a real admin, verify the intended user's identity and grant the admin role to that user ID through a trusted server-side operation.
-
-Older starters also enabled [Better Auth cookie caching](https://better-auth.com/docs/concepts/session-management#cookie-cache). Remove `session.cookieCache` to check the session store on each request. This adds a database read but lets the next request see a revoked session. Close open streams separately when access changes.
-
-For private data, review [row access](/docs/integrations/server.md#row-level-read-access) and [live subscriptions](/docs/guide/live-views.md#authorizing-subscriptions) together.
+Ready to put your app online? See [Deploying a starter](#deploying-a-starter).
 
 ### Manual Installation
 
@@ -148,6 +130,57 @@ yarn add @nkzw/fate
 ```
 
 :::
+
+### Deploying a starter
+
+#### Before you deploy
+
+The HTTP, Drizzle, Prisma and GraphQL starters generate `BETTER_AUTH_SECRET` and `FATE_RECEIPT_KEY` for local development in `server/.env`. The Void starter generates `FATE_RECEIPT_KEY` in `.env`. Create separate secrets for production. If you're saving mutations offline, pass the receipt key to [`receiptKeys`](/docs/guide/persistence.md#receipt-fingerprints) on the server.
+
+#### Running a Node server
+
+Let's say your app lives at `https://example.com` and the API at `https://api.example.com`. Use these settings for the Node starters, without a trailing slash on either URL.
+
+```dotenv
+BETTER_AUTH_URL=https://api.example.com
+CLIENT_DOMAIN=https://example.com
+VITE_SERVER_URL=https://api.example.com
+```
+
+Set `VITE_SERVER_URL` in `server/.env` before running `vp run build` from the app root. Vite includes this URL in the JavaScript it sends to the browser. If you move the API, rebuild the client.
+
+Start the server with `NODE_ENV=production`, `BETTER_AUTH_URL` and `CLIENT_DOMAIN` set. The default export of `server/dist/index.js` is a Hono app. You can deploy it directly to a host that runs Hono apps. To run it with Node, create `server/start.mjs` using the included adapter.
+
+```js
+import { serve } from '@hono/node-server';
+import app from './dist/index.js';
+
+serve({
+  fetch: app.fetch,
+  hostname: process.env.SERVER_HOST ?? '0.0.0.0',
+  port: Number(process.env.PORT ?? 9000),
+});
+```
+
+With the production environment loaded, run `node server/start.mjs` from the app root. The development entry point in `server/src/index.tsx` starts its own listener.
+
+The Node starters accept requests up to 1 MiB. If you add file uploads, check the limit on your proxy, too. Configure [Better Auth rate limiting](https://better-auth.com/docs/concepts/rate-limit) for your deployment. Each process keeps its own counters by default. Only trust a client IP header if your proxy replaces it and clients can't reach the server directly.
+
+#### Who can sign in?
+
+Try creating a new account before you launch. The full-stack starters allow email registration even if you haven't added a sign-up form. For an invitation-only app, set `emailAndPassword.disableSignUp` to `true` on the server.
+
+#### Updating an existing app
+
+Upgrading fate doesn't change the server files you generated. If you used a shared example secret, replace it on every server, retire the old secret and revoke existing sessions. Users will need to sign in again.
+
+**Check for demo accounts before deploying an existing app.** Older Void projects included `20260508120500_seed_void_demo.sql`. Other starters may have run a development seed. Keep applied migrations intact. Disable sign-in for confirmed demo accounts, remove any admin roles and revoke their sessions. Review ownership of posts and comments before deleting users. Rotating a signing secret alone leaves account passwords unchanged.
+
+New Void projects create the tables without adding any accounts. Use the local seed to try the app with sample data. To make someone an admin, verify their identity and grant the role to their user ID on the server.
+
+Older starters also enabled [Better Auth cookie caching](https://better-auth.com/docs/concepts/session-management#cookie-cache). Remove `session.cookieCache` to check the session store on each request. This adds a database read but lets the next request see a revoked session. Close open streams separately when access changes.
+
+For private data, review [row access](/docs/integrations/server.md#row-level-read-access) and [live subscriptions](/docs/guide/live-views.md#authorizing-subscriptions) together.
 
 ## Core Concepts
 
@@ -408,7 +441,7 @@ _Tip: You can test this behavior in development mode with Fast Refresh (HMR) ena
 
 ### Handling Field Errors
 
-If an author's profile fails to load, you might still want to show the post. Wrap the smallest selection that can fail independently in `errorBoundary`.
+Let's say we can load a post but the service that looks up its author's name is down. We can still display the post and show “Author unavailable” below the title by wrapping `author` in `errorBoundary`.
 
 ```tsx
 import type { Post } from '@your-org/server/views';
@@ -430,22 +463,26 @@ function PostCard({ post }: { post: ViewRef<'Post'> }) {
 }
 ```
 
-`errorBoundary` returns a `FieldResult<T>`. A successful read gives you `{ ok: true, value }`, even when the server returned `null`. A failed read gives you `{ ok: false, errors }`. Each error has a `message`, a response `path` including any list indexes, and an optional `code`.
+Now `author` is a `FieldResult<T>`. If the profile loaded, `author.ok` is `true` and we can read `author.value`. The server can even return `null` successfully. If the lookup failed, `author.ok` is `false` and `author.errors` tells us what went wrong. Each error has a `message`, a `path` to the field (including any list indexes) and an optional `code`.
 
-Use `errorBoundary(true, { fallback: null })` for a scalar when you want the same UI for a missing value and a failed field. You can still report failures through the client's optional `onFieldError(error)` callback. Reading the same failure from the cache doesn't report it again.
+If you'd rather leave out the name in either case, select `name: errorBoundary(true, { fallback: null })` on the author. You can still report the error with the client's `onFieldError(error)` callback. Reading the same error from the cache won't report it again.
 
 #### Choosing a boundary
 
-- Wrap a composed view with `author: errorBoundary(AuthorView)` to handle failures in its selection. The closest boundary handles each error.
-- Use `items: { node: errorBoundary(PostView) }` to keep the other rows visible when a field on one post fails. Wrap the connection instead if the entire list needs a fallback.
-- Use `author: defer(errorBoundary(AuthorView))` to handle errors when the deferred view loads. In React and Vue, the view reader resolves the deferred ref and exposes a field result. For a deferred connection, the first entry returned by `useListView` carries the result for its items.
-- Use a boundary in a remote mutation's result view or an action's `.with()` selection to handle a field that failed after the write succeeded. A rejected write still follows the mutation's error path. Client-side mutations don't support field boundaries.
+Where would you like to show the fallback? Wrap the smallest part of the view that can fail on its own. The closest boundary handles the error.
 
-Two components can share the same request and handle a field differently. A component without a boundary still gets an error. A later successful write clears the failure for both readers. Server rendering preserves the result through hydration. The persistent data cache omits failed fields so they can be fetched again.
+- To reuse the author's view from above, select `author: errorBoundary(UserView)`.
+- To show “Post unavailable” for one item in a feed, use `items: { node: errorBoundary(PostView) }`. Wrap the connection if you want to replace the whole list.
+- To load the author later, use `author: defer(errorBoundary(UserView))`. In React and Vue you get the result when you read the deferred view. For a deferred list, check the first value returned by `useListView`.
+- If you save a post and the author lookup fails, the post is still saved. Put the boundary in the mutation's result view or the action's `.with()` selection. If the write itself fails, handle it like any other mutation error. Client-side mutations don't support field boundaries.
+
+Another component can request the same author without a boundary. fate shares the request, but that component still gets the error. A successful update to the field clears the error for both components.
+
+Server-rendered pages keep the same result during hydration. When you save data to disk, fate leaves out failed fields so it can fetch them again.
 
 #### Server support
 
-GraphQL uses the response's `data` and `errors[].path`. The server must return enough data to identify the record and locate the failed field. If null propagation removes the record, a boundary inside that record can't recover it. Network errors, operation errors without a matching path, and exceptions in your component still propagate normally.
+For GraphQL, fate uses `errors[].path` to find the failed field in `data`. If the server returns the post with `author: null`, we can show our fallback. If GraphQL returns `null` for the entire post, the boundary on `author` can't bring the post back. Network errors, errors without a matching path and exceptions in your component still go to the usual error handler.
 
 For native HTTP, enable `fieldErrors: true` on `createFateServer` to handle exceptions from selected source resolvers and computed fields. The server replaces the failed field with `null` and sends a generic message. Access checks and `FateRequestError` still fail the operation.
 
@@ -457,7 +494,7 @@ import { FateFieldError } from '@nkzw/fate/server';
 throw new FateFieldError('NEEDS_CONNECTION', 'Connect your account to see this feed.');
 ```
 
-Custom resolvers can return a partial response with an explicitly public message.
+If you wrote the resolver for the entire post, you can return the post and the error together. Only include messages you're happy to show to the user.
 
 ```ts
 import { partial } from '@nkzw/fate/server';
@@ -467,7 +504,7 @@ return partial({ id, title, author: null }, [
 ]);
 ```
 
-Only return `partial` from a mutation after the write succeeds. Paths start at the operation result.
+Here, `['author']` starts at the post we returned. In a mutation, only return `partial` after the write succeeds.
 
 For GraphQL live views, expose a nullable `fieldErrors: JSON` field on the live event types and set `live: { fieldErrors: true }` on the transport. Event paths start at the updated record or connection node. A later event can replace a failed field without restarting the subscription. Connection errors still go to `onLiveError`.
 
@@ -633,14 +670,29 @@ export function App() {
 This component suspends or throws errors, which bubble up to the nearest error boundary. Wrap your component tree with `ErrorBoundary` and `Suspense` components to show error and loading states:
 
 ```tsx
-<ErrorBoundary FallbackComponent={ErrorComponent} onReset={() => client.clearFailedReads()}>
-  <Suspense fallback={<div>Loading…</div>}>
-    <App />
-  </Suspense>
-</ErrorBoundary>
+import { Suspense } from 'react';
+import { ErrorBoundary } from 'react-error-boundary';
+import { useFateClient } from 'react-fate';
+
+export function Feed() {
+  const client = useFateClient();
+
+  return (
+    <ErrorBoundary
+      fallbackRender={({ resetErrorBoundary }) => (
+        <button onClick={() => resetErrorBoundary()}>Try again</button>
+      )}
+      onReset={() => client.clearFailedReads()}
+    >
+      <Suspense fallback={<div>Loading…</div>}>
+        <App />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
 ```
 
-For a retry button, get the client with `useFateClient()` and call `client.clearFailedReads()` when the boundary resets. This lets the next render retry failed requests and view reads across the client. It preserves cached data and pending reads. Other boundaries keep showing their fallback until they reset.
+Let's say we lost our internet connection while loading the posts. Once we're back online we can click “Try again”. Before React renders `App` again, `client.clearFailedReads()` tells fate to retry failed requests and view reads. It keeps the data we already have and any requests that are still loading. Other error boundaries keep showing their fallback until you reset them.
 
 [Field errors](/docs/guide/views.md#handling-field-errors) stored alongside partial data remain cached. Refresh the affected fields or update them with a successful write to clear those errors.
 
@@ -668,9 +720,9 @@ const { posts } = useRequest({
 });
 ```
 
-If the server omits an ID, fate still returns its ref in the requested order. If the client has no cached record for that ID, reading the ref throws `NOT_FOUND`. The client remembers the miss in memory until the record is written, [invalidated](/docs/guide/actions.md#invalidating-records), or garbage-collected. Use `network-only` to check again immediately.
+What if the server only returns post `6`? You still get two refs in the order you requested them. If post `7` isn't in the cache, reading the second ref throws `NOT_FOUND`. fate remembers that result until you write the post, [invalidate it](/docs/guide/actions.md#invalidating-records) or fate removes it from memory. Pass `mode: 'network-only'` to try again right away.
 
-An omitted ID leaves an existing record intact. A `cache-first` request can still read cached fields and will retry missing or stale fields.
+If you already had post `7` in the cache, you can still read it. A `cache-first` request fetches any missing or stale fields.
 
 ### Other Types of Requests
 
@@ -707,13 +759,15 @@ Lists with different filters or sorting arguments stay separate. Loading another
 - `network-only`: Always fetches data from the network, bypassing the cache.
 - `cache-only` (React): Observes cached data without fetching or suspending. Returns `undefined` when the selection is missing.
 
-Set `requestMode` on `createClient` or a generated `createFateClient` to choose a default for `fate.request`, `fate.observeRequest` and React and Vue's `useRequest`. The default is `cache-first`. All modes except `cache-only` are available as client defaults.
+Let's say we want to refresh our list of posts when someone returns to the app after a minute. We can make this the default for the entire app by setting `requestMode` on `createFateClient` or `createClient`.
 
 ```ts
 const fate = createFateClient({ requestMode: { staleAfter: 60_000 }, url: '/fate' });
 ```
 
-Pass `mode` to override the client default for one request.
+This applies to `fate.request`, `fate.observeRequest` and `useRequest` in React and Vue. You can use any of the modes above except `cache-only` as the default.
+
+If we want to refresh the posts every time we open the feed, we can override the default for this request.
 
 ```tsx
 const { posts } = useRequest(
@@ -726,11 +780,13 @@ const { posts } = useRequest(
 );
 ```
 
+#### How often does fate refresh the list?
+
 When another component mounts with the same `network-only` or `stale-while-revalidate` request, it shares a request that's still in flight or starts a fresh one.
 
-A `cache-first` request that's missing data also waits for a `network-only` or `stale-while-revalidate` request that's in flight, if it has the same selection, args and persist `maxAge`. If that request fails, the `cache-first` request fetches once on its own.
+If a `cache-first` request is missing data, it can wait for either of those requests, too. The selection, arguments and `persist.maxAge` have to match. If the shared request fails, the `cache-first` request tries once on its own.
 
-To limit background refreshes, pass a duration in milliseconds as the mode itself. For example, keep a saved request for a day and reuse a fresh result for a minute.
+You can keep the posts on disk for a day and still refresh them after a minute.
 
 ```ts
 await fate.request(request, {
@@ -739,9 +795,11 @@ await fate.request(request, {
 });
 ```
 
-The duration is a non-negative integer. Zero behaves like `stale-while-revalidate`. Missing data still waits for a fetch, and explicit invalidation takes precedence. Age is checked on a new read or mount. There is no timer or polling.
+Open the feed again after 30 seconds and you'll see the cached posts. Come back after two minutes and you'll see the same posts while fate fetches an update. Leave the feed open and nothing happens at the one-minute mark. fate checks the age when you read the data or mount the component.
 
-fate tracks the last full fetch of that request. A different selection, a mutation, a live event or a local write can update the displayed fields without renewing the whole request. Restoring a saved request preserves its fetch time. Data with unknown age, including an SSR snapshot, renders immediately and refreshes in the background. The default `cache-first` mode continues to ignore age.
+`staleAfter` takes a non-negative integer in milliseconds. Passing `0` works like `stale-while-revalidate`. Missing data still has to load, and invalidating the list tells fate to refresh it even if you just fetched it.
+
+What if someone likes a post? The like count can change without telling us whether there are new posts. That's why fate measures the time since it last fetched the whole request. Other requests, mutations, live updates and local writes don't restart the clock. Restoring a saved request keeps its original fetch time. If fate doesn't know when the data was fetched, as with server-rendered data, it shows what it has and refreshes in the background. `cache-first` ignores age.
 
 For screens that also work offline, switch the same hook to `cache-only`:
 
@@ -818,13 +876,13 @@ const fate = createClient({
 
 Set `gcReleaseBufferSize` to `0` to release data as soon as a screen unmounts. If data has been collected, the next request fetches it again.
 
-For short-lived results such as search suggestions, use `retention: 'mounted'` to keep them out of the release buffer.
+If you type “fate” into a search box, you probably don't want to keep the suggestions for “f”, “fa” and “fat” around. Pass `retention: 'mounted'` to skip the buffer for this request.
 
 ```tsx
 const suggestions = useRequest(searchRequest(query), { retention: 'mounted' });
 ```
 
-This works with any request mode, including `cache-only`. When the component unmounts or switches requests, the old data becomes eligible for the next garbage collection. fate batches collection across releases. Another reader can still keep the same data alive, and a request with default retention still gets its usual buffer slot. Retention does not change fetching or disk persistence.
+When you type the next letter or leave the page, fate can free the previous suggestions the next time it collects unused data. Other components can still keep the same records in memory, and requests with the default settings still use the buffer. You can use `retention` with any request mode, including `cache-only`. It doesn't affect what fate fetches or saves to disk.
 
 You can use this option with `useRequest` in React and Vue, `usePageRequest` in Void, and `client.observeRequest`. An observer releases its hold when the last subscriber leaves.
 
@@ -882,21 +940,23 @@ const fate = createClient({
 });
 ```
 
-By default, hydration adds missing data and preserves values already in the browser cache. Data restored from [persistence](./persistence.md) is older than a snapshot from the current page load, so the snapshot replaces it, while data fetched, written or mutated since is kept. To replace existing values with the snapshot instead, pass `merge: 'replace'`:
+Let's say you open a post you read yesterday. The [saved copy](/docs/guide/persistence.md) on your device still has the old title. Calling `hydrate` replaces it with the title from the server. If you've already edited the title in this tab, fate keeps your edit.
+
+By default, fate fills in missing data and keeps what you've fetched or changed in the browser since the page loaded. To replace those values with the server's data, pass `merge: 'replace'`.
 
 ```tsx
 fate.hydrate(loaderData.fate, { merge: 'replace' });
 ```
 
-With client-side routing, a long-lived browser client can hydrate each route's snapshot while other requests are still in flight. The snapshot only fills data the client doesn't have yet, and in-flight responses overwrite it when they arrive. `merge: 'replace'` throws while requests are pending.
+You can call `hydrate` again as you navigate between pages. If a request is still loading, its response takes precedence when it arrives. `merge: 'replace'` throws while requests are pending.
 
-Hydration can also run while optimistic updates are active. The snapshot merges into the confirmed data beneath them, and they still commit or roll back as usual.
+If you've liked a post optimistically, you'll keep seeing your like. fate applies the server's data underneath the optimistic update, so the mutation can still succeed or roll back as usual.
 
 Snapshots from different hydration scopes cannot be combined. Keep each user's server client and snapshot separate.
 
 #### Selective Hydration in React
 
-If your server-rendered app uses Suspense boundaries that can hydrate at different times, pass the original snapshot to the React provider as well:
+Let's say the server rendered a post with three likes. Before React finishes hydrating the `LikeButton` inside a `Suspense` boundary, a live update brings the count to four. To make sure the first render matches the HTML, pass the same data to `hydrate` and `FateClient`.
 
 ```tsx
 const state = loaderData.fate;
@@ -911,7 +971,7 @@ hydrateRoot(
 );
 ```
 
-If the live cache changes before a boundary hydrates, that boundary first reads the original snapshot to match its server HTML. Once it hydrates, it reads the live cache and applies any changes. Request policies that fetch from the network resume after the component hydrates.
+React first renders the button with three likes, then updates it to four. Requests that need to fetch new data can do so once the component has hydrated.
 
 Keep the same snapshot on the provider for the lifetime of the hydrated tree. The provider retains a separate copy of the server cache so delayed boundaries can still read it. This works with preloaded SSR data that covers the rendered content.
 
@@ -933,6 +993,10 @@ unsubscribe();
 
 The snapshot contains `data`, `error`, `isFetching`, `status`, and `refetch`. Data contains the same refs as `useRequest`. During a refresh, cached data stays available and `isFetching` is true. A failed refresh sets `error` and keeps the previous data.
 
+If you use `isFetching` to show a spinner, you might see it briefly even when the posts are already cached. It tells you when the observer is working on a request. You can't use it to tell whether fate fetched every field from the server or whether the server has applied a pending mutation.
+
+After a known change, use [record invalidation](/docs/guide/actions.md#invalidating-records) to mark cached fields stale. The next `cache-first` request refreshes the fields it selects. Use [optimistic reconciliation](/docs/integrations/server.md#optimistic-reconciliation) to identify pending mutations already reflected in a server snapshot.
+
 Reading a snapshot does not start a request. The first subscription starts an enabled request and retains its data; the last unsubscribe releases it. Use `enabled: false` to disable fetching, or `mode: 'cache-only'` to observe cached data without fetching missing fields. The possible statuses are:
 
 | Status     | Meaning                                                          |
@@ -947,7 +1011,7 @@ Reading a snapshot does not start a request. The first subscription starts an en
 
 ### Observing network activity
 
-Use `fate.onOperation` to drive a loading indicator across the client. Register the listener when you create the client. Return a callback to run when that operation finishes.
+What if we want to show a single loading indicator at the top of our app? Register a listener with `fate.onOperation` when you create the client. We can show the indicator when the first operation starts and hide it when the last one finishes.
 
 ```ts
 let pending = 0;
@@ -966,9 +1030,11 @@ const unsubscribe = fate.onOperation(({ kind, name, select }) => {
 });
 ```
 
-The listener runs in a microtask for each call fate makes to the transport. For `byId`, `name` is the entity type. For `query`, `list` and `mutation`, it's the procedure name. `select` is a read-only array of field paths sent to the transport for this operation, including the return selection for mutations. It contains no argument values, IDs or mutation inputs. Two components sharing a read produce one notification. Two operations in one HTTP batch produce two. A transport that needs separate reads for different aliases produces a notification for each read.
+If two components share the same request for posts, `pending` goes up by one. If fate sends the posts and the current user together in one HTTP request, it goes up by two. The listener runs in a microtask for each operation sent to the transport, including separate reads for aliases, background refreshes and retries. Cache hits, local mutations and live subscriptions don't count.
 
-Cache hits, local mutations and live subscriptions don't trigger the listener. Background refreshes and retries do. A canceled caller only ends shared work when it's the last reader. The callback receives `{}` on success or `{ error }` on failure or cancellation. This reflects the transport outcome, even when an error boundary recovers part of the result.
+For `byId`, `name` is the type, for example `Post`. For queries, lists and mutations, it's the procedure name. `select` contains the requested field paths, including the fields returned by a mutation. You can log this read-only array without logging arguments, IDs or mutation inputs.
+
+The function you return receives `{}` on success or `{ error }` if the operation failed or was canceled. It reports what happened at the transport even if a field error boundary lets you show part of the result. Canceling one of two shared reads leaves the operation running for the other reader.
 
 Call `unsubscribe()` to stop observing new operations. Completion callbacks for operations already started still run.
 
@@ -1061,13 +1127,13 @@ function PostComments({
 
 ### Prefetching deferred fields
 
-A loader or prefetch can request all deferred fields up front, including nested selections. This lets you warm the cache before navigation while keeping the same view and component boundaries.
+If someone hovers over a link to a post, we can start loading the comments before they click. Pass `deferred: 'include'` to fetch all deferred fields in the request, including nested ones.
 
 ```ts
 await fate.request({ post: { id, view: PostView } }, { deferred: 'include' });
 ```
 
-The request waits for the comments too. `post.comments` is still a deferred value, and opening it reads the cached data. Without this option, the comments load when the component first reads them.
+Now the request waits for the comments, too. We don't have to change `PostCard` or `PostComments`. `post.comments` is still deferred, but `useListView` can read the comments from the cache. Without this option, fate waits until `PostComments` reads them to start loading them.
 
 In a Void page prefetch, pass the same option to `context.fate.request(signal, request, { deferred: 'include' })`. When managing the cache lifetime yourself, pass the option to `fate.retain(request, { deferred: 'include' })` too.
 
@@ -1157,7 +1223,9 @@ const CommentConnectionView = {
 
 When `loadNext` runs, fate sends the next cursor as `after` and keeps the page size in `first`. When `loadPrevious` runs, fate sends the previous cursor as `before` and uses `last` for the page size. This lets the server distinguish forward and backward pagination while keeping the component API small.
 
-Each logical view has its own requested window, identified by the view, connection, and original arguments. Calling `loadNext` or `loadPrevious` expands that window. fate retains the loaded range with the cached connection, so returning to the same view after a remount restores its range. Fetching or paginating the same data through a different view does not expand the original view. Failed page loads leave the window unchanged and can be retried. Multiple readers of the same logical view share its pagination progress.
+Let's say we show ten comments at a time. You click “Load more comments” twice and navigate to a different page. When you come back, you can still see all 30 comments as long as the list is cached.
+
+Components using the same view, connection and initial arguments share the pages you load with `loadNext` and `loadPrevious`. A different view of the same comments can still show just the first ten. If loading a page fails, you keep the comments you already have and can try again.
 
 Queries share cached entities and compatible pages, but `first` and `last` still bound an ordinary request's result. A smaller preview refresh does not truncate pages already loaded by another reader. Partial refreshes update the fetched portion and retain cached continuation pages. A complete server result, including an empty result, can remove stale membership. These rules apply to nested connections and root lists.
 
@@ -1234,6 +1302,8 @@ export function App() {
 }
 ```
 
+If you sign in with a token, you can use the same `headers` function for requests and live updates. The native client sends cookies and your headers when it opens the stream, and calls the function again whenever it reconnects. If you provide your own `fetch`, make sure it supports streaming GET requests as well as JSON POST requests. A custom `eventSource` handles its own authentication.
+
 This example uses native HTTP. For a GraphQL server, see [GraphQL Live Views](/docs/integrations/graphql.md#live-views).
 
 ### Server Setup
@@ -1257,13 +1327,11 @@ export const fate = createFateServer<AppContext>({
 app.all('/fate/*', createHonoFateHandler(fate));
 ```
 
-If a client falls behind, fate closes its connection after 1,000 queued events. You can change the limit with `maxQueueSize`. Set `maxConnections` to limit simultaneous native streams per server instance. When full, the server refuses additional streams with HTTP 503. By default there is no connection limit.
+Once this is in place, components can switch from `useView` to `useLiveView` without changing their view definitions or return types.
 
-Each stream allows 250 active or pending subscriptions by default. Set `maxSubscriptions` to change this limit. If a stream is full, fate rejects only the new subscription with `BAD_REQUEST`. Existing subscriptions keep receiving updates. The native client reports the refusal through `onLiveError` and leaves the last data in the store.
+#### Limiting live updates
 
-A native server runs up to 16 live event reads at once across all streams. Set `maxConcurrentReads` to match the capacity of your data source. Each stream can use up to two slots. A slot stays occupied until the read settles, even if the client disconnects. Configure timeouts on the underlying data source.
-
-Independent updates can arrive out of order. Updates to the same record or list stay in order. Nested selections may touch other records, so they run in stream order and can delay later updates. Heartbeats continue while reads are pending. These settings apply to native HTTP streams. Void manages its own live connections.
+Let's say we show 20 posts in a feed and use `useLiveView` for each one. That's 20 subscriptions sharing one connection. We can limit how many views one client subscribes to and how much work the server does for all connected clients.
 
 ```tsx
 export const fate = createFateServer<AppContext>({
@@ -1279,17 +1347,28 @@ export const fate = createFateServer<AppContext>({
 });
 ```
 
-Once this is in place, components can switch from `useView` to `useLiveView` without changing their view definitions or return types.
+These settings apply to the native HTTP server. Void manages its own connections.
+
+| Option               | Default                                             | What happens at the limit?                                                                                                                                      |
+| -------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxSubscriptions`   | 250 per connection, including pending subscriptions | The server refuses the new subscription with `BAD_REQUEST`. The client calls `onLiveError` and keeps the last data on screen. Other subscriptions keep working. |
+| `maxConnections`     | Unlimited                                           | This server instance returns HTTP 503 for new streams.                                                                                                          |
+| `maxQueueSize`       | 1,000 events per connection                         | The server disconnects a client that falls behind.                                                                                                              |
+| `maxConcurrentReads` | 16 across all connections                           | Further reads wait. Each connection can run up to two reads at once.                                                                                            |
+
+Set a timeout on your data source. A slow read still counts toward the limit until it finishes, even if the reader closes the tab.
+
+Two edits to the same post or list arrive in order. Updates to unrelated posts can arrive in either order. When a view also selects related records, fate processes those updates in order, which can delay later ones. The server keeps sending heartbeats while it waits.
 
 ### Native live connections
 
-Each native HTTP stream receives a fresh secret in its initial `ready` event. The client sends it in the body of each subscription request. The server rejects connection IDs in the stream URL. Keep live response bodies and control request bodies out of logs.
+When you open the feed, the native client waits for the server's `ready` event and sends the waiting subscriptions together in one POST. If the connection drops, it sends the active subscriptions again when it reconnects. If the batch is too large (HTTP 413), fate splits it into smaller batches. The server checks access for each subscription.
 
-The native client sends subscriptions waiting for the first `ready` event in one control POST. It batches active subscriptions again on reconnect. If the server rejects an oversized batch with HTTP 413, the client splits it and retries smaller batches. Each subscription still gets its own authorization decision.
+If you're writing your own client, use the secret from `ready` as the connection ID in each POST body. Each new stream gets a new secret. The server rejects connection IDs in the URL. Keep the stream contents and subscription request bodies out of your logs.
 
 ### Authorizing subscriptions
 
-Even when a viewer cannot read a row, a live event can reveal that it changed or that an ID left a list. Use `live.authorize` to decide who may receive those events. Passing a bare bus leaves access unrestricted. For a complete example covering comments, counts, writes and topics, see [private posts](/docs/integrations/server.md#row-level-read-access).
+If a post is private, even a notification that someone deleted it can tell you something about the post. Passing just the event bus allows anyone to subscribe. Let's use `live.authorize` to let readers follow posts they can see and subscribe to their own threads.
 
 ```ts
 export const fate = createFateServer({
@@ -1311,17 +1390,19 @@ export const fate = createFateServer({
 });
 ```
 
-- `entity` carries a type and string ID. `canRead()` requests just the ID through the viewer's source.
-- `connection` carries the procedure and its arguments without pagination. For a nested list, `canRead()` checks its owner. Check any additional filters or list permissions yourself. Root lists have no owner, so `canRead()` returns false.
-- `global` covers broadcasts such as `live.connection('posts').invalidate()`. Authorize them separately from a specific list, including `live.connection('posts', {})`. A broadcast can reach every filter of that procedure. `canRead()` returns false.
+When you subscribe, fate passes the kind of update you requested to `authorize`.
 
-Only an explicit `true` grants access. Unknown topics and failed checks are refused. The built-in bus can deliver a scoped list without broadcasts. A custom native bus must implement `listenScopedConnection` for this case or fate refuses the subscription.
+- For a single post (`entity`), `topic` includes the type and ID as a string. Calling `canRead()` asks the viewer's source for just that ID.
+- For a list (`connection`), you get the procedure and its arguments without pagination. In our example we check that the threads belong to the signed-in user. For a nested list, `canRead()` only checks the owner. Check any additional permissions or filters yourself. Root lists have no owner, so `canRead()` returns `false`.
+- A broadcast (`global`) like `live.connection('posts').invalidate()` can reach every filtered list of posts. Give broadcasts their own access check, even if you've already allowed `live.connection('posts', {})`. `canRead()` returns `false` for broadcasts.
 
-fate checks subscriptions on registration and reconnect. Source checks are lazy and shared for the same record within one control request. Events incur no additional policy calls. Keep enforcing read access in your sources.
+Only `true` grants access. fate refuses unknown topics and failed checks. With the built-in bus, you can let someone follow a specific list without receiving broadcasts. A custom native bus needs `listenScopedConnection` to do this. Otherwise fate refuses that subscription.
+
+fate checks access when you subscribe and reconnect. It only looks up a record when you call `canRead()` and shares that lookup within a single POST. It doesn't run `authorize` for every event. Keep checking permissions in your sources, too. See the [private posts example](/docs/integrations/server.md#row-level-read-access) for comments, counts and writes.
 
 ### Live session lifetime
 
-For private native HTTP streams, add `session` alongside `authorize`. Without `session`, the stream keeps using its opening context for subscriptions and event reads until the connection closes. A cookie expiring in the browser does not close an open stream.
+What if someone signs out in another tab? Expiring the browser cookie won't close an open stream. By default, fate keeps using the context from when the stream opened. For private native HTTP streams, add `session` alongside `authorize`.
 
 ```ts
 const fate = createFateServer({
@@ -1348,15 +1429,15 @@ const fate = createFateServer({
 });
 ```
 
-The application authenticates the request in `context`. The synchronous `session` callback returns `null` to refuse access or describes the authenticated session.
+Check who's signed in when you create the context. The `session` callback runs synchronously. Return `null` to refuse the connection, or tell fate how long it should stay open.
 
-- **`key`** identifies the session and its authorization scope on the server. Use a nonempty string that changes when the session, workspace or permissions change. A session ID works if it already distinguishes these scopes. fate never sends this key to the browser.
-- **`expiresAt`** is the absolute deadline in Unix milliseconds. A renewal takes effect on a new connection. A shorter deadline for the same key closes the old stream when fate learns of it.
-- **`signal`** is an optional `AbortSignal` from your application. Abort the signal supplied at connection time on sign-out or permission changes. In a deployment with multiple servers, notify each server holding affected streams. Without this notification, existing subscriptions can continue receiving records and metadata until expiry.
+- Use a `key` that changes when the user signs out, switches workspaces or loses access. A nonempty session ID works if it already distinguishes those cases. The key stays on the server.
+- Set `expiresAt` to the time the session ends in milliseconds since the Unix epoch. Renewing a session takes effect on the next connection. If fate learns of an earlier deadline for the same key, it closes the old stream.
+- To close the stream right away, pass an `AbortSignal` as `signal`. On sign-out or a change in permissions, abort the signal you passed when the connection opened. Notify every server with an open stream for that session. Otherwise, the user can keep receiving data and notifications until the session expires.
 
-fate builds fresh context once per control POST and uses it for `authorize`. A missing or different session cannot change the stream's subscriptions. Event reads keep the opening context, so delivery adds no session lookup or policy call. Expiry and revocation close the stream and discard pending updates, including results of reads still in flight.
+For each subscription POST, fate creates a new context and checks that the session still matches. It uses that context for `authorize`. Reading a post for a live update still uses the original context, so there's no extra session lookup for each like or comment.
 
-The browser can reconnect with current credentials. A refused connection (HTTP 401) stops native EventSource retries. Closing a stream leaves cached data visible. Dispose the previous account's client when switching accounts.
+When the session expires or you revoke it, fate drops pending updates, even if the database is still loading a post. The browser can reconnect with its current credentials. HTTP 401 stops retries. Closing the stream leaves cached posts visible, so dispose of the previous account's client when switching accounts.
 
 This option applies to native HTTP. [Void](/docs/integrations/void.md#live-transport) and [GraphQL](/docs/integrations/graphql.md#live-views) manage their own subscriptions.
 
@@ -1384,7 +1465,11 @@ export function PostCard({ post: postRef }: { post: ViewRef<'Post'> }) {
 
 The hook returns the same tuple as `useListView`: items, `loadNext`, and `loadPrevious`. Live events append, prepend, insert, or delete edges from one connection without deleting the underlying records.
 
-By default, new items at an unloaded end of a list wait for pagination. For a chat or activity feed, use `append: 'visible'` to show new messages immediately:
+Let's say there are 20 comments and you've only loaded the first three. If someone adds a comment at the end, you'll see it when you load that page. If the comment is already on screen because you added it yourself, receiving the same item again keeps it in place.
+
+When a live item has no cursor, fate continues from the nearest cursor it has. If there's no cursor and you can't load another page in that direction, fate shows the item right away.
+
+For a chat or activity feed, use `append: 'visible'` to show new messages immediately.
 
 ```tsx
 const MessageConnectionView = {
@@ -1488,9 +1573,9 @@ live.update('Post', postId, { changed: ['commentCount', 'comments'] });
 
 ### Reconnecting
 
-After a disconnect, the default native SSE bus asks fate to refresh each active view once the server accepts its subscription again. fate reads the selected fields for a record or refreshes the loaded pages of a list. It does this even if the stream disconnected before the first event arrived.
+Let's say you loaded three pages of comments before losing your connection. Someone adds a comment while you're offline. When the native server accepts your subscriptions again, the default event bus asks fate to refresh those three pages and the fields you're reading on the post. This works even if you disconnected before the first update arrived.
 
-A refresh restores the current data. If you need every intermediate event, use a custom bus that replays events from `lastEventId`. Pass an `eventId` when emitting so fate can send the last received ID when it resubscribes.
+You'll see the latest comments. If you also need to know about every edit that happened while you were away, use a custom bus that replays events from `lastEventId`. Pass an `eventId` when you send each event so fate can tell the server where to resume.
 
 ```tsx
 live.update('Post', input.id, {
@@ -1507,7 +1592,9 @@ Custom buses can opt into the same refresh by setting `recoverOnReconnect: true`
 
 When a record is deleted, fate ends its live view subscription. The HTTP transport also ends the subscription when a refetch or live event returns `FORBIDDEN` or `NOT_FOUND` for that record. Subscribe again to watch a recreated record or regain live updates after access is restored.
 
-A per-operation `UNAUTHORIZED` or a shared control request failure leaves the client subscription open. If the server closes the whole stream, the browser tries to reconnect. When the server refuses that connection with HTTP 401, the native transport ends its subscriptions. Start a new subscription after signing in again.
+As long as someone is still reading the view, native HTTP and GraphQL retry temporary connection failures. Each transport shares one timer across those retries. The wait increases up to 30 seconds and varies a little so clients don't all reconnect at once. Leaving the last view cancels pending retries.
+
+Native HTTP retries interrupted registrations on the same stream when possible, including a per-operation `UNAUTHORIZED`. A missing connection opens a fresh stream. If the server refuses the stream itself with HTTP 401, fate ends its subscriptions. Start a new subscription after signing in again.
 
 Live errors leave the last cached data visible. Pass `onLiveError` to report them to your logger or monitoring system:
 
@@ -1538,7 +1625,7 @@ fate's Vite plugin makes your server mutations available on the client. The API 
 
 You can also define mutations for [Client State](/docs/guide/client-state.md). Components call them through the same `fate.actions` and `fate.mutations` APIs.
 
-If you have a mutation named `post.like`, you can build a `LikeButton` component using fate Actions and an async component library.
+Let's add a `LikeButton` to our `PostCard`. Add `likes: true` to `PostView` so we can display the count. If the mutation on our server is called `post.like`, we can pass `fate.actions.post.like` to `useFateAction`.
 
 ```tsx
 import { useFateAction, useFateClient } from 'react-fate';
@@ -1549,19 +1636,21 @@ const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
 
   return (
     <Button action={() => like({ input: { id: post.id } })} disabled={isPending}>
-      {result?.error ? 'Oops!' : 'Like'}
+      {result?.error ? 'Oops!' : `Like (${post.likes})`}
     </Button>
   );
 };
 ```
 
-With `useFateAction`, you can navigate away while the mutation is pending. You can use `like` in a form action, an async transition, or directly in an `onClick` handler. The hook tracks the mutation separately, so the transition can finish while `isPending` is still `true`.
+Try liking a post and opening another one right away. You can navigate to the next post while the server is still saving your like. `isPending` stays `true` until the action finishes, even if the React transition has already finished. You can call `like` from an `onClick` handler, a form action or an async transition.
 
-Each hook runs its calls in order. Two buttons using separate hooks share optimistic updates through fate's cache. To share pending state and ordering too, call the hook once in their parent.
+If you show the same post twice, both buttons will see the new like count. Each `useFateAction` runs its own calls in order. To disable both buttons while a like is pending and run all their calls in order, call `useFateAction` once in their parent.
 
-In a form, React can reset uncontrolled inputs and clear the pending state from `useFormStatus` before the mutation finishes. Use React's `useActionState` if you want the form to wait for the server response. Keep in mind that this can also delay other transitions, including navigation.
+#### When should I use React's `useActionState`?
 
-If you are not using an async component library, you can use React's `useTransition` to start the action in a transition.
+Let's say you're posting a comment and want to keep the text in the form until the server responds. With `useFateAction`, React can reset uncontrolled inputs and clear the pending state from `useFormStatus` while the comment is still being saved. Use React's `useActionState` to wait for the response. Keep in mind that other transitions, including navigation, may have to wait, too.
+
+Here's how we could write the same `LikeButton` with `useActionState` and a regular HTML button.
 
 ```tsx
 import { useActionState, useTransition } from 'react';
@@ -1583,7 +1672,7 @@ const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
         );
       }}
     >
-      {result?.error ? 'Oops!' : 'Like'}
+      {result?.error ? 'Oops!' : `Like (${post.likes})`}
     </button>
   );
 };
@@ -1591,7 +1680,7 @@ const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
 
 ### Optimistic Updates
 
-Use an optimistic function to increment the cached like count while the mutation is pending. This way, two buttons clicked before either re-renders can each increment the count.
+If a post has five likes and you click “Like”, you'd expect to see six right away. We can update the count optimistically by passing a function to `like`.
 
 ```tsx
 like({
@@ -1604,11 +1693,13 @@ like({
 
 Views that select `likes` update immediately. Views that only select other fields, such as `title`, do not re-render. If the mutation fails, fate rolls back the optimistic update.
 
-fate reruns pending functions in submission order when confirmed data changes. Each function receives the cached record after earlier pending updates. Keep the function synchronous and pure. Cached fields can be missing. Return `undefined` to skip the update, or return one patch containing all the fields to update. The function can also read the mutation input as its second argument. Use a view or selection to request any result fields a conditional patch might update.
+Why use `current.likes` instead of `post.likes`? If you click two buttons before either one re-renders, both components still see five likes. The first update gets five and returns six. The second gets six and returns seven.
 
-An object with fixed values, such as `optimistic: { archived: true }`, reapplies those values on every replay. Use a [registered updater](/docs/guide/persistence.md#actions-mutations) for offline replay. If live updates can include this mutation before its response arrives, use [versioned snapshots](/docs/integrations/server.md#optimistic-reconciliation) to prevent double counting.
+Whenever the server sends new data, fate runs the pending functions again in order. Keep them synchronous and free of side effects. The second argument is the mutation input. If a field you need is missing, return `undefined` to skip the update. Otherwise, return all the changes together and select every field you might update in the result view.
 
-The live examples use [`peekView`](/docs/guide/client-state.md#synchronous-reads-outside-components) to read the count at click time and apply a fixed patch. This can hide concurrent changes until the server responds.
+For a fixed value, you can pass an object like `optimistic: { archived: true }`. fate applies that same value each time. The example above uses `persist: false`. To repeat a calculation after reloading the app, use a [registered updater](/docs/guide/persistence.md#actions-mutations).
+
+What if a live update already includes your like? [Versioning the post](/docs/integrations/server.md#optimistic-reconciliation) lets fate avoid counting it twice. The live examples use [`peekView`](/docs/guide/client-state.md#synchronous-reads-outside-components) to read the count when you click and set a fixed value. That can hide someone else's like until the server responds.
 
 ### Inserting New Objects
 
@@ -1788,9 +1879,9 @@ await fate.mutations.playlist.setSongs({
 });
 ```
 
-Use the same view when reading the playlist. If a newer playlist arrives while the mutation is pending, fate keeps the newer membership when the older response arrives. Selecting just IDs preserves cached song details.
+Let's say you move a song to the top of the playlist. Before the server responds, someone else moves it to the bottom and you receive the newer playlist. When your response finally arrives, the song stays at the bottom. Use the same view to read the playlist. Selecting just the song IDs lets fate reuse the titles and album covers it already has.
 
-Omit `insert` and `remove` for this relationship. Those options apply a separate edit when the mutation succeeds. A song's revision cannot tell fate whether a playlist already includes that edit.
+Leave out `insert` and `remove` when you return the updated playlist. Otherwise, fate applies the same edit again when the mutation succeeds. The version of a song can't tell us which songs are in the playlist.
 
 When you use `insert`, fate keeps the inserted item until the server includes it in the list. Once that happens, a newer complete, versioned array can remove it by omitting it.
 
@@ -1863,7 +1954,9 @@ If a change arrives from another client, pass the same targets directly to `fate
 fate.invalidate([fate.ref('Post', postId, PostView)]);
 ```
 
-This marks the record stale even when only one view is named. A response that started before the notification cannot restore its old fields, even on a first load. Invalidation keeps cached values readable and starts no request. Use your normal refresh policy for visible data. Hide stale content explicitly when the viewer must check access again.
+If the post is still loading when the notification arrives, fate ignores the outdated fields in the response. This also works the first time you fetch a post. Naming a view marks the whole record stale.
+
+You can keep showing cached data until the next request. Invalidation doesn't start a request on its own. If you need to check whether the viewer still has access, hide the old data until that check succeeds.
 
 ## Persistence
 
@@ -1935,7 +2028,7 @@ Saved data can outlive the [in-memory cache](/docs/guide/requests.md#cache-lifet
 
 ### Filtering Server Records
 
-By default, fate saves all server record types. If an inbox can show private messages but should keep their contents in memory, choose which types to save on the client.
+Let's say we're building an inbox. We'd like to show the list of messages as soon as you open the app, but keep private messages in memory only. By default, fate saves every server type. We can choose which ones to save when we create the client.
 
 ```tsx
 persistence: createPersistence({
@@ -1945,23 +2038,29 @@ persistence: createPersistence({
 }),
 ```
 
-To save only inbox items, use `filter: (type) => type === 'InboxItem'`. TypeScript infers `type` as the union of server type names registered by generated clients in your TypeScript project. For a standalone filter, import `ServerTypeName` from `@nkzw/fate`. Without a generated client, it falls back to `string`.
+Open a private message and reload the page. The inbox item can still tell us which message to open by ID, but fate has to fetch the message again. If we only want to save inbox items, we can use `filter: (type) => type === 'InboxItem'` instead.
 
-fate calls the filter once per registered server type when creating the client. The same decision applies to requests, fields loaded later by a view, live updates and mutation results.
+fate calls `filter` once per server type when it creates the client. That choice applies to requests, fields you load later, live updates and mutation results. With a generated client, TypeScript knows the type names in your project. If you define the function separately, import `ServerTypeName` from `@nkzw/fate`. Without a generated client, the type is `string`.
 
-An inbox item can still save a reference to a private message by ID. After a reload, a view that needs the message fetches it again. Saving stops at an excluded record. Embedded fields follow their parent. [Client state](/docs/guide/client-state.md) relationships keep only the ID for excluded types, or for all server types when `maxBytes` cannot fit the cache metadata. If refetching needs another field, load the record through its root query first.
+#### What still gets saved?
 
-Tabs sharing a persistence key can keep using the same filtered cache when you add, remove or rename memory-only types, as long as the included types and `hydrationScope` stay the same. Default and generated scopes can change when the schema changes.
+The filter stops at the excluded record. Fields embedded in an inbox item stay with that item. IDs, request arguments, cursors, value roots and anything you copy into [client state](/docs/guide/client-state.md) can still end up on disk.
 
-Changing which types you save, starting to exclude types or removing the last exclusion resets the read cache. Upgrading a filtered cache from 3.1.0 or earlier also resets it once. Saved client state and compatible queued edits survive the reset. Reload older tabs before saving more changes.
+For example, if you send a private message while offline, the queued mutation still contains the text you typed and any optimistic changes. Pass [`persist: false`](#skipping-persistence) if you want to send it without saving a copy on the device.
 
-The filter applies to normalized server records. Request arguments, IDs, cursors, value roots and data copied into client state can still be stored. Durable mutations save their inputs and optimistic patches. Use [`persist: false`](#skipping-persistence) for a mutation whose input must stay in memory.
+A client state field that points to an excluded record keeps only its ID. This happens for all server records if `maxBytes` can't fit the cache metadata. If you need more than the ID to fetch a record again, load it through its root query first.
 
-When any type is excluded, fate skips raw entity selections made with `value` and keeps raw entity mutation responses out of storage because they can contain nested records. If another tab delivers a queued mutation, the waiting tab can retrieve its result from the server receipt without executing the mutation again.
+When you exclude any type, fate skips saving raw entity selections made with `value` and raw entity mutation responses. Both can include nested records. If another tab sends a queued mutation, your tab can still get the result from the server's [receipt](#server-deduplication) without repeating the write.
+
+#### Changing the filter
+
+If you start excluding private messages, fate clears the saved read cache, including messages you saved before adding the filter. The same happens when you change the set of saved types, remove the last exclusion or upgrade a filtered cache from 3.1.0 or earlier. Saved client state and compatible queued edits survive. Reload older tabs before saving more changes.
+
+You can add, remove or rename types you only keep in memory without clearing the cache, as long as tabs sharing a key still save the same types and use the same `hydrationScope`. The default and generated scopes can change with your schema.
 
 ### Refreshing Data
 
-Use `maxAge` to choose how long to keep saved data. Set `requestMode: { staleAfter: 60_000 }` on the client to show restored data immediately and refresh it on a read once it's at least a minute old. Restoring data preserves its original fetch time.
+How long would you like to keep the posts on disk? Set `maxAge` to choose when to discard them. To show saved posts right away and refresh them if they're at least a minute old, set `requestMode: { staleAfter: 60_000 }` on the client. fate remembers when it fetched them, even after you reload.
 
 To refresh saved posts in the background on every mount, override the client default for this request.
 
@@ -1981,45 +2080,74 @@ Use `cache-first` to fetch only missing data, or `network-only` to require a fre
 
 ### Cache Size
 
-When storage reaches `maxBytes`, fate removes expired data and the least recently used saved requests. Shared objects remain available while another saved request needs them.
+When you reach `maxBytes`, fate removes expired data and then the saved requests you used least recently. If a post also appears in another saved request, fate keeps it. The limit includes account information. Even with a tiny limit, fate remembers when you erased the account so an old tab can't bring it back.
+
+Strings in saved reads and queued mutations count toward `maxBytes`. The separate limit on string length for server-rendered pages doesn't apply here. If fate can't save a post with its full content, it can still save a request for just the title.
 
 Pending mutations are never evicted to make room for cached data. If a new mutation cannot fit, it fails before being applied optimistically or sent to the server. Already accepted mutations can still finish, even if their saved results temporarily exceed the budget.
 
 ### Actions & Mutations
 
-To increment a like count while offline, define the optimistic function alongside the mutation. fate stores the mutation name and input and looks up the function again after restart.
+Let's make the [Like button](/docs/guide/actions.md#optimistic-updates) work offline. What happens if you like a post and close the tab before you're back online? fate can't save the function we passed to `like`. We could pass `optimistic: { likes: post.likes + 1 }` to save a fixed count. If we started with five likes, we'd see six when we reopen the app, even if someone else liked the post in the meantime.
+
+To add one to the latest count instead, we can register the function with the client. Let's set up the client by hand, like we do in the [persistence example](https://github.com/nkzw-tech/fate/blob/main/example/persistence/main.tsx). Move the `createPersistence` call from [Client Setup](#client-setup) into a `persistence` variable.
 
 ```ts
-const like = mutation<Post, { id: string }, Post>('Post', {
-  optimistic: (current) => (current.likes === undefined ? undefined : { likes: current.likes + 1 }),
+import { mutation } from '@nkzw/fate';
+import { clientRoot, createClient, createHTTPTransport } from 'react-fate';
+
+const roots = { posts: clientRoot('Post') };
+const mutations = {
+  'post.like': mutation<Post, { id: string }, Post>('Post', {
+    optimistic: ({ likes }) => (likes === undefined ? undefined : { likes: likes + 1 }),
+  }),
+};
+
+const fate = createClient<[typeof roots, typeof mutations]>({
+  mutations,
+  persistence,
+  roots,
+  transport: createHTTPTransport({ url: '/api/fate' }),
+  types: [{ fields: { likes: 'scalar', title: 'scalar' }, type: 'Post' }],
 });
 ```
 
-With persistence and a [durable mutation transport](#server-deduplication) configured, select the registered updater with `optimistic: true`. Pass a view or selection that includes the fields the server should return. The saved selection stays the same across retries, even when the optimistic patch depends on changing cache data.
+Once we've [set up the server](#server-deduplication) to handle retries, we can pass `optimistic: true` to use the function we registered. Make sure `PostView` selects `likes`.
 
 ```tsx
-const [result, like, isPending] = useFateAction(fate.actions.post.like, null);
-
-like({
+await fate.mutations.post.like({
   input: { id: post.id },
   optimistic: true,
   view: PostView,
 });
 ```
 
-fate saves the mutation before applying the optimistic update or sending it to the server. Reloading reapplies the updater over the saved confirmed data. When the connection returns and the app is running, fate sends the mutation with the original ID.
+Try going offline, liking a post and reloading the page. fate saves the mutation before showing the extra like or sending it to the server. When you reload, fate starts with the last confirmed count and adds your like again. Once you're back online with the app open, fate sends the mutation with the original ID.
 
 By default, fate pauses delivery only when `navigator.onLine` is `false`. If your runtime doesn't provide that signal, fate tries to send queued mutations. To use your own connectivity check, pass `online: () => isConnected()` to `createPersistence`. If your runtime doesn't emit an `online` event, call `fate.persistence?.retry()` when connectivity returns.
 
-Mutations are delivered in the order they were saved, one at a time per persistence key. Tabs sharing a key coordinate delivery. Temporary failures are retried. Authentication failures wait for the user to sign in again. A terminal client error rolls back the optimistic update.
+#### What if a mutation fails?
 
-For native HTTP and Void, throw `FateRequestError` with `UNAUTHORIZED` when the user needs to sign in again. Use `FORBIDDEN` in a mutation resolver to refuse that write. fate rolls back the optimistic update, keeps the failed input for inspection and continues with the next saved mutation. A 401 or 403 for the entire HTTP request still pauses delivery.
+If you like a post and then add a comment, fate sends the like first. With Web Locks, tabs sharing a persistence key send one mutation at a time in the order you saved them.
+
+- If the server is temporarily unavailable, fate keeps the like and waits to send the comment. It retries HTTP 401, 408 and 429, as well as failures of the entire request, like a proxy serving a 404 page during a deploy.
+- If the request is invalid (HTTP 400) or too large (HTTP 413), sending the same request again won't help. fate marks it as failed.
+
+On native HTTP and Void, throw a `FateRequestError` with `UNAUTHORIZED` if the user needs to sign in again. If they no longer have permission to like this post, throw `FORBIDDEN` in the mutation resolver. fate rolls back the like, keeps the failed input so you can inspect it and moves on to the comment.
 
 Upgrade servers before clients. Older versions of `createMutationIdempotency` report a missing or mismatched account as `FORBIDDEN`, which newer clients treat as a final refusal. The updated helper returns `UNAUTHORIZED` so delivery can resume with the original account. Custom idempotency adapters must do the same.
 
-The mutation promise stays pending until confirmation, which can take until the user is back online. [`useFateAction`](/docs/guide/actions.md) lets users navigate away, but later calls queued on the same hook wait in memory. To save several edits offline, call `fate.mutations` directly for each edit and [wait for local persistence](#waiting-for-local-persistence). After a reload, use [Persistence State](#persistence-state) to show pending or failed changes.
+The promise you get back from the mutation stays pending until the server confirms the change, which might be when you come back online. [`useFateAction`](/docs/guide/actions.md) lets you leave the page, but later calls on the same hook wait in memory. To save several offline edits, call `fate.mutations` directly for each one and [wait for the local save](#waiting-for-local-persistence). After a reload, use [Persistence State](#persistence-state) to show pending or failed edits.
 
-We can add client fields or change computations without invalidating saved server mutations. Their recovery data contains server fields; saved client fields use [migrations](/docs/guide/client-state.md#migrations). If the server schema scope changes or a mutation is removed, fate keeps the mutation's input and marks it as failed.
+#### What can I read while I'm offline?
+
+Liking a post saves enough of that post to undo the change. It doesn't save the entire feed. fate keeps the previous values of fields the mutation selects or changes, along with fields from saved reads of the post. If you add or remove a list item, fate also keeps the affected lists so it can undo that change.
+
+A field you read with `persist: { maxAge: 0 }` can still be saved if the mutation selects or changes it. Include the fields your optimistic function needs in the mutation's view. Use `persist: false` to keep the mutation itself out of storage.
+
+Once you're back online, the detail page can fetch missing fields even if your like is still queued. For a brand new post, fate waits for the server to confirm its ID first. It doesn't wait for later edits.
+
+We can add client fields or change computations without invalidating saved server mutations. Their recovery data contains server fields. Saved client fields use [migrations](/docs/guide/client-state.md#migrations). If you change the server schema or remove a mutation, see [how to recover pending edits](#recovering-edits-after-an-upgrade).
 
 #### Waiting for Local Persistence
 
@@ -2067,7 +2195,7 @@ Inputs and fixed optimistic patches must be serializable. Inline callbacks requi
 
 ### Choosing Which Mutations to Save
 
-With native HTTP or Void, pass `durableMutations` to the generated `createFateClient` or to `createHTTPTransport`. By default, all server mutations are queued when persistence is enabled. Use `durableMutations: []` to persist only client state and cached reads, or list the server mutations that can be retried.
+Let's say we only want to save likes and unlikes. With native HTTP or Void, pass `durableMutations` to the generated `createFateClient` or to `createHTTPTransport`.
 
 ```ts
 const client = createFateClient({
@@ -2077,7 +2205,9 @@ const client = createFateClient({
 });
 ```
 
-Other server mutations send immediately, including calls through `actions`. For an individual call, `persist: false` always sends immediately. Requesting `persist: true` for a mutation outside the list fails before sending. Only queued mutations need server deduplication.
+With this setup, posting a comment sends it immediately, even through `fate.actions`. If you leave out `durableMutations`, fate queues all server mutations when persistence is enabled. Pass `[]` to save just the read cache and client state.
+
+You can always send a single mutation immediately with `persist: false`. Asking fate to save a mutation outside the list with `persist: true` fails before sending it. Only queued mutations need the server setup below.
 
 ### Server Deduplication
 
@@ -2114,6 +2244,34 @@ Your app supplies the database and receipt helpers. Lock each `(scope, id)` acro
 
 Keep receipts for as long as an offline client might retry. For mutations with an expiry, we can clean up their receipts as described in [Receipt Retention](#receipt-retention). For effects outside the database, such as payments or emails, use the destination's idempotency support and a transactional outbox.
 
+#### Receipt fingerprints
+
+Let's say you liked post `7`. If you retry that mutation, the server needs to know that you're still liking post `7`. A receipt stores the original result and a fingerprint that fate uses to compare requests. Within the same account or workspace, retrying with the same mutation ID, input and selection returns the original result, even if the count has since changed. Reusing that ID to like post `8` fails.
+
+By default, fate uses SHA-256. No secret is required. To prevent someone with only a database copy from checking guesses against the fingerprint, pass `receiptKeys` to `createMutationIdempotency` or [`createVoidMutationIdempotency`](/docs/integrations/void.md#server). This switches new receipts to HMAC-SHA-256.
+
+```ts
+const idempotency = createMutationIdempotency({
+  receiptKeys: [{ id: 'v1', key: config.receiptKey }],
+  scope: (ctx) => `workspace:${ctx.workspace.id}:user:${ctx.user.id}`,
+  store,
+});
+```
+
+The full-stack starters generate a development `FATE_RECEIPT_KEY` in `server/.env` or, for Void, the root `.env`. For production, generate a dedicated random secret, for example with `openssl rand -hex 32`. Keep it outside the database and share it across server instances. fate only uses keys you pass explicitly. Omit `receiptKeys` to use SHA-256. An empty list, duplicate IDs or secrets shorter than 32 UTF-8 bytes fail at setup.
+
+**The result remains readable, and the offline queue stores the input on the device.** Keep passwords, tokens and other secrets out of durable mutations. Use [`durableMutations`](#choosing-which-mutations-to-save) to list only operations safe to save, or send an individual call with `persist: false`.
+
+##### Rotating keys
+
+Let's rotate the key from `v1` to `v2` without losing the ability to retry a like.
+
+1. Add `v2` after `v1` on every server. The first key still signs new receipts.
+2. Once every server knows both keys, put `v2` first.
+3. Keep `v1` until clients can no longer retry mutations signed with it.
+
+Give each secret its own ID using letters, digits, dots, dashes or underscores. Replacing the secret under the same ID makes a retry look like a different request. If the key is missing, fate returns a retryable error and leaves the original write alone.
+
 ### Receipt Retention
 
 Let's say a user likes a post, but closes the app before receiving the server response. When they return, fate retries the mutation with the same ID. The server reads its saved receipt and returns the result without adding another like.
@@ -2121,6 +2279,32 @@ Let's say a user likes a post, but closes the app before receiving the server re
 By default, a queued mutation expires after **30 days**, including time spent offline. We can change this with `mutationMaxAge` on `createPersistence`. The server's `createMutationIdempotency` also defaults to 30 days through its `maxAge` option. To allow a longer lifetime, configure both sides.
 
 The mutation ID includes its creation time and expiry. Retries and page reloads keep the same ID, so changing the configuration only affects new mutations. The server rejects mutations from a client clock more than five minutes ahead. A clock that is behind gives the mutation less time to reach the server.
+
+#### Repeated Server Errors
+
+What if the resolver for `post.like` keeps throwing? By default, the comment you wrote after liking the post has to wait until the like succeeds, fails permanently or expires.
+
+If you'd rather let the comment through after an hour of server errors, add this option to `createPersistence` in every tab.
+
+```ts
+const persistence = createPersistence({
+  key: `workspace:${workspaceId}:user:${userId}`,
+  mutationServerErrorMaxAge: 60 * 60 * 1000,
+  storage: createIndexedDBStorage(),
+});
+```
+
+The hour starts with the first internal error for that like. It includes time offline and survives reloads. If the like returns another internal error after the hour is up, fate asks for the receipt without sending the like again.
+
+- The server has a receipt. fate uses it to confirm the like.
+- The server confirms there's no receipt. fate rolls back the like, rejects the promise, keeps the input with `failureReason: 'server-error'` and sends the comment.
+- The server can't tell us. fate keeps retrying with the original mutation ID.
+
+Network errors and failures of the entire request never start the clock or trigger this check.
+
+Choose a limit only if the app can handle a failed write during a prolonged service outage. The limit applies to `INTERNAL_ERROR` and `INTERNAL_SERVER_ERROR` responses for a specific mutation. For GraphQL, return the code on the mutation field itself. For tRPC, preserve the procedure path and error code. Make sure your [adapter](#trpc-graphql-and-custom-transports) honors `replayOnly`.
+
+`createMutationIdempotency` returns `NOT_FOUND` with `issues.fateReceiptMissing: true` after checking the receipt store. Forward this flag in GraphQL error `extensions` or tRPC error `data`. A missing route can also return `NOT_FOUND`, so a receipt lookup without this flag leaves the write queued.
 
 #### Cleaning Up Receipts
 
@@ -2139,6 +2323,10 @@ For our like button, the server may have applied the like before the user closed
 When the receipt and database changes share a transaction, the server applies each mutation ID at most once within its lifetime. A mutation can still expire before reaching the server. Effects outside that transaction need their own idempotency support.
 
 #### Existing Receipts
+
+Upgrade all servers sharing a receipt table together. Older servers can't read the new fingerprints. You can keep the same clients and database schema. Store `fingerprint` exactly as fate gives it to you.
+
+**Keep the receipts you already have.** Deleting one too early could let a retry add a second like. fate can still use older receipts after you enable `receiptKeys`. It leaves existing rows untouched, so they can still contain the original input until you remove them.
 
 Older mutation IDs have no expiry. `createMutationIdempotency` accepts them by default, so their receipts need to stay saved. After retiring older clients, set `allowLegacyIdentities: false` to reject these mutations with the same expiry error. Once all server instances use that setting, their receipts can be deleted too.
 
@@ -2173,17 +2361,21 @@ return idempotency.execute({
 });
 ```
 
-Forward the entire identity on every attempt. When `identity.replayOnly` is true, the endpoint must return the saved result or a 404 without running the mutation. `createMutationIdempotency` handles this for you.
+Forward the entire identity on every attempt. When `identity.replayOnly` is true, the endpoint must return the saved result or a `NOT_FOUND` error for that mutation without running it again. `createMutationIdempotency` handles this for you.
+
+For tRPC, throw `UNAUTHORIZED` when the user needs to sign in again. A `FORBIDDEN` error from `createContext` looks the same as one from the procedure, so both permanently refuse the mutation. If the tRPC link cannot parse a response and drops its HTTP status, fate retries the request.
 
 We can also send saved mutations through an existing GraphQL route. Set `durableMutations` to the supported mutation names without passing a custom `mutateDurably` adapter. fate sends each listed mutation separately, adding `@fateDurable` to the operation and its identity to `extensions.fateMutation`.
 
-Set up the server before enabling this option. Declare `directive @fateDurable on MUTATION`, then wrap the single mutation with `createMutationIdempotency` in your execution middleware. For requests with `identity.replayOnly`, return the saved GraphQL result or a 404 without running the mutation. A server without the directive rejects the operation during GraphQL validation.
+Set up the server before enabling this option. Declare `directive @fateDurable on MUTATION`, then wrap the single mutation with `createMutationIdempotency` in your execution middleware. For requests with `identity.replayOnly`, return the saved GraphQL result or a GraphQL error with `extensions.code: 'NOT_FOUND'` without running the mutation. A server without the directive rejects the operation during GraphQL validation.
 
 For a custom GraphQL adapter that supports only some mutations, pass `durableMutations: ['setLocale', 'updateSettings']` alongside `mutateDurably`. Other mutations send immediately. Explicit `persist: true` fails for an unsupported mutation, and previously queued calls remain saved if the adapter stops supporting them. Omitting the list means the adapter supports every mutation.
 
 You can use persistence for cached reads and client state before adding a durable mutation adapter. Server mutations send immediately by default in that setup. Pass `persist: true` when a call must be saved before delivery. It fails before sending if persistence or the adapter is missing.
 
-Without a durable adapter, queued mutations stay saved until the adapter is available again. Use the same list in every tab sharing a persistence key. If you narrow `durableMutations`, an excluded mutation that was never sent is marked as failed. Its input stays available for inspection or removal, and the queue continues. If delivery was already attempted, the server might have applied the change. Delivery pauses until a client that supports that mutation can recover the result using the original ID.
+Keep the same `durableMutations` list in every tab sharing a key. If the adapter is temporarily unavailable, your pending changes stay saved.
+
+What if you remove `post.like` from the list? If fate never sent the like, it marks it as failed, keeps the input and moves on. If fate already tried to send it, the post might have been updated. Delivery pauses until a client that supports `post.like` can look up the result with the original mutation ID.
 
 For GraphQL, return a standard `extensions.code` or numeric `extensions.http.status` for terminal client errors. Unrecognized execution errors remain retryable for saved mutations.
 
@@ -2205,9 +2397,11 @@ const unsubscribe = session.subscribe(() => {
 
 Each mutation exposes its ID, name, input, status (`queued`, `sending`, or `failed`), and last error. `getSnapshot()` also works with React's `useSyncExternalStore`.
 
-If the initial restore fails, `ready` rejects and the snapshot reports `status: 'error'`. Reads can still use in-memory data and fetch from the server. Immediate server mutations still run. Durable mutations reject without sending, and saved client state stays protected from writes. Client state may show defaults, so check the snapshot before treating a draft as empty.
+If you open the app and see an empty draft, check `session.getSnapshot().status` before you assume the draft is gone. If fate couldn't restore your data, `session.ready` rejects and the status is `'error'`. You may be seeing the default value.
 
-Persistence stays unavailable for that session. Create a new client to try restoring again. A later cache read failure after a successful restore can fall back to the network without disabling persistence.
+You can still open posts and send immediate mutations. fate can read what's in memory and fetch missing data. It rejects mutations that need to be saved before sending them and leaves your saved client state untouched.
+
+Create a new client to try restoring again. If the initial restore succeeded and a later read from disk fails, fate can fetch that data from the server and keep using persistence.
 
 Read-cache writes are batched. Before a reload you control, call `flush()` to save the latest data:
 
@@ -2246,7 +2440,23 @@ await fate.persistence!.clearCache();
 
 This leaves in-memory data, queued mutations, and saved client state intact. For example, clearing cached posts keeps the bookmarks defined in your client schema.
 
-Change `hydrationScope` when deploying incompatible data models or mutation inputs. Incompatible saved reads are discarded; incompatible queued mutations remain visible as failures so the app can handle them.
+What if someone wants to remove their account from a shared computer? Give each account and workspace its own key, like `account:42:workspace:7`. Keep your own storage keys separate from the JSON arrays fate uses as keys. To remove the saved posts, bookmarks and queued mutations together, call `erase` on the [persistence session](#persistence-state).
+
+```tsx
+await session.erase();
+```
+
+After the erase succeeds, fate disposes of the session. Drop the old client and create a new one the next time someone signs in. You still need to sign the user out and clear any data your app keeps in memory. Their posts on the server are unchanged.
+
+If there are pending or failed edits, `erase()` refuses to delete them. Ask the user whether they want to discard those changes before calling `session.erase({ discardPending: true })`. If a write might already have succeeded on the server, both calls fail. Reconnect and check the result first.
+
+Other tabs using the same key stop using their old sessions when they see the change or next check storage, even if someone has already signed back in. This requires a shared lock across tabs. Close tabs running versions of fate that don't support `erase` first.
+
+#### Recovering edits after an upgrade
+
+Change `hydrationScope` if your new data model or mutation inputs can't read the old data. fate discards incompatible saved reads. A mutation that was never sent can fail locally. If the previous version tried to send it, the queue pauses until you know what happened.
+
+Open a compatible version of the app with the original key and scope. It can retry with the same mutation ID and recover the receipt. Until then you can't discard the mutation or erase the account.
 
 ### Other Storage Backends
 
@@ -2254,6 +2464,10 @@ To use storage other than IndexedDB, implement `PersistenceStorage`:
 
 ```ts
 interface PersistenceStorage {
+  deleteRanges?(ranges: {
+    keys: ReadonlyArray<string>;
+    prefixes: ReadonlyArray<string>;
+  }): Promise<void>;
   read(key: string): Promise<unknown>;
   readMany?(keys: ReadonlyArray<string>): Promise<Array<unknown>>;
   scan(
@@ -2268,6 +2482,8 @@ interface PersistenceStorage {
 ```
 
 Values can be stored as JSON. `scan` returns keys in ascending order after the optional cursor, up to the limit (64 by default). `writeBatch` must commit all entries atomically; `undefined` deletes a key.
+
+`deleteRanges` lets `erase()` skip reading the values it deletes. Remove the exact keys and all keys starting with any supplied prefix in one transaction, then notify subscribers to the exact keys. Without this method, fate scans each prefix in pages and submits one atomic `writeBatch` with all the keys.
 
 `readMany` is optional. Return one value per input key in the same order, including `undefined` for missing keys. fate requests bounded batches; adapters without this method use bounded concurrent `read` calls. The IndexedDB adapter reads each batch in one transaction.
 
@@ -2356,7 +2572,9 @@ const fate = computed(() => {
 </template>
 ```
 
-The `client` prop accepts a plain client, a ref, a computed value, or a getter. When you switch clients, Vue updates the provider and its descendants together. Calling a resource's `ready()` after the switch waits for Vue to apply pending prop changes before reading the result. Pass a getter for inputs that can change, such as `() => request.data.value?.posts`. Passing the connection itself keeps that snapshot even after a switch.
+If the user signs out and you replace the client, you'll want the list of posts to update, too. Pass a getter like `() => request.data.value?.posts` to `useListView` so it can follow the new request. Passing `request.data.value?.posts` directly gives it the list you had at the time.
+
+`FateClient` accepts a client, a ref, a computed value or a getter. If you call `ready()` immediately after switching clients, fate waits for Vue to update the `client` prop before returning the result.
 
 You can also install the client as a Vue plugin:
 
@@ -2514,7 +2732,9 @@ const post = useLiveView(PostCardView, () => props.post);
 const [comments] = useLiveListView(CommentView, () => post.value?.comments);
 ```
 
-Live subscriptions start when the component mounts and stop when it unmounts. Server rendering reads the data without opening a stream. In a standalone browser `effectScope()` with the app's injection context, subscriptions start immediately and stop when you call `scope.stop()`. Call `dispose()` to stop an individual resource earlier.
+When you open a post, Vue starts listening for changes as soon as the component mounts. It stops when the component unmounts. Rendering the post on the server doesn't open a connection.
+
+If you use a live view outside a component, create it in an `effectScope()` with access to the app's injections. In the browser, it subscribes immediately. Call `scope.stop()` to stop all the subscriptions in that scope, or `dispose()` to stop just one.
 
 ### Mutations
 
@@ -2567,22 +2787,24 @@ Views, requests, caching, and mutations work the same way in both adapters. Vue 
 
 ## Devtools
 
-_fate_ comes with devtools that show what your client is doing while you build your app. They run as a panel in [Vite DevTools](https://devtools.vite.dev/), next to the other tools for your app.
+Why does opening a post send another request when we just loaded the feed? You can inspect the post and see which fields you've already loaded in the fate panel in [Vite DevTools](https://devtools.vite.dev/).
 
 <p align="center">
   <img alt="The fate devtools panel in Vite DevTools" src="/public/devtools.png#gh-light-mode-only" width="100%">
   <img alt="The fate devtools panel in Vite DevTools" src="/public/devtools-dark.png#gh-dark-mode-only" width="100%">
 </p>
 
-The panel shows:
+### Following a request
 
-- **Cache:** every normalized record, grouped by type. For each record you can see the fields fate has loaded, which fields are stale, which lists contain it, and which records refer to it. Click a reference to jump to that record.
-- **Requests:** the requests your screens keep alive, their roots and arguments, the fields they select, and how many components are observing them.
-- **Network:** every call fate makes through its transport (`byId`, `list`, `query`, mutations, and live subscriptions), with timing, selections, arguments, and responses or errors.
-- **Lists:** connection and list state, including items, cursors, and pagination.
-- **Changes:** a log of cache writes, including invalidations and optimistic updates.
+Open the feed in your app and select **Requests**. Find the request for `posts`. You can see its arguments, the fields you selected and how many components are using the request.
 
-From the panel you can invalidate or remove a record, log a record to the browser console (as `$fate`), and run garbage collection.
+Let's say `PostView` selects `title`, but the detail page also displays `content`.
+
+1. Open **Cache** and find a `Post` by its ID. Check whether `content` is missing or marked stale. You can also follow a reference to the author or see which lists contain this post.
+2. Open the post in your app. In **Network**, look at the fields fate requested, how long it took and what the server returned. You'll also see mutations, subscriptions and any errors.
+3. Go back to **Cache**. You should now see `content` on the same post. You can log the record to the browser console as `$fate`, invalidate it or remove it to try the request again.
+
+To follow an optimistic update, click “Like” and open **Changes**. To see which posts you loaded when you clicked “Load more”, open **Lists** and check the items and cursors. You can also run garbage collection from the panel.
 
 ### Installation
 
@@ -2677,9 +2899,9 @@ The first time you open Vite DevTools in a browser, it asks you to authorize tha
 
 ### How It Works
 
-The devtools don't change how _fate_ behaves. When you connect a client, the devtools wrap its transport to record network activity and listen to cache changes. The page then sends snapshots to the panel over a [`BroadcastChannel`](https://developer.mozilla.org/en-US/docs/Web/API/BroadcastChannel). Snapshots are only sent while a panel is open. When you disconnect, the client's original transport is restored.
+Open the app and the panel in separate tabs on the same origin. You'll see the same updates as you would in the Vite DevTools dock. Use the picker in the toolbar to switch between open pages and clients.
 
-Because the panel and your app talk over a `BroadcastChannel`, the panel works anywhere on the same origin: in the Vite DevTools dock, in a separate tab, or in a popup. When more than one page or client is connected, use the picker in the panel's toolbar to switch between them.
+When you connect a client, the devtools listen for cache changes and wrap the transport to record network activity. They send updates over a [`BroadcastChannel`](https://developer.mozilla.org/en-US/docs/Web/API/BroadcastChannel) only while a panel is open. Disconnecting restores the original transport.
 
 ## GraphQL Integration
 
@@ -2701,7 +2923,7 @@ vp create fate -- --template graphql
 
 Both templates include `src/fate/graphql.ts`, where you map your schema's queries and mutations to fate.
 
-In the full starter, set `CLIENT_DOMAIN` to your frontend origin. Hono owns credentialed CORS and applies CSRF checks to browser form submissions, including uploads. Keep [Yoga CORS](https://the-guild.dev/graphql/yoga-server/docs/features/cors) disabled when using this setup. If you add an origin, update the shared policy in `server/src/lib/origins.ts` and test both `/graphql` and `/graphql/stream`.
+If your app runs at `https://example.com`, set `CLIENT_DOMAIN=https://example.com` in the full-stack starter. Hono checks which sites can send requests with credentials and checks browser form submissions, including uploads, for CSRF. Leave [Yoga CORS](https://the-guild.dev/graphql/yoga-server/docs/features/cors) disabled so both routes use the same rules. When adding an origin in `server/src/lib/origins.ts`, test both `/graphql` and `/graphql/stream`.
 
 ### GraphQL Schema Shape
 
@@ -2747,9 +2969,9 @@ export const fateGraphQL = {
 
 The `schema` option accepts schema definition language (SDL) text or a `GraphQLSchema` object. Install `graphql` in the package that generates the client when using SDL.
 
-fate derives entity types, query arguments, and mutation inputs and results from the schema. Use `field` when a fate root name differs from its GraphQL query field, for example `viewer: { field: 'currentUser' }`.
+What if your schema calls the signed-in user `currentUser`? Set `viewer: { field: 'currentUser' }` under `roots`. Your components can keep using `viewer`. fate gets the types for records, query arguments, mutation inputs and results from your schema.
 
-TypeScript types disappear at build time. The generated client can still include type, field, argument and enum names from the schema, even for operations you haven't mapped. Generate from a public schema and enforce access on the server.
+Generate the client from a public schema. Although TypeScript removes the types when you build the app, names of types, fields, arguments and enum values can still appear in the JavaScript you send to the browser. Leaving a query out of `roots` doesn't make it private. Check access on the server.
 
 You can also define a mapping manually with [data views](/docs/integrations/server.md#data-views) and a `Root` export.
 
@@ -2924,7 +3146,9 @@ const fate = createFateClient({
 
 Reads still share one HTTP request. Each read is wrapped in its own labeled `@defer` fragment and resolves when that operation's complete result arrives. Separate requests under separate Suspense boundaries can render independently, while one request continues to wait for all the data it declares.
 
-The transport negotiates `multipart/mixed;incrementalSpec=v0.2` and also accepts complete JSON responses. Mutations continue to use ordinary JSON responses. Streaming is disabled by default; enable it only after configuring your server and verifying that your proxy forwards response chunks promptly. If a multipart response omits the `incrementalSpec` parameter, the transport retries the read-only batch once as an ordinary query before delivering any results. An explicitly unsupported protocol version or an invalid stream still produces an error.
+Try calling `useRequest` in two components, one for the posts and one for the current user. Wrap each in its own `Suspense` boundary. If the posts take longer, you'll see the user first. Make sure your proxy forwards each part of the response as it arrives. Streaming is off by default.
+
+fate requests `multipart/mixed;incrementalSpec=v0.2` and also accepts a complete JSON response. Mutations still use JSON. If the server leaves `incrementalSpec` off a multipart response, fate retries the reads once as an ordinary query before showing any results. An unsupported version or an invalid stream raises an error.
 
 With GraphQL Yoga, install `@graphql-yoga/plugin-defer-stream` and add `useDeferStream()` to the server's plugins. Keep client timeouts and error boundaries in place: completed reads remain available if another operation fails or the connection ends, while unfinished reads reject. Canceling one read keeps the connection alive for its siblings; the connection is released when no reads still need it.
 
@@ -3022,7 +3246,7 @@ const { posts, viewer } = useRequest({
 });
 ```
 
-Pass root arguments on the request and field arguments in the view.
+Let's load the first ten posts with three comments each. The number of posts goes on the request. The number of comments goes on `comments` in the view.
 
 ```tsx
 const PostWithCommentsView = view<Post>()({
@@ -3131,9 +3355,15 @@ const fate = createFateClient({
 
 Your server must implement these subscription fields. See the [GraphQL subscription example](https://github.com/nkzw-tech/fate/blob/main/example/server-graphql/src/graphql/live.tsx) for their event shapes and resolvers. For servers without these subscriptions, set `live: false`.
 
-Your GraphQL server owns subscription lifetimes. The native `live.session` option does not apply. If a subscription captures a viewer at connection time, end it when that session expires or the viewer loses access.
+If you lose your connection while reading a post, fate opens one new stream for all the views you're using. As each subscription resumes, fate fetches the post or the pages of comments you've loaded. It applies updates that arrive during the fetch afterward. You get the current comments without having to replay every edit.
 
-The starter treats topic metadata as public. It reads each changed row with the subscriber's context. Publish IDs and changed paths. For private topics, check access before subscribing to each entity or list, including deletions and invalidations. Keep private values out of cursors and shared event errors.
+If you complete a subscription while the component is still mounted, fate tries to reconnect. To stop updates permanently, send a GraphQL error with `extensions.code` set to `FORBIDDEN` or `NOT_FOUND` before completing the subscription.
+
+#### Who can follow a post?
+
+The GraphQL server decides how long each subscription stays open. If you check the viewer when they connect, end their subscription when the session expires or they lose access. The native `live.session` option doesn't apply here.
+
+The starter assumes everyone can know which posts changed. It publishes IDs and the names of changed fields, then loads each post with the subscriber's permissions. For private posts, check access before subscribing to a post or list, too. Even a deletion or an instruction to refresh a list can reveal information. Keep private values out of cursors and shared error messages.
 
 For a list with several entity types, fate subscribes to membership events with an empty `select`. Return an event with `type: 'invalidate'` when membership changes. fate reruns the list query with the original arguments and view selection.
 
@@ -3297,7 +3527,7 @@ export const Root = {
 
 Use `list(...)` for a list resolver and a plain data view for a standard query. In the native protocol, the root key is the operation name used by the client. In the tRPC adapter, `procedure` can point that root at a specific router procedure.
 
-A cursor without a page size (`after` or `before`) requests 20 items by default, including on nested Prisma and Drizzle lists. The adapter reads one additional row to determine whether another page exists.
+If you pass `after` or `before` without a page size, fate requests 20 items. This works for nested Prisma and Drizzle lists, too. The adapter reads one more row to find out if there's another page.
 
 Each `list(...)` can have its own ordering. For example, the feed can show newest posts first while comments use oldest first. Without `orderBy`, fate sorts by `id asc`. It also adds `id asc` as a tie-breaker when your ordering doesn't include `id`. Use an array when ordering by several fields.
 
@@ -3354,7 +3584,7 @@ Live membership events refresh mixed lists through the same scoped query. This a
 
 #### Custom lists on a record
 
-A viewer's open threads belong on the viewer. Use `queryByOwner` when an ordinary relation cannot express the membership or ordering. The client can request `viewer.threads` without knowing the viewer's ID.
+Let's say anyone can look up a user's profile, but only you can see your open threads. We'd like to request `viewer.threads` without looking up our own user ID first. Use `queryByOwner` when you need to decide which items belong in a list or how to sort them yourself.
 
 ```tsx
 import { dataView, list } from '@nkzw/fate/server';
@@ -3383,9 +3613,13 @@ export const userDataView = dataView<User>('User')({
 });
 ```
 
-fate calls the query once per selected field in a source plan, with distinct string `ownerIds`, the field's `args`, and the same pagination window for each owner. Return a map of owner IDs to entries in display order. Apply `take` **per owner**, including the extra entry for pagination. An omitted owner gets an empty list. For a list spanning several owners, batch the membership lookup across the authorized IDs. fate batches the visible members by type across owners using the registered sources. Provide `byIds` when writing a custom source to avoid individual reads.
+In this example, `ownerIds` contains the IDs of the users whose threads we're loading. We only look up threads for the signed-in user. Anyone we leave out of the map gets an empty list.
 
-Forward the full resolver input so the viewer query receives pagination arguments and field errors. Subsequent pages and live refreshes read the owner by ID, so enforce access in `queryByOwner` on every read. Register a by-ID procedure for the owner when using tRPC.
+fate calls `queryByOwner` once for each selected list field with the distinct IDs as strings, the field's `args` and the same pagination arguments for each user. If you can read several users' lists, fetch them together and return the entries for each user in display order. Apply `take` **to each user**, including the extra row that tells fate whether there's another page.
+
+fate groups the visible entries by type and loads them through the registered sources. Implement `byIds` on a custom source to load several threads at once.
+
+Now we can define `viewer`. Pass the entire `input` along so the source gets the pagination arguments and can handle field errors.
 
 ```tsx
 import type { SourceInput } from '@nkzw/fate/server';
@@ -3397,7 +3631,9 @@ const viewer = {
 };
 ```
 
-Publish changes with `live.connection('User.threads', { id: userId }).invalidate()`. Even an edge event refreshes the list through the subscriber's query. [Authorize the scoped topic](/docs/guide/live-views.md#authorizing-subscriptions) separately from broadcasts. The generated transport marks the list as mixed automatically. For a hand-written transport, include `mixedLists: ['User.threads']`.
+When you load the next page or refresh the list, fate looks up the user by ID. Check access in `queryByOwner` every time. With tRPC, register a by-ID procedure for the user.
+
+When someone closes a thread, call `live.connection('User.threads', { id: userId }).invalidate()`. Even if you publish a change to a single list item, fate runs the subscriber's query again. [Check access to this user's threads](/docs/guide/live-views.md#authorizing-subscriptions) separately from broadcasts. The generated transport knows this is a mixed list. If you wrote your own transport, include `mixedLists: ['User.threads']`.
 
 #### References between custom sources
 
@@ -3424,17 +3660,23 @@ registry.set(users, {
 });
 ```
 
-For a row like `{ id: 'p1', author: { id: 'u1' } }`, use `author: reference(user)`. If the post already includes the user data, keep using `author: user`. For a list of related records, see [custom lists on a record](#custom-lists-on-a-record).
+If three posts have the same `authorId`, fate only asks the user API for that ID once for this page. The post source can use `plan.root.selectedFields` to find the columns it needs, including `authorId`. The user source gets its own selection and arguments. fate groups IDs at each level as you follow more references.
 
-Register exactly one source with the referenced view and a `byIds` handler in the same registry. Return rows with an `id` in any order. Enforce access in the handler and omit records the viewer can't read. A missing key or omitted row resolves to `null`. Even a selection of just `author.id` goes through the handler. Declaring a reference alone doesn't expose the user as a top-level by-ID or live operation.
+What if your API returns a different shape?
 
-fate batches distinct IDs from the visible page at each level. A source that chooses columns can read `plan.root.selectedFields` for local fields like `authorId`. The user source receives its own selection and arguments. Forward the full resolver `input` so compatible reads can share rows within a read-only native request. Each selection still runs its own field checks.
+- For `{ id: 'p1', author: { id: 'u1' } }`, use `author: reference(user)`.
+- If the post already includes the author, use `author: user`.
+- For a list of records, see [custom lists on a record](#custom-lists-on-a-record).
 
-A server `memo` can select a field through a chain of references, such as `select: { author: { team: { name: true } } }`. Select a specific field, including `id` if that's all you need. Paths that mix references with embedded relations or lists aren't supported as memo dependencies.
+Register exactly one source for the referenced view in the same registry. Its `byIds` handler can return rows in any order as long as each has an `id`. Leave out users the viewer can't see. If the post has no author ID or the handler omits that user, `author` is `null`.
+
+Even a request for just `author.id` goes through the handler. Adding the reference doesn't expose a separate query or subscription for users. Pass the whole resolver `input` along so compatible reads in a native request without mutations can share rows. Each selection still gets its own access checks.
+
+A [memo](#data-view-resolvers) can follow several references. To show the author's team name, select `{ author: { team: { name: true } } }`. Select `id` if you only need the ID. You can't mix references with embedded relationships or lists along the same path in a memo.
 
 #### Batching reads by ID
 
-When several components read individual records, the native client can send their operations in one HTTP request. Prisma and Drizzle combine matching `byId` operations into one `byIds` lookup per source, selection and set of arguments. Drizzle splits large SQLite lookups to stay within D1’s [parameter limit](https://developers.cloudflare.com/d1/platform/limits/). Each operation receives its rows in the requested order and runs its own field checks. Requests containing a mutation skip this optimization.
+If two components request different users with the same `UserView`, the native client can send both requests together. Prisma and Drizzle can then look up both IDs in one query. This works when the source, selection and arguments match and the request contains no mutations. Each operation still checks field permissions and gets the rows in the order it requested. Drizzle splits large SQLite queries to stay within D1's [parameter limit](https://developers.cloudflare.com/d1/platform/limits/).
 
 Aliases on the same mixed-list member can also share a lookup when the source, selection, arguments and selected columns match. Each alias still runs its own field authorization and resolution. Dynamic selections with nested ORM filters run separately.
 
@@ -3496,121 +3738,6 @@ app.post('/fate', handler);
 app.all('/fate/live', handler);
 ```
 
-Native request batches and live control POSTs require `Content-Type: application/json`. The built-in client sets it automatically. A missing or unsupported media type returns HTTP 415 before fate reads the body. If your app uses cookies for authentication, restrict credentialed CORS to trusted origins and keep your [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) in place.
-
-By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The native client batches reads and mutations separately. Each batch has its own limits.
-
-A native or Void request can submit up to 1,000 IDs across all `byId` operations, including duplicates. Set `maxIds` on `createFateServer` to change this limit. The server rejects the whole request with HTTP 413 and `BAD_REQUEST` before creating context or running a resolver. Split larger reads at the call site. The server never truncates the list of IDs.
-
-Generated tRPC procedures enforce the same default per `byId` call. Set `maxIds` on `createPrismaFate`, `createDrizzleFate` or `createSourceProcedures` to adjust it. A tRPC HTTP batch can contain multiple calls.
-
-#### Validating query and list arguments
-
-On native and Void servers, add an optional `args` schema to a custom query or list in `createFateServer`. This uses the same validation as a mutation's `input`. You can use any Standard Schema validator or an object with a `parse(value)` method. Both can be asynchronous.
-
-```ts
-import { z } from 'zod';
-
-const server = createFateServer({
-  queries: {
-    userByName: {
-      args: z.strictObject({ username: z.string().trim().min(1) }),
-      resolve: ({ input }) => findUser(input.args.username),
-    },
-  },
-  lists: {
-    search: {
-      args: z.strictObject({ term: z.string().trim().min(1) }),
-      resolve: ({ input }) => searchPosts(input),
-    },
-  },
-  roots: Root,
-  sources,
-});
-```
-
-The schema receives the root arguments, or `{}` when omitted, and must return a plain object. The resolver receives that result as `input.args`, including defaults and transforms. With a typed Standard Schema, `InferFateAPI` uses the schema's input type and the resolver sees its output type. If validation fails, fate skips that resolver and returns `VALIDATION_ERROR` for the operation. Other reads in the batch can still succeed.
-
-For lists, declare only the application filters. fate handles `first`, `last`, `after`, `before` and `cursor` separately and adds pagination back to the validated filters, honoring `maxPageSize`. Keep these keys out of the schema's output.
-
-Live list subscriptions also validate filters before authorization. Void chooses its channel before the server checks the filters, so send filters in their final form. For example, trim the search term before subscribing. Void refuses a subscription if applying defaults or transforms would change its channel.
-
-Omitting `args` keeps the existing behavior. Use a [field argument schema](#validating-field-arguments) to validate individual selections separately.
-
-#### Reporting unexpected errors
-
-A batch can return HTTP 200 even when one operation fails. Pass `onError` to `createFateServer` to send the original error to your monitoring service. The response to the client stays the same.
-
-```ts
-const fate = createFateServer({
-  ...serverOptions,
-  onError(error, { kind, name, field }) {
-    logger.error({ error, kind, name, field });
-  },
-});
-```
-
-The second argument is a `FateServerFailure` from `@nkzw/fate/server`. Its `kind` identifies the operation or live subscription, or is `request` for failures such as creating the context. The `name` is the procedure name or entity type when available. With `fieldErrors: true`, `field` identifies the failed field path.
-
-Each failed operation or field is reported separately, even when two operations share a source read. The metadata omits requests, inputs, arguments and record IDs. The original error can still contain sensitive data.
-
-fate skips `FateRequestError` and `FateFieldError`. It doesn't log by default, wait for the handler to finish or propagate errors from the handler. On runtimes that stop work after sending the response, use the runtime's `waitUntil` API to keep asynchronous reporting alive.
-
-#### Limiting request complexity
-
-Even without a cost estimate, native requests and live controls allow at most 64 fields per path and 16,384 path segments per operation, counting repeated paths. Mixed lists enforce the same structural limits. Each read operation can use up to 64 alias groups across all mixed-list members and nested reads. A group contains fields that can be requested together without conflicting aliases. Selections without aliases don't use this budget. Split larger selections across requests.
-
-A page size limit applies to each list separately. A request for 100 posts with 100 comments each can still return 10,000 comments. Set `complexity` on `createFateServer` to limit the combined work of a native HTTP request, including requests through [Void](/docs/integrations/void.md#server-setup).
-
-```ts
-export const fate = createFateServer({
-  complexity: {
-    breadth: 300,
-    complexity: 20_000,
-    depth: 20,
-  },
-  maxPageSize: 120,
-  roots: Root,
-  sources,
-});
-```
-
-All three limits are optional positive safe integers. New HTTP and Void projects use the values above. The Prisma and Drizzle tRPC starters also cap pages at 120 items, HTTP batches at 32 operations and request bodies at 1 MiB. Existing applications need to set their own limits. When you omit `complexity`, fate skips the cost estimate.
-
-| Limit        | What fate counts                                                                                                                                |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `depth`      | The longest selection path. The operation root has depth 1.                                                                                     |
-| `breadth`    | The total number of operation roots and selected fields in the batch. Shared paths count once per operation. Distinct aliases count separately. |
-| `complexity` | The same roots and fields, weighted by the estimated number of records at each level.                                                           |
-
-For example, requesting two posts with three comments each and selecting only `comments.id` has depth 3 and breadth 3. Its complexity is **14** — two posts, six comments and six comment IDs. Adding `comments.body` costs six more units because the two fields share the same comments.
-
-The cost estimate uses the page size after applying `maxPageSize` to `first`, `last` or the default. A by-ID read uses the number of IDs. Each multiplier is at least one. For an unpaginated nested relation with no `maxPageSize`, fate estimates ten rows, and the actual result can be larger. Set [a page size limit](#limiting-page-sizes) to bound these relations. For mixed lists, fate counts all selected type branches conservatively.
-
-The complexity estimate includes fields read by server memos. A memo and an explicit selection of the same field on the same view share that cost. Only explicit selections count toward depth and breadth.
-
-The estimate uses registered data views. For custom queries and lists, declare the result `type` when there is no matching root, and set `defaultSize` if a custom list uses a different default. Fields without a known view still count, but fate cannot infer the work inside a resolver. Limit expensive custom queries in the resolver too.
-
-If any limit is exceeded, fate rejects the entire batch with `BAD_REQUEST` before running context, resolvers or mutations. Size the limits for the operations your busiest page batches together, including any live recovery reads.
-
-Native live subscriptions are checked when registered or resumed. Each subscription selects one event record, including any nested lists. The server does no complexity accounting during event delivery. An oversized live control batch receives HTTP 413 so the client can retry in smaller groups. A single over-budget subscription receives HTTP 400. Unsubscribing is free.
-
-#### Limiting page sizes
-
-Pass `maxPageSize: 500` to `createFateServer` to allow up to 500 items per page. The maximum is optional. It applies independently to each root or nested connection, including mixed lists and lists queried by owner. If a read or mutation requests `first: 1000` with a limit of 500, fate returns up to 500 items. Use `hasNext` and `nextCursor` to continue. The same rule applies to `last` with `hasPrevious` and `previousCursor`. Invalid arguments such as negative sizes or specifying both `first` and `last` still fail with `BAD_REQUEST`.
-
-With a maximum configured, nested lists without pagination arguments get up to 20 items, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
-
-You can set the same option on the Prisma and Drizzle adapters, including `createPrismaFate` and `createDrizzleFate`. When both server and adapter specify a maximum, the smaller one applies. Standalone resolvers accept `createResolver({ maxPageSize, ... })` and tRPC procedures can use `withConnection(procedure, { maxPageSize })`.
-
-With `maxPageSize`, each native or Void mutation needs a registered data view for its result `type`. A view registered only on the source adapter is enough. It does not need a public by-ID endpoint. Before calling the mutation resolver, fate caps list sizes in `selectionArgs`, including lists read by server memos. Forward `select` and `selectionArgs` together so the adapter uses the same defaults. Durable retries look up existing receipts before checking the result window. The batch complexity check still applies to the whole request.
-
-Forward the resolver's `input` when reading through a source. With a maximum configured, custom native list resolvers, `withConnection` queries and mixed list queries receive the effective `first` or `last` in their arguments, even if the caller omitted the size. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
-
-After a gap in live events, fate refreshes the rows loaded on each side of the list’s starting cursor. It requests the loaded range together where possible and follows fresh cursors if the server caps a page. Shared previews may need separate pages to preserve their pagination cursors. Readers keep the previous rows until the refresh completes.
-
-The native HTTP transport sends enlarged recovery reads separately so they cannot consume another request’s complexity budget. If the server rejects a larger read with HTTP 400 or 413, fate retries at the original page size and uses that size for the rest of the recovery.
-
 Configure the Vite plugin with the native transport:
 
 ::: code-group
@@ -3671,7 +3798,146 @@ const client = createFateClient({
 
 :::
 
-The native and Void clients group calls made in the same turn into one HTTP request for reads and another for mutations. An over-budget read cannot reject a simultaneous mutation. Mutations in the same batch share a complexity budget. The two requests can finish in either order, so await a mutation before issuing a read that depends on it. The `/fate/live` route is used for [Live Views](/docs/guide/live-views.md).
+When you like a post and fetch the feed at the same time, the native and Void clients send two separate requests. Either one can finish first. If the feed needs to include your like, `await` the mutation before requesting the posts. An expensive read can't cause the server to reject the mutation, but mutations sent together share a [complexity limit](#limiting-request-complexity).
+
+Use the `/fate/live` route for [Live Views](/docs/guide/live-views.md).
+
+Native request batches and live control POSTs require `Content-Type: application/json`. The built-in client sets it automatically. A missing or unsupported media type returns HTTP 415 before fate reads the body. If your app uses cookies for authentication, restrict credentialed CORS to trusted origins and keep your [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) in place.
+
+#### How large can a request be?
+
+The native client sends reads and mutations separately. Each POST, including a request to change live subscriptions, has its own limits. You can adjust them on `createFateServer` with positive integers.
+
+| Option          | Default | What counts                                                                    |
+| --------------- | ------- | ------------------------------------------------------------------------------ |
+| `maxBodyBytes`  | 1 MiB   | The size of the request body as it arrives.                                    |
+| `maxOperations` | 250     | The number of operations in the request.                                       |
+| `maxIds`        | 1,000   | All IDs across `byId` reads in a native or Void request, including duplicates. |
+
+For example, if you load 600 posts and 500 users together, the server rejects the whole batch with HTTP 413 and `BAD_REQUEST` before creating the context. It won't return just the first 1,000 records. Await the posts before requesting the users to send two separate requests. Exceeding the body or operation limit also returns HTTP 413 before any operation runs.
+
+Generated tRPC procedures check `maxIds` for each `byId` call, even when several calls share an HTTP request. The default is also 1,000. You can change it on `createPrismaFate`, `createDrizzleFate` or `createSourceProcedures`.
+
+#### Validating query and list arguments
+
+If someone searches for `"   "`, we can skip the database query. On native and Void servers, add an `args` schema to a custom query or list just like you'd add an `input` schema to a mutation. Here we'll trim the username and search term and require at least one character.
+
+```ts
+import { z } from 'zod';
+
+const server = createFateServer({
+  queries: {
+    userByName: {
+      args: z.strictObject({ username: z.string().trim().min(1) }),
+      resolve: ({ input }) => findUser(input.args.username),
+    },
+  },
+  lists: {
+    search: {
+      args: z.strictObject({ term: z.string().trim().min(1) }),
+      resolve: ({ input }) => searchPosts(input),
+    },
+  },
+  roots: Root,
+  sources,
+});
+```
+
+Searching for `"  fate  "` passes `"fate"` to `searchPosts` as `input.args.term`. Searching for spaces alone returns `VALIDATION_ERROR` without calling `searchPosts`. Other reads in the same batch can still succeed.
+
+You can use any Standard Schema validator or an object with a `parse(value)` method. Both can be asynchronous. The schema gets the arguments you passed to the query or `{}` if you left them out. Return a plain object. `InferFateAPI` uses the input type of a typed Standard Schema, and the resolver receives its output, including defaults and transformations.
+
+For a list, only include the filters in your schema. If you request ten search results, fate handles `first: 10` separately and adds it back after validating `term`. It applies [`maxPageSize`](#limiting-page-sizes) and handles `last`, `after`, `before` and `cursor` the same way. Leave those names out of the schema's output.
+
+fate also validates filters before checking access to a live list. Void picks the channel before validation, so trim the search term on the client before subscribing. If applying a default or transforming a value changes the channel, Void refuses the subscription.
+
+Without a schema, your resolver gets the original arguments. You can also [validate arguments on a field](#validating-field-arguments).
+
+#### Reporting unexpected errors
+
+If the posts load but the `viewer` query throws, the entire batch can still return HTTP 200. Pass `onError` to `createFateServer` to report the original error to your monitoring service without changing what the client sees.
+
+```ts
+const fate = createFateServer({
+  ...serverOptions,
+  onError(error, { kind, name, field }) {
+    logger.error({ error, kind, name, field });
+  },
+});
+```
+
+The second argument is a `FateServerFailure` from `@nkzw/fate/server`. For a failed `viewer` query, `kind` tells you it was a query and `name` tells you which one. For a by-ID read, `name` is the type. `kind` can also identify a subscription or the entire `request`, for example if creating the context failed. With `fieldErrors: true`, `field` tells you which field failed.
+
+Each failed operation or field is reported separately, even when two operations share a source read. The metadata omits requests, inputs, arguments and record IDs. The original error can still contain sensitive data.
+
+fate skips `FateRequestError` and `FateFieldError`. It doesn't log by default, wait for the handler to finish or propagate errors from the handler. On runtimes that stop work after sending the response, use the runtime's `waitUntil` API to keep asynchronous reporting alive.
+
+#### Limiting request complexity
+
+Even if we limit each page to 100 items, a request for 100 posts with 100 comments each could still load 10,000 comments. Set `complexity` on `createFateServer` to limit the work of the whole request. This works with native HTTP and [Void](/docs/integrations/void.md#server-setup).
+
+```ts
+export const fate = createFateServer({
+  complexity: {
+    breadth: 300,
+    complexity: 20_000,
+    depth: 20,
+  },
+  maxPageSize: 120,
+  roots: Root,
+  sources,
+});
+```
+
+Try a smaller example. Ask for two posts with three comments each and select just `comments.id`. We're asking for two posts, six comments and six comment IDs. That's a cost of **14**. If we add `comments.body`, we already counted the comments, so we only add six for the text.
+
+| Limit        | What fate counts                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `depth`      | The longest selection path. The operation root has depth 1.                                                                                     |
+| `breadth`    | The total number of operation roots and selected fields in the batch. Shared paths count once per operation. Distinct aliases count separately. |
+| `complexity` | The same roots and fields, weighted by the estimated number of records at each level.                                                           |
+
+The three limits are optional. Use positive safe integers. If you leave out `complexity`, fate skips the estimate. New HTTP and Void apps use the settings above. The Prisma and Drizzle tRPC starters limit pages to 120 items, HTTP batches to 32 operations and bodies to 1 MiB. Set your own limits in existing apps.
+
+fate uses the page size after applying [`maxPageSize`](#limiting-page-sizes), or the number of IDs for a by-ID read. It counts at least one item at each level. Without a page size or a maximum, fate estimates ten rows for a nested list even though the database can return more. For mixed lists it counts the fields you select on every type.
+
+If a memo reads `title` and you also select `title` on the same view, fate counts it once. Fields that only the memo reads add to the cost but don't change the depth or breadth.
+
+The estimate uses registered data views. For custom queries and lists, declare the result `type` when there is no matching root, and set `defaultSize` if a custom list uses a different default. Fields without a known view still count, but fate cannot infer the work inside a resolver. Limit expensive custom queries in the resolver too.
+
+##### What happens when a request is too large?
+
+Try opening your busiest page and reconnecting after a live update. Allow room for all the requests the page makes together. If the batch exceeds `depth` or `breadth`, fate rejects it with `BAD_REQUEST` before creating the context or running a resolver.
+
+The same usually happens when the estimated cost is too high. If you're retrying a [saved mutation](/docs/guide/persistence.md#server-deduplication), fate can still create the context and check for a receipt. Returning a saved result doesn't run the resolver again. If the remaining operations still cost too much, fate returns the saved results and rejects the rest without running them.
+
+For a live subscription, fate estimates the cost of reading one updated record, including any nested lists. It checks when you subscribe or reconnect, so individual updates don't have to repeat the calculation. On HTTP 400 or 413 the native client splits the batch so other subscriptions can still start. A single subscription that's too expensive gets HTTP 400. Unsubscribing is free.
+
+Even with `complexity` turned off, native requests and live controls allow up to 64 fields in one path and 16,384 path segments per operation, including repeated paths. Mixed lists use the same limits. Each read can have up to 64 groups of fields that can be fetched together without conflicting aliases, across all mixed list members and nested reads. Selections without aliases don't use this limit. Split larger selections across requests.
+
+#### Limiting page sizes
+
+If we set `maxPageSize: 500` on `createFateServer` and request `first: 1000`, we'll get up to 500 items. Check `hasNext` and use `nextCursor` to load the rest. For `last`, use `hasPrevious` and `previousCursor`.
+
+The limit is optional and applies to each list separately, including nested lists, mixed lists and lists you load with `queryByOwner`. It works the same way when you request a list as part of a mutation result. Invalid arguments like a negative size or specifying both `first` and `last` still fail with `BAD_REQUEST`.
+
+With a maximum configured, nested lists without pagination arguments get up to 20 items, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
+
+You can set the same option on the Prisma and Drizzle adapters, including `createPrismaFate` and `createDrizzleFate`. When both server and adapter specify a maximum, the smaller one applies. Standalone resolvers accept `createResolver({ maxPageSize, ... })` and tRPC procedures can use `withConnection(procedure, { maxPageSize })`.
+
+##### Returning a list from a mutation
+
+If we add a comment and ask for the updated list of comments, fate applies the limit before calling the mutation resolver. With `maxPageSize` enabled, register a data view for each native or Void mutation's result `type`. Registering it on the source adapter is enough. You don't have to expose a public by-ID query.
+
+Forward `select` and `selectionArgs` together to your adapter. The latter contains the adjusted page sizes, including those for lists read by memos. When retrying a saved mutation, fate checks for a receipt first. New work still counts toward the [request limit](#limiting-request-complexity).
+
+Forward the resolver's `input` when reading through a source. With a maximum configured, custom native list resolvers, `withConnection` queries and mixed list queries receive the effective `first` or `last` in their arguments, even if the caller omitted the size. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
+
+##### Refreshing a live list
+
+If you loaded three pages before going offline, fate tries to refresh all three together when you reconnect. If the server limits the page size, fate follows the new cursors in both directions from the starting cursor. A preview of the same list may need its own request to keep its cursors. You'll see the previous items until the refresh finishes.
+
+The native HTTP client sends these larger reads separately so they don't count against another request's limit. If the server returns HTTP 400 or 413, fate goes back to the original page size for the rest of the refresh.
 
 #### Sharing a server context
 
@@ -3796,20 +4062,26 @@ export const fate = createFateServer({
 
 #### Optimistic Reconciliation
 
-Native HTTP mutation resolvers receive a `mutationId` for a [functional optimistic update](/docs/guide/actions.md#optimistic-updates) or a durable mutation. Record the ID with the database write and use `withOptimisticSnapshot` from `@nkzw/fate` to attach metadata to the entity record returned by a mutation, a read, or a live source.
+You like a post with five likes. The [optimistic update](/docs/guide/actions.md#optimistic-updates) immediately shows six. Before the response arrives, a live update tells us the post has six likes. Is that your like or someone else's?
+
+For an optimistic function or a saved mutation, the native HTTP resolver receives a `mutationId`. Save that ID with the change to the post. When you return the post from a mutation, a read or a live update, include the IDs of the changes you've already applied.
 
 ```ts
-return withOptimisticSnapshot(post, {
+import { withOptimisticSnapshot } from '@nkzw/fate';
+
+const result = withOptimisticSnapshot(post, {
   appliedMutationIds,
   revision: postRevision,
 });
 ```
 
-Use an increasing revision for each entity. Read the entity and its applied mutation IDs from the same committed state. Include the IDs of any operations the viewer might still have pending whose effects are already reflected in the snapshot. Scope those IDs to the authorized viewer. fate uses the revision to reject older values and the IDs to avoid replaying an operation already reflected in the cache.
+If `appliedMutationIds` includes your like, fate keeps the count at six. Otherwise, it applies your pending like on top of the six from the server and shows seven.
 
-An acknowledgement applies to the fields carried by the snapshot. Send dependent fields together when a multi-field updater needs them at the same revision. Custom transports can return the same versioned records and read immediate mutation IDs from the `MutationContext` argument to `mutate`. Durable delivery reuses the ID from `MutationIdentity`.
+Increase `revision` each time you change the post so fate can ignore older responses. Read the post and its mutation IDs together from the same committed data. Only include IDs for the current viewer, and include any of their pending mutations that the result already reflects.
 
-For deletes, publish the deletion's revision with `live.delete('Post', id, { revision })`. Custom transports pass it as the second argument to `onDelete`. fate retains the deletion revision for pending mutations, including across offline restart. A recreated record needs a higher revision.
+The IDs only apply to the fields you return. If your optimistic function updates two fields together, send both at the same revision. For custom transports, `mutate` receives the ID in `MutationContext`. Saved mutations reuse the ID from `MutationIdentity`.
+
+When you delete a post, publish `live.delete('Post', id, { revision })`. A custom transport passes the revision as the second argument to `onDelete`. fate remembers it for pending mutations even if you reopen the app offline. If you reuse the post ID, give the new post a higher revision.
 
 ##### Versioning a list
 
@@ -3842,9 +4114,11 @@ Pass the `Root` export from `views.ts` to the ORM helper in your tRPC `init.ts` 
 
 #### Prisma
 
-fate combines columns from two selections of the same relation only when their filters, ordering and pagination agree. Reuse the same object for shared options such as `where`. Separate objects are treated as independent requirements. Check membership separately when a view also displays a filtered or paginated member list.
+If two views load the same comments, fate can combine the columns they select when the filters, order and pagination match. Reuse the same `where` object for a shared filter. Separate objects tell fate to load the comments separately.
 
-Use the Prisma adapter when two memos count the same relation with different filters. The adapter fetches separate counts. A manual `createResolver` read cannot satisfy both from one Prisma `_count` value and will throw.
+If you're checking whether someone belongs to a group, look up their membership separately. A filtered list or the first page of members might leave them out.
+
+To show both the total number of comments and the number awaiting moderation, use two memos with different filters. The Prisma adapter loads both counts. A manual `createResolver` read with a single Prisma `_count` value throws because it can't supply both.
 
 Use `createPrismaFate` from `@nkzw/fate/server/prisma` next to your tRPC helpers. By default, fate reads Prisma delegates from `ctx.prisma` using each data view's type name:
 
@@ -3932,19 +4206,11 @@ export const fate = createDrizzleFate<AppContext, typeof procedure>({
 
 Drizzle joins require one column on each side, including joins used for counts and both legs of a many-to-many relation. Registration fails if an inferred join uses a composite key. Use a custom source that matches all key columns for those relations.
 
-The Drizzle adapter loads the selected fields and relations for you. By default,
-nested pagination queries each parent separately. On databases that support
-window functions, set `nestedPaginationBatching: true` to group parents into
-window queries, including cursor-based and many-to-many pages. Each query
-returns at most the requested page size plus one row per parent. Large parent
-sets are split into bounded batches.
+If you load ten posts with the first three comments on each, Drizzle normally makes a separate query for the comments on each post. On databases that support window functions, set `nestedPaginationBatching: true` to load comments for several posts together. Each query reads at most four rows per post. The extra row tells us whether there's another page.
 
-Independent sibling relations load concurrently. Nested hydration shares a limit
-of 10 active database queries across sibling and recursive relations in each
-source fetch; set `nestedPaginationConcurrency` to match your database pool. Query slots are released
-before recursively hydrating children.
+This also works with cursors and many-to-many relationships. Large groups of posts are split into smaller batches. Both approaches give you the same order, cursors and pagination information.
 
-Both paths preserve the same ordering, cursors, and page metadata.
+Drizzle can load independent relationships at the same time. By default, up to ten database queries can run at once within one source fetch. Set `nestedPaginationConcurrency` to match your connection pool. All levels share the limit, and each query frees its place before fate starts loading the next level.
 
 Count filters can use equality objects or Drizzle predicates such as `(columns) => eq(columns.status, 'GOING')`.
 
@@ -4019,6 +4285,10 @@ export const commentRouter = router({
 });
 ```
 
+Even if comments only appear under `Post.comments`, we can still look up a single `Comment` by ID or edit it. Register the router as `comment` in `appRouter`. The generated client looks for the data view's type name with the first letter lowercased. Export the entity type for any router with mutations.
+
+For a custom router name, set `router` on the entries in `Root`. If no view matches the router name, the generator can infer the type for `byId` and mutations only when all those entries return the same type.
+
 ### Custom Queries
 
 You can add custom root queries next to generated procedures. Define the root in `Root`, implement a matching tRPC procedure, and call `fate.resolveConnection`:
@@ -4062,18 +4332,10 @@ For Prisma, pass Prisma query options such as `{ where: { ... } }` in `extra` in
 
 ### Data View Resolvers
 
-A resolver, its `authorize.check`, and its dynamic `select` receive only the arguments declared on that field. If the field has no arguments, `args` is `undefined`. The same rule applies to `memo`. Keep root filters on `input.args` and forward the entire `input` to source adapters so they receive `input.selectionArgs` too. See [Upgrading to fate 3.0](/docs/guide/upgrading-to-3.md) for examples.
-
-A source must return each input requested by a resolver's `select` before fate can run its authorization check or `resolve` callback. A database `null` is valid. A missing key or `undefined` is an error. Drizzle accepts column selections only and checks them at setup, or before the query for dynamic selections.
-
-Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other fields. Memos run after resolvers, and independent memos can run together.
-
-The result of a server `memo` or `resolver` always replaces the stored value of the same name. JSON omits fields that resolve to `undefined`. For field-level access control, use `authorize.check`. Only `true` allows the field to resolve. On denial, fate skips `resolve` and sends an explicit `null`.
-
 Data views can define computed fields with their own data dependencies. Let's say we want to show a user's email only to that user, and include a comment count on each post. We can define both fields with `memo`:
 
 ```tsx
-import { memo, count } from '@nkzw/fate/server';
+import { count, dataView, memo } from '@nkzw/fate/server';
 
 export const userDataView = dataView<UserItem>('User')({
   email: memo({
@@ -4099,11 +4361,29 @@ export const postDataView = dataView<PostItem>('Post')({
 });
 ```
 
-When a memo selects its own name, as in `email: true` above, it reads the stored column. In any other memo on that view, `email: true` reads the result of the `email` memo, including `null` when access is denied. This works even when the client never asks for `email`. Dependencies run once per record and stay out of the response unless selected.
+If you ask for your own email, `authorize.check` returns `true` and `resolve` gets your stored address. If you ask for someone else's, fate skips `resolve` and returns `null`. A `memo` or `resolver` always replaces the stored value with its result. If it returns `undefined`, JSON leaves the field out.
 
-Read these values from the second argument of `resolve`. The first argument gives server code access to the source record. Annotating it with `UserItem` or `PostItem` lets TypeScript infer dependency types from the stored fields. Handle any changes in type or nullability introduced by computed fields.
+#### Using one computed field in another
 
-Select specific fields on a relationship. For example, `select: { author: { name: true } }` gives the resolver `author.name` and keeps other fields private. TypeScript flags whole relationships such as `author: true` when it can infer the view and selection. The server also checks dependencies when planning a request.
+Let's add a `label` to `userDataView` that displays the email address in lowercase. Can we still read someone's email by requesting just `label`?
+
+The `email` memo can read its own stored column with `email: true`. In another memo, the same selection gives us the result of the `email` memo, including its access check. We need to handle `null` even if the database always has an email address.
+
+```tsx
+const label = memo({
+  select: { email: true },
+  resolve: (_item: UserItem, { email }: { email: string | null }) =>
+    email?.toLowerCase() ?? 'Hidden',
+});
+```
+
+Add `label` next to `email` in `userDataView`. Requesting only `label` for another user gives us `'Hidden'`. If you ask for both fields, fate computes `email` once. Fields the client didn't ask for stay out of the response.
+
+Read the selected fields from the second argument to `resolve`. TypeScript starts with the stored types. If another field computes a different type, annotate the second argument with the type you actually receive, as we did for `email`. `dataView` checks that your function accepts that value, even if you use optional chaining.
+
+Independent resolvers run at the same time and see the same source record. Each one waits for its own access check. Use `memo` with `select` when you need the result of another field. Memos run after resolvers and can run together when they don't depend on each other.
+
+For a related record, select the fields you need. For example, `select: { author: { name: true } }` lets you read `author.name`. TypeScript can flag `author: true` when it knows the view and selection. The server also checks the selection before running the request.
 
 `field()` is deprecated and will be removed in fate 4.0. Replace `select: { name: field('author.name') }` with the nested selection above and read `author.name` instead of `name`. For a different result name, import `alias` from `@nkzw/fate/server` and use `select: { headline: alias('title', true) }`. The same syntax works for [client computed fields](/docs/guide/client-state.md#computed-fields).
 
@@ -4111,9 +4391,10 @@ With `maxPageSize` enabled, a list dependency such as `select: { comments: { id:
 
 #### Validating field arguments
 
-Add `args` to a server `resolver` or `memo` to validate arguments for that field. Use a Standard Schema validator or an object with a `parse(value)` method. The schema receives `{}` when the client omits the arguments and must return a plain object.
+If a product costs $5, we can let the client ask for the total price of three units. How many units can someone order? Add an `args` schema to `total` to accept a whole number between 1 and 100.
 
 ```ts
+import { dataView, resolver } from '@nkzw/fate/server';
 import { z } from 'zod';
 
 const product = dataView<Product>('Product')({
@@ -4126,7 +4407,11 @@ const product = dataView<Product>('Product')({
 });
 ```
 
-The resolver's dynamic `select`, the field's `authorize.check` and `resolve` share the parsed arguments. A memo receives them after `ctx`, as its fourth parameter. Let TypeScript infer the schema's output by annotating the row parameter as shown above. Fields without a schema still receive the original arguments.
+If you select `total: { args: { units: 3 } }`, you get $15. If you omit `units`, you get $5. fate passes `{}` to the schema when the client omits the arguments. As with [query arguments](#validating-query-and-list-arguments), use a Standard Schema validator or an object with a `parse(value)` method and return a plain object.
+
+The field's `select`, `authorize.check` and `resolve` all get the same validated arguments. Annotate the row as shown above so TypeScript can infer the output of the schema. In `memo.resolve`, the arguments come fourth, after `ctx`.
+
+Without a schema, a field gets its own arguments or `undefined`. The arguments to the root query stay in `input.args`. Forward the entire `input` to source adapters so they get `input.selectionArgs`, too. See [Upgrading to fate 3.0](/docs/guide/upgrading-to-3.md) for examples.
 
 Native and Void servers validate each selected field once per path, including aliases and memo dependencies. Invalid arguments return `VALIDATION_ERROR` for that operation before a source read or mutation runs. Native live subscriptions validate when subscribing and reuse the result across events.
 
@@ -4134,7 +4419,7 @@ For custom operations, register the result view, declare the result type and for
 
 #### Authorizing a field
 
-Both `memo` and `resolver` accept an `authorize` object. The check receives the stored `id`, the context and the field's arguments. If the decision also depends on a stored column such as the post's owner, declare it in `authorize.select`.
+Anyone can read a published post, but only the owner should see the draft. How do we know who owns the post if the client only asks for `draft`? Both `resolver` and `memo` let us select fields just for an access check.
 
 ```tsx
 const postDataView = dataView<PostItem>('Post')({
@@ -4151,9 +4436,13 @@ const postDataView = dataView<PostItem>('Post')({
 });
 ```
 
-Here the check sees only `{ id, ownerId }`. It sees the stored owner even when another field computes a different `ownerId`. The client cannot change those inputs by selecting extra fields. A column requested only for authorization stays out of the response and other field callbacks. Declare dependencies for `resolve` separately in the field's own `select`.
+Try requesting just `draft` as the owner. You get the draft back. Sign in as someone else and make the same request. This time fate skips `resolve` and returns `null`. In both cases the check gets `{ id, ownerId }`, the context and the field's arguments. It always sees the stored owner ID, even if another field computes a different value for `ownerId`.
 
-Use flat scalar columns, including dates. A source must return the stored ID and every requested column. A missing or `undefined` value fails the request before the check runs. A nullable column can contain `null`, so handle it explicitly. Custom sources should read the fields in `plan.root.selectedFields` and the corresponding nested plans.
+`authorize.select` gives the check the stored columns it needs. A field selected only for the check stays out of the response and the other callbacks. Use the resolver's own `select` for the data you want to read in `resolve`.
+
+Use individual scalar columns, including dates, for the check. The source needs to return the stored ID and all the columns requested by the resolver and the check. A missing key or `undefined` fails the request before either callback runs. A database `null` is valid. That's why we check for it explicitly above.
+
+For custom sources, read `plan.root.selectedFields` and the corresponding selections for nested records. Drizzle only accepts column selections. It checks them at setup, or before the query if `select` is a function.
 
 ##### Migrating existing checks
 
@@ -4250,7 +4539,7 @@ await mkdir(output, { recursive: true });
 await writeFile(new URL('client.generated.ts', output), source);
 ```
 
-`moduleName` is the import specifier **from the generated file** to your server module. Set `clientModule` to `'react-fate'` or `'vue-fate'` for those adapters. It defaults to `'@nkzw/fate'`.
+The generated file lives in `.fate/`, so `../server/fate.ts` points to the server module from there. If you move the generated file, update `moduleName` to match. Set `clientModule` to `'react-fate'` or `'vue-fate'` for those adapters. It defaults to `'@nkzw/fate'`.
 
 Run the script before building your app and whenever the server schema changes.
 
@@ -4462,7 +4751,7 @@ Pass `changed` to refresh only those fields, or omit it to refresh the whole sel
 
 Void sends IDs and change metadata with live events. Each subscriber fetches the selected fields using its own credentials.
 
-To limit the work in each Void RPC request, add `complexity: { breadth: 300, complexity: 20_000, depth: 20 }` to `createFateServer`. The [native request limits](/docs/integrations/server.md#limiting-request-complexity) apply to the entire batch, including reads triggered by live events. Void topic subscriptions carry no field selections, so they have no separate selection cost.
+A feed that requests 100 posts with 100 comments each could load 10,000 comments at once. To [limit the work](/docs/integrations/server.md#limiting-request-complexity) in one request, add `complexity: { breadth: 300, complexity: 20_000, depth: 20 }` to `createFateServer`. The limits cover the entire batch. They apply when a live update triggers a read, too. Subscribing to a Void topic doesn't select any fields by itself.
 
 To restrict which rows a viewer can read through the template's Drizzle adapter, see [Row-Level Read Access](/docs/integrations/server.md#row-level-read-access).
 
@@ -4482,7 +4771,7 @@ export const fateStream = defineLiveStream({
 });
 ```
 
-Void handles subscriptions separately from fate RPCs. Install `onSubscribe` to enforce `live.authorize` on the stream. Without a policy the hook denies every topic. The starter makes posts and comments public. For private posts, [scope the source and restrict live topics](/docs/integrations/server.md#row-level-read-access) together. Only enable `allowAnonymousControl` for public streams. See [Authorizing subscriptions](/docs/guide/live-views.md#authorizing-subscriptions) for root lists and broadcasts.
+The starter lets everyone follow posts and comments. For private posts, you need to decide both [who can read the post](/docs/integrations/server.md#row-level-read-access) and [who can follow changes](/docs/guide/live-views.md#authorizing-subscriptions). Void handles subscriptions on a separate route. The `onSubscribe` hook above runs your `live.authorize` check on that route and refuses all subscriptions if you haven't defined a policy. Only enable `allowAnonymousControl` on public streams.
 
 Add one route for fate RPC requests:
 
@@ -4509,7 +4798,7 @@ export const { GET, POST } = defineVoidFateLiveRoute(fateStream);
 
 #### Publishing outside a fate route
 
-In a webhook or background job, use `createVoidFatePublisher` with the same stream as the live route. Await each publish to handle failures. If your runtime supplies an explicit environment, pass `fateStream.withEnv(env)`.
+Let's say a background job updates the number of likes on a post. How do we tell everyone looking at that post? Pass the same stream you used for the live route to `createVoidFatePublisher`.
 
 ```ts
 import { createVoidFatePublisher } from 'void-fate/server';
@@ -4522,7 +4811,9 @@ export async function notifyPostChanged(id: string) {
 }
 ```
 
-Keep using `live` from `createVoidFateLive()` in mutations. The route waits for pending publishes and preserves the mutation result if a publish fails. Calling `live` outside a route or `withContext` drops the update and logs an error once per instance.
+Await `publisher.update` so you can handle a failed notification in the job. If your runtime passes you an environment, use `createVoidFatePublisher(fateStream.withEnv(env))`.
+
+In a mutation, keep using `live` from `createVoidFateLive()`. The route waits for the notifications and still returns the mutation result if one fails. Calling `live` outside a route or `withContext` drops the update and logs an error once per instance.
 
 ### Layout
 
@@ -4581,11 +4872,11 @@ const fate = computed(() =>
 signed-in user changes. Browser requests include credentials when a `userId` is
 present.
 
-In React, put the page's `Suspense` boundary inside `VoidFateClient`. This lets React commit an account change and disconnect the previous user's live stream and mutation queue while the new page loads. If the boundary wraps the provider, React can keep the previous session active until the new page is ready. When the boundary must wrap the provider, key that boundary by account.
+Try switching accounts while the next page is loading. With `Suspense` inside `VoidFateClient`, React can disconnect the previous user's live stream and stop sending their queued mutations right away. If you put `Suspense` around the provider, the previous session can stay active until the page loads. In that case, give the boundary a React `key` for each account.
 
 ### Client State
 
-Pass your [client schema and mutations](/docs/guide/client-state.md) to `VoidFateClient` to make client-only data like drafts available before the first read. Define them outside the component so their identities stay stable. Changing either creates a new client.
+If you keep a draft of a comment in [client state](/docs/guide/client-state.md), pass your schema and mutations to `VoidFateClient` so you can read the draft on the first render. Define both outside the component. Changing either creates a new client.
 
 ```tsx
 <VoidFateClient clientSchema={schema} clientMutations={defineMutations} persistence userId={userId}>
@@ -4593,7 +4884,7 @@ Pass your [client schema and mutations](/docs/guide/client-state.md) to `VoidFat
 </VoidFateClient>
 ```
 
-The schema is part of the hydration scope. Pass the same `clientSchema` to `prefetch` and `prefetchPage`, even when the loader only requests server data. Include `clientMutations` if the loader uses them.
+Even if the loader only fetches the post, pass the same `clientSchema` to `prefetch` and `prefetchPage`. The browser uses the schema to decide whether it can read the data the server sent. Include `clientMutations` if the loader calls them.
 
 ```ts
 const result = await prefetchPage(c, (fate) => fate.request(request), { clientSchema: schema });
@@ -4603,11 +4894,11 @@ Use [`ClientOf` and `ClientRegistration`](/docs/guide/client-state.md#typed-muta
 
 ### Persistence
 
-[Persistence](/docs/guide/persistence.md) keeps loaded data across page reloads and queues mutations while a user is offline. Queuing server mutations requires a table for mutation receipts and the server's idempotency store.
+With [persistence](/docs/guide/persistence.md), you can reload a page and keep the comment you were writing. You can also submit the comment offline and send it when you're back online. For the second part, you'll need to [save a receipt on the server](#receipts-table) so you can retry the same comment without creating it twice.
 
 #### Client
 
-Pass `persistence` to `VoidFateClient`:
+Pass `persistence` to `VoidFateClient` in React. In Vue, create the IndexedDB storage when you create the client.
 
 ::: code-group
 
@@ -4658,11 +4949,11 @@ onUnmounted(() => fate.value.persistence?.dispose());
 
 :::
 
-The client saves data in IndexedDB for the signed-in user, under the key `void-fate:user:<userId>`. Nothing is saved without a `userId` or during server rendering. When the [layout](#layout) commits a user change, the previous session stops delivering mutations. That user's saved data and queued mutations stay on the device for their next sign-in.
+Sign in, open a post and reload the page. The browser saves the data in IndexedDB under `void-fate:user:<userId>`. Nothing is saved during server rendering or without a `userId`. When you switch accounts in the [layout](#layout), fate stops sending the previous user's mutations and keeps them on the device until that user signs in again.
 
-To keep drafts and cached reads on disk while sending all server mutations immediately, pass `durableMutations={[]}`. This requires no receipts table. To queue only certain mutations, list their generated names, such as `durableMutations={['post.like']}`. In Vue, set the same option on `createFateClient`. Omitting the list keeps all server mutations eligible for persistence.
+By default, fate queues all server mutations. If you're only saving drafts and cached posts, pass `durableMutations={[]}` to send every mutation immediately. You can skip the receipts table in that case. To queue just likes, pass `durableMutations={['post.like']}`. In Vue, set `durableMutations` on `createFateClient`.
 
-To change the defaults, pass options instead of `true`. They are the same as for [`createPersistence`](/docs/guide/persistence.md#client-setup), plus `name` for the IndexedDB database and an optional `key`:
+To keep posts for three days, pass an object to `persistence`. You can use the [`createPersistence` options](/docs/guide/persistence.md#client-setup), choose a `name` for the IndexedDB database and set your own `key`.
 
 ```tsx
 <VoidFateClient
@@ -4674,7 +4965,7 @@ To change the defaults, pass options instead of `true`. They are the same as for
 </VoidFateClient>
 ```
 
-Use [`filter`](/docs/guide/persistence.md#filtering-server-records) to keep selected server record types in memory. Define the function outside the component so renders reuse the same client.
+You can also [choose which types to save](/docs/guide/persistence.md#filtering-server-records). For example, we can keep private messages off disk. Define `filter` outside the component so each render reuses the same client.
 
 ```tsx
 import type { ServerTypeName } from '@nkzw/fate';
@@ -4692,7 +4983,7 @@ function App({ children, userId }: { children: React.ReactNode; userId: string }
 
 #### Receipts Table
 
-Durable mutations need a table for their receipts. Re-export it from your schema for your database:
+If a comment is saved but the response never reaches the browser, fate will try to post it again. The receipt lets the server return the comment it already saved. Re-export the table for your database from your schema.
 
 ::: code-group
 
@@ -4717,7 +5008,7 @@ Then run `vp exec void db generate`, and review and commit the migration.
 
 #### Server
 
-Once persistence is on, the client sends mutations durably, and a server without an idempotency store rejects them. Add `createVoidMutationIdempotency` to your fate server:
+Add `createVoidMutationIdempotency` to your fate server before you start queuing mutations in the browser. A server without a receipt store rejects queued mutations.
 
 ```ts
 // src/fate/server.ts
@@ -4737,13 +5028,15 @@ export const fateServer = createFateServer({
 });
 ```
 
-`scope` must return exactly the client's persistence key for the signed-in user. If you pass a custom `key` to `VoidFateClient`, return the same value here. The server rejects mutations from any other scope.
+For example, if the user ID is `42`, both the browser and `scope` should use `void-fate:user:42`. If you pass your own `key` to `VoidFateClient`, build the same key on the server from the signed-in user's session. The server rejects queued mutations for a different account.
+
+`createVoidMutationIdempotency` uses SHA-256 for new receipt fingerprints by default. To use HMAC-SHA-256, pass [`receiptKeys`](/docs/guide/persistence.md#receipt-fingerprints) alongside `db`, `scope` and `table`. The same option works with all three databases.
 
 #### PostgreSQL and MySQL
 
-On PostgreSQL and MySQL, each durable mutation runs in a database transaction with its receipt. A retry waits for the first attempt to finish and then returns its saved result, and a mutation that throws leaves no changes behind.
+On PostgreSQL and MySQL the new comment and its receipt are saved in the same transaction. If the resolver throws, neither is saved. If the browser sends the same comment again while the first request is still running, the second request waits and gets the original result.
 
-The resolver's `ctx.db` is that transaction. Resolvers must write through `ctx.db`, not the `db` imported from `void/db`. When you read results through the Drizzle source adapter, give it the context's database so it sees the mutation's writes:
+Use `ctx.db` for writes in your resolver. That's the database connection for this transaction. Importing `db` from `void/db` in the resolver would write outside it. Give the Drizzle adapter the same connection so it can read the comment you just created.
 
 ```ts
 const source = createDrizzleSourceAdapter<AppContext>({
@@ -4759,13 +5052,13 @@ On MySQL, persistence keys can be up to 512 characters.
 
 #### D1
 
-D1 cannot hold a transaction open while a resolver runs. Instead, the store claims the mutation, runs the resolver, and then saves its receipt. A retry that arrives while the first attempt is still running gets an error, and the client tries again later.
+On D1, the comment can be saved before its receipt. D1 can't keep a transaction open while your resolver runs, so fate reserves the mutation ID first. If a second request comes in while the first is running, the client gets an error and tries again later.
 
-If a request stops after the resolver ran but before the receipt was saved, a retry 30 seconds later runs the resolver again. On D1, a durable mutation must be safe to run twice. Setting a field, deleting a record, or inserting a record with a client-generated ID are safe. Adding to a count, appending without an ID, or sending a message are not. Adjust the delay with `claimTimeout`.
+If the first request stopped after saving the comment, a retry can run the resolver again after 30 seconds. You can change that delay with `claimTimeout`. **Make sure running the mutation twice has the same effect as running it once.** For example, give the comment a unique ID on the client and use it to recognize a retry. Setting a field or deleting a record also works. Incrementing a counter or appending another comment without checking the ID can repeat the change.
 
 #### Skipping Persistence
 
-Writes outside your database aren't part of the receipt, so a retry can repeat them. Pass `persist: false` for mutations that upload to Void storage, write to KV or Durable Objects, call other services, or, on D1, aren't safe to repeat:
+If `post.like` increments a counter on D1, you can skip the queue for that call. Use the same option when retrying could repeat an upload, a write to KV or Durable Objects, or a call to another service. Those changes aren't part of the database transaction.
 
 ```tsx
 await fate.mutations.post.like({
@@ -4796,7 +5089,9 @@ export default defineScheduled(() =>
 
 ### Server Rendering
 
-Prefetch a page's data in its loader with `prefetch`. It creates a fresh fate client for the request, runs your callback, and returns a `snapshot` of everything it loaded along with the callback's return value:
+Let's render a post at `/post/7`. We'd like the first page to include the title and content, and to return a 404 if the post doesn't exist.
+
+In the page loader, `prefetch` creates a new fate client for this request. We get back the value we return from the callback and a `snapshot` of the data we loaded. We can use the value to choose the HTTP status and pass the snapshot to the page.
 
 ```ts
 // pages/post/[id].server.ts
@@ -4823,13 +5118,13 @@ export const loader = defineHandler(async (c) => {
 });
 ```
 
-A root requested by ID returns a ref even when the record doesn't exist, and reading that ref throws a `NOT_FOUND` error. `orMissing` runs a read and returns `null` for missing records instead. Other errors are rethrown.
+Why read the post in the loader? `fate.request` gives us a ref for post `7` even if it doesn't exist. Reading that ref would throw `NOT_FOUND`. `orMissing` turns that error into `null` so we can return a 404. Other errors still throw.
 
 Server rendering calls your fate server directly, so `prefetch` uses the request's session. If your fate server's context reads request headers, pass them as `headers` in the second argument.
 
 #### Pages
 
-`FatePage` renders a page from the loader's snapshot on a full page load, and from the browser's own data on client navigations:
+Now let's display the post. If you reload `/post/7`, `FatePage` uses the data we just loaded on the server. If you click a link to the post in the feed, it uses the browser's cache.
 
 ```tsx
 // pages/post/[id].tsx
@@ -4859,7 +5154,7 @@ export default function PostPage({ id, snapshot, status }: Props) {
 }
 ```
 
-Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
+Pass the mode from `FatePage` to `useRequest`. Here's what you'll see for each `status`.
 
 | Status        | Renders                                                                                                                                    |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -4868,17 +5163,19 @@ Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
 | `missing`     | `missing`.                                                                                                                                 |
 | `unavailable` | `unavailable`.                                                                                                                             |
 
-A snapshot that arrives with a client navigation may be older than the browser's data, for example after a mutation, so `FatePage` doesn't use it: client navigations fetch in the browser, and the loader's `prefetch` is wasted work there. If the page reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
+Let's say you liked the post just before opening it. The loader might still have the old count. On a client navigation, `FatePage` ignores the loader's snapshot and fetches the post in the browser. [`prefetchPage`](#prefetching-client-navigations) lets us skip the extra work on the server.
 
-Pass `available={false}` to show `unavailable` for any status, for example while signed out.
+If the record is missing, you'll see `missing`. Other errors go to your error boundary. You can also pass `available={false}` to show `unavailable` regardless of the status, for example while signed out.
 
-`preview` is usually drawn from data already in the cache, such as the post's card from a list. If it suspends, `FatePage` shows `fallback`, or the nearest `Suspense` boundary when you don't pass one. `FatePage` never draws its own loading UI.
+For `preview`, we can reuse the post card from the feed. If the preview itself suspends, `FatePage` shows your `fallback` or lets the nearest `Suspense` boundary handle it.
 
-`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. While `record` stays the same, the page keeps its state and its request mode, even when a refresh or an action brings a new snapshot or changes the status between `found` and `navigated`. The new snapshot isn't used, and the page keeps showing the browser's data. Pass `record` on `found` pages too: without it, `FatePage` identifies the page by its snapshot, so each new snapshot starts the page fresh.
+Pass the post's ID as `record`. When you go from `/post/7` to `/post/8`, you get a new preview even if the previous post was missing. If you stay on post `7`, the page keeps its state, request mode and browser data through refreshes and actions, even when `status` changes between `found` and `navigated`.
+
+`record` is required for `navigated` pages. Pass it for `found` pages too. Otherwise a new snapshot gives you a fresh page each time.
 
 #### Prefetching client navigations
 
-For React pages that read from fate in the browser, use `prefetchPage` in the loader. It runs the same callback as `prefetch` on a full load and returns `null` for a client navigation or link prefetch. Keep any authorization checks outside the callback.
+We can start loading the post as soon as someone hovers over its link. First, replace `prefetch` with `prefetchPage` in the React page's loader. On a full page load, it runs the same callback. For a link prefetch or a visit from another page, it returns `null` and leaves the request to the browser. Keep permissions checks outside the callback.
 
 ```ts
 // pages/post/[id].server.ts
@@ -4905,7 +5202,7 @@ export const loader = defineHandler(async (c) => {
 });
 ```
 
-Use the same request in the page's `prefetch` export and in `usePageRequest`. The React Vite plugin supplies `context.fate` when you set `transport: 'void'`. Mount one `VoidFateClient` above the pages in your router.
+Now use `postRequest` in both the page's `prefetch` function and `usePageRequest`. The React Vite plugin gives us `context.fate` when we set `transport: 'void'`. Mount one `VoidFateClient` above the pages in your router.
 
 ```tsx
 // pages/post/[id].tsx
@@ -4945,25 +5242,46 @@ export default function PostPage(props: Props) {
 }
 ```
 
-Set `requestMode` on `VoidFateClient` to choose a [default request mode](/docs/guide/requests.md#request-modes), for example by passing `{ staleAfter: 60_000 }`. Equivalent inline values keep the same client. Changing the policy creates a new client.
+Back in the list of posts, let's tell Void to start loading a post when we hover over its link.
 
-`usePageRequest` inherits the nearest `FatePage` mode and uses the client default outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook shares the visit's revalidation unless the effective mode is `network-only`. Plain `useRequest` uses the client default unless you pass a mode.
+```tsx
+import { Link } from '@void/react';
 
-If your app already owns a fate client, pass it to `<VoidFateClient client={client}>`. This registers that same instance with the router. Your app remains responsible for connecting persistence and closing live subscriptions. Change the provider’s React `key` when the account changes so private local state stays with its owner. Without the react-fate Vite plugin, set `prefetch.context` to `'void-fate/prefetch-context'` in the Void React plugin.
+const PostLink = () => (
+  <Link href="/post/7" prefetch="hover">
+    Read post #7
+  </Link>
+);
+```
 
-When Void releases a prefetch, fate cancels pending requests that the page did not use. A request shared with a page keeps running.
+Open the network tab, hover over the link and click it. You should see a single request for the post. `usePageRequest` can reuse the request even if it's still loading. The client, selected fields, variables and `persist.maxAge` need to match. If you only loaded part of the post, the page can still refresh it.
 
-A new prefetch normally makes a network request. To reuse a recent result, pass `{ mode: { staleAfter: 30_000 } }` as the third argument to `context.fate.request`. Each visit checks the age on its first read. If the data needs refreshing, the prefetch waits for the refresh while `usePageRequest` can display cached data.
+The optional `clientProps` lets Void skip the page loader on a visit. Leave it out if you need a server redirect, a permission check or more data from the loader. Always enforce permissions on the fate server.
 
-The optional `clientProps` export lets Void skip the page loader on a visit. Omit it when you need a server redirect, permissions check or other loader data. Always enforce permissions in the fate server.
+##### How often should we refresh the post?
 
-The browser shares pending and completed requests for the same client, selection, variables and `persist.maxAge` during the visit. A partial prefetch still lets the page revalidate. Void releases the prefetched data when it discards the prefetch, and mounted readers keep their own data alive.
+By default, a new prefetch makes a network request. To reuse a post you've fetched in the last 30 seconds, change the page's `prefetch` function to pass a third argument.
+
+```tsx
+export const prefetch: PagePrefetch<'/post/[id]'> = ({ context, params, signal }) =>
+  context.fate.request(signal, postRequest(params.id), { mode: { staleAfter: 30_000 } });
+```
+
+fate checks the age on the first read of each visit. If the post needs an update, the prefetch waits for it. `usePageRequest` can show the cached post in the meantime. When Void discards the prefetch, fate releases its data and cancels unused requests. A page that's already using the request keeps it alive.
+
+`usePageRequest` uses the mode from the closest `FatePage`, or the client default outside a page. Pass `{ mode }` to override it. With `network-only`, the page makes its own request. Plain `useRequest` uses the client default unless you pass a mode.
+
+To set the [default request mode](/docs/guide/requests.md#request-modes) for the app, set the `requestMode` prop on `VoidFateClient` to `{ staleAfter: 60_000 }`. Changing the interval creates a new client. Passing the same interval on each render keeps the existing client.
+
+##### Using your own client
+
+If you already have a fate client, pass it to `<VoidFateClient client={client}>` to register it with the router. Your app connects persistence and closes live subscriptions. Change the provider's React `key` when the account changes so private state stays with its owner. If you don't use the react-fate Vite plugin, set `prefetch.context` to `'void-fate/prefetch-context'` in the Void React plugin.
 
 #### Hydration
 
-On a full page load, the page's snapshot takes precedence over data `VoidFateClient` restored from disk, which is older. The snapshot replaces restored fields, lists and requests, and keeps anything the browser fetched, wrote or mutated since the page loaded.
+If you saved a post yesterday and reload the page today, `FatePage` uses the server's copy of the post, lists and requests in place of the older data on disk. It keeps any edits or updates that arrived in the browser since the page loaded.
 
-`FatePage` hydrates the snapshot with `FateHydrate`, which you can also use on its own for a part of your tree that reads a snapshot. `FateHydrate` doesn't pick a request mode: requests inside it read the snapshot on a full page load, and on client navigations it leaves the client as it is. Prefer `FatePage`, which passes its children the right mode for each case.
+`FatePage` uses `FateHydrate` internally. You can use `FateHydrate` on its own to load a snapshot for part of your component tree. It uses the snapshot on the initial page load and leaves the client alone on later navigations. Use `FatePage` if you also want it to pick the request mode for you.
 
 #### Security
 
@@ -5009,11 +5327,11 @@ Make sure your route filenames match the paths passed to the client.
 
 ### Live Transport
 
-Void distributes live updates across requests and connected clients. It tracks a cursor per topic without storing event history.
+If you leave a tab open on a post and come back later, how does fate know whether to reload the comments? Void keeps track of the last update for each topic, like the comments on post `7`. It can tell whether you missed an update without saving every event.
 
 Void owns the stream, so native `live.session` settings do not apply. For private streams, identify the connection owner and [authorize each subscription](#routes). On Void versions with `revoke`, call `await fateStream.revoke(topic, owner)` to end that owner's subscriptions to a particular topic across tabs. This leaves other topics active. Enforce session lifetime in the Void transport.
 
-Pass `eventSource` to `VoidFateClient` or the generated `createFateClient` to supply your own `EventSource` constructor. Keep the constructor stable across renders. Use `releaseHiddenAfter` to change how long Void keeps a hidden tab's stream open. The default is 60,000 milliseconds. Pass `0` to release it immediately or `false` to keep it open.
+By default, Void keeps a hidden tab's stream open for one minute. Set `releaseHiddenAfter` in milliseconds on `VoidFateClient` or the generated `createFateClient`. Pass `0` to close it right away or `false` to keep it open. If you supply your own `EventSource` constructor with `eventSource`, reuse it across renders.
 
 Pass `onLiveStatus` to either client to show one reconnect message for all live views. The callback starts with the first subscription. Replacing it on a React render keeps the same client and stream.
 
@@ -5027,7 +5345,7 @@ Pass `onLiveStatus` to either client to show one reconnect message for all live 
 
 The shared stream reports `connecting`, `open`, `retrying`, `paused` while waiting for a hidden tab, and `closed` when the last subscription ends or the client closes. `retryAt` is a timestamp in milliseconds. See [Void’s connection status guide](https://void.cloud/guide/live#connection-status).
 
-An open stream can still have individual topics retrying or refused. When a subscription resumes, fate uses Void's per-topic `onStatus` callback to refresh the record or loaded list window if Void reports missed events. With an older server that cannot compare topic cursors, the client requests a refresh on every successful resubscription.
+An open connection doesn't mean every subscription is ready. When you reconnect, fate checks the status of each topic through Void's `onStatus` callback. If you missed a comment, fate refreshes the pages of comments you've loaded. If the post changed, it refreshes the post. Older servers that can't compare topic cursors trigger a refresh every time you resubscribe.
 
 If the server revokes access, fate stops the affected subscription and reports `FORBIDDEN` through `onLiveError`. A list can keep receiving scoped updates if it loses access only to the shared broadcast topic.
 
@@ -5058,7 +5376,7 @@ Add `--framework vue` to the create command to use Vue instead of React.
 
 ### Worker bindings during client generation
 
-You can import `env`, `exports`, and `waitUntil` from `cloudflare:workers` at the top of a server module. Read bindings inside a resolver or request handler, when the Worker is running.
+Let's say you store your posts in a D1 database called `DB`. You can import `env` at the top of your server module and read `env.DB` when your resolver runs.
 
 ```ts
 import { env } from 'cloudflare:workers';
@@ -5068,7 +5386,9 @@ export function getDatabase() {
 }
 ```
 
-fate evaluates the server module in Node to generate the client. If your Vite plugins supply `cloudflare:workers`, fate uses that module. Otherwise, the generation runner allows these imports and throws if you access a binding during initialization. For example, a top-level `const db = env.DB` would fail. The deployed Worker uses Cloudflare's module.
+Why wrap this in a function? fate loads your server module in Node to generate the client. A line like `const db = env.DB` at the top of the file would try to open the database during generation.
+
+If a Vite plugin provides `cloudflare:workers`, fate uses it. Otherwise you can still import `env`, `exports` and `waitUntil`, but reading a binding before the Worker runs throws. Your deployed Worker uses Cloudflare's module.
 
 ### Deploy
 

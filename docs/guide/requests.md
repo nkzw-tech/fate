@@ -17,14 +17,29 @@ export function App() {
 This component suspends or throws errors, which bubble up to the nearest error boundary. Wrap your component tree with `ErrorBoundary` and `Suspense` components to show error and loading states:
 
 ```tsx
-<ErrorBoundary FallbackComponent={ErrorComponent} onReset={() => client.clearFailedReads()}>
-  <Suspense fallback={<div>Loading…</div>}>
-    <App />
-  </Suspense>
-</ErrorBoundary>
+import { Suspense } from 'react';
+import { ErrorBoundary } from 'react-error-boundary';
+import { useFateClient } from 'react-fate';
+
+export function Feed() {
+  const client = useFateClient();
+
+  return (
+    <ErrorBoundary
+      fallbackRender={({ resetErrorBoundary }) => (
+        <button onClick={() => resetErrorBoundary()}>Try again</button>
+      )}
+      onReset={() => client.clearFailedReads()}
+    >
+      <Suspense fallback={<div>Loading…</div>}>
+        <App />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
 ```
 
-For a retry button, get the client with `useFateClient()` and call `client.clearFailedReads()` when the boundary resets. This lets the next render retry failed requests and view reads across the client. It preserves cached data and pending reads. Other boundaries keep showing their fallback until they reset.
+Let's say we lost our internet connection while loading the posts. Once we're back online we can click “Try again”. Before React renders `App` again, `client.clearFailedReads()` tells fate to retry failed requests and view reads. It keeps the data we already have and any requests that are still loading. Other error boundaries keep showing their fallback until you reset them.
 
 [Field errors](/guide/views#handling-field-errors) stored alongside partial data remain cached. Refresh the affected fields or update them with a successful write to clear those errors.
 
@@ -52,9 +67,9 @@ const { posts } = useRequest({
 });
 ```
 
-If the server omits an ID, fate still returns its ref in the requested order. If the client has no cached record for that ID, reading the ref throws `NOT_FOUND`. The client remembers the miss in memory until the record is written, [invalidated](/guide/actions#invalidating-records), or garbage-collected. Use `network-only` to check again immediately.
+What if the server only returns post `6`? You still get two refs in the order you requested them. If post `7` isn't in the cache, reading the second ref throws `NOT_FOUND`. fate remembers that result until you write the post, [invalidate it](/guide/actions#invalidating-records) or fate removes it from memory. Pass `mode: 'network-only'` to try again right away.
 
-An omitted ID leaves an existing record intact. A `cache-first` request can still read cached fields and will retry missing or stale fields.
+If you already had post `7` in the cache, you can still read it. A `cache-first` request fetches any missing or stale fields.
 
 ## Other Types of Requests
 
@@ -91,13 +106,15 @@ Lists with different filters or sorting arguments stay separate. Loading another
 - `network-only`: Always fetches data from the network, bypassing the cache.
 - `cache-only` (React): Observes cached data without fetching or suspending. Returns `undefined` when the selection is missing.
 
-Set `requestMode` on `createClient` or a generated `createFateClient` to choose a default for `fate.request`, `fate.observeRequest` and React and Vue's `useRequest`. The default is `cache-first`. All modes except `cache-only` are available as client defaults.
+Let's say we want to refresh our list of posts when someone returns to the app after a minute. We can make this the default for the entire app by setting `requestMode` on `createFateClient` or `createClient`.
 
 ```ts
 const fate = createFateClient({ requestMode: { staleAfter: 60_000 }, url: '/fate' });
 ```
 
-Pass `mode` to override the client default for one request.
+This applies to `fate.request`, `fate.observeRequest` and `useRequest` in React and Vue. You can use any of the modes above except `cache-only` as the default.
+
+If we want to refresh the posts every time we open the feed, we can override the default for this request.
 
 ```tsx
 const { posts } = useRequest(
@@ -110,11 +127,13 @@ const { posts } = useRequest(
 );
 ```
 
+### How often does fate refresh the list?
+
 When another component mounts with the same `network-only` or `stale-while-revalidate` request, it shares a request that's still in flight or starts a fresh one.
 
-A `cache-first` request that's missing data also waits for a `network-only` or `stale-while-revalidate` request that's in flight, if it has the same selection, args and persist `maxAge`. If that request fails, the `cache-first` request fetches once on its own.
+If a `cache-first` request is missing data, it can wait for either of those requests, too. The selection, arguments and `persist.maxAge` have to match. If the shared request fails, the `cache-first` request tries once on its own.
 
-To limit background refreshes, pass a duration in milliseconds as the mode itself. For example, keep a saved request for a day and reuse a fresh result for a minute.
+You can keep the posts on disk for a day and still refresh them after a minute.
 
 ```ts
 await fate.request(request, {
@@ -123,9 +142,11 @@ await fate.request(request, {
 });
 ```
 
-The duration is a non-negative integer. Zero behaves like `stale-while-revalidate`. Missing data still waits for a fetch, and explicit invalidation takes precedence. Age is checked on a new read or mount. There is no timer or polling.
+Open the feed again after 30 seconds and you'll see the cached posts. Come back after two minutes and you'll see the same posts while fate fetches an update. Leave the feed open and nothing happens at the one-minute mark. fate checks the age when you read the data or mount the component.
 
-fate tracks the last full fetch of that request. A different selection, a mutation, a live event or a local write can update the displayed fields without renewing the whole request. Restoring a saved request preserves its fetch time. Data with unknown age, including an SSR snapshot, renders immediately and refreshes in the background. The default `cache-first` mode continues to ignore age.
+`staleAfter` takes a non-negative integer in milliseconds. Passing `0` works like `stale-while-revalidate`. Missing data still has to load, and invalidating the list tells fate to refresh it even if you just fetched it.
+
+What if someone likes a post? The like count can change without telling us whether there are new posts. That's why fate measures the time since it last fetched the whole request. Other requests, mutations, live updates and local writes don't restart the clock. Restoring a saved request keeps its original fetch time. If fate doesn't know when the data was fetched, as with server-rendered data, it shows what it has and refreshes in the background. `cache-first` ignores age.
 
 For screens that also work offline, switch the same hook to `cache-only`:
 
@@ -202,13 +223,13 @@ const fate = createClient({
 
 Set `gcReleaseBufferSize` to `0` to release data as soon as a screen unmounts. If data has been collected, the next request fetches it again.
 
-For short-lived results such as search suggestions, use `retention: 'mounted'` to keep them out of the release buffer.
+If you type “fate” into a search box, you probably don't want to keep the suggestions for “f”, “fa” and “fat” around. Pass `retention: 'mounted'` to skip the buffer for this request.
 
 ```tsx
 const suggestions = useRequest(searchRequest(query), { retention: 'mounted' });
 ```
 
-This works with any request mode, including `cache-only`. When the component unmounts or switches requests, the old data becomes eligible for the next garbage collection. fate batches collection across releases. Another reader can still keep the same data alive, and a request with default retention still gets its usual buffer slot. Retention does not change fetching or disk persistence.
+When you type the next letter or leave the page, fate can free the previous suggestions the next time it collects unused data. Other components can still keep the same records in memory, and requests with the default settings still use the buffer. You can use `retention` with any request mode, including `cache-only`. It doesn't affect what fate fetches or saves to disk.
 
 You can use this option with `useRequest` in React and Vue, `usePageRequest` in Void, and `client.observeRequest`. An observer releases its hold when the last subscriber leaves.
 
@@ -266,21 +287,23 @@ const fate = createClient({
 });
 ```
 
-By default, hydration adds missing data and preserves values already in the browser cache. Data restored from [persistence](./persistence.md) is older than a snapshot from the current page load, so the snapshot replaces it, while data fetched, written or mutated since is kept. To replace existing values with the snapshot instead, pass `merge: 'replace'`:
+Let's say you open a post you read yesterday. The [saved copy](/guide/persistence) on your device still has the old title. Calling `hydrate` replaces it with the title from the server. If you've already edited the title in this tab, fate keeps your edit.
+
+By default, fate fills in missing data and keeps what you've fetched or changed in the browser since the page loaded. To replace those values with the server's data, pass `merge: 'replace'`.
 
 ```tsx
 fate.hydrate(loaderData.fate, { merge: 'replace' });
 ```
 
-With client-side routing, a long-lived browser client can hydrate each route's snapshot while other requests are still in flight. The snapshot only fills data the client doesn't have yet, and in-flight responses overwrite it when they arrive. `merge: 'replace'` throws while requests are pending.
+You can call `hydrate` again as you navigate between pages. If a request is still loading, its response takes precedence when it arrives. `merge: 'replace'` throws while requests are pending.
 
-Hydration can also run while optimistic updates are active. The snapshot merges into the confirmed data beneath them, and they still commit or roll back as usual.
+If you've liked a post optimistically, you'll keep seeing your like. fate applies the server's data underneath the optimistic update, so the mutation can still succeed or roll back as usual.
 
 Snapshots from different hydration scopes cannot be combined. Keep each user's server client and snapshot separate.
 
 ### Selective Hydration in React
 
-If your server-rendered app uses Suspense boundaries that can hydrate at different times, pass the original snapshot to the React provider as well:
+Let's say the server rendered a post with three likes. Before React finishes hydrating the `LikeButton` inside a `Suspense` boundary, a live update brings the count to four. To make sure the first render matches the HTML, pass the same data to `hydrate` and `FateClient`.
 
 ```tsx
 const state = loaderData.fate;
@@ -295,7 +318,7 @@ hydrateRoot(
 );
 ```
 
-If the live cache changes before a boundary hydrates, that boundary first reads the original snapshot to match its server HTML. Once it hydrates, it reads the live cache and applies any changes. Request policies that fetch from the network resume after the component hydrates.
+React first renders the button with three likes, then updates it to four. Requests that need to fetch new data can do so once the component has hydrated.
 
 Keep the same snapshot on the provider for the lifetime of the hydrated tree. The provider retains a separate copy of the server cache so delayed boundaries can still read it. This works with preloaded SSR data that covers the rendered content.
 
@@ -317,7 +340,7 @@ unsubscribe();
 
 The snapshot contains `data`, `error`, `isFetching`, `status`, and `refetch`. Data contains the same refs as `useRequest`. During a refresh, cached data stays available and `isFetching` is true. A failed refresh sets `error` and keeps the previous data.
 
-`isFetching` describes whether the observer is processing a request. Even a cache hit can briefly set it to `true`. Finishing a request does not guarantee that every selected field was fetched from the server or that a pending mutation has been applied.
+If you use `isFetching` to show a spinner, you might see it briefly even when the posts are already cached. It tells you when the observer is working on a request. You can't use it to tell whether fate fetched every field from the server or whether the server has applied a pending mutation.
 
 After a known change, use [record invalidation](/guide/actions#invalidating-records) to mark cached fields stale. The next `cache-first` request refreshes the fields it selects. Use [optimistic reconciliation](/integrations/server#optimistic-reconciliation) to identify pending mutations already reflected in a server snapshot.
 
@@ -335,7 +358,7 @@ Reading a snapshot does not start a request. The first subscription starts an en
 
 ## Observing network activity
 
-Use `fate.onOperation` to drive a loading indicator across the client. Register the listener when you create the client. Return a callback to run when that operation finishes.
+What if we want to show a single loading indicator at the top of our app? Register a listener with `fate.onOperation` when you create the client. We can show the indicator when the first operation starts and hide it when the last one finishes.
 
 ```ts
 let pending = 0;
@@ -354,9 +377,11 @@ const unsubscribe = fate.onOperation(({ kind, name, select }) => {
 });
 ```
 
-The listener runs in a microtask for each call fate makes to the transport. For `byId`, `name` is the entity type. For `query`, `list` and `mutation`, it's the procedure name. `select` is a read-only array of field paths sent to the transport for this operation, including the return selection for mutations. It contains no argument values, IDs or mutation inputs. Two components sharing a read produce one notification. Two operations in one HTTP batch produce two. A transport that needs separate reads for different aliases produces a notification for each read.
+If two components share the same request for posts, `pending` goes up by one. If fate sends the posts and the current user together in one HTTP request, it goes up by two. The listener runs in a microtask for each operation sent to the transport, including separate reads for aliases, background refreshes and retries. Cache hits, local mutations and live subscriptions don't count.
 
-Cache hits, local mutations and live subscriptions don't trigger the listener. Background refreshes and retries do. A canceled caller only ends shared work when it's the last reader. The callback receives `{}` on success or `{ error }` on failure or cancellation. This reflects the transport outcome, even when an error boundary recovers part of the result.
+For `byId`, `name` is the type, for example `Post`. For queries, lists and mutations, it's the procedure name. `select` contains the requested field paths, including the fields returned by a mutation. You can log this read-only array without logging arguments, IDs or mutation inputs.
+
+The function you return receives `{}` on success or `{ error }` if the operation failed or was canceled. It reports what happened at the transport even if a field error boundary lets you show part of the result. Canceling one of two shared reads leaves the operation running for the other reader.
 
 Call `unsubscribe()` to stop observing new operations. Completion callbacks for operations already started still run.
 

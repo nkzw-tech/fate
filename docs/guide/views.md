@@ -237,7 +237,7 @@ _Tip: You can test this behavior in development mode with Fast Refresh (HMR) ena
 
 ## Handling Field Errors
 
-If an author's profile fails to load, you might still want to show the post. Wrap the smallest selection that can fail independently in `errorBoundary`.
+Let's say we can load a post but the service that looks up its author's name is down. We can still display the post and show “Author unavailable” below the title by wrapping `author` in `errorBoundary`.
 
 ```tsx
 import type { Post } from '@your-org/server/views';
@@ -259,22 +259,26 @@ function PostCard({ post }: { post: ViewRef<'Post'> }) {
 }
 ```
 
-`errorBoundary` returns a `FieldResult<T>`. A successful read gives you `{ ok: true, value }`, even when the server returned `null`. A failed read gives you `{ ok: false, errors }`. Each error has a `message`, a response `path` including any list indexes, and an optional `code`.
+Now `author` is a `FieldResult<T>`. If the profile loaded, `author.ok` is `true` and we can read `author.value`. The server can even return `null` successfully. If the lookup failed, `author.ok` is `false` and `author.errors` tells us what went wrong. Each error has a `message`, a `path` to the field (including any list indexes) and an optional `code`.
 
-Use `errorBoundary(true, { fallback: null })` for a scalar when you want the same UI for a missing value and a failed field. You can still report failures through the client's optional `onFieldError(error)` callback. Reading the same failure from the cache doesn't report it again.
+If you'd rather leave out the name in either case, select `name: errorBoundary(true, { fallback: null })` on the author. You can still report the error with the client's `onFieldError(error)` callback. Reading the same error from the cache won't report it again.
 
 ### Choosing a boundary
 
-- Wrap a composed view with `author: errorBoundary(AuthorView)` to handle failures in its selection. The closest boundary handles each error.
-- Use `items: { node: errorBoundary(PostView) }` to keep the other rows visible when a field on one post fails. Wrap the connection instead if the entire list needs a fallback.
-- Use `author: defer(errorBoundary(AuthorView))` to handle errors when the deferred view loads. In React and Vue, the view reader resolves the deferred ref and exposes a field result. For a deferred connection, the first entry returned by `useListView` carries the result for its items.
-- Use a boundary in a remote mutation's result view or an action's `.with()` selection to handle a field that failed after the write succeeded. A rejected write still follows the mutation's error path. Client-side mutations don't support field boundaries.
+Where would you like to show the fallback? Wrap the smallest part of the view that can fail on its own. The closest boundary handles the error.
 
-Two components can share the same request and handle a field differently. A component without a boundary still gets an error. A later successful write clears the failure for both readers. Server rendering preserves the result through hydration. The persistent data cache omits failed fields so they can be fetched again.
+- To reuse the author's view from above, select `author: errorBoundary(UserView)`.
+- To show “Post unavailable” for one item in a feed, use `items: { node: errorBoundary(PostView) }`. Wrap the connection if you want to replace the whole list.
+- To load the author later, use `author: defer(errorBoundary(UserView))`. In React and Vue you get the result when you read the deferred view. For a deferred list, check the first value returned by `useListView`.
+- If you save a post and the author lookup fails, the post is still saved. Put the boundary in the mutation's result view or the action's `.with()` selection. If the write itself fails, handle it like any other mutation error. Client-side mutations don't support field boundaries.
+
+Another component can request the same author without a boundary. fate shares the request, but that component still gets the error. A successful update to the field clears the error for both components.
+
+Server-rendered pages keep the same result during hydration. When you save data to disk, fate leaves out failed fields so it can fetch them again.
 
 ### Server support
 
-GraphQL uses the response's `data` and `errors[].path`. The server must return enough data to identify the record and locate the failed field. If null propagation removes the record, a boundary inside that record can't recover it. Network errors, operation errors without a matching path, and exceptions in your component still propagate normally.
+For GraphQL, fate uses `errors[].path` to find the failed field in `data`. If the server returns the post with `author: null`, we can show our fallback. If GraphQL returns `null` for the entire post, the boundary on `author` can't bring the post back. Network errors, errors without a matching path and exceptions in your component still go to the usual error handler.
 
 For native HTTP, enable `fieldErrors: true` on `createFateServer` to handle exceptions from selected source resolvers and computed fields. The server replaces the failed field with `null` and sends a generic message. Access checks and `FateRequestError` still fail the operation.
 
@@ -286,7 +290,7 @@ import { FateFieldError } from '@nkzw/fate/server';
 throw new FateFieldError('NEEDS_CONNECTION', 'Connect your account to see this feed.');
 ```
 
-Custom resolvers can return a partial response with an explicitly public message.
+If you wrote the resolver for the entire post, you can return the post and the error together. Only include messages you're happy to show to the user.
 
 ```ts
 import { partial } from '@nkzw/fate/server';
@@ -296,7 +300,7 @@ return partial({ id, title, author: null }, [
 ]);
 ```
 
-Only return `partial` from a mutation after the write succeeds. Paths start at the operation result.
+Here, `['author']` starts at the post we returned. In a mutation, only return `partial` after the write succeeds.
 
 For GraphQL live views, expose a nullable `fieldErrors: JSON` field on the live event types and set `live: { fieldErrors: true }` on the transport. Event paths start at the updated record or connection node. A later event can replace a failed field without restarting the subscription. Connection errors still go to `onLiveError`.
 

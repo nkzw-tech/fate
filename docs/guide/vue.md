@@ -77,7 +77,9 @@ const fate = computed(() => {
 </template>
 ```
 
-The `client` prop accepts a plain client, a ref, a computed value, or a getter. When you switch clients, Vue updates the provider and its descendants together. Calling a resource's `ready()` after the switch waits for Vue to apply pending prop changes before reading the result. Pass a getter for inputs that can change, such as `() => request.data.value?.posts`. Passing the connection itself keeps that snapshot even after a switch.
+If the user signs out and you replace the client, you'll want the list of posts to update, too. Pass a getter like `() => request.data.value?.posts` to `useListView` so it can follow the new request. Passing `request.data.value?.posts` directly gives it the list you had at the time.
+
+`FateClient` accepts a client, a ref, a computed value or a getter. If you call `ready()` immediately after switching clients, fate waits for Vue to update the `client` prop before returning the result.
 
 You can also install the client as a Vue plugin:
 
@@ -235,7 +237,9 @@ const post = useLiveView(PostCardView, () => props.post);
 const [comments] = useLiveListView(CommentView, () => post.value?.comments);
 ```
 
-Live subscriptions start when the component mounts and stop when it unmounts. Server rendering reads the data without opening a stream. In a standalone browser `effectScope()` with the app's injection context, subscriptions start immediately and stop when you call `scope.stop()`. Call `dispose()` to stop an individual resource earlier.
+When you open a post, Vue starts listening for changes as soon as the component mounts. It stops when the component unmounts. Rendering the post on the server doesn't open a connection.
+
+If you use a live view outside a component, create it in an `effectScope()` with access to the app's injections. In the browser, it subscribes immediately. Call `scope.stop()` to stop all the subscriptions in that scope, or `dispose()` to stop just one.
 
 ## Mutations
 

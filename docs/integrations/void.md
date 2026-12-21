@@ -127,7 +127,7 @@ Pass `changed` to refresh only those fields, or omit it to refresh the whole sel
 
 Void sends IDs and change metadata with live events. Each subscriber fetches the selected fields using its own credentials.
 
-To limit the work in each Void RPC request, add `complexity: { breadth: 300, complexity: 20_000, depth: 20 }` to `createFateServer`. The [native request limits](/integrations/server#limiting-request-complexity) apply to the entire batch, including reads triggered by live events. Void topic subscriptions carry no field selections, so they have no separate selection cost.
+A feed that requests 100 posts with 100 comments each could load 10,000 comments at once. To [limit the work](/integrations/server#limiting-request-complexity) in one request, add `complexity: { breadth: 300, complexity: 20_000, depth: 20 }` to `createFateServer`. The limits cover the entire batch. They apply when a live update triggers a read, too. Subscribing to a Void topic doesn't select any fields by itself.
 
 To restrict which rows a viewer can read through the template's Drizzle adapter, see [Row-Level Read Access](/integrations/server#row-level-read-access).
 
@@ -147,7 +147,7 @@ export const fateStream = defineLiveStream({
 });
 ```
 
-Void handles subscriptions separately from fate RPCs. Install `onSubscribe` to enforce `live.authorize` on the stream. Without a policy the hook denies every topic. The starter makes posts and comments public. For private posts, [scope the source and restrict live topics](/integrations/server#row-level-read-access) together. Only enable `allowAnonymousControl` for public streams. See [Authorizing subscriptions](/guide/live-views#authorizing-subscriptions) for root lists and broadcasts.
+The starter lets everyone follow posts and comments. For private posts, you need to decide both [who can read the post](/integrations/server#row-level-read-access) and [who can follow changes](/guide/live-views#authorizing-subscriptions). Void handles subscriptions on a separate route. The `onSubscribe` hook above runs your `live.authorize` check on that route and refuses all subscriptions if you haven't defined a policy. Only enable `allowAnonymousControl` on public streams.
 
 Add one route for fate RPC requests:
 
@@ -174,7 +174,7 @@ export const { GET, POST } = defineVoidFateLiveRoute(fateStream);
 
 ### Publishing outside a fate route
 
-In a webhook or background job, use `createVoidFatePublisher` with the same stream as the live route. Await each publish to handle failures. If your runtime supplies an explicit environment, pass `fateStream.withEnv(env)`.
+Let's say a background job updates the number of likes on a post. How do we tell everyone looking at that post? Pass the same stream you used for the live route to `createVoidFatePublisher`.
 
 ```ts
 import { createVoidFatePublisher } from 'void-fate/server';
@@ -187,7 +187,9 @@ export async function notifyPostChanged(id: string) {
 }
 ```
 
-Keep using `live` from `createVoidFateLive()` in mutations. The route waits for pending publishes and preserves the mutation result if a publish fails. Calling `live` outside a route or `withContext` drops the update and logs an error once per instance.
+Await `publisher.update` so you can handle a failed notification in the job. If your runtime passes you an environment, use `createVoidFatePublisher(fateStream.withEnv(env))`.
+
+In a mutation, keep using `live` from `createVoidFateLive()`. The route waits for the notifications and still returns the mutation result if one fails. Calling `live` outside a route or `withContext` drops the update and logs an error once per instance.
 
 ## Layout
 
@@ -246,11 +248,11 @@ const fate = computed(() =>
 signed-in user changes. Browser requests include credentials when a `userId` is
 present.
 
-In React, put the page's `Suspense` boundary inside `VoidFateClient`. This lets React commit an account change and disconnect the previous user's live stream and mutation queue while the new page loads. If the boundary wraps the provider, React can keep the previous session active until the new page is ready. When the boundary must wrap the provider, key that boundary by account.
+Try switching accounts while the next page is loading. With `Suspense` inside `VoidFateClient`, React can disconnect the previous user's live stream and stop sending their queued mutations right away. If you put `Suspense` around the provider, the previous session can stay active until the page loads. In that case, give the boundary a React `key` for each account.
 
 ## Client State
 
-Pass your [client schema and mutations](/guide/client-state) to `VoidFateClient` to make client-only data like drafts available before the first read. Define them outside the component so their identities stay stable. Changing either creates a new client.
+If you keep a draft of a comment in [client state](/guide/client-state), pass your schema and mutations to `VoidFateClient` so you can read the draft on the first render. Define both outside the component. Changing either creates a new client.
 
 ```tsx
 <VoidFateClient clientSchema={schema} clientMutations={defineMutations} persistence userId={userId}>
@@ -258,7 +260,7 @@ Pass your [client schema and mutations](/guide/client-state) to `VoidFateClient`
 </VoidFateClient>
 ```
 
-The schema is part of the hydration scope. Pass the same `clientSchema` to `prefetch` and `prefetchPage`, even when the loader only requests server data. Include `clientMutations` if the loader uses them.
+Even if the loader only fetches the post, pass the same `clientSchema` to `prefetch` and `prefetchPage`. The browser uses the schema to decide whether it can read the data the server sent. Include `clientMutations` if the loader calls them.
 
 ```ts
 const result = await prefetchPage(c, (fate) => fate.request(request), { clientSchema: schema });
@@ -268,11 +270,11 @@ Use [`ClientOf` and `ClientRegistration`](/guide/client-state#typed-mutation-hel
 
 ## Persistence
 
-[Persistence](/guide/persistence) keeps loaded data across page reloads and queues mutations while a user is offline. Queuing server mutations requires a table for mutation receipts and the server's idempotency store.
+With [persistence](/guide/persistence), you can reload a page and keep the comment you were writing. You can also submit the comment offline and send it when you're back online. For the second part, you'll need to [save a receipt on the server](#receipts-table) so you can retry the same comment without creating it twice.
 
 ### Client
 
-Pass `persistence` to `VoidFateClient`:
+Pass `persistence` to `VoidFateClient` in React. In Vue, create the IndexedDB storage when you create the client.
 
 ::: code-group
 
@@ -323,11 +325,11 @@ onUnmounted(() => fate.value.persistence?.dispose());
 
 :::
 
-The client saves data in IndexedDB for the signed-in user, under the key `void-fate:user:<userId>`. Nothing is saved without a `userId` or during server rendering. When the [layout](#layout) commits a user change, the previous session stops delivering mutations. That user's saved data and queued mutations stay on the device for their next sign-in.
+Sign in, open a post and reload the page. The browser saves the data in IndexedDB under `void-fate:user:<userId>`. Nothing is saved during server rendering or without a `userId`. When you switch accounts in the [layout](#layout), fate stops sending the previous user's mutations and keeps them on the device until that user signs in again.
 
-To keep drafts and cached reads on disk while sending all server mutations immediately, pass `durableMutations={[]}`. This requires no receipts table. To queue only certain mutations, list their generated names, such as `durableMutations={['post.like']}`. In Vue, set the same option on `createFateClient`. Omitting the list keeps all server mutations eligible for persistence.
+By default, fate queues all server mutations. If you're only saving drafts and cached posts, pass `durableMutations={[]}` to send every mutation immediately. You can skip the receipts table in that case. To queue just likes, pass `durableMutations={['post.like']}`. In Vue, set `durableMutations` on `createFateClient`.
 
-To change the defaults, pass options instead of `true`. They are the same as for [`createPersistence`](/guide/persistence#client-setup), plus `name` for the IndexedDB database and an optional `key`:
+To keep posts for three days, pass an object to `persistence`. You can use the [`createPersistence` options](/guide/persistence#client-setup), choose a `name` for the IndexedDB database and set your own `key`.
 
 ```tsx
 <VoidFateClient
@@ -339,7 +341,7 @@ To change the defaults, pass options instead of `true`. They are the same as for
 </VoidFateClient>
 ```
 
-Use [`filter`](/guide/persistence#filtering-server-records) to keep selected server record types in memory. Define the function outside the component so renders reuse the same client.
+You can also [choose which types to save](/guide/persistence#filtering-server-records). For example, we can keep private messages off disk. Define `filter` outside the component so each render reuses the same client.
 
 ```tsx
 import type { ServerTypeName } from '@nkzw/fate';
@@ -357,7 +359,7 @@ function App({ children, userId }: { children: React.ReactNode; userId: string }
 
 ### Receipts Table
 
-Durable mutations need a table for their receipts. Re-export it from your schema for your database:
+If a comment is saved but the response never reaches the browser, fate will try to post it again. The receipt lets the server return the comment it already saved. Re-export the table for your database from your schema.
 
 ::: code-group
 
@@ -382,7 +384,7 @@ Then run `vp exec void db generate`, and review and commit the migration.
 
 ### Server
 
-Once persistence is on, the client sends mutations durably, and a server without an idempotency store rejects them. Add `createVoidMutationIdempotency` to your fate server:
+Add `createVoidMutationIdempotency` to your fate server before you start queuing mutations in the browser. A server without a receipt store rejects queued mutations.
 
 ```ts
 // src/fate/server.ts
@@ -402,15 +404,15 @@ export const fateServer = createFateServer({
 });
 ```
 
-`scope` must return exactly the client's persistence key for the signed-in user. If you pass a custom `key` to `VoidFateClient`, return the same value here. The server rejects mutations from any other scope.
+For example, if the user ID is `42`, both the browser and `scope` should use `void-fate:user:42`. If you pass your own `key` to `VoidFateClient`, build the same key on the server from the signed-in user's session. The server rejects queued mutations for a different account.
 
 `createVoidMutationIdempotency` uses SHA-256 for new receipt fingerprints by default. To use HMAC-SHA-256, pass [`receiptKeys`](/guide/persistence#receipt-fingerprints) alongside `db`, `scope` and `table`. The same option works with all three databases.
 
 ### PostgreSQL and MySQL
 
-On PostgreSQL and MySQL, each durable mutation runs in a database transaction with its receipt. A retry waits for the first attempt to finish and then returns its saved result, and a mutation that throws leaves no changes behind.
+On PostgreSQL and MySQL the new comment and its receipt are saved in the same transaction. If the resolver throws, neither is saved. If the browser sends the same comment again while the first request is still running, the second request waits and gets the original result.
 
-The resolver's `ctx.db` is that transaction. Resolvers must write through `ctx.db`, not the `db` imported from `void/db`. When you read results through the Drizzle source adapter, give it the context's database so it sees the mutation's writes:
+Use `ctx.db` for writes in your resolver. That's the database connection for this transaction. Importing `db` from `void/db` in the resolver would write outside it. Give the Drizzle adapter the same connection so it can read the comment you just created.
 
 ```ts
 const source = createDrizzleSourceAdapter<AppContext>({
@@ -426,13 +428,13 @@ On MySQL, persistence keys can be up to 512 characters.
 
 ### D1
 
-D1 cannot hold a transaction open while a resolver runs. Instead, the store claims the mutation, runs the resolver, and then saves its receipt. A retry that arrives while the first attempt is still running gets an error, and the client tries again later.
+On D1, the comment can be saved before its receipt. D1 can't keep a transaction open while your resolver runs, so fate reserves the mutation ID first. If a second request comes in while the first is running, the client gets an error and tries again later.
 
-If a request stops after the resolver ran but before the receipt was saved, a retry 30 seconds later runs the resolver again. On D1, a durable mutation must be safe to run twice. Setting a field, deleting a record, or inserting a record with a client-generated ID are safe. Adding to a count, appending without an ID, or sending a message are not. Adjust the delay with `claimTimeout`.
+If the first request stopped after saving the comment, a retry can run the resolver again after 30 seconds. You can change that delay with `claimTimeout`. **Make sure running the mutation twice has the same effect as running it once.** For example, give the comment a unique ID on the client and use it to recognize a retry. Setting a field or deleting a record also works. Incrementing a counter or appending another comment without checking the ID can repeat the change.
 
 ### Skipping Persistence
 
-Writes outside your database aren't part of the receipt, so a retry can repeat them. Pass `persist: false` for mutations that upload to Void storage, write to KV or Durable Objects, call other services, or, on D1, aren't safe to repeat:
+If `post.like` increments a counter on D1, you can skip the queue for that call. Use the same option when retrying could repeat an upload, a write to KV or Durable Objects, or a call to another service. Those changes aren't part of the database transaction.
 
 ```tsx
 await fate.mutations.post.like({
@@ -463,7 +465,9 @@ export default defineScheduled(() =>
 
 ## Server Rendering
 
-Prefetch a page's data in its loader with `prefetch`. It creates a fresh fate client for the request, runs your callback, and returns a `snapshot` of everything it loaded along with the callback's return value:
+Let's render a post at `/post/7`. We'd like the first page to include the title and content, and to return a 404 if the post doesn't exist.
+
+In the page loader, `prefetch` creates a new fate client for this request. We get back the value we return from the callback and a `snapshot` of the data we loaded. We can use the value to choose the HTTP status and pass the snapshot to the page.
 
 ```ts
 // pages/post/[id].server.ts
@@ -490,13 +494,13 @@ export const loader = defineHandler(async (c) => {
 });
 ```
 
-A root requested by ID returns a ref even when the record doesn't exist, and reading that ref throws a `NOT_FOUND` error. `orMissing` runs a read and returns `null` for missing records instead. Other errors are rethrown.
+Why read the post in the loader? `fate.request` gives us a ref for post `7` even if it doesn't exist. Reading that ref would throw `NOT_FOUND`. `orMissing` turns that error into `null` so we can return a 404. Other errors still throw.
 
 Server rendering calls your fate server directly, so `prefetch` uses the request's session. If your fate server's context reads request headers, pass them as `headers` in the second argument.
 
 ### Pages
 
-`FatePage` renders a page from the loader's snapshot on a full page load, and from the browser's own data on client navigations:
+Now let's display the post. If you reload `/post/7`, `FatePage` uses the data we just loaded on the server. If you click a link to the post in the feed, it uses the browser's cache.
 
 ```tsx
 // pages/post/[id].tsx
@@ -526,7 +530,7 @@ export default function PostPage({ id, snapshot, status }: Props) {
 }
 ```
 
-Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
+Pass the mode from `FatePage` to `useRequest`. Here's what you'll see for each `status`.
 
 | Status        | Renders                                                                                                                                    |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -535,17 +539,19 @@ Pass the request mode to `useRequest`. `FatePage` renders depending on `status`:
 | `missing`     | `missing`.                                                                                                                                 |
 | `unavailable` | `unavailable`.                                                                                                                             |
 
-A snapshot that arrives with a client navigation may be older than the browser's data, for example after a mutation, so `FatePage` doesn't use it: client navigations fetch in the browser, and the loader's `prefetch` is wasted work there. If the page reads a missing record, `FatePage` shows `missing`, and other errors reach your app's error boundary.
+Let's say you liked the post just before opening it. The loader might still have the old count. On a client navigation, `FatePage` ignores the loader's snapshot and fetches the post in the browser. [`prefetchPage`](#prefetching-client-navigations) lets us skip the extra work on the server.
 
-Pass `available={false}` to show `unavailable` for any status, for example while signed out.
+If the record is missing, you'll see `missing`. Other errors go to your error boundary. You can also pass `available={false}` to show `unavailable` regardless of the status, for example while signed out.
 
-`preview` is usually drawn from data already in the cache, such as the post's card from a list. If it suspends, `FatePage` shows `fallback`, or the nearest `Suspense` boundary when you don't pass one. `FatePage` never draws its own loading UI.
+For `preview`, we can reuse the post card from the feed. If the preview itself suspends, `FatePage` shows your `fallback` or lets the nearest `Suspense` boundary handle it.
 
-`navigated` pages require `record`, which identifies the record the page shows. When it changes, the page starts fresh. Moving from one post to another shows the preview again and clears an earlier `missing` state. While `record` stays the same, the page keeps its state and its request mode, even when a refresh or an action brings a new snapshot or changes the status between `found` and `navigated`. The new snapshot isn't used, and the page keeps showing the browser's data. Pass `record` on `found` pages too: without it, `FatePage` identifies the page by its snapshot, so each new snapshot starts the page fresh.
+Pass the post's ID as `record`. When you go from `/post/7` to `/post/8`, you get a new preview even if the previous post was missing. If you stay on post `7`, the page keeps its state, request mode and browser data through refreshes and actions, even when `status` changes between `found` and `navigated`.
+
+`record` is required for `navigated` pages. Pass it for `found` pages too. Otherwise a new snapshot gives you a fresh page each time.
 
 ### Prefetching client navigations
 
-For React pages that read from fate in the browser, use `prefetchPage` in the loader. It runs the same callback as `prefetch` on a full load and returns `null` for a client navigation or link prefetch. Keep any authorization checks outside the callback.
+We can start loading the post as soon as someone hovers over its link. First, replace `prefetch` with `prefetchPage` in the React page's loader. On a full page load, it runs the same callback. For a link prefetch or a visit from another page, it returns `null` and leaves the request to the browser. Keep permissions checks outside the callback.
 
 ```ts
 // pages/post/[id].server.ts
@@ -572,7 +578,7 @@ export const loader = defineHandler(async (c) => {
 });
 ```
 
-Use the same request in the page's `prefetch` export and in `usePageRequest`. The React Vite plugin supplies `context.fate` when you set `transport: 'void'`. Mount one `VoidFateClient` above the pages in your router.
+Now use `postRequest` in both the page's `prefetch` function and `usePageRequest`. The React Vite plugin gives us `context.fate` when we set `transport: 'void'`. Mount one `VoidFateClient` above the pages in your router.
 
 ```tsx
 // pages/post/[id].tsx
@@ -612,25 +618,46 @@ export default function PostPage(props: Props) {
 }
 ```
 
-Set `requestMode` on `VoidFateClient` to choose a [default request mode](/guide/requests#request-modes), for example by passing `{ staleAfter: 60_000 }`. Equivalent inline values keep the same client. Changing the policy creates a new client.
+Back in the list of posts, let's tell Void to start loading a post when we hover over its link.
 
-`usePageRequest` inherits the nearest `FatePage` mode and uses the client default outside a page. Pass `{ mode }` to override the inherited mode. During a Void prefetch visit, the hook shares the visit's revalidation unless the effective mode is `network-only`. Plain `useRequest` uses the client default unless you pass a mode.
+```tsx
+import { Link } from '@void/react';
 
-If your app already owns a fate client, pass it to `<VoidFateClient client={client}>`. This registers that same instance with the router. Your app remains responsible for connecting persistence and closing live subscriptions. Change the provider’s React `key` when the account changes so private local state stays with its owner. Without the react-fate Vite plugin, set `prefetch.context` to `'void-fate/prefetch-context'` in the Void React plugin.
+const PostLink = () => (
+  <Link href="/post/7" prefetch="hover">
+    Read post #7
+  </Link>
+);
+```
 
-When Void releases a prefetch, fate cancels pending requests that the page did not use. A request shared with a page keeps running.
+Open the network tab, hover over the link and click it. You should see a single request for the post. `usePageRequest` can reuse the request even if it's still loading. The client, selected fields, variables and `persist.maxAge` need to match. If you only loaded part of the post, the page can still refresh it.
 
-A new prefetch normally makes a network request. To reuse a recent result, pass `{ mode: { staleAfter: 30_000 } }` as the third argument to `context.fate.request`. Each visit checks the age on its first read. If the data needs refreshing, the prefetch waits for the refresh while `usePageRequest` can display cached data.
+The optional `clientProps` lets Void skip the page loader on a visit. Leave it out if you need a server redirect, a permission check or more data from the loader. Always enforce permissions on the fate server.
 
-The optional `clientProps` export lets Void skip the page loader on a visit. Omit it when you need a server redirect, permissions check or other loader data. Always enforce permissions in the fate server.
+#### How often should we refresh the post?
 
-The browser shares pending and completed requests for the same client, selection, variables and `persist.maxAge` during the visit. A partial prefetch still lets the page revalidate. Void releases the prefetched data when it discards the prefetch, and mounted readers keep their own data alive.
+By default, a new prefetch makes a network request. To reuse a post you've fetched in the last 30 seconds, change the page's `prefetch` function to pass a third argument.
+
+```tsx
+export const prefetch: PagePrefetch<'/post/[id]'> = ({ context, params, signal }) =>
+  context.fate.request(signal, postRequest(params.id), { mode: { staleAfter: 30_000 } });
+```
+
+fate checks the age on the first read of each visit. If the post needs an update, the prefetch waits for it. `usePageRequest` can show the cached post in the meantime. When Void discards the prefetch, fate releases its data and cancels unused requests. A page that's already using the request keeps it alive.
+
+`usePageRequest` uses the mode from the closest `FatePage`, or the client default outside a page. Pass `{ mode }` to override it. With `network-only`, the page makes its own request. Plain `useRequest` uses the client default unless you pass a mode.
+
+To set the [default request mode](/guide/requests#request-modes) for the app, set the `requestMode` prop on `VoidFateClient` to `{ staleAfter: 60_000 }`. Changing the interval creates a new client. Passing the same interval on each render keeps the existing client.
+
+#### Using your own client
+
+If you already have a fate client, pass it to `<VoidFateClient client={client}>` to register it with the router. Your app connects persistence and closes live subscriptions. Change the provider's React `key` when the account changes so private state stays with its owner. If you don't use the react-fate Vite plugin, set `prefetch.context` to `'void-fate/prefetch-context'` in the Void React plugin.
 
 ### Hydration
 
-On a full page load, the page's snapshot takes precedence over data `VoidFateClient` restored from disk, which is older. The snapshot replaces restored fields, lists and requests, and keeps anything the browser fetched, wrote or mutated since the page loaded.
+If you saved a post yesterday and reload the page today, `FatePage` uses the server's copy of the post, lists and requests in place of the older data on disk. It keeps any edits or updates that arrived in the browser since the page loaded.
 
-`FatePage` hydrates the snapshot with `FateHydrate`, which you can also use on its own for a part of your tree that reads a snapshot. `FateHydrate` doesn't pick a request mode: requests inside it read the snapshot on a full page load, and on client navigations it leaves the client as it is. Prefer `FatePage`, which passes its children the right mode for each case.
+`FatePage` uses `FateHydrate` internally. You can use `FateHydrate` on its own to load a snapshot for part of your component tree. It uses the snapshot on the initial page load and leaves the client alone on later navigations. Use `FatePage` if you also want it to pick the request mode for you.
 
 ### Security
 
@@ -676,11 +703,11 @@ Make sure your route filenames match the paths passed to the client.
 
 ## Live Transport
 
-Void distributes live updates across requests and connected clients. It tracks a cursor per topic without storing event history.
+If you leave a tab open on a post and come back later, how does fate know whether to reload the comments? Void keeps track of the last update for each topic, like the comments on post `7`. It can tell whether you missed an update without saving every event.
 
 Void owns the stream, so native `live.session` settings do not apply. For private streams, identify the connection owner and [authorize each subscription](#routes). On Void versions with `revoke`, call `await fateStream.revoke(topic, owner)` to end that owner's subscriptions to a particular topic across tabs. This leaves other topics active. Enforce session lifetime in the Void transport.
 
-Pass `eventSource` to `VoidFateClient` or the generated `createFateClient` to supply your own `EventSource` constructor. Keep the constructor stable across renders. Use `releaseHiddenAfter` to change how long Void keeps a hidden tab's stream open. The default is 60,000 milliseconds. Pass `0` to release it immediately or `false` to keep it open.
+By default, Void keeps a hidden tab's stream open for one minute. Set `releaseHiddenAfter` in milliseconds on `VoidFateClient` or the generated `createFateClient`. Pass `0` to close it right away or `false` to keep it open. If you supply your own `EventSource` constructor with `eventSource`, reuse it across renders.
 
 Pass `onLiveStatus` to either client to show one reconnect message for all live views. The callback starts with the first subscription. Replacing it on a React render keeps the same client and stream.
 
@@ -694,7 +721,7 @@ Pass `onLiveStatus` to either client to show one reconnect message for all live 
 
 The shared stream reports `connecting`, `open`, `retrying`, `paused` while waiting for a hidden tab, and `closed` when the last subscription ends or the client closes. `retryAt` is a timestamp in milliseconds. See [Void’s connection status guide](https://void.cloud/guide/live#connection-status).
 
-An open stream can still have individual topics retrying or refused. When a subscription resumes, fate uses Void's per-topic `onStatus` callback to refresh the record or loaded list window if Void reports missed events. With an older server that cannot compare topic cursors, the client requests a refresh on every successful resubscription.
+An open connection doesn't mean every subscription is ready. When you reconnect, fate checks the status of each topic through Void's `onStatus` callback. If you missed a comment, fate refreshes the pages of comments you've loaded. If the post changed, it refreshes the post. Older servers that can't compare topic cursors trigger a refresh every time you resubscribe.
 
 If the server revokes access, fate stops the affected subscription and reports `FORBIDDEN` through `onLiveError`. A list can keep receiving scoped updates if it loses access only to the shared broadcast topic.
 

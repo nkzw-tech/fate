@@ -52,7 +52,7 @@ export function App() {
 }
 ```
 
-The native transport sends cookies and the configured `headers` when it opens the stream. It calls your headers function again on reconnect. A custom `fetch` must support a streaming GET as well as JSON POST requests. If you supply an `eventSource` constructor, it handles stream authentication itself.
+If you sign in with a token, you can use the same `headers` function for requests and live updates. The native client sends cookies and your headers when it opens the stream, and calls the function again whenever it reconnects. If you provide your own `fetch`, make sure it supports streaming GET requests as well as JSON POST requests. A custom `eventSource` handles its own authentication.
 
 This example uses native HTTP. For a GraphQL server, see [GraphQL Live Views](/integrations/graphql#live-views).
 
@@ -77,13 +77,11 @@ export const fate = createFateServer<AppContext>({
 app.all('/fate/*', createHonoFateHandler(fate));
 ```
 
-If a client falls behind, fate closes its connection after 1,000 queued events. You can change the limit with `maxQueueSize`. Set `maxConnections` to limit simultaneous native streams per server instance. When full, the server refuses additional streams with HTTP 503. By default there is no connection limit.
+Once this is in place, components can switch from `useView` to `useLiveView` without changing their view definitions or return types.
 
-Each stream allows 250 active or pending subscriptions by default. Set `maxSubscriptions` to change this limit. If a stream is full, fate rejects only the new subscription with `BAD_REQUEST`. Existing subscriptions keep receiving updates. The native client reports the refusal through `onLiveError` and leaves the last data in the store.
+### Limiting live updates
 
-A native server runs up to 16 live event reads at once across all streams. Set `maxConcurrentReads` to match the capacity of your data source. Each stream can use up to two slots. A slot stays occupied until the read settles, even if the client disconnects. Configure timeouts on the underlying data source.
-
-Independent updates can arrive out of order. Updates to the same record or list stay in order. Nested selections may touch other records, so they run in stream order and can delay later updates. Heartbeats continue while reads are pending. These settings apply to native HTTP streams. Void manages its own live connections.
+Let's say we show 20 posts in a feed and use `useLiveView` for each one. That's 20 subscriptions sharing one connection. We can limit how many views one client subscribes to and how much work the server does for all connected clients.
 
 ```tsx
 export const fate = createFateServer<AppContext>({
@@ -99,17 +97,28 @@ export const fate = createFateServer<AppContext>({
 });
 ```
 
-Once this is in place, components can switch from `useView` to `useLiveView` without changing their view definitions or return types.
+These settings apply to the native HTTP server. Void manages its own connections.
+
+| Option               | Default                                             | What happens at the limit?                                                                                                                                      |
+| -------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxSubscriptions`   | 250 per connection, including pending subscriptions | The server refuses the new subscription with `BAD_REQUEST`. The client calls `onLiveError` and keeps the last data on screen. Other subscriptions keep working. |
+| `maxConnections`     | Unlimited                                           | This server instance returns HTTP 503 for new streams.                                                                                                          |
+| `maxQueueSize`       | 1,000 events per connection                         | The server disconnects a client that falls behind.                                                                                                              |
+| `maxConcurrentReads` | 16 across all connections                           | Further reads wait. Each connection can run up to two reads at once.                                                                                            |
+
+Set a timeout on your data source. A slow read still counts toward the limit until it finishes, even if the reader closes the tab.
+
+Two edits to the same post or list arrive in order. Updates to unrelated posts can arrive in either order. When a view also selects related records, fate processes those updates in order, which can delay later ones. The server keeps sending heartbeats while it waits.
 
 ## Native live connections
 
-Each native HTTP stream receives a fresh secret in its initial `ready` event. The client sends it in the body of each subscription request. The server rejects connection IDs in the stream URL. Keep live response bodies and control request bodies out of logs.
+When you open the feed, the native client waits for the server's `ready` event and sends the waiting subscriptions together in one POST. If the connection drops, it sends the active subscriptions again when it reconnects. If the batch is too large (HTTP 413), fate splits it into smaller batches. The server checks access for each subscription.
 
-The native client sends subscriptions waiting for the first `ready` event in one control POST. It batches active subscriptions again on reconnect. If the server rejects an oversized batch with HTTP 413, the client splits it and retries smaller batches. Each subscription still gets its own authorization decision.
+If you're writing your own client, use the secret from `ready` as the connection ID in each POST body. Each new stream gets a new secret. The server rejects connection IDs in the URL. Keep the stream contents and subscription request bodies out of your logs.
 
 ## Authorizing subscriptions
 
-Even when a viewer cannot read a row, a live event can reveal that it changed or that an ID left a list. Use `live.authorize` to decide who may receive those events. Passing a bare bus leaves access unrestricted. For a complete example covering comments, counts, writes and topics, see [private posts](/integrations/server#row-level-read-access).
+If a post is private, even a notification that someone deleted it can tell you something about the post. Passing just the event bus allows anyone to subscribe. Let's use `live.authorize` to let readers follow posts they can see and subscribe to their own threads.
 
 ```ts
 export const fate = createFateServer({
@@ -131,17 +140,19 @@ export const fate = createFateServer({
 });
 ```
 
-- `entity` carries a type and string ID. `canRead()` requests just the ID through the viewer's source.
-- `connection` carries the procedure and its arguments without pagination. For a nested list, `canRead()` checks its owner. Check any additional filters or list permissions yourself. Root lists have no owner, so `canRead()` returns false.
-- `global` covers broadcasts such as `live.connection('posts').invalidate()`. Authorize them separately from a specific list, including `live.connection('posts', {})`. A broadcast can reach every filter of that procedure. `canRead()` returns false.
+When you subscribe, fate passes the kind of update you requested to `authorize`.
 
-Only an explicit `true` grants access. Unknown topics and failed checks are refused. The built-in bus can deliver a scoped list without broadcasts. A custom native bus must implement `listenScopedConnection` for this case or fate refuses the subscription.
+- For a single post (`entity`), `topic` includes the type and ID as a string. Calling `canRead()` asks the viewer's source for just that ID.
+- For a list (`connection`), you get the procedure and its arguments without pagination. In our example we check that the threads belong to the signed-in user. For a nested list, `canRead()` only checks the owner. Check any additional permissions or filters yourself. Root lists have no owner, so `canRead()` returns `false`.
+- A broadcast (`global`) like `live.connection('posts').invalidate()` can reach every filtered list of posts. Give broadcasts their own access check, even if you've already allowed `live.connection('posts', {})`. `canRead()` returns `false` for broadcasts.
 
-fate checks subscriptions on registration and reconnect. Source checks are lazy and shared for the same record within one control request. Events incur no additional policy calls. Keep enforcing read access in your sources.
+Only `true` grants access. fate refuses unknown topics and failed checks. With the built-in bus, you can let someone follow a specific list without receiving broadcasts. A custom native bus needs `listenScopedConnection` to do this. Otherwise fate refuses that subscription.
+
+fate checks access when you subscribe and reconnect. It only looks up a record when you call `canRead()` and shares that lookup within a single POST. It doesn't run `authorize` for every event. Keep checking permissions in your sources, too. See the [private posts example](/integrations/server#row-level-read-access) for comments, counts and writes.
 
 ## Live session lifetime
 
-For private native HTTP streams, add `session` alongside `authorize`. Without `session`, the stream keeps using its opening context for subscriptions and event reads until the connection closes. A cookie expiring in the browser does not close an open stream.
+What if someone signs out in another tab? Expiring the browser cookie won't close an open stream. By default, fate keeps using the context from when the stream opened. For private native HTTP streams, add `session` alongside `authorize`.
 
 ```ts
 const fate = createFateServer({
@@ -168,15 +179,15 @@ const fate = createFateServer({
 });
 ```
 
-The application authenticates the request in `context`. The synchronous `session` callback returns `null` to refuse access or describes the authenticated session.
+Check who's signed in when you create the context. The `session` callback runs synchronously. Return `null` to refuse the connection, or tell fate how long it should stay open.
 
-- **`key`** identifies the session and its authorization scope on the server. Use a nonempty string that changes when the session, workspace or permissions change. A session ID works if it already distinguishes these scopes. fate never sends this key to the browser.
-- **`expiresAt`** is the absolute deadline in Unix milliseconds. A renewal takes effect on a new connection. A shorter deadline for the same key closes the old stream when fate learns of it.
-- **`signal`** is an optional `AbortSignal` from your application. Abort the signal supplied at connection time on sign-out or permission changes. In a deployment with multiple servers, notify each server holding affected streams. Without this notification, existing subscriptions can continue receiving records and metadata until expiry.
+- Use a `key` that changes when the user signs out, switches workspaces or loses access. A nonempty session ID works if it already distinguishes those cases. The key stays on the server.
+- Set `expiresAt` to the time the session ends in milliseconds since the Unix epoch. Renewing a session takes effect on the next connection. If fate learns of an earlier deadline for the same key, it closes the old stream.
+- To close the stream right away, pass an `AbortSignal` as `signal`. On sign-out or a change in permissions, abort the signal you passed when the connection opened. Notify every server with an open stream for that session. Otherwise, the user can keep receiving data and notifications until the session expires.
 
-fate builds fresh context once per control POST and uses it for `authorize`. A missing or different session cannot change the stream's subscriptions. Event reads keep the opening context, so delivery adds no session lookup or policy call. Expiry and revocation close the stream and discard pending updates, including results of reads still in flight.
+For each subscription POST, fate creates a new context and checks that the session still matches. It uses that context for `authorize`. Reading a post for a live update still uses the original context, so there's no extra session lookup for each like or comment.
 
-The browser can reconnect with current credentials. A refused connection (HTTP 401) stops native EventSource retries. Closing a stream leaves cached data visible. Dispose the previous account's client when switching accounts.
+When the session expires or you revoke it, fate drops pending updates, even if the database is still loading a post. The browser can reconnect with its current credentials. HTTP 401 stops retries. Closing the stream leaves cached posts visible, so dispose of the previous account's client when switching accounts.
 
 This option applies to native HTTP. [Void](/integrations/void#live-transport) and [GraphQL](/integrations/graphql#live-views) manage their own subscriptions.
 
@@ -204,7 +215,9 @@ export function PostCard({ post: postRef }: { post: ViewRef<'Post'> }) {
 
 The hook returns the same tuple as `useListView`: items, `loadNext`, and `loadPrevious`. Live events append, prepend, insert, or delete edges from one connection without deleting the underlying records.
 
-By default, new items at an unloaded end of a list wait for pagination. If a live item has no cursor, fate resumes from the nearest available cursor. If the list has no cursor and can't load in that direction, fate shows the item immediately. Appending or prepending an item already on screen keeps it in place, including items added by a mutation.
+Let's say there are 20 comments and you've only loaded the first three. If someone adds a comment at the end, you'll see it when you load that page. If the comment is already on screen because you added it yourself, receiving the same item again keeps it in place.
+
+When a live item has no cursor, fate continues from the nearest cursor it has. If there's no cursor and you can't load another page in that direction, fate shows the item right away.
 
 For a chat or activity feed, use `append: 'visible'` to show new messages immediately.
 
@@ -310,9 +323,9 @@ live.update('Post', postId, { changed: ['commentCount', 'comments'] });
 
 ## Reconnecting
 
-After a disconnect, the default native SSE bus asks fate to refresh each active view once the server accepts its subscription again. fate reads the selected fields for a record or refreshes the loaded pages of a list. It does this even if the stream disconnected before the first event arrived.
+Let's say you loaded three pages of comments before losing your connection. Someone adds a comment while you're offline. When the native server accepts your subscriptions again, the default event bus asks fate to refresh those three pages and the fields you're reading on the post. This works even if you disconnected before the first update arrived.
 
-A refresh restores the current data. If you need every intermediate event, use a custom bus that replays events from `lastEventId`. Pass an `eventId` when emitting so fate can send the last received ID when it resubscribes.
+You'll see the latest comments. If you also need to know about every edit that happened while you were away, use a custom bus that replays events from `lastEventId`. Pass an `eventId` when you send each event so fate can tell the server where to resume.
 
 ```tsx
 live.update('Post', input.id, {
@@ -329,7 +342,7 @@ Custom buses can opt into the same refresh by setting `recoverOnReconnect: true`
 
 When a record is deleted, fate ends its live view subscription. The HTTP transport also ends the subscription when a refetch or live event returns `FORBIDDEN` or `NOT_FOUND` for that record. Subscribe again to watch a recreated record or regain live updates after access is restored.
 
-Native HTTP and GraphQL retry temporary connection failures while a view has readers. Retries share one timer per transport and back off with jitter up to 30 seconds. Removing the last reader cancels pending retries.
+As long as someone is still reading the view, native HTTP and GraphQL retry temporary connection failures. Each transport shares one timer across those retries. The wait increases up to 30 seconds and varies a little so clients don't all reconnect at once. Leaving the last view cancels pending retries.
 
 Native HTTP retries interrupted registrations on the same stream when possible, including a per-operation `UNAUTHORIZED`. A missing connection opens a fresh stream. If the server refuses the stream itself with HTTP 401, fate ends its subscriptions. Start a new subscription after signing in again.
 

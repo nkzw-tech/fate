@@ -18,7 +18,7 @@ vp create fate -- --template graphql
 
 Both templates include `src/fate/graphql.ts`, where you map your schema's queries and mutations to fate.
 
-In the full starter, set `CLIENT_DOMAIN` to your frontend origin. Hono owns credentialed CORS and applies CSRF checks to browser form submissions, including uploads. Keep [Yoga CORS](https://the-guild.dev/graphql/yoga-server/docs/features/cors) disabled when using this setup. If you add an origin, update the shared policy in `server/src/lib/origins.ts` and test both `/graphql` and `/graphql/stream`.
+If your app runs at `https://example.com`, set `CLIENT_DOMAIN=https://example.com` in the full-stack starter. Hono checks which sites can send requests with credentials and checks browser form submissions, including uploads, for CSRF. Leave [Yoga CORS](https://the-guild.dev/graphql/yoga-server/docs/features/cors) disabled so both routes use the same rules. When adding an origin in `server/src/lib/origins.ts`, test both `/graphql` and `/graphql/stream`.
 
 ## GraphQL Schema Shape
 
@@ -64,9 +64,9 @@ export const fateGraphQL = {
 
 The `schema` option accepts schema definition language (SDL) text or a `GraphQLSchema` object. Install `graphql` in the package that generates the client when using SDL.
 
-fate derives entity types, query arguments, and mutation inputs and results from the schema. Use `field` when a fate root name differs from its GraphQL query field, for example `viewer: { field: 'currentUser' }`.
+What if your schema calls the signed-in user `currentUser`? Set `viewer: { field: 'currentUser' }` under `roots`. Your components can keep using `viewer`. fate gets the types for records, query arguments, mutation inputs and results from your schema.
 
-TypeScript types disappear at build time. The generated client can still include type, field, argument and enum names from the schema, even for operations you haven't mapped. Generate from a public schema and enforce access on the server.
+Generate the client from a public schema. Although TypeScript removes the types when you build the app, names of types, fields, arguments and enum values can still appear in the JavaScript you send to the browser. Leaving a query out of `roots` doesn't make it private. Check access on the server.
 
 You can also define a mapping manually with [data views](/integrations/server#data-views) and a `Root` export.
 
@@ -241,7 +241,9 @@ const fate = createFateClient({
 
 Reads still share one HTTP request. Each read is wrapped in its own labeled `@defer` fragment and resolves when that operation's complete result arrives. Separate requests under separate Suspense boundaries can render independently, while one request continues to wait for all the data it declares.
 
-The transport negotiates `multipart/mixed;incrementalSpec=v0.2` and also accepts complete JSON responses. Mutations continue to use ordinary JSON responses. Streaming is disabled by default; enable it only after configuring your server and verifying that your proxy forwards response chunks promptly. If a multipart response omits the `incrementalSpec` parameter, the transport retries the read-only batch once as an ordinary query before delivering any results. An explicitly unsupported protocol version or an invalid stream still produces an error.
+Try calling `useRequest` in two components, one for the posts and one for the current user. Wrap each in its own `Suspense` boundary. If the posts take longer, you'll see the user first. Make sure your proxy forwards each part of the response as it arrives. Streaming is off by default.
+
+fate requests `multipart/mixed;incrementalSpec=v0.2` and also accepts a complete JSON response. Mutations still use JSON. If the server leaves `incrementalSpec` off a multipart response, fate retries the reads once as an ordinary query before showing any results. An unsupported version or an invalid stream raises an error.
 
 With GraphQL Yoga, install `@graphql-yoga/plugin-defer-stream` and add `useDeferStream()` to the server's plugins. Keep client timeouts and error boundaries in place: completed reads remain available if another operation fails or the connection ends, while unfinished reads reject. Canceling one read keeps the connection alive for its siblings; the connection is released when no reads still need it.
 
@@ -339,7 +341,7 @@ const { posts, viewer } = useRequest({
 });
 ```
 
-Pass root arguments on the request and field arguments in the view.
+Let's load the first ten posts with three comments each. The number of posts goes on the request. The number of comments goes on `comments` in the view.
 
 ```tsx
 const PostWithCommentsView = view<Post>()({
@@ -448,13 +450,15 @@ const fate = createFateClient({
 
 Your server must implement these subscription fields. See the [GraphQL subscription example](https://github.com/nkzw-tech/fate/blob/main/example/server-graphql/src/graphql/live.tsx) for their event shapes and resolvers. For servers without these subscriptions, set `live: false`.
 
-After an interruption, fate reopens one shared stream and resubscribes active views. As each registration succeeds, fate refreshes the selected record or the loaded pages of the list. Updates arriving during that refresh are applied after the snapshot. This restores current data without replaying every missed event.
+If you lose your connection while reading a post, fate opens one new stream for all the views you're using. As each subscription resumes, fate fetches the post or the pages of comments you've loaded. It applies updates that arrive during the fetch afterward. You get the current comments without having to replay every edit.
 
-A subscription that completes with readers still mounted will reconnect. To end a subscription permanently, return a GraphQL error with an `extensions.code` such as `FORBIDDEN` or `NOT_FOUND` before completing it.
+If you complete a subscription while the component is still mounted, fate tries to reconnect. To stop updates permanently, send a GraphQL error with `extensions.code` set to `FORBIDDEN` or `NOT_FOUND` before completing the subscription.
 
-Your GraphQL server owns subscription lifetimes. The native `live.session` option does not apply. If a subscription captures a viewer at connection time, end it when that session expires or the viewer loses access.
+### Who can follow a post?
 
-The starter treats topic metadata as public. It reads each changed row with the subscriber's context. Publish IDs and changed paths. For private topics, check access before subscribing to each entity or list, including deletions and invalidations. Keep private values out of cursors and shared event errors.
+The GraphQL server decides how long each subscription stays open. If you check the viewer when they connect, end their subscription when the session expires or they lose access. The native `live.session` option doesn't apply here.
+
+The starter assumes everyone can know which posts changed. It publishes IDs and the names of changed fields, then loads each post with the subscriber's permissions. For private posts, check access before subscribing to a post or list, too. Even a deletion or an instruction to refresh a list can reveal information. Keep private values out of cursors and shared error messages.
 
 For a list with several entity types, fate subscribes to membership events with an empty `select`. Return an event with `type: 'invalidate'` when membership changes. fate reruns the list query with the original arguments and view selection.
 

@@ -1,21 +1,23 @@
 # Devtools
 
-_fate_ comes with devtools that show what your client is doing while you build your app. They run as a panel in [Vite DevTools](https://devtools.vite.dev/), next to the other tools for your app.
+Why does opening a post send another request when we just loaded the feed? You can inspect the post and see which fields you've already loaded in the fate panel in [Vite DevTools](https://devtools.vite.dev/).
 
 <p align="center">
   <img alt="The fate devtools panel in Vite DevTools" src="/public/devtools.png#gh-light-mode-only" width="100%">
   <img alt="The fate devtools panel in Vite DevTools" src="/public/devtools-dark.png#gh-dark-mode-only" width="100%">
 </p>
 
-The panel shows:
+## Following a request
 
-- **Cache:** every normalized record, grouped by type. For each record you can see the fields fate has loaded, which fields are stale, which lists contain it, and which records refer to it. Click a reference to jump to that record.
-- **Requests:** the requests your screens keep alive, their roots and arguments, the fields they select, and how many components are observing them.
-- **Network:** every call fate makes through its transport (`byId`, `list`, `query`, mutations, and live subscriptions), with timing, selections, arguments, and responses or errors.
-- **Lists:** connection and list state, including items, cursors, and pagination.
-- **Changes:** a log of cache writes, including invalidations and optimistic updates.
+Open the feed in your app and select **Requests**. Find the request for `posts`. You can see its arguments, the fields you selected and how many components are using the request.
 
-From the panel you can invalidate or remove a record, log a record to the browser console (as `$fate`), and run garbage collection.
+Let's say `PostView` selects `title`, but the detail page also displays `content`.
+
+1. Open **Cache** and find a `Post` by its ID. Check whether `content` is missing or marked stale. You can also follow a reference to the author or see which lists contain this post.
+2. Open the post in your app. In **Network**, look at the fields fate requested, how long it took and what the server returned. You'll also see mutations, subscriptions and any errors.
+3. Go back to **Cache**. You should now see `content` on the same post. You can log the record to the browser console as `$fate`, invalidate it or remove it to try the request again.
+
+To follow an optimistic update, click “Like” and open **Changes**. To see which posts you loaded when you clicked “Load more”, open **Lists** and check the items and cursors. You can also run garbage collection from the panel.
 
 ## Installation
 
@@ -110,6 +112,6 @@ The first time you open Vite DevTools in a browser, it asks you to authorize tha
 
 ## How It Works
 
-The devtools don't change how _fate_ behaves. When you connect a client, the devtools wrap its transport to record network activity and listen to cache changes. The page then sends snapshots to the panel over a [`BroadcastChannel`](https://developer.mozilla.org/en-US/docs/Web/API/BroadcastChannel). Snapshots are only sent while a panel is open. When you disconnect, the client's original transport is restored.
+Open the app and the panel in separate tabs on the same origin. You'll see the same updates as you would in the Vite DevTools dock. Use the picker in the toolbar to switch between open pages and clients.
 
-Because the panel and your app talk over a `BroadcastChannel`, the panel works anywhere on the same origin: in the Vite DevTools dock, in a separate tab, or in a popup. When more than one page or client is connected, use the picker in the panel's toolbar to switch between them.
+When you connect a client, the devtools listen for cache changes and wrap the transport to record network activity. They send updates over a [`BroadcastChannel`](https://developer.mozilla.org/en-US/docs/Web/API/BroadcastChannel) only while a panel is open. Disconnecting restores the original transport.

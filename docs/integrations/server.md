@@ -113,7 +113,7 @@ export const Root = {
 
 Use `list(...)` for a list resolver and a plain data view for a standard query. In the native protocol, the root key is the operation name used by the client. In the tRPC adapter, `procedure` can point that root at a specific router procedure.
 
-A cursor without a page size (`after` or `before`) requests 20 items by default, including on nested Prisma and Drizzle lists. The adapter reads one additional row to determine whether another page exists.
+If you pass `after` or `before` without a page size, fate requests 20 items. This works for nested Prisma and Drizzle lists, too. The adapter reads one more row to find out if there's another page.
 
 Each `list(...)` can have its own ordering. For example, the feed can show newest posts first while comments use oldest first. Without `orderBy`, fate sorts by `id asc`. It also adds `id asc` as a tie-breaker when your ordering doesn't include `id`. Use an array when ordering by several fields.
 
@@ -170,7 +170,7 @@ Live membership events refresh mixed lists through the same scoped query. This a
 
 ### Custom lists on a record
 
-A viewer's open threads belong on the viewer. Use `queryByOwner` when an ordinary relation cannot express the membership or ordering. The client can request `viewer.threads` without knowing the viewer's ID.
+Let's say anyone can look up a user's profile, but only you can see your open threads. We'd like to request `viewer.threads` without looking up our own user ID first. Use `queryByOwner` when you need to decide which items belong in a list or how to sort them yourself.
 
 ```tsx
 import { dataView, list } from '@nkzw/fate/server';
@@ -199,9 +199,13 @@ export const userDataView = dataView<User>('User')({
 });
 ```
 
-fate calls the query once per selected field in a source plan, with distinct string `ownerIds`, the field's `args`, and the same pagination window for each owner. Return a map of owner IDs to entries in display order. Apply `take` **per owner**, including the extra entry for pagination. An omitted owner gets an empty list. For a list spanning several owners, batch the membership lookup across the authorized IDs. fate batches the visible members by type across owners using the registered sources. Provide `byIds` when writing a custom source to avoid individual reads.
+In this example, `ownerIds` contains the IDs of the users whose threads we're loading. We only look up threads for the signed-in user. Anyone we leave out of the map gets an empty list.
 
-Forward the full resolver input so the viewer query receives pagination arguments and field errors. Subsequent pages and live refreshes read the owner by ID, so enforce access in `queryByOwner` on every read. Register a by-ID procedure for the owner when using tRPC.
+fate calls `queryByOwner` once for each selected list field with the distinct IDs as strings, the field's `args` and the same pagination arguments for each user. If you can read several users' lists, fetch them together and return the entries for each user in display order. Apply `take` **to each user**, including the extra row that tells fate whether there's another page.
+
+fate groups the visible entries by type and loads them through the registered sources. Implement `byIds` on a custom source to load several threads at once.
+
+Now we can define `viewer`. Pass the entire `input` along so the source gets the pagination arguments and can handle field errors.
 
 ```tsx
 import type { SourceInput } from '@nkzw/fate/server';
@@ -213,7 +217,9 @@ const viewer = {
 };
 ```
 
-Publish changes with `live.connection('User.threads', { id: userId }).invalidate()`. Even an edge event refreshes the list through the subscriber's query. [Authorize the scoped topic](/guide/live-views#authorizing-subscriptions) separately from broadcasts. The generated transport marks the list as mixed automatically. For a hand-written transport, include `mixedLists: ['User.threads']`.
+When you load the next page or refresh the list, fate looks up the user by ID. Check access in `queryByOwner` every time. With tRPC, register a by-ID procedure for the user.
+
+When someone closes a thread, call `live.connection('User.threads', { id: userId }).invalidate()`. Even if you publish a change to a single list item, fate runs the subscriber's query again. [Check access to this user's threads](/guide/live-views#authorizing-subscriptions) separately from broadcasts. The generated transport knows this is a mixed list. If you wrote your own transport, include `mixedLists: ['User.threads']`.
 
 ### References between custom sources
 
@@ -240,17 +246,23 @@ registry.set(users, {
 });
 ```
 
-For a row like `{ id: 'p1', author: { id: 'u1' } }`, use `author: reference(user)`. If the post already includes the user data, keep using `author: user`. For a list of related records, see [custom lists on a record](#custom-lists-on-a-record).
+If three posts have the same `authorId`, fate only asks the user API for that ID once for this page. The post source can use `plan.root.selectedFields` to find the columns it needs, including `authorId`. The user source gets its own selection and arguments. fate groups IDs at each level as you follow more references.
 
-Register exactly one source with the referenced view and a `byIds` handler in the same registry. Return rows with an `id` in any order. Enforce access in the handler and omit records the viewer can't read. A missing key or omitted row resolves to `null`. Even a selection of just `author.id` goes through the handler. Declaring a reference alone doesn't expose the user as a top-level by-ID or live operation.
+What if your API returns a different shape?
 
-fate batches distinct IDs from the visible page at each level. A source that chooses columns can read `plan.root.selectedFields` for local fields like `authorId`. The user source receives its own selection and arguments. Forward the full resolver `input` so compatible reads can share rows within a read-only native request. Each selection still runs its own field checks.
+- For `{ id: 'p1', author: { id: 'u1' } }`, use `author: reference(user)`.
+- If the post already includes the author, use `author: user`.
+- For a list of records, see [custom lists on a record](#custom-lists-on-a-record).
 
-A server `memo` can select a field through a chain of references, such as `select: { author: { team: { name: true } } }`. Select a specific field, including `id` if that's all you need. Paths that mix references with embedded relations or lists aren't supported as memo dependencies.
+Register exactly one source for the referenced view in the same registry. Its `byIds` handler can return rows in any order as long as each has an `id`. Leave out users the viewer can't see. If the post has no author ID or the handler omits that user, `author` is `null`.
+
+Even a request for just `author.id` goes through the handler. Adding the reference doesn't expose a separate query or subscription for users. Pass the whole resolver `input` along so compatible reads in a native request without mutations can share rows. Each selection still gets its own access checks.
+
+A [memo](#data-view-resolvers) can follow several references. To show the author's team name, select `{ author: { team: { name: true } } }`. Select `id` if you only need the ID. You can't mix references with embedded relationships or lists along the same path in a memo.
 
 ### Batching reads by ID
 
-When several components read individual records, the native client can send their operations in one HTTP request. Prisma and Drizzle combine matching `byId` operations into one `byIds` lookup per source, selection and set of arguments. Drizzle splits large SQLite lookups to stay within D1’s [parameter limit](https://developers.cloudflare.com/d1/platform/limits/). Each operation receives its rows in the requested order and runs its own field checks. Requests containing a mutation skip this optimization.
+If two components request different users with the same `UserView`, the native client can send both requests together. Prisma and Drizzle can then look up both IDs in one query. This works when the source, selection and arguments match and the request contains no mutations. Each operation still checks field permissions and gets the rows in the order it requested. Drizzle splits large SQLite queries to stay within D1's [parameter limit](https://developers.cloudflare.com/d1/platform/limits/).
 
 Aliases on the same mixed-list member can also share a lookup when the source, selection, arguments and selected columns match. Each alias still runs its own field authorization and resolution. Dynamic selections with nested ORM filters run separately.
 
@@ -312,123 +324,6 @@ app.post('/fate', handler);
 app.all('/fate/live', handler);
 ```
 
-Native request batches and live control POSTs require `Content-Type: application/json`. The built-in client sets it automatically. A missing or unsupported media type returns HTTP 415 before fate reads the body. If your app uses cookies for authentication, restrict credentialed CORS to trusted origins and keep your [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) in place.
-
-By default, `createFateServer` accepts up to 1 MiB and 250 operations per POST, including native live control requests. Set `maxBodyBytes` and `maxOperations` to positive integers to adjust these limits. The server counts bytes as the body arrives and returns HTTP 413 before running any operations if either limit is exceeded. The native client batches reads and mutations separately. Each batch has its own limits.
-
-A native or Void request can submit up to 1,000 IDs across all `byId` operations, including duplicates. Set `maxIds` on `createFateServer` to change this limit. The server rejects the whole request with HTTP 413 and `BAD_REQUEST` before creating context or running a resolver. Split larger reads at the call site. The server never truncates the list of IDs.
-
-Generated tRPC procedures enforce the same default per `byId` call. Set `maxIds` on `createPrismaFate`, `createDrizzleFate` or `createSourceProcedures` to adjust it. A tRPC HTTP batch can contain multiple calls.
-
-### Validating query and list arguments
-
-On native and Void servers, add an optional `args` schema to a custom query or list in `createFateServer`. This uses the same validation as a mutation's `input`. You can use any Standard Schema validator or an object with a `parse(value)` method. Both can be asynchronous.
-
-```ts
-import { z } from 'zod';
-
-const server = createFateServer({
-  queries: {
-    userByName: {
-      args: z.strictObject({ username: z.string().trim().min(1) }),
-      resolve: ({ input }) => findUser(input.args.username),
-    },
-  },
-  lists: {
-    search: {
-      args: z.strictObject({ term: z.string().trim().min(1) }),
-      resolve: ({ input }) => searchPosts(input),
-    },
-  },
-  roots: Root,
-  sources,
-});
-```
-
-The schema receives the root arguments, or `{}` when omitted, and must return a plain object. The resolver receives that result as `input.args`, including defaults and transforms. With a typed Standard Schema, `InferFateAPI` uses the schema's input type and the resolver sees its output type. If validation fails, fate skips that resolver and returns `VALIDATION_ERROR` for the operation. Other reads in the batch can still succeed.
-
-For lists, declare only the application filters. fate handles `first`, `last`, `after`, `before` and `cursor` separately and adds pagination back to the validated filters, honoring `maxPageSize`. Keep these keys out of the schema's output.
-
-Live list subscriptions also validate filters before authorization. Void chooses its channel before the server checks the filters, so send filters in their final form. For example, trim the search term before subscribing. Void refuses a subscription if applying defaults or transforms would change its channel.
-
-Omitting `args` keeps the existing behavior. Use a [field argument schema](#validating-field-arguments) to validate individual selections separately.
-
-### Reporting unexpected errors
-
-A batch can return HTTP 200 even when one operation fails. Pass `onError` to `createFateServer` to send the original error to your monitoring service. The response to the client stays the same.
-
-```ts
-const fate = createFateServer({
-  ...serverOptions,
-  onError(error, { kind, name, field }) {
-    logger.error({ error, kind, name, field });
-  },
-});
-```
-
-The second argument is a `FateServerFailure` from `@nkzw/fate/server`. Its `kind` identifies the operation or live subscription, or is `request` for failures such as creating the context. The `name` is the procedure name or entity type when available. With `fieldErrors: true`, `field` identifies the failed field path.
-
-Each failed operation or field is reported separately, even when two operations share a source read. The metadata omits requests, inputs, arguments and record IDs. The original error can still contain sensitive data.
-
-fate skips `FateRequestError` and `FateFieldError`. It doesn't log by default, wait for the handler to finish or propagate errors from the handler. On runtimes that stop work after sending the response, use the runtime's `waitUntil` API to keep asynchronous reporting alive.
-
-### Limiting request complexity
-
-Even without a cost estimate, native requests and live controls allow at most 64 fields per path and 16,384 path segments per operation, counting repeated paths. Mixed lists enforce the same structural limits. Each read operation can use up to 64 alias groups across all mixed-list members and nested reads. A group contains fields that can be requested together without conflicting aliases. Selections without aliases don't use this budget. Split larger selections across requests.
-
-A page size limit applies to each list separately. A request for 100 posts with 100 comments each can still return 10,000 comments. Set `complexity` on `createFateServer` to limit the combined work of a native HTTP request, including requests through [Void](/integrations/void#server-setup).
-
-```ts
-export const fate = createFateServer({
-  complexity: {
-    breadth: 300,
-    complexity: 20_000,
-    depth: 20,
-  },
-  maxPageSize: 120,
-  roots: Root,
-  sources,
-});
-```
-
-All three limits are optional positive safe integers. New HTTP and Void projects use the values above. The Prisma and Drizzle tRPC starters also cap pages at 120 items, HTTP batches at 32 operations and request bodies at 1 MiB. Existing applications need to set their own limits. When you omit `complexity`, fate skips the cost estimate.
-
-| Limit        | What fate counts                                                                                                                                |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `depth`      | The longest selection path. The operation root has depth 1.                                                                                     |
-| `breadth`    | The total number of operation roots and selected fields in the batch. Shared paths count once per operation. Distinct aliases count separately. |
-| `complexity` | The same roots and fields, weighted by the estimated number of records at each level.                                                           |
-
-For example, requesting two posts with three comments each and selecting only `comments.id` has depth 3 and breadth 3. Its complexity is **14** — two posts, six comments and six comment IDs. Adding `comments.body` costs six more units because the two fields share the same comments.
-
-The cost estimate uses the page size after applying `maxPageSize` to `first`, `last` or the default. A by-ID read uses the number of IDs. Each multiplier is at least one. For an unpaginated nested relation with no `maxPageSize`, fate estimates ten rows, and the actual result can be larger. Set [a page size limit](#limiting-page-sizes) to bound these relations. For mixed lists, fate counts all selected type branches conservatively.
-
-The complexity estimate includes fields read by server memos. A memo and an explicit selection of the same field on the same view share that cost. Only explicit selections count toward depth and breadth.
-
-The estimate uses registered data views. For custom queries and lists, declare the result `type` when there is no matching root, and set `defaultSize` if a custom list uses a different default. Fields without a known view still count, but fate cannot infer the work inside a resolver. Limit expensive custom queries in the resolver too.
-
-Depth and breadth limits reject the entire batch with `BAD_REQUEST` before context or execution. Size the limits for the operations your busiest page batches together, including any live recovery reads.
-
-If a batch exceeds its execution budget, fate normally rejects it before creating context. For durable mutations, fate can create context and look up receipts so a retry can recover an already committed result. Replayed results cost no new resolver work. The remaining operations must fit the budget together. If they exceed it, fate returns the recovered results and rejects the remaining work without running it.
-
-Native live subscriptions are checked when registered or resumed. Each subscription selects one event record, including any nested lists. The server does no complexity accounting during event delivery. The native client splits live control batches rejected for size (HTTP 413) or validation (HTTP 400) so a valid subscription can still register. A single over-budget subscription receives HTTP 400. Unsubscribing is free.
-
-### Limiting page sizes
-
-Pass `maxPageSize: 500` to `createFateServer` to allow up to 500 items per page. The maximum is optional. It applies independently to each root or nested connection, including mixed lists and lists queried by owner. If a read or mutation requests `first: 1000` with a limit of 500, fate returns up to 500 items. Use `hasNext` and `nextCursor` to continue. The same rule applies to `last` with `hasPrevious` and `previousCursor`. Invalid arguments such as negative sizes or specifying both `first` and `last` still fail with `BAD_REQUEST`.
-
-With a maximum configured, nested lists without pagination arguments get up to 20 items, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
-
-You can set the same option on the Prisma and Drizzle adapters, including `createPrismaFate` and `createDrizzleFate`. When both server and adapter specify a maximum, the smaller one applies. Standalone resolvers accept `createResolver({ maxPageSize, ... })` and tRPC procedures can use `withConnection(procedure, { maxPageSize })`.
-
-With `maxPageSize`, each native or Void mutation needs a registered data view for its result `type`. A view registered only on the source adapter is enough. It does not need a public by-ID endpoint. Before calling the mutation resolver, fate caps list sizes in `selectionArgs`, including lists read by server memos. Forward `select` and `selectionArgs` together so the adapter uses the same defaults. Durable retries look up existing receipts before checking the result window. New work still counts toward the [batch complexity limit](#limiting-request-complexity).
-
-Forward the resolver's `input` when reading through a source. With a maximum configured, custom native list resolvers, `withConnection` queries and mixed list queries receive the effective `first` or `last` in their arguments, even if the caller omitted the size. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
-
-After a gap in live events, fate refreshes the rows loaded on each side of the list’s starting cursor. It requests the loaded range together where possible and follows fresh cursors if the server caps a page. Shared previews may need separate pages to preserve their pagination cursors. Readers keep the previous rows until the refresh completes.
-
-The native HTTP transport sends enlarged recovery reads separately so they cannot consume another request’s complexity budget. If the server rejects a larger read with HTTP 400 or 413, fate retries at the original page size and uses that size for the rest of the recovery.
-
 Configure the Vite plugin with the native transport:
 
 ::: code-group
@@ -489,7 +384,146 @@ const client = createFateClient({
 
 :::
 
-The native and Void clients group calls made in the same turn into one HTTP request for reads and another for mutations. An over-budget read cannot reject a simultaneous mutation. Mutations in the same batch share a complexity budget. The two requests can finish in either order, so await a mutation before issuing a read that depends on it. The `/fate/live` route is used for [Live Views](/guide/live-views).
+When you like a post and fetch the feed at the same time, the native and Void clients send two separate requests. Either one can finish first. If the feed needs to include your like, `await` the mutation before requesting the posts. An expensive read can't cause the server to reject the mutation, but mutations sent together share a [complexity limit](#limiting-request-complexity).
+
+Use the `/fate/live` route for [Live Views](/guide/live-views).
+
+Native request batches and live control POSTs require `Content-Type: application/json`. The built-in client sets it automatically. A missing or unsupported media type returns HTTP 415 before fate reads the body. If your app uses cookies for authentication, restrict credentialed CORS to trusted origins and keep your [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) in place.
+
+### How large can a request be?
+
+The native client sends reads and mutations separately. Each POST, including a request to change live subscriptions, has its own limits. You can adjust them on `createFateServer` with positive integers.
+
+| Option          | Default | What counts                                                                    |
+| --------------- | ------- | ------------------------------------------------------------------------------ |
+| `maxBodyBytes`  | 1 MiB   | The size of the request body as it arrives.                                    |
+| `maxOperations` | 250     | The number of operations in the request.                                       |
+| `maxIds`        | 1,000   | All IDs across `byId` reads in a native or Void request, including duplicates. |
+
+For example, if you load 600 posts and 500 users together, the server rejects the whole batch with HTTP 413 and `BAD_REQUEST` before creating the context. It won't return just the first 1,000 records. Await the posts before requesting the users to send two separate requests. Exceeding the body or operation limit also returns HTTP 413 before any operation runs.
+
+Generated tRPC procedures check `maxIds` for each `byId` call, even when several calls share an HTTP request. The default is also 1,000. You can change it on `createPrismaFate`, `createDrizzleFate` or `createSourceProcedures`.
+
+### Validating query and list arguments
+
+If someone searches for `"   "`, we can skip the database query. On native and Void servers, add an `args` schema to a custom query or list just like you'd add an `input` schema to a mutation. Here we'll trim the username and search term and require at least one character.
+
+```ts
+import { z } from 'zod';
+
+const server = createFateServer({
+  queries: {
+    userByName: {
+      args: z.strictObject({ username: z.string().trim().min(1) }),
+      resolve: ({ input }) => findUser(input.args.username),
+    },
+  },
+  lists: {
+    search: {
+      args: z.strictObject({ term: z.string().trim().min(1) }),
+      resolve: ({ input }) => searchPosts(input),
+    },
+  },
+  roots: Root,
+  sources,
+});
+```
+
+Searching for `"  fate  "` passes `"fate"` to `searchPosts` as `input.args.term`. Searching for spaces alone returns `VALIDATION_ERROR` without calling `searchPosts`. Other reads in the same batch can still succeed.
+
+You can use any Standard Schema validator or an object with a `parse(value)` method. Both can be asynchronous. The schema gets the arguments you passed to the query or `{}` if you left them out. Return a plain object. `InferFateAPI` uses the input type of a typed Standard Schema, and the resolver receives its output, including defaults and transformations.
+
+For a list, only include the filters in your schema. If you request ten search results, fate handles `first: 10` separately and adds it back after validating `term`. It applies [`maxPageSize`](#limiting-page-sizes) and handles `last`, `after`, `before` and `cursor` the same way. Leave those names out of the schema's output.
+
+fate also validates filters before checking access to a live list. Void picks the channel before validation, so trim the search term on the client before subscribing. If applying a default or transforming a value changes the channel, Void refuses the subscription.
+
+Without a schema, your resolver gets the original arguments. You can also [validate arguments on a field](#validating-field-arguments).
+
+### Reporting unexpected errors
+
+If the posts load but the `viewer` query throws, the entire batch can still return HTTP 200. Pass `onError` to `createFateServer` to report the original error to your monitoring service without changing what the client sees.
+
+```ts
+const fate = createFateServer({
+  ...serverOptions,
+  onError(error, { kind, name, field }) {
+    logger.error({ error, kind, name, field });
+  },
+});
+```
+
+The second argument is a `FateServerFailure` from `@nkzw/fate/server`. For a failed `viewer` query, `kind` tells you it was a query and `name` tells you which one. For a by-ID read, `name` is the type. `kind` can also identify a subscription or the entire `request`, for example if creating the context failed. With `fieldErrors: true`, `field` tells you which field failed.
+
+Each failed operation or field is reported separately, even when two operations share a source read. The metadata omits requests, inputs, arguments and record IDs. The original error can still contain sensitive data.
+
+fate skips `FateRequestError` and `FateFieldError`. It doesn't log by default, wait for the handler to finish or propagate errors from the handler. On runtimes that stop work after sending the response, use the runtime's `waitUntil` API to keep asynchronous reporting alive.
+
+### Limiting request complexity
+
+Even if we limit each page to 100 items, a request for 100 posts with 100 comments each could still load 10,000 comments. Set `complexity` on `createFateServer` to limit the work of the whole request. This works with native HTTP and [Void](/integrations/void#server-setup).
+
+```ts
+export const fate = createFateServer({
+  complexity: {
+    breadth: 300,
+    complexity: 20_000,
+    depth: 20,
+  },
+  maxPageSize: 120,
+  roots: Root,
+  sources,
+});
+```
+
+Try a smaller example. Ask for two posts with three comments each and select just `comments.id`. We're asking for two posts, six comments and six comment IDs. That's a cost of **14**. If we add `comments.body`, we already counted the comments, so we only add six for the text.
+
+| Limit        | What fate counts                                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `depth`      | The longest selection path. The operation root has depth 1.                                                                                     |
+| `breadth`    | The total number of operation roots and selected fields in the batch. Shared paths count once per operation. Distinct aliases count separately. |
+| `complexity` | The same roots and fields, weighted by the estimated number of records at each level.                                                           |
+
+The three limits are optional. Use positive safe integers. If you leave out `complexity`, fate skips the estimate. New HTTP and Void apps use the settings above. The Prisma and Drizzle tRPC starters limit pages to 120 items, HTTP batches to 32 operations and bodies to 1 MiB. Set your own limits in existing apps.
+
+fate uses the page size after applying [`maxPageSize`](#limiting-page-sizes), or the number of IDs for a by-ID read. It counts at least one item at each level. Without a page size or a maximum, fate estimates ten rows for a nested list even though the database can return more. For mixed lists it counts the fields you select on every type.
+
+If a memo reads `title` and you also select `title` on the same view, fate counts it once. Fields that only the memo reads add to the cost but don't change the depth or breadth.
+
+The estimate uses registered data views. For custom queries and lists, declare the result `type` when there is no matching root, and set `defaultSize` if a custom list uses a different default. Fields without a known view still count, but fate cannot infer the work inside a resolver. Limit expensive custom queries in the resolver too.
+
+#### What happens when a request is too large?
+
+Try opening your busiest page and reconnecting after a live update. Allow room for all the requests the page makes together. If the batch exceeds `depth` or `breadth`, fate rejects it with `BAD_REQUEST` before creating the context or running a resolver.
+
+The same usually happens when the estimated cost is too high. If you're retrying a [saved mutation](/guide/persistence#server-deduplication), fate can still create the context and check for a receipt. Returning a saved result doesn't run the resolver again. If the remaining operations still cost too much, fate returns the saved results and rejects the rest without running them.
+
+For a live subscription, fate estimates the cost of reading one updated record, including any nested lists. It checks when you subscribe or reconnect, so individual updates don't have to repeat the calculation. On HTTP 400 or 413 the native client splits the batch so other subscriptions can still start. A single subscription that's too expensive gets HTTP 400. Unsubscribing is free.
+
+Even with `complexity` turned off, native requests and live controls allow up to 64 fields in one path and 16,384 path segments per operation, including repeated paths. Mixed lists use the same limits. Each read can have up to 64 groups of fields that can be fetched together without conflicting aliases, across all mixed list members and nested reads. Selections without aliases don't use this limit. Split larger selections across requests.
+
+### Limiting page sizes
+
+If we set `maxPageSize: 500` on `createFateServer` and request `first: 1000`, we'll get up to 500 items. Check `hasNext` and use `nextCursor` to load the rest. For `last`, use `hasPrevious` and `previousCursor`.
+
+The limit is optional and applies to each list separately, including nested lists, mixed lists and lists you load with `queryByOwner`. It works the same way when you request a list as part of a mutation result. Invalid arguments like a negative size or specifying both `first` and `last` still fail with `BAD_REQUEST`.
+
+With a maximum configured, nested lists without pagination arguments get up to 20 items, or fewer if the maximum is smaller. Without a maximum those unpaginated nested relations still return all rows.
+
+You can set the same option on the Prisma and Drizzle adapters, including `createPrismaFate` and `createDrizzleFate`. When both server and adapter specify a maximum, the smaller one applies. Standalone resolvers accept `createResolver({ maxPageSize, ... })` and tRPC procedures can use `withConnection(procedure, { maxPageSize })`.
+
+#### Returning a list from a mutation
+
+If we add a comment and ask for the updated list of comments, fate applies the limit before calling the mutation resolver. With `maxPageSize` enabled, register a data view for each native or Void mutation's result `type`. Registering it on the source adapter is enough. You don't have to expose a public by-ID query.
+
+Forward `select` and `selectionArgs` together to your adapter. The latter contains the adjusted page sizes, including those for lists read by memos. When retrying a saved mutation, fate checks for a receipt first. New work still counts toward the [request limit](#limiting-request-complexity).
+
+Forward the resolver's `input` when reading through a source. With a maximum configured, custom native list resolvers, `withConnection` queries and mixed list queries receive the effective `first` or `last` in their arguments, even if the caller omitted the size. For custom database queries, honor the supplied `take` (including the lookahead row) or enforce your own limit. A page limit does not bound the total work of an entire request.
+
+#### Refreshing a live list
+
+If you loaded three pages before going offline, fate tries to refresh all three together when you reconnect. If the server limits the page size, fate follows the new cursors in both directions from the starting cursor. A preview of the same list may need its own request to keep its cursors. You'll see the previous items until the refresh finishes.
+
+The native HTTP client sends these larger reads separately so they don't count against another request's limit. If the server returns HTTP 400 or 413, fate goes back to the original page size for the rest of the refresh.
 
 ### Sharing a server context
 
@@ -614,20 +648,26 @@ export const fate = createFateServer({
 
 ### Optimistic Reconciliation
 
-Native HTTP mutation resolvers receive a `mutationId` for a [functional optimistic update](/guide/actions#optimistic-updates) or a durable mutation. Record the ID with the database write and use `withOptimisticSnapshot` from `@nkzw/fate` to attach metadata to the entity record returned by a mutation, a read, or a live source.
+You like a post with five likes. The [optimistic update](/guide/actions#optimistic-updates) immediately shows six. Before the response arrives, a live update tells us the post has six likes. Is that your like or someone else's?
+
+For an optimistic function or a saved mutation, the native HTTP resolver receives a `mutationId`. Save that ID with the change to the post. When you return the post from a mutation, a read or a live update, include the IDs of the changes you've already applied.
 
 ```ts
-return withOptimisticSnapshot(post, {
+import { withOptimisticSnapshot } from '@nkzw/fate';
+
+const result = withOptimisticSnapshot(post, {
   appliedMutationIds,
   revision: postRevision,
 });
 ```
 
-Use an increasing revision for each entity. Read the entity and its applied mutation IDs from the same committed state. Include the IDs of any operations the viewer might still have pending whose effects are already reflected in the snapshot. Scope those IDs to the authorized viewer. fate uses the revision to reject older values and the IDs to avoid replaying an operation already reflected in the cache.
+If `appliedMutationIds` includes your like, fate keeps the count at six. Otherwise, it applies your pending like on top of the six from the server and shows seven.
 
-An acknowledgement applies to the fields carried by the snapshot. Send dependent fields together when a multi-field updater needs them at the same revision. Custom transports can return the same versioned records and read immediate mutation IDs from the `MutationContext` argument to `mutate`. Durable delivery reuses the ID from `MutationIdentity`.
+Increase `revision` each time you change the post so fate can ignore older responses. Read the post and its mutation IDs together from the same committed data. Only include IDs for the current viewer, and include any of their pending mutations that the result already reflects.
 
-For deletes, publish the deletion's revision with `live.delete('Post', id, { revision })`. Custom transports pass it as the second argument to `onDelete`. fate retains the deletion revision for pending mutations, including across offline restart. A recreated record needs a higher revision.
+The IDs only apply to the fields you return. If your optimistic function updates two fields together, send both at the same revision. For custom transports, `mutate` receives the ID in `MutationContext`. Saved mutations reuse the ID from `MutationIdentity`.
+
+When you delete a post, publish `live.delete('Post', id, { revision })`. A custom transport passes the revision as the second argument to `onDelete`. fate remembers it for pending mutations even if you reopen the app offline. If you reuse the post ID, give the new post a higher revision.
 
 #### Versioning a list
 
@@ -660,9 +700,11 @@ Pass the `Root` export from `views.ts` to the ORM helper in your tRPC `init.ts` 
 
 ### Prisma
 
-fate combines columns from two selections of the same relation only when their filters, ordering and pagination agree. Reuse the same object for shared options such as `where`. Separate objects are treated as independent requirements. Check membership separately when a view also displays a filtered or paginated member list.
+If two views load the same comments, fate can combine the columns they select when the filters, order and pagination match. Reuse the same `where` object for a shared filter. Separate objects tell fate to load the comments separately.
 
-Use the Prisma adapter when two memos count the same relation with different filters. The adapter fetches separate counts. A manual `createResolver` read cannot satisfy both from one Prisma `_count` value and will throw.
+If you're checking whether someone belongs to a group, look up their membership separately. A filtered list or the first page of members might leave them out.
+
+To show both the total number of comments and the number awaiting moderation, use two memos with different filters. The Prisma adapter loads both counts. A manual `createResolver` read with a single Prisma `_count` value throws because it can't supply both.
 
 Use `createPrismaFate` from `@nkzw/fate/server/prisma` next to your tRPC helpers. By default, fate reads Prisma delegates from `ctx.prisma` using each data view's type name:
 
@@ -750,19 +792,11 @@ export const fate = createDrizzleFate<AppContext, typeof procedure>({
 
 Drizzle joins require one column on each side, including joins used for counts and both legs of a many-to-many relation. Registration fails if an inferred join uses a composite key. Use a custom source that matches all key columns for those relations.
 
-The Drizzle adapter loads the selected fields and relations for you. By default,
-nested pagination queries each parent separately. On databases that support
-window functions, set `nestedPaginationBatching: true` to group parents into
-window queries, including cursor-based and many-to-many pages. Each query
-returns at most the requested page size plus one row per parent. Large parent
-sets are split into bounded batches.
+If you load ten posts with the first three comments on each, Drizzle normally makes a separate query for the comments on each post. On databases that support window functions, set `nestedPaginationBatching: true` to load comments for several posts together. Each query reads at most four rows per post. The extra row tells us whether there's another page.
 
-Independent sibling relations load concurrently. Nested hydration shares a limit
-of 10 active database queries across sibling and recursive relations in each
-source fetch; set `nestedPaginationConcurrency` to match your database pool. Query slots are released
-before recursively hydrating children.
+This also works with cursors and many-to-many relationships. Large groups of posts are split into smaller batches. Both approaches give you the same order, cursors and pagination information.
 
-Both paths preserve the same ordering, cursors, and page metadata.
+Drizzle can load independent relationships at the same time. By default, up to ten database queries can run at once within one source fetch. Set `nestedPaginationConcurrency` to match your connection pool. All levels share the limit, and each query frees its place before fate starts loading the next level.
 
 Count filters can use equality objects or Drizzle predicates such as `(columns) => eq(columns.status, 'GOING')`.
 
@@ -837,7 +871,7 @@ export const commentRouter = router({
 });
 ```
 
-Register this router as `comment` in `appRouter`. The generated client matches the router name to the data view type with its first letter lowercased, so `Comment` can be read by ID and updated through its mutations even when it only appears under another view. Export the entity type for any router with mutations.
+Even if comments only appear under `Post.comments`, we can still look up a single `Comment` by ID or edit it. Register the router as `comment` in `appRouter`. The generated client looks for the data view's type name with the first letter lowercased. Export the entity type for any router with mutations.
 
 For a custom router name, set `router` on the entries in `Root`. If no view matches the router name, the generator can infer the type for `byId` and mutations only when all those entries return the same type.
 
@@ -884,18 +918,10 @@ For Prisma, pass Prisma query options such as `{ where: { ... } }` in `extra` in
 
 ## Data View Resolvers
 
-A resolver, its `authorize.check`, and its dynamic `select` receive only the arguments declared on that field. If the field has no arguments, `args` is `undefined`. The same rule applies to `memo`. Keep root filters on `input.args` and forward the entire `input` to source adapters so they receive `input.selectionArgs` too. See [Upgrading to fate 3.0](/guide/upgrading-to-3) for examples.
-
-A source must return each input requested by a resolver's `select` before fate can run its authorization check or `resolve` callback. A database `null` is valid. A missing key or `undefined` is an error. Drizzle accepts column selections only and checks them at setup, or before the query for dynamic selections.
-
-Independent resolver fields on a record run concurrently. Each field waits for its own authorization check. Sibling resolvers see the same source record, so use `memo` with an explicit `select` for computations that depend on other fields. Memos run after resolvers, and independent memos can run together.
-
-The result of a server `memo` or `resolver` always replaces the stored value of the same name. JSON omits fields that resolve to `undefined`. For field-level access control, use `authorize.check`. Only `true` allows the field to resolve. On denial, fate skips `resolve` and sends an explicit `null`.
-
 Data views can define computed fields with their own data dependencies. Let's say we want to show a user's email only to that user, and include a comment count on each post. We can define both fields with `memo`:
 
 ```tsx
-import { memo, count } from '@nkzw/fate/server';
+import { count, dataView, memo } from '@nkzw/fate/server';
 
 export const userDataView = dataView<UserItem>('User')({
   email: memo({
@@ -921,9 +947,13 @@ export const postDataView = dataView<PostItem>('Post')({
 });
 ```
 
-When a memo selects its own name, as in `email: true` above, it reads the stored column. In any other memo on that view, `email: true` reads the result of the `email` memo, including `null` when access is denied. This works even when the client never asks for `email`. Dependencies run once per record and stay out of the response unless selected.
+If you ask for your own email, `authorize.check` returns `true` and `resolve` gets your stored address. If you ask for someone else's, fate skips `resolve` and returns `null`. A `memo` or `resolver` always replaces the stored value with its result. If it returns `undefined`, JSON leaves the field out.
 
-Read dependencies from the second argument of `resolve`. TypeScript infers the initial dependency types from the stored item. When a sibling computes a different type, `dataView` checks that the memo accepts the resolved value. Annotate the second argument explicitly, even if the callback already uses optional chaining. For example, add this field alongside `email` above.
+### Using one computed field in another
+
+Let's add a `label` to `userDataView` that displays the email address in lowercase. Can we still read someone's email by requesting just `label`?
+
+The `email` memo can read its own stored column with `email: true`. In another memo, the same selection gives us the result of the `email` memo, including its access check. We need to handle `null` even if the database always has an email address.
 
 ```tsx
 const label = memo({
@@ -933,7 +963,13 @@ const label = memo({
 });
 ```
 
-Select specific fields on a relationship. For example, `select: { author: { name: true } }` gives the resolver `author.name` and keeps other fields private. TypeScript flags whole relationships such as `author: true` when it can infer the view and selection. The server also checks dependencies when planning a request.
+Add `label` next to `email` in `userDataView`. Requesting only `label` for another user gives us `'Hidden'`. If you ask for both fields, fate computes `email` once. Fields the client didn't ask for stay out of the response.
+
+Read the selected fields from the second argument to `resolve`. TypeScript starts with the stored types. If another field computes a different type, annotate the second argument with the type you actually receive, as we did for `email`. `dataView` checks that your function accepts that value, even if you use optional chaining.
+
+Independent resolvers run at the same time and see the same source record. Each one waits for its own access check. Use `memo` with `select` when you need the result of another field. Memos run after resolvers and can run together when they don't depend on each other.
+
+For a related record, select the fields you need. For example, `select: { author: { name: true } }` lets you read `author.name`. TypeScript can flag `author: true` when it knows the view and selection. The server also checks the selection before running the request.
 
 `field()` is deprecated and will be removed in fate 4.0. Replace `select: { name: field('author.name') }` with the nested selection above and read `author.name` instead of `name`. For a different result name, import `alias` from `@nkzw/fate/server` and use `select: { headline: alias('title', true) }`. The same syntax works for [client computed fields](/guide/client-state#computed-fields).
 
@@ -941,9 +977,10 @@ With `maxPageSize` enabled, a list dependency such as `select: { comments: { id:
 
 ### Validating field arguments
 
-Add `args` to a server `resolver` or `memo` to validate arguments for that field. Use a Standard Schema validator or an object with a `parse(value)` method. The schema receives `{}` when the client omits the arguments and must return a plain object.
+If a product costs $5, we can let the client ask for the total price of three units. How many units can someone order? Add an `args` schema to `total` to accept a whole number between 1 and 100.
 
 ```ts
+import { dataView, resolver } from '@nkzw/fate/server';
 import { z } from 'zod';
 
 const product = dataView<Product>('Product')({
@@ -956,7 +993,11 @@ const product = dataView<Product>('Product')({
 });
 ```
 
-The resolver's dynamic `select`, the field's `authorize.check` and `resolve` share the parsed arguments. A memo receives them after `ctx`, as its fourth parameter. Let TypeScript infer the schema's output by annotating the row parameter as shown above. Fields without a schema still receive the original arguments.
+If you select `total: { args: { units: 3 } }`, you get $15. If you omit `units`, you get $5. fate passes `{}` to the schema when the client omits the arguments. As with [query arguments](#validating-query-and-list-arguments), use a Standard Schema validator or an object with a `parse(value)` method and return a plain object.
+
+The field's `select`, `authorize.check` and `resolve` all get the same validated arguments. Annotate the row as shown above so TypeScript can infer the output of the schema. In `memo.resolve`, the arguments come fourth, after `ctx`.
+
+Without a schema, a field gets its own arguments or `undefined`. The arguments to the root query stay in `input.args`. Forward the entire `input` to source adapters so they get `input.selectionArgs`, too. See [Upgrading to fate 3.0](/guide/upgrading-to-3) for examples.
 
 Native and Void servers validate each selected field once per path, including aliases and memo dependencies. Invalid arguments return `VALIDATION_ERROR` for that operation before a source read or mutation runs. Native live subscriptions validate when subscribing and reuse the result across events.
 
@@ -964,7 +1005,7 @@ For custom operations, register the result view, declare the result type and for
 
 ### Authorizing a field
 
-Both `memo` and `resolver` accept an `authorize` object. The check receives the stored `id`, the context and the field's arguments. If the decision also depends on a stored column such as the post's owner, declare it in `authorize.select`.
+Anyone can read a published post, but only the owner should see the draft. How do we know who owns the post if the client only asks for `draft`? Both `resolver` and `memo` let us select fields just for an access check.
 
 ```tsx
 const postDataView = dataView<PostItem>('Post')({
@@ -981,9 +1022,13 @@ const postDataView = dataView<PostItem>('Post')({
 });
 ```
 
-Here the check sees only `{ id, ownerId }`. It sees the stored owner even when another field computes a different `ownerId`. The client cannot change those inputs by selecting extra fields. A column requested only for authorization stays out of the response and other field callbacks. Declare dependencies for `resolve` separately in the field's own `select`.
+Try requesting just `draft` as the owner. You get the draft back. Sign in as someone else and make the same request. This time fate skips `resolve` and returns `null`. In both cases the check gets `{ id, ownerId }`, the context and the field's arguments. It always sees the stored owner ID, even if another field computes a different value for `ownerId`.
 
-Use flat scalar columns, including dates. A source must return the stored ID and every requested column. A missing or `undefined` value fails the request before the check runs. A nullable column can contain `null`, so handle it explicitly. Custom sources should read the fields in `plan.root.selectedFields` and the corresponding nested plans.
+`authorize.select` gives the check the stored columns it needs. A field selected only for the check stays out of the response and the other callbacks. Use the resolver's own `select` for the data you want to read in `resolve`.
+
+Use individual scalar columns, including dates, for the check. The source needs to return the stored ID and all the columns requested by the resolver and the check. A missing key or `undefined` fails the request before either callback runs. A database `null` is valid. That's why we check for it explicitly above.
+
+For custom sources, read `plan.root.selectedFields` and the corresponding selections for nested records. Drizzle only accepts column selections. It checks them at setup, or before the query if `select` is a function.
 
 #### Migrating existing checks
 
@@ -1080,7 +1125,7 @@ await mkdir(output, { recursive: true });
 await writeFile(new URL('client.generated.ts', output), source);
 ```
 
-`moduleName` is the import specifier **from the generated file** to your server module. Set `clientModule` to `'react-fate'` or `'vue-fate'` for those adapters. It defaults to `'@nkzw/fate'`.
+The generated file lives in `.fate/`, so `../server/fate.ts` points to the server module from there. If you move the generated file, update `moduleName` to match. Set `clientModule` to `'react-fate'` or `'vue-fate'` for those adapters. It defaults to `'@nkzw/fate'`.
 
 Run the script before building your app and whenever the server schema changes.
 

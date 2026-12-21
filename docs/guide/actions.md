@@ -9,7 +9,7 @@ fate's Vite plugin makes your server mutations available on the client. The API 
 
 You can also define mutations for [Client State](/guide/client-state). Components call them through the same `fate.actions` and `fate.mutations` APIs.
 
-If you have a mutation named `post.like`, you can build a `LikeButton` component using fate Actions and an async component library.
+Let's add a `LikeButton` to our `PostCard`. Add `likes: true` to `PostView` so we can display the count. If the mutation on our server is called `post.like`, we can pass `fate.actions.post.like` to `useFateAction`.
 
 ```tsx
 import { useFateAction, useFateClient } from 'react-fate';
@@ -20,19 +20,21 @@ const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
 
   return (
     <Button action={() => like({ input: { id: post.id } })} disabled={isPending}>
-      {result?.error ? 'Oops!' : 'Like'}
+      {result?.error ? 'Oops!' : `Like (${post.likes})`}
     </Button>
   );
 };
 ```
 
-With `useFateAction`, you can navigate away while the mutation is pending. You can use `like` in a form action, an async transition, or directly in an `onClick` handler. The hook tracks the mutation separately, so the transition can finish while `isPending` is still `true`.
+Try liking a post and opening another one right away. You can navigate to the next post while the server is still saving your like. `isPending` stays `true` until the action finishes, even if the React transition has already finished. You can call `like` from an `onClick` handler, a form action or an async transition.
 
-Each hook runs its calls in order. Two buttons using separate hooks share optimistic updates through fate's cache. To share pending state and ordering too, call the hook once in their parent.
+If you show the same post twice, both buttons will see the new like count. Each `useFateAction` runs its own calls in order. To disable both buttons while a like is pending and run all their calls in order, call `useFateAction` once in their parent.
 
-In a form, React can reset uncontrolled inputs and clear the pending state from `useFormStatus` before the mutation finishes. Use React's `useActionState` if you want the form to wait for the server response. Keep in mind that this can also delay other transitions, including navigation.
+### When should I use React's `useActionState`?
 
-If you are not using an async component library, you can use React's `useTransition` to start the action in a transition.
+Let's say you're posting a comment and want to keep the text in the form until the server responds. With `useFateAction`, React can reset uncontrolled inputs and clear the pending state from `useFormStatus` while the comment is still being saved. Use React's `useActionState` to wait for the response. Keep in mind that other transitions, including navigation, may have to wait, too.
+
+Here's how we could write the same `LikeButton` with `useActionState` and a regular HTML button.
 
 ```tsx
 import { useActionState, useTransition } from 'react';
@@ -54,7 +56,7 @@ const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
         );
       }}
     >
-      {result?.error ? 'Oops!' : 'Like'}
+      {result?.error ? 'Oops!' : `Like (${post.likes})`}
     </button>
   );
 };
@@ -62,7 +64,7 @@ const LikeButton = ({ post }: { post: { id: string; likes: number } }) => {
 
 ## Optimistic Updates
 
-Use an optimistic function to increment the cached like count while the mutation is pending. This way, two buttons clicked before either re-renders can each increment the count.
+If a post has five likes and you click “Like”, you'd expect to see six right away. We can update the count optimistically by passing a function to `like`.
 
 ```tsx
 like({
@@ -75,11 +77,13 @@ like({
 
 Views that select `likes` update immediately. Views that only select other fields, such as `title`, do not re-render. If the mutation fails, fate rolls back the optimistic update.
 
-fate reruns pending functions in submission order when confirmed data changes. Each function receives the cached record after earlier pending updates. Keep the function synchronous and pure. Cached fields can be missing. Return `undefined` to skip the update, or return one patch containing all the fields to update. The function can also read the mutation input as its second argument. Use a view or selection to request any result fields a conditional patch might update.
+Why use `current.likes` instead of `post.likes`? If you click two buttons before either one re-renders, both components still see five likes. The first update gets five and returns six. The second gets six and returns seven.
 
-An object with fixed values, such as `optimistic: { archived: true }`, reapplies those values on every replay. Use a [registered updater](/guide/persistence#actions-mutations) for offline replay. If live updates can include this mutation before its response arrives, use [versioned snapshots](/integrations/server#optimistic-reconciliation) to prevent double counting.
+Whenever the server sends new data, fate runs the pending functions again in order. Keep them synchronous and free of side effects. The second argument is the mutation input. If a field you need is missing, return `undefined` to skip the update. Otherwise, return all the changes together and select every field you might update in the result view.
 
-The live examples use [`peekView`](/guide/client-state#synchronous-reads-outside-components) to read the count at click time and apply a fixed patch. This can hide concurrent changes until the server responds.
+For a fixed value, you can pass an object like `optimistic: { archived: true }`. fate applies that same value each time. The example above uses `persist: false`. To repeat a calculation after reloading the app, use a [registered updater](/guide/persistence#actions-mutations).
+
+What if a live update already includes your like? [Versioning the post](/integrations/server#optimistic-reconciliation) lets fate avoid counting it twice. The live examples use [`peekView`](/guide/client-state#synchronous-reads-outside-components) to read the count when you click and set a fixed value. That can hide someone else's like until the server responds.
 
 ## Inserting New Objects
 
@@ -259,9 +263,9 @@ await fate.mutations.playlist.setSongs({
 });
 ```
 
-Use the same view when reading the playlist. If a newer playlist arrives while the mutation is pending, fate keeps the newer membership when the older response arrives. Selecting just IDs preserves cached song details.
+Let's say you move a song to the top of the playlist. Before the server responds, someone else moves it to the bottom and you receive the newer playlist. When your response finally arrives, the song stays at the bottom. Use the same view to read the playlist. Selecting just the song IDs lets fate reuse the titles and album covers it already has.
 
-Omit `insert` and `remove` for this relationship. Those options apply a separate edit when the mutation succeeds. A song's revision cannot tell fate whether a playlist already includes that edit.
+Leave out `insert` and `remove` when you return the updated playlist. Otherwise, fate applies the same edit again when the mutation succeeds. The version of a song can't tell us which songs are in the playlist.
 
 When you use `insert`, fate keeps the inserted item until the server includes it in the list. Once that happens, a newer complete, versioned array can remove it by omitting it.
 
@@ -334,4 +338,6 @@ If a change arrives from another client, pass the same targets directly to `fate
 fate.invalidate([fate.ref('Post', postId, PostView)]);
 ```
 
-This marks the record stale even when only one view is named. A response that started before the notification cannot restore its old fields, even on a first load. Invalidation keeps cached values readable and starts no request. Use your normal refresh policy for visible data. Hide stale content explicitly when the viewer must check access again.
+If the post is still loading when the notification arrives, fate ignores the outdated fields in the response. This also works the first time you fetch a post. Naming a view marks the whole record stale.
+
+You can keep showing cached data until the next request. Invalidation doesn't start a request on its own. If you need to check whether the viewer still has access, hide the old data until that check succeeds.

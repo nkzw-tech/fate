@@ -68,7 +68,7 @@ Saved data can outlive the [in-memory cache](/guide/requests#cache-lifetime). fa
 
 ## Filtering Server Records
 
-By default, fate saves all server record types. If an inbox can show private messages but should keep their contents in memory, choose which types to save on the client.
+Let's say we're building an inbox. We'd like to show the list of messages as soon as you open the app, but keep private messages in memory only. By default, fate saves every server type. We can choose which ones to save when we create the client.
 
 ```tsx
 persistence: createPersistence({
@@ -78,23 +78,29 @@ persistence: createPersistence({
 }),
 ```
 
-To save only inbox items, use `filter: (type) => type === 'InboxItem'`. TypeScript infers `type` as the union of server type names registered by generated clients in your TypeScript project. For a standalone filter, import `ServerTypeName` from `@nkzw/fate`. Without a generated client, it falls back to `string`.
+Open a private message and reload the page. The inbox item can still tell us which message to open by ID, but fate has to fetch the message again. If we only want to save inbox items, we can use `filter: (type) => type === 'InboxItem'` instead.
 
-fate calls the filter once per registered server type when creating the client. The same decision applies to requests, fields loaded later by a view, live updates and mutation results.
+fate calls `filter` once per server type when it creates the client. That choice applies to requests, fields you load later, live updates and mutation results. With a generated client, TypeScript knows the type names in your project. If you define the function separately, import `ServerTypeName` from `@nkzw/fate`. Without a generated client, the type is `string`.
 
-An inbox item can still save a reference to a private message by ID. After a reload, a view that needs the message fetches it again. Saving stops at an excluded record. Embedded fields follow their parent. [Client state](/guide/client-state) relationships keep only the ID for excluded types, or for all server types when `maxBytes` cannot fit the cache metadata. If refetching needs another field, load the record through its root query first.
+### What still gets saved?
 
-Tabs sharing a persistence key can keep using the same filtered cache when you add, remove or rename memory-only types, as long as the included types and `hydrationScope` stay the same. Default and generated scopes can change when the schema changes.
+The filter stops at the excluded record. Fields embedded in an inbox item stay with that item. IDs, request arguments, cursors, value roots and anything you copy into [client state](/guide/client-state) can still end up on disk.
 
-Changing which types you save, starting to exclude types or removing the last exclusion resets the read cache. Upgrading a filtered cache from 3.1.0 or earlier also resets it once. Saved client state and compatible queued edits survive the reset. Reload older tabs before saving more changes.
+For example, if you send a private message while offline, the queued mutation still contains the text you typed and any optimistic changes. Pass [`persist: false`](#skipping-persistence) if you want to send it without saving a copy on the device.
 
-The filter applies to normalized server records. Request arguments, IDs, cursors, value roots and data copied into client state can still be stored. Durable mutations save their inputs and optimistic patches. Use [`persist: false`](#skipping-persistence) for a mutation whose input must stay in memory.
+A client state field that points to an excluded record keeps only its ID. This happens for all server records if `maxBytes` can't fit the cache metadata. If you need more than the ID to fetch a record again, load it through its root query first.
 
-When any type is excluded, fate skips raw entity selections made with `value` and keeps raw entity mutation responses out of storage because they can contain nested records. If another tab delivers a queued mutation, the waiting tab can retrieve its result from the server receipt without executing the mutation again.
+When you exclude any type, fate skips saving raw entity selections made with `value` and raw entity mutation responses. Both can include nested records. If another tab sends a queued mutation, your tab can still get the result from the server's [receipt](#server-deduplication) without repeating the write.
+
+### Changing the filter
+
+If you start excluding private messages, fate clears the saved read cache, including messages you saved before adding the filter. The same happens when you change the set of saved types, remove the last exclusion or upgrade a filtered cache from 3.1.0 or earlier. Saved client state and compatible queued edits survive. Reload older tabs before saving more changes.
+
+You can add, remove or rename types you only keep in memory without clearing the cache, as long as tabs sharing a key still save the same types and use the same `hydrationScope`. The default and generated scopes can change with your schema.
 
 ## Refreshing Data
 
-Use `maxAge` to choose how long to keep saved data. Set `requestMode: { staleAfter: 60_000 }` on the client to show restored data immediately and refresh it on a read once it's at least a minute old. Restoring data preserves its original fetch time.
+How long would you like to keep the posts on disk? Set `maxAge` to choose when to discard them. To show saved posts right away and refresh them if they're at least a minute old, set `requestMode: { staleAfter: 60_000 }` on the client. fate remembers when it fetched them, even after you reload.
 
 To refresh saved posts in the background on every mount, override the client default for this request.
 
@@ -114,53 +120,74 @@ Use `cache-first` to fetch only missing data, or `network-only` to require a fre
 
 ## Cache Size
 
-When storage reaches `maxBytes`, fate removes expired data and the least recently used saved requests. Shared objects remain available while another saved request needs them. The budget includes account metadata. Even with a very small budget, fate keeps a generation token so an old tab cannot restore erased data.
+When you reach `maxBytes`, fate removes expired data and then the saved requests you used least recently. If a post also appears in another saved request, fate keeps it. The limit includes account information. Even with a tiny limit, fate remembers when you erased the account so an old tab can't bring it back.
 
-String values in cached reads and queued mutations count toward `maxBytes`. The string length limit for hydration snapshots does not apply to these values. If fate cannot serialize a read, it skips that request and continues saving other requests, including narrower selections on the same record.
+Strings in saved reads and queued mutations count toward `maxBytes`. The separate limit on string length for server-rendered pages doesn't apply here. If fate can't save a post with its full content, it can still save a request for just the title.
 
 Pending mutations are never evicted to make room for cached data. If a new mutation cannot fit, it fails before being applied optimistically or sent to the server. Already accepted mutations can still finish, even if their saved results temporarily exceed the budget.
 
 ## Actions & Mutations
 
-To increment a like count while offline, define the optimistic function alongside the mutation. fate stores the mutation name and input and looks up the function again after restart.
+Let's make the [Like button](/guide/actions#optimistic-updates) work offline. What happens if you like a post and close the tab before you're back online? fate can't save the function we passed to `like`. We could pass `optimistic: { likes: post.likes + 1 }` to save a fixed count. If we started with five likes, we'd see six when we reopen the app, even if someone else liked the post in the meantime.
+
+To add one to the latest count instead, we can register the function with the client. Let's set up the client by hand, like we do in the [persistence example](https://github.com/nkzw-tech/fate/blob/main/example/persistence/main.tsx). Move the `createPersistence` call from [Client Setup](#client-setup) into a `persistence` variable.
 
 ```ts
-const like = mutation<Post, { id: string }, Post>('Post', {
-  optimistic: (current) => (current.likes === undefined ? undefined : { likes: current.likes + 1 }),
+import { mutation } from '@nkzw/fate';
+import { clientRoot, createClient, createHTTPTransport } from 'react-fate';
+
+const roots = { posts: clientRoot('Post') };
+const mutations = {
+  'post.like': mutation<Post, { id: string }, Post>('Post', {
+    optimistic: ({ likes }) => (likes === undefined ? undefined : { likes: likes + 1 }),
+  }),
+};
+
+const fate = createClient<[typeof roots, typeof mutations]>({
+  mutations,
+  persistence,
+  roots,
+  transport: createHTTPTransport({ url: '/api/fate' }),
+  types: [{ fields: { likes: 'scalar', title: 'scalar' }, type: 'Post' }],
 });
 ```
 
-With persistence and a [durable mutation transport](#server-deduplication) configured, select the registered updater with `optimistic: true`. Pass a view or selection that includes the fields the server should return. The saved selection stays the same across retries, even when the optimistic patch depends on changing cache data.
+Once we've [set up the server](#server-deduplication) to handle retries, we can pass `optimistic: true` to use the function we registered. Make sure `PostView` selects `likes`.
 
 ```tsx
-const [result, like, isPending] = useFateAction(fate.actions.post.like, null);
-
-like({
+await fate.mutations.post.like({
   input: { id: post.id },
   optimistic: true,
   view: PostView,
 });
 ```
 
-fate saves the mutation before applying the optimistic update or sending it to the server. Reloading reapplies the updater over the saved confirmed data. When the connection returns and the app is running, fate sends the mutation with the original ID.
+Try going offline, liking a post and reloading the page. fate saves the mutation before showing the extra like or sending it to the server. When you reload, fate starts with the last confirmed count and adds your like again. Once you're back online with the app open, fate sends the mutation with the original ID.
 
 By default, fate pauses delivery only when `navigator.onLine` is `false`. If your runtime doesn't provide that signal, fate tries to send queued mutations. To use your own connectivity check, pass `online: () => isConnected()` to `createPersistence`. If your runtime doesn't emit an `online` event, call `fate.persistence?.retry()` when connectivity returns.
 
-Mutations are delivered in the order they were saved, one at a time per persistence key. Tabs sharing a key coordinate delivery. fate retries temporary failures, including HTTP 401, 408 and 429. A failure of the entire request, such as a proxy returning a 404 page during a deploy, also pauses delivery. HTTP 400 and 413 are final because each retry would send the same invalid or oversized body.
+### What if a mutation fails?
 
-For native HTTP and Void, throw `FateRequestError` with `UNAUTHORIZED` when the user needs to sign in again. Use `FORBIDDEN` in a mutation resolver to refuse that write. fate rolls back the optimistic update, keeps the failed input for inspection and continues with the next saved mutation.
+If you like a post and then add a comment, fate sends the like first. With Web Locks, tabs sharing a persistence key send one mutation at a time in the order you saved them.
+
+- If the server is temporarily unavailable, fate keeps the like and waits to send the comment. It retries HTTP 401, 408 and 429, as well as failures of the entire request, like a proxy serving a 404 page during a deploy.
+- If the request is invalid (HTTP 400) or too large (HTTP 413), sending the same request again won't help. fate marks it as failed.
+
+On native HTTP and Void, throw a `FateRequestError` with `UNAUTHORIZED` if the user needs to sign in again. If they no longer have permission to like this post, throw `FORBIDDEN` in the mutation resolver. fate rolls back the like, keeps the failed input so you can inspect it and moves on to the comment.
 
 Upgrade servers before clients. Older versions of `createMutationIdempotency` report a missing or mismatched account as `FORBIDDEN`, which newer clients treat as a final refusal. The updated helper returns `UNAUTHORIZED` so delivery can resume with the original account. Custom idempotency adapters must do the same.
 
-The mutation promise stays pending until confirmation, which can take until the user is back online. [`useFateAction`](/guide/actions) lets users navigate away, but later calls queued on the same hook wait in memory. To save several edits offline, call `fate.mutations` directly for each edit and [wait for local persistence](#waiting-for-local-persistence). After a reload, use [Persistence State](#persistence-state) to show pending or failed changes.
+The promise you get back from the mutation stays pending until the server confirms the change, which might be when you come back online. [`useFateAction`](/guide/actions) lets you leave the page, but later calls on the same hook wait in memory. To save several offline edits, call `fate.mutations` directly for each one and [wait for the local save](#waiting-for-local-persistence). After a reload, use [Persistence State](#persistence-state) to show pending or failed edits.
 
-Views can load missing fields while an edit to an existing record is queued. For a new record, they wait for the server to confirm its ID. Later queued edits do not delay that read.
+### What can I read while I'm offline?
 
-For offline recovery, fate saves the previous values needed by the mutation's selection and optimistic patch, plus fields from saved reads of the edited record. Editing a single row does not save the entire list. Changes to list membership also retain the affected lists for rollback.
+Liking a post saves enough of that post to undo the change. It doesn't save the entire feed. fate keeps the previous values of fields the mutation selects or changes, along with fields from saved reads of the post. If you add or remove a list item, fate also keeps the affected lists so it can undo that change.
 
-A field loaded only with `persist: { maxAge: 0 }` can still be saved if the mutation selects or changes it. After a restart, a wider view may need to fetch missing fields. Include the fields a registered optimistic updater needs in its mutation view. Use `persist: false` to keep the mutation itself out of storage.
+A field you read with `persist: { maxAge: 0 }` can still be saved if the mutation selects or changes it. Include the fields your optimistic function needs in the mutation's view. Use `persist: false` to keep the mutation itself out of storage.
 
-We can add client fields or change computations without invalidating saved server mutations. Their recovery data contains server fields; saved client fields use [migrations](/guide/client-state#migrations). If the server schema scope changes or a mutation is removed, fate keeps the mutation's input and marks it as failed.
+Once you're back online, the detail page can fetch missing fields even if your like is still queued. For a brand new post, fate waits for the server to confirm its ID first. It doesn't wait for later edits.
+
+We can add client fields or change computations without invalidating saved server mutations. Their recovery data contains server fields. Saved client fields use [migrations](/guide/client-state#migrations). If you change the server schema or remove a mutation, see [how to recover pending edits](#recovering-edits-after-an-upgrade).
 
 ### Waiting for Local Persistence
 
@@ -208,7 +235,7 @@ Inputs and fixed optimistic patches must be serializable. Inline callbacks requi
 
 ## Choosing Which Mutations to Save
 
-With native HTTP or Void, pass `durableMutations` to the generated `createFateClient` or to `createHTTPTransport`. By default, all server mutations are queued when persistence is enabled. Use `durableMutations: []` to persist only client state and cached reads, or list the server mutations that can be retried.
+Let's say we only want to save likes and unlikes. With native HTTP or Void, pass `durableMutations` to the generated `createFateClient` or to `createHTTPTransport`.
 
 ```ts
 const client = createFateClient({
@@ -218,7 +245,9 @@ const client = createFateClient({
 });
 ```
 
-Other server mutations send immediately, including calls through `actions`. For an individual call, `persist: false` always sends immediately. Requesting `persist: true` for a mutation outside the list fails before sending. Only queued mutations need server deduplication.
+With this setup, posting a comment sends it immediately, even through `fate.actions`. If you leave out `durableMutations`, fate queues all server mutations when persistence is enabled. Pass `[]` to save just the read cache and client state.
+
+You can always send a single mutation immediately with `persist: false`. Asking fate to save a mutation outside the list with `persist: true` fails before sending it. Only queued mutations need the server setup below.
 
 ## Server Deduplication
 
@@ -257,7 +286,7 @@ Keep receipts for as long as an offline client might retry. For mutations with a
 
 ### Receipt fingerprints
 
-For each durable mutation, fate stores a fingerprint of the request and the original result. A retry with the same scope, mutation ID, input and selection gets that result back, even if the record has changed since the write. Reusing the ID for a different request fails.
+Let's say you liked post `7`. If you retry that mutation, the server needs to know that you're still liking post `7`. A receipt stores the original result and a fingerprint that fate uses to compare requests. Within the same account or workspace, retrying with the same mutation ID, input and selection returns the original result, even if the count has since changed. Reusing that ID to like post `8` fails.
 
 By default, fate uses SHA-256. No secret is required. To prevent someone with only a database copy from checking guesses against the fingerprint, pass `receiptKeys` to `createMutationIdempotency` or [`createVoidMutationIdempotency`](/integrations/void#server). This switches new receipts to HMAC-SHA-256.
 
@@ -275,7 +304,13 @@ The full-stack starters generate a development `FATE_RECEIPT_KEY` in `server/.en
 
 #### Rotating keys
 
-Give every new secret a new ID using letters, digits, dots, dashes or underscores. A changed secret under the same ID looks like a different request. The first key signs new receipts. For a rolling rotation, add the new key second on every server, then move it first. Keep previous keys while their receipts can still be retried. If a key is unavailable, fate returns a retryable server error without running the mutation again.
+Let's rotate the key from `v1` to `v2` without losing the ability to retry a like.
+
+1. Add `v2` after `v1` on every server. The first key still signs new receipts.
+2. Once every server knows both keys, put `v2` first.
+3. Keep `v1` until clients can no longer retry mutations signed with it.
+
+Give each secret its own ID using letters, digits, dots, dashes or underscores. Replacing the secret under the same ID makes a retry look like a different request. If the key is missing, fate returns a retryable error and leaves the original write alone.
 
 ## Receipt Retention
 
@@ -287,9 +322,25 @@ The mutation ID includes its creation time and expiry. Retries and page reloads 
 
 ### Repeated Server Errors
 
-By default, a crashing resolver can hold up later mutations until the first one expires. To limit that wait, set `mutationServerErrorMaxAge` on `createPersistence` in every tab. For example, `60 * 60 * 1000` allows one hour after the first internal error for that mutation. This time includes time offline and survives reloads. Network failures and errors for the entire request never start or trigger this limit.
+What if the resolver for `post.like` keeps throwing? By default, the comment you wrote after liking the post has to wait until the like succeeds, fails permanently or expires.
 
-When the mutation returns another internal error after the limit, fate asks for its receipt without running the mutation again. A saved receipt confirms the write. If the server explicitly confirms the receipt is missing, fate rolls back the optimistic update, rejects the promise, preserves the input with `failureReason: 'server-error'` and sends the next mutation. If the receipt lookup is unavailable, the queue keeps retrying with the original mutation ID.
+If you'd rather let the comment through after an hour of server errors, add this option to `createPersistence` in every tab.
+
+```ts
+const persistence = createPersistence({
+  key: `workspace:${workspaceId}:user:${userId}`,
+  mutationServerErrorMaxAge: 60 * 60 * 1000,
+  storage: createIndexedDBStorage(),
+});
+```
+
+The hour starts with the first internal error for that like. It includes time offline and survives reloads. If the like returns another internal error after the hour is up, fate asks for the receipt without sending the like again.
+
+- The server has a receipt. fate uses it to confirm the like.
+- The server confirms there's no receipt. fate rolls back the like, rejects the promise, keeps the input with `failureReason: 'server-error'` and sends the comment.
+- The server can't tell us. fate keeps retrying with the original mutation ID.
+
+Network errors and failures of the entire request never start the clock or trigger this check.
 
 Choose a limit only if the app can handle a failed write during a prolonged service outage. The limit applies to `INTERNAL_ERROR` and `INTERNAL_SERVER_ERROR` responses for a specific mutation. For GraphQL, return the code on the mutation field itself. For tRPC, preserve the procedure path and error code. Make sure your [adapter](#trpc-graphql-and-custom-transports) honors `replayOnly`.
 
@@ -313,9 +364,9 @@ When the receipt and database changes share a transaction, the server applies ea
 
 ### Existing Receipts
 
-Upgrade all servers sharing a receipt store together. Older servers cannot replay the new fingerprints. No database migration or client update is required for this change. Treat the store's `fingerprint` string as opaque.
+Upgrade all servers sharing a receipt table together. Older servers can't read the new fingerprints. You can keep the same clients and database schema. Store `fingerprint` exactly as fate gives it to you.
 
-fate can replay receipts saved before fingerprinting changed, including after you enable `receiptKeys`. Upgrading leaves existing rows untouched. Older receipts can still contain the original input until you prune them. Deleting a receipt early can let a retry repeat the write.
+**Keep the receipts you already have.** Deleting one too early could let a retry add a second like. fate can still use older receipts after you enable `receiptKeys`. It leaves existing rows untouched, so they can still contain the original input until you remove them.
 
 Older mutation IDs have no expiry. `createMutationIdempotency` accepts them by default, so their receipts need to stay saved. After retiring older clients, set `allowLegacyIdentities: false` to reject these mutations with the same expiry error. Once all server instances use that setting, their receipts can be deleted too.
 
@@ -362,7 +413,9 @@ For a custom GraphQL adapter that supports only some mutations, pass `durableMut
 
 You can use persistence for cached reads and client state before adding a durable mutation adapter. Server mutations send immediately by default in that setup. Pass `persist: true` when a call must be saved before delivery. It fails before sending if persistence or the adapter is missing.
 
-Without a durable adapter, queued mutations stay saved until the adapter is available again. Use the same list in every tab sharing a persistence key. If you narrow `durableMutations`, an excluded mutation that was never sent is marked as failed. Its input stays available for inspection or removal, and the queue continues. If delivery was already attempted, the server might have applied the change. Delivery pauses until a client that supports that mutation can recover the result using the original ID.
+Keep the same `durableMutations` list in every tab sharing a key. If the adapter is temporarily unavailable, your pending changes stay saved.
+
+What if you remove `post.like` from the list? If fate never sent the like, it marks it as failed, keeps the input and moves on. If fate already tried to send it, the post might have been updated. Delivery pauses until a client that supports `post.like` can look up the result with the original mutation ID.
 
 For GraphQL, return a standard `extensions.code` or numeric `extensions.http.status` for terminal client errors. Unrecognized execution errors remain retryable for saved mutations.
 
@@ -384,9 +437,11 @@ const unsubscribe = session.subscribe(() => {
 
 Each mutation exposes its ID, name, input, status (`queued`, `sending`, or `failed`), and last error. `getSnapshot()` also works with React's `useSyncExternalStore`.
 
-If the initial restore fails, `ready` rejects and the snapshot reports `status: 'error'`. Reads can still use in-memory data and fetch from the server. Immediate server mutations still run. Durable mutations reject without sending, and saved client state stays protected from writes. Client state may show defaults, so check the snapshot before treating a draft as empty.
+If you open the app and see an empty draft, check `session.getSnapshot().status` before you assume the draft is gone. If fate couldn't restore your data, `session.ready` rejects and the status is `'error'`. You may be seeing the default value.
 
-Persistence stays unavailable for that session. Create a new client to try restoring again. A later cache read failure after a successful restore can fall back to the network without disabling persistence.
+You can still open posts and send immediate mutations. fate can read what's in memory and fetch missing data. It rejects mutations that need to be saved before sending them and leaves your saved client state untouched.
+
+Create a new client to try restoring again. If the initial restore succeeded and a later read from disk fails, fate can fetch that data from the server and keep using persistence.
 
 Read-cache writes are batched. Before a reload you control, call `flush()` to save the latest data:
 
@@ -425,19 +480,23 @@ await fate.persistence!.clearCache();
 
 This leaves in-memory data, queued mutations, and saved client state intact. For example, clearing cached posts keeps the bookmarks defined in your client schema.
 
-To forget this account on the device, erase its saved reads, client state, and mutation journal together. Use a distinct key such as `account:42:workspace:7` for each account and workspace. Keep application keys outside the JSON array namespace fate uses internally.
+What if someone wants to remove their account from a shared computer? Give each account and workspace its own key, like `account:42:workspace:7`. Keep your own storage keys separate from the JSON arrays fate uses as keys. To remove the saved posts, bookmarks and queued mutations together, call `erase` on the [persistence session](#persistence-state).
 
 ```tsx
 await session.erase();
 ```
 
-Erasing disposes the session after the storage transaction commits. Drop the old client and create a new one for the next sign-in. Erasing local storage does not sign the user out, clear server data, or wipe references your app still holds in memory.
+After the erase succeeds, fate disposes of the session. Drop the old client and create a new one the next time someone signs in. You still need to sign the user out and clear any data your app keeps in memory. Their posts on the server are unchanged.
 
-By default, queued or failed edits block erasure. After the user confirms that they want to lose those edits, call `await session.erase({ discardPending: true })`. If an attempted mutation could still have committed on the server, both calls reject. Reconnect and resolve its outcome first.
+If there are pending or failed edits, `erase()` refuses to delete them. Ask the user whether they want to discard those changes before calling `session.erase({ discardPending: true })`. If a write might already have succeeded on the server, both calls fail. Reconnect and check the result first.
 
-Other initialized sessions for the same key retire when they observe the erase or next check storage, even if the account has reopened. This requires a shared lock across tabs and a version of fate that supports erasure in each tab. Close older clients before relying on this guarantee.
+Other tabs using the same key stop using their old sessions when they see the change or next check storage, even if someone has already signed back in. This requires a shared lock across tabs. Close tabs running versions of fate that don't support `erase` first.
 
-Change `hydrationScope` when deploying incompatible data models or mutation inputs. fate discards incompatible saved reads. An incompatible mutation that was never sent can fail locally. If a delivery was attempted and the outcome is unknown, the queue pauses. Open a compatible client with the original persistence key and scope so it can retry with the same mutation ID and recover the receipt. Discard and erase stay blocked until the outcome is known.
+### Recovering edits after an upgrade
+
+Change `hydrationScope` if your new data model or mutation inputs can't read the old data. fate discards incompatible saved reads. A mutation that was never sent can fail locally. If the previous version tried to send it, the queue pauses until you know what happened.
+
+Open a compatible version of the app with the original key and scope. It can retry with the same mutation ID and recover the receipt. Until then you can't discard the mutation or erase the account.
 
 ## Other Storage Backends
 

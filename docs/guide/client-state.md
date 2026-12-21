@@ -133,9 +133,16 @@ const snapshot = fate.peekView(CounterView, ref);
 const value = snapshot?.data.value;
 ```
 
-`peekView` returns the same snapshot as `readView`, including computed fields and optimistic updates. It returns `undefined` if the object or selected fields are missing, while persistence is restoring, or after disposal. Even after a failed restore, you can read in-memory data, including cached server data and relationships. Peeking never fetches or restores saved data.
+If the counter is in memory, we get the same data as `readView`, including computed fields and optimistic updates. `peekView` returns `undefined` if the record or any selected field is missing, while fate is restoring saved data or after you dispose of the client. It never starts a request or reads from disk. If restoring fails, you can still read the records and relationships you already have in memory.
 
-For a preview, use `fate.peekView(ProfileView, ref, { partial: true })`. If the record is in memory, you get the fields already cached for that view. Missing fields are `undefined`, including fields inside related records. A cached `null` stays `null`. The preview still respects view masking and leaves missing fields for a later `readView` to fetch.
+Let's say we want to show a little preview when you hover over an author's name. We might already have the name from the post, but the profile picture is still loading. We can use the [`UserView` we defined earlier](/guide/views#composing-views).
+
+```ts
+const authorRef = fate.ref('User', authorId, UserView);
+const preview = fate.peekView(UserView, authorRef, { partial: true });
+```
+
+With `partial: true`, we can show the name right away. If the author is in memory, missing fields like `preview?.data.profilePicture` are `undefined`. This works for related records too. A saved `null` stays `null`. You only get the fields selected by `UserView`, and `readView` can still fetch the rest.
 
 A peek doesn't subscribe to changes or keep the object in memory. Deferred fields stay deferred, and invalid refs or errors in a computation still throw. Use `await fate.readView(CounterView, ref)` when we want to load missing data.
 
@@ -277,7 +284,7 @@ A component can now select `doubled: true` in its view. fate reads `value` for t
 
 Computed fields run when they are read. fate reuses the result until a dependency or field argument changes, so we don't need to keep the derived value in sync ourselves or provide a default for it. Computed fields can also depend on other computed fields.
 
-Use `true` for individual fields and nest selections for relationships, just like in a view. A list gives us one object per item, so fields from the same row stay together.
+What if we want to show how many tasks we've completed in a workspace? We can select `done` for each task, just like we would in a view.
 
 ```ts
 progress: memo({
@@ -287,9 +294,9 @@ progress: memo({
 }),
 ```
 
-The resolver receives the selected values in its second argument. Annotating the first argument with `CounterData` lets TypeScript infer that `value` is a number. The same inference works for nested selections, arrays, and stored JSON objects. The result keeps its TypeScript type, including when we return a class instance.
+The second argument to `resolve` gives us one object per task. If we select `title` as well, we can read `task.title` and `task.done` together. For a single author, select `{ author: { name: true } }` and read `author.name`. You can't select a whole relationship with `author: true`.
 
-Other components reading the same field share its result, so treat objects received by or returned from the resolver as read-only. For a related object, use `select: { author: { name: true } }` and read `author.name`. Selecting a whole relationship with `author: true` is unsupported.
+The type of the first argument tells TypeScript which fields are available. For example, `CounterData` lets it infer that `value` is a number. This also works for nested fields, arrays and JSON objects. The return value keeps its type, even when you return an instance of a class. Treat both the inputs and the result as read-only since other components can share them.
 
 `field()` is deprecated and will be removed in fate 4.0. When migrating a list, replace `select: { done: field('tasks.done') }` with the nested selection above. For a different result name, use `select: { headline: alias('title', true) }`.
 
@@ -317,7 +324,17 @@ localizedTitle: memo({
 
 A component can now select `localizedTitle: { args: { locale: 'en' } }`. Components reading the same post with the same arguments share the result, including when they use different views. If a `network-only` request updates that title, components reading `localizedTitle` update too. The calculation runs when the field is read, so unused computed fields don't run just because data was fetched.
 
-For a related field, put arguments on the leaf, as in `select: { author: { name: { args: { locale: 'en' } } } }`. To give this value a different name, use `author: { english: alias('name', { args: { locale: 'en' } }) }` and read `author.english`. Argument functions must be pure. Only client schemas support arguments on memo dependencies.
+To get the author's name in English, put the arguments on `name`. You can also give it a different name with `alias`.
+
+```ts
+select: {
+  author: {
+    english: alias('name', { args: { locale: 'en' } }),
+  },
+},
+```
+
+Now we can read `author.english` in `resolve`. Keep functions that calculate arguments free of side effects. Only client schemas let you pass arguments to fields selected by a memo.
 
 Client computations must be synchronous. Circular dependencies are rejected when the schema is registered. Server authorization, asynchronous resolvers, and filtered database counts are not supported in client computed fields.
 
@@ -340,24 +357,16 @@ Later reads inside the mutation see the removal, and it commits together with th
 
 Use `store.has(type, id)` to check whether an object exists, or `store.get(type, id)` to read a copy of its stored fields. `store.get` includes changes made earlier in the mutation. It can return partial data or `undefined` for a missing object. It doesn't fetch missing fields or calculate computed values. Use views to read computed fields and remote mutations to change server fields.
 
-For frequent updates to entities with large relationships, use
-`store.get(type, id, fields)` to copy only the stored fields you need, and
-`store.patch(type, id, patch)` to stage a write without constructing a return
-snapshot. Both use the same mutation overlay and atomic commit as `get` and
-`update`:
+Let's say our board has thousands of tasks and we just want to increment a counter. We can read and update `count` without copying any of the tasks.
 
 ```ts
 const board = store.get('Board', 'main', ['count']);
 store.patch('Board', 'main', { count: (board?.count ?? 0) + 1 });
 ```
 
-A projection returns only the requested fields. Selected relationships are still
-detached copies; unselected relationships are not traversed. `patch` returns
-`void` and validates stored client fields just like `update`. Existing `get` and
-`update` calls continue to return detached snapshots of the complete stored graph.
-Resolvers infer these methods automatically. Use `ClientMutationStore` for a
-helper that needs them, or `ClientStore` for a helper that only needs the base
-store methods.
+The third argument to `get` tells fate which fields to copy. If you include `tasks`, you'll get a copy of the tasks, too. Without that argument you get a copy of the whole board and its related records.
+
+`patch` checks and saves changes just like `update`, but returns `void`. Both let you read your changes inside the mutation before fate saves them all together. TypeScript infers the store type in a resolver. Use `ClientMutationStore` if you move this code into a helper, or `ClientStore` if you only need the basic methods.
 
 Reads inside a mutation exclude optimistic updates. For example, an increment reads the confirmed count so it does not apply its own optimistic increment twice.
 
@@ -382,7 +391,7 @@ The like and bookmark appear together after the mutation succeeds. If the resolv
 
 This applies to the client cache. A failure cannot undo a server transaction that has already committed.
 
-Calls to a remote mutation for the same entity inherit the action's selection and field arguments. Calls for a different entity do not. Pass a third argument to select the remote response explicitly, for example `mutateRemote('post.like', input, { select: { likes: true } })`. This argument also accepts `view` and `args`, just like a mutation invocation.
+Calls to a remote mutation for the same entity inherit the action's selection and field arguments. Calls for a different entity do not. Pass a third argument to select the remote response explicitly, for example `mutateRemote('post.like', input, { select: { likes: true } })`. You can also pass `view` here. Put any arguments on the fields in `view` or `select`.
 
 ## State Lifetime
 
@@ -411,9 +420,16 @@ const fate = createClient({
 
 Use a stable `key` for each app or account. When we open the app again, fate restores the counter before its views render. The same setup also saves client fields on server objects, such as our post bookmarks.
 
-Before a saved mutation runs, fate reconciles changes made by other tabs under the same storage lock. Recent changes use a bounded revision history to load only affected entries. A new client, an older revision, or a schema migration uses a full restore. This also works when a suspended tab misses change notifications. Memory-only edits to unrelated fields remain local.
+### Editing in two tabs
 
-Calling `mutateRemote` releases the lock so that other actions and tabs can keep saving while the server responds. Before committing, fate takes the lock again and loads intervening changes. Staged edits to different fields are preserved. If two actions assign the same field, the last commit wins. If another action has created a record with a staged new ID or deleted a record the mutation updates, the local commit fails. Keep read-modify-write operations such as a local counter increment in their own client mutation so the read and write stay under one lock.
+With IndexedDB and [Web Locks](/guide/persistence#other-storage-backends), open the counter in two tabs and increment it once in each. Even if the second tab was asleep when you clicked in the first, it picks up the saved value before it increments the counter. fate usually only loads the records that changed. It restores everything when you start a new client, migrate the schema or miss more changes than fate remembers. Unrelated edits you kept in memory stay in that tab.
+
+What if a mutation calls `mutateRemote`? Other tabs can keep saving while you wait for the server. Before fate saves your changes, it checks what the other tabs saved in the meantime.
+
+- If you edit a task's title and someone marks it complete, you keep both changes. If you both edit the title, the last save wins.
+- If the other tab deleted the task you're editing or created a record with the ID you were about to use, your local save fails.
+
+Keep the counter increment in its own client mutation. That way another tab can't change the count between reading it and saving the new value.
 
 Saved client state survives remote cache expiration and `clearCache()`. Adding fields with defaults preserves existing values. For other changes to saved data, we can define a [migration](#migrations). Server fields still follow the ordinary [read cache lifetime](/guide/persistence#cache-lifetime).
 
@@ -439,11 +455,11 @@ const schema = clientSchema({
 });
 ```
 
-The clock starts when fate saves a change to that record. Reads, migrations and memory-only edits leave the clock alone. When you enable expiration, existing records without a timestamp get a full lifetime from their first restore.
+If you save a draft on Monday and edit it on Friday, you get another week from Friday. Opening the draft, migrating it or editing it only in memory won't extend that time. Older drafts without a timestamp get a full week from the first time you restore them.
 
-A new client removes expired records and their references during restoration. Fixed roots return to their defaults. Other tabs pick up the changes like any saved mutation. An open tab has no expiration timer. A `maxAge` of `0` expires saved records on the next restore. Use `persist: false` to keep a mutation in memory only.
+fate removes expired drafts and references to them when a new client restores the data. A fixed root goes back to its default value. Other tabs see the change just like a saved edit. Leaving a tab open won't start a timer. Set `maxAge` to `0` to discard the record on the next restore, or use `persist: false` to keep a change in memory.
 
-A full store can still add timestamps when it restores the same schema version. If the saved graph exceeds `clientState.maxBytes`, you can still shrink it or delete records. Writes and migrations that grow the graph beyond the limit fail. Migrations count new timestamps toward that limit.
+If you're already over `clientState.maxBytes`, you can still delete drafts or make them smaller. fate can add missing timestamps when restoring the same schema version, even if the store is full. Writes and migrations that grow the stored data beyond the limit fail. Migrations include new timestamps in that calculation.
 
 This option applies to `types` only. Fields added to server records through `typeExtensions` keep their existing lifetime.
 
