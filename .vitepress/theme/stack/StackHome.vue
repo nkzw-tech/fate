@@ -157,6 +157,39 @@ const layers: ReadonlyArray<
     ],
   },
   {
+    name: 'Interactive apps',
+    note: 'Optional packages',
+    projects: [
+      {
+        description:
+          'Accessible React autocomplete with Unicode-aware search across local and remote data.',
+        domain: 'github.com/nkzw-tech',
+        href: 'https://github.com/nkzw-tech/typeahead',
+        name: '@nkzw/typeahead',
+        tone: 'blue',
+        type: 'search',
+      },
+      {
+        description:
+          'Play spatial sound effects and loop music without decoding the whole track at once.',
+        domain: 'github.com/nkzw-tech',
+        href: 'https://github.com/nkzw-tech/audio',
+        name: '@nkzw/audio',
+        tone: 'pink',
+        type: 'audio',
+      },
+      {
+        description:
+          'Map gamepad buttons and sticks to actions and let players rebind their controls.',
+        domain: 'github.com/nkzw-tech',
+        href: 'https://github.com/nkzw-tech/joymap',
+        name: '@nkzw/joymap',
+        tone: 'purple',
+        type: 'input',
+      },
+    ],
+  },
+  {
     name: 'Developer Tools',
     projects: [
       {
