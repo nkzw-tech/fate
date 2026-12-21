@@ -42,12 +42,14 @@ const comment = (id: string): Comment => ({ __typename: 'Comment', id, text: `Co
  * gains the `missed` comments without a live event.
  */
 const setup = async ({
+  after,
   first = 10,
   missed = ['3', '4'],
   nested,
   stored = ['1', '2'],
   versioned = false,
 }: {
+  after?: string;
   first?: number;
   missed?: ReadonlyArray<string>;
   nested: boolean;
@@ -113,12 +115,13 @@ const setup = async ({
     ],
   });
 
+  const args = after === undefined ? { first } : { after, first };
   const PostView = view<Post>()({
-    comments: { args: { first }, ...connectionSelection },
+    comments: { args, ...connectionSelection },
     id: true,
     title: true,
   });
-  const listRequest = { comments: { args: { first }, list: connectionSelection } };
+  const listRequest = { comments: { args, list: connectionSelection } };
   const refresh = (): Promise<unknown> =>
     nested
       ? client.request({ post: { id: 'post', view: PostView } }, { mode: 'network-only' })
@@ -186,6 +189,7 @@ const setup = async ({
         type: 'insertEdgeAfter',
       });
     },
+    invalidate: async () => client.invalidate([await connection()]),
     loadMore: () => createConnectionReader(client, metadata).load(CommentView, 'forward'),
     mutate,
     prepend: (id: string) => {
@@ -448,17 +452,29 @@ describe.each([
     expect(await scenario.ids()).toEqual(['2', '3', '4']);
   });
 
-  test('a late null response preserves newer membership', async () => {
-    const scenario = await setup({ nested });
-    scenario.empty();
-    expect(await during(scenario, scenario.refresh, () => scenario.append('5'), 'before')).toEqual([
-      '1',
-      '2',
-      '5',
-    ]);
-  });
+  test.each(['refresh', 'recover'] as const)(
+    'a late null response preserves newer membership during %s',
+    async (read) => {
+      const scenario = await setup({ nested });
+      scenario.empty();
+      expect(await during(scenario, scenario[read], () => scenario.append('5'), 'before')).toEqual([
+        '1',
+        '2',
+        '5',
+      ]);
+    },
+  );
 
   const paged = { first: 2, missed: [], nested, stored: complete };
+
+  test('a null cursor response preserves the invalidated window', async () => {
+    const scenario = await setup({ ...paged, after: '0', stored: ['0', ...complete] });
+    await scenario.invalidate();
+    scenario.empty();
+    await scenario.refresh();
+    expect(await scenario.ids()).toEqual(['1', '2']);
+    expect(scenario.cachedList()?.stale).toBe(true);
+  });
 
   test('a mounted reader drops its original rows and pagination when the connection becomes null', async () => {
     const scenario = await setup(paged);

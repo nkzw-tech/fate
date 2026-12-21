@@ -154,6 +154,7 @@ import {
   getReadKey,
   selectionKey,
   getPaginationArgsInfo,
+  hasCursorArgs,
   getRootListWindowKey,
   getViewSignature,
   resolveSelectionPlan,
@@ -195,6 +196,7 @@ import {
   IsolatedRead,
   LiveAliasPaths,
   ReconcilesLiveUpdates,
+  type ResolvedArgsPayload,
   type Transport,
 } from './transport.ts';
 import {
@@ -904,6 +906,16 @@ export class FateClient<
   private newerListEdits(key: string, generation: number) {
     const edits = this.listEdits?.get(key);
     return edits && edits.at(-1)!.generation > generation ? edits : undefined;
+  }
+
+  // A null snapshot cannot replay edits. A cursor page cannot replace a stale window.
+  private canClearList(key: string, generation: number, staleArgs?: ResolvedArgsPayload) {
+    return !this.newerListEdits(key, generation) && !hasCursorArgs(staleArgs);
+  }
+
+  private markNullRoot(versionKey: string) {
+    this.rootValues.set(versionKey, null);
+    this.restoredRoots.delete(`value:${versionKey}`);
   }
 
   private replayListEdits(key: string, generation: number, list: List) {
@@ -5304,10 +5316,9 @@ export class FateClient<
             result === null &&
             replacing &&
             acceptsList() &&
-            !this.newerListEdits(connection.key, generation)
+            this.canClearList(connection.key, generation)
           ) {
-            this.rootValues.set(listVersionKey, null);
-            this.restoredRoots.delete(`value:${listVersionKey}`);
+            this.markNullRoot(listVersionKey);
             applyResponse(() => this.store.restoreList(connection.key));
           }
           return;
@@ -5341,7 +5352,7 @@ export class FateClient<
           : (record as AnyRecord)[connection.field];
         if (
           isFieldFailure(value) ||
-          (value === null && replacing && !this.newerListEdits(connection.key, generation))
+          (value === null && replacing && this.canClearList(connection.key, generation))
         ) {
           const key = argumentFieldKey(connection.field, connection.hash);
           if (
@@ -8100,11 +8111,13 @@ export class FateClient<
         const previous = this.store.getListState(item.listKey);
         if (
           acceptList &&
-          !this.newerListEdits(item.listKey, generation) &&
-          !(previous?.stale && getPaginationArgsInfo(item.argsPayload).hasCursorArg)
+          this.canClearList(
+            item.listKey,
+            generation,
+            previous?.stale ? item.argsPayload : undefined,
+          )
         ) {
-          this.rootValues.set(listKey, null);
-          this.restoredRoots.delete(`value:list:${item.listKey}`);
+          this.markNullRoot(listKey);
           if (previous) {
             this.withWriteGeneration(generation, () => this.store.restoreList(item.listKey));
           }
@@ -8607,8 +8620,7 @@ export class FateClient<
         if (value === null) {
           if (
             acceptList &&
-            !this.newerListEdits(listKey, generation) &&
-            !(refreshStale && getPaginationArgsInfo(fieldArgs?.value).hasCursorArg)
+            this.canClearList(listKey, generation, refreshStale ? fieldArgs?.value : undefined)
           ) {
             setRecordValue(result, storageKey, null);
             if (previousList) {
