@@ -21,7 +21,7 @@ export type FateVitePluginOptions = {
   clientModule?: ClientSourceOptions['clientModule'];
   generatedFile?: false | string;
   /** Publish the server's Graph export with type-only imports from a public module. */
-  graph?: { file?: string; name: string; types: string };
+  graph?: { file?: string; mutations?: ReadonlyArray<string>; name: string; types: string };
   module: string;
   transport?: FateViteTransport;
   tsconfigFile?: false | string;
@@ -173,12 +173,13 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       if (options.transport !== 'native' && options.transport !== 'void') {
         throw new Error('fate: Publish graphs from a native or Void server.');
       }
-      const { file = '.fate/graph.generated.ts', name, types } = options.graph;
+      const { file = '.fate/graph.generated.ts', mutations, name, types } = options.graph;
       const output = path.resolve(config.root, file);
       await writeIfChanged(
         output,
         createGraphSource({
           moduleExports,
+          mutations,
           name,
           transport: options.transport,
           types: toGeneratedModuleName({ fromFile: output, moduleName: types, root: config.root }),

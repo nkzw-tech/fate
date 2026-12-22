@@ -2,6 +2,7 @@ import type { DataView } from '../data-view.ts';
 import type { FieldError } from '../error-boundary.ts';
 import { getPartial, isFieldError } from '../field-errors.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
+import { readOptimisticSnapshot, withOptimisticSnapshot } from '../optimistic-snapshot.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord, setRecordValue } from '../record.ts';
 import { compileSelectionTree, type SelectionTree } from '../selection-tree.ts';
@@ -20,13 +21,16 @@ export type GraphReads = {
 
 const invalid = () => new Error('fate: Invalid graph response.');
 
-export function graphTransport(binding: Binding, ctx: unknown, hops: number, live: boolean) {
+export function graphHeaders(hops: number) {
   if (!Number.isSafeInteger(hops) || hops < 0 || hops >= 8) {
     throw new FateRequestError('BAD_REQUEST', 'Graph hop limit exceeded.');
   }
+  return { 'x-fate-hops': String(hops + 1) };
+}
+export function graphTransport(binding: Binding, ctx: unknown, hops: number, live: boolean) {
   return createHTTPTransport({
     fetch: (url, init) => binding.fetch(new Request(url, init), ctx),
-    headers: { 'x-fate-hops': String(hops + 1) },
+    headers: graphHeaders(hops),
     live,
     streaming: true,
     url: 'https://fate.invalid/fate',
@@ -124,11 +128,15 @@ export function projectGraphRow(
   row: unknown,
   tree: SelectionTree,
   view: DataView<AnyRecord>,
+  write = false,
 ): AnyRecord {
   if (!isRecord(row) || (typeof row.id !== 'string' && typeof row.id !== 'number')) {
     throw invalid();
   }
   const record: AnyRecord = {};
+  if (write && Object.hasOwn(row, '__typename')) {
+    record.__typename = view.typeName;
+  }
   for (const [key, fields] of tree) {
     if (key === '__typename') {
       record.__typename = view.typeName;
@@ -144,6 +152,15 @@ export function projectGraphRow(
     } else if (!field || field === true || !('fields' in field)) {
       throw invalid();
     } else if (field.kind === 'list') {
+      // Writes may return complete optimistic lists. Reads always have cursors.
+      if (write && Array.isArray(value)) {
+        setRecordValue(
+          record,
+          key,
+          value.map((node) => projectGraphRow(node, fields, field, write)),
+        );
+        continue;
+      }
       if (!isConnectionResult(value)) {
         throw invalid();
       }
@@ -159,15 +176,16 @@ export function projectGraphRow(
           if (typeof cursor !== 'string') {
             throw invalid();
           }
-          return { cursor, node: projectGraphRow(node, fields, field) };
+          return { cursor, node: projectGraphRow(node, fields, field, write) };
         }),
         pagination: { hasNext, hasPrevious, nextCursor, previousCursor },
       });
     } else {
-      setRecordValue(record, key, projectGraphRow(value, fields, field));
+      setRecordValue(record, key, projectGraphRow(value, fields, field, write));
     }
   }
-  return record;
+  const snapshot = readOptimisticSnapshot(row);
+  return snapshot ? withOptimisticSnapshot(record, snapshot) : record;
 }
 
 const failures = Symbol('fate.graph.errors');

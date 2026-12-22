@@ -270,7 +270,7 @@ const responseError = async (response: Response): Promise<Error> => {
   );
 };
 
-const assertProtocolResponse = (value: unknown): FateProtocolResponse => {
+export const assertProtocolResponse = (value: unknown): FateProtocolResponse => {
   if (
     !isRecord(value) ||
     value.version !== 4 ||

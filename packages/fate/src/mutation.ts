@@ -5,9 +5,9 @@ import type { FateClient } from './client.js';
 import { isFieldFailure } from './field-errors.ts';
 import { GraphQLRequestError } from './graphql-error.ts';
 import type {
-  GraphQLSelectedResult,
-  GraphQLMutationCallResult,
-  GraphQLSelectionBrand,
+  SelectedMutationResult,
+  MutationCallResult,
+  MutationSelectionBrand,
 } from './graphql-types.ts';
 import { getNodeRefId, isNodeRef } from './node-ref.ts';
 import {
@@ -48,9 +48,9 @@ import type {
 import { getViewTag, MutationKind, ViewKind } from './types.ts';
 
 type MutationDefinitionFor<T extends Entity, I, R> = [R] extends [
-  GraphQLSelectedResult<infer Result>,
+  SelectedMutationResult<infer Result, infer Objects>,
 ]
-  ? MutationDefinition<T, I, Result> & { readonly [GraphQLSelectionBrand]: Result }
+  ? MutationDefinition<T, I, Result> & { readonly [MutationSelectionBrand]: [Result, Objects] }
   : MutationDefinition<T, I, R>;
 
 const registeredOptimisticUpdaters = new WeakMap<object, OptimisticUpdater<any, any>>();
@@ -200,10 +200,15 @@ type HasNoMutationInput<T> = 0 extends 1 & T
 type MutationArguments<I extends MutationIdentifier<any, any, any>, Options> =
   HasNoMutationInput<MutationInput<I>> extends true ? [options?: Options] : [options: Options];
 
+// Imported mutations expose the published view even when the owner returns a wider row.
+type MutationFields<I> = I extends { readonly [MutationSelectionBrand]: [unknown, true] }
+  ? MutationEntity<I>
+  : MutationResult<I>;
+
 type OptimisticOptions<I extends MutationIdentifier<any, any, any>> =
   | true
   | OptimisticUpdater<MutationEntity<I>, MutationInput<I>>
-  | OptimisticUpdate<MutationResult<I>>;
+  | OptimisticUpdate<MutationFields<I>>;
 
 /**
  * Options accepted by a mutation invocation, including optimistic updates and
@@ -228,7 +233,7 @@ type MutationBaseOptions<
   /** Fields to select from a value mutation result. */
   select?:
     | (S & {
-        [K in keyof NonNullable<MutationResult<Identifier>>]?: true | Record<string, unknown>;
+        [K in keyof NonNullable<MutationFields<Identifier>>]?: true | Record<string, unknown>;
       })
     | undefined;
   /** Optional view specifying which fields to select from the server. */
@@ -281,7 +286,7 @@ function createMutationResponse<Result>(
 }
 
 export type MutationFunction<I extends MutationIdentifier<any, any, any>> = I extends {
-  readonly [GraphQLSelectionBrand]: unknown;
+  readonly [MutationSelectionBrand]: [unknown, infer Objects];
 }
   ? <
       const V extends MutationBaseOptions<I>['view'] = undefined,
@@ -289,9 +294,12 @@ export type MutationFunction<I extends MutationIdentifier<any, any, any>> = I ex
     >(
       ...args: MutationArguments<
         I,
-        Omit<MutationOptions<I>, 'view' | 'select'> & { select?: S; view?: V }
+        Omit<MutationOptions<I>, 'view' | 'select'> & {
+          select?: Objects extends true ? S & ValidateSelection<MutationEntity<I>, S> : S;
+          view?: V;
+        }
       >
-    ) => MutationResponse<GraphQLMutationCallResult<I, { select: S; view: V }, MutationResult<I>>>
+    ) => MutationResponse<MutationCallResult<I, { select: S; view: V }, MutationResult<I>>>
   : <const V = unknown, const S = unknown>(
       ...args: MutationArguments<I, MutationOptions<I, V, S>>
     ) => MutationResponse<
@@ -335,7 +343,7 @@ type ExpandedActionResult<
 /** React action state has a fixed result contract, expanded by binding selections with `.with()`. */
 export type MutationAction<
   I extends MutationIdentifier<any, any, any>,
-  Result = GraphQLMutationCallResult<I, Record<never, never>, MutationResult<I>>,
+  Result = MutationCallResult<I, Record<never, never>, MutationResult<I>>,
   Bound extends boolean = false,
 > = {
   (previousState: unknown, options: ActionOptions<I, Bound>): MutationResponse<Result>;

@@ -13,6 +13,8 @@ export type FateOperation = Readonly<{
   ids?: Array<string | number>;
   input?: unknown;
   kind: FateOperationKind;
+  /** A graph host can lower the owner's result limit without changing the receipt identity. */
+  maxPageSize?: number;
   mutation?: MutationIdentity;
   mutationId?: string;
   name?: string;

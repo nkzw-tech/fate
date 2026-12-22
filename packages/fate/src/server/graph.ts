@@ -13,20 +13,36 @@ type Target = DataView<AnyRecord> & {
   readonly [graphTarget]: Metadata;
 };
 
-export type Graph = Record<string, Target>;
-export type GraphBindings<Context, Graphs extends ReadonlyArray<Graph>> = {
-  [K in keyof Graphs]: {
+type Actions = Record<string, { entity: string; input: unknown; output: unknown }>;
+const actions = Symbol.for('@nkzw/fate/graph-mutations');
+type ActionNames<A extends Actions> = { api?: A; names: Record<keyof A, string> };
+
+export type Graph = Record<string, Target> & { readonly [actions]?: ActionNames<Actions> };
+export type GraphSpec = { graph: Graph; mutations?: ReadonlyArray<string> };
+type PublishedActions<G> = G extends { readonly [actions]: ActionNames<infer A> } ? A : Actions;
+type SelectedActions<S> = S extends { graph: infer G; mutations: ReadonlyArray<infer M> }
+  ? Pick<PublishedActions<G>, M & keyof PublishedActions<G>>
+  : never;
+type Combine<T> = (T extends unknown ? (v: T) => void : never) extends (v: infer R) => void
+  ? R
+  : never;
+export type GraphMutations<Specs extends ReadonlyArray<GraphSpec>> = Combine<
+  SelectedActions<Specs[number]>
+>;
+
+export type GraphBindings<Context, Graphs extends ReadonlyArray<GraphSpec>> = {
+  [K in keyof Graphs]: Graphs[K] & {
     /** Entity lookups that clients of this server may call independently. */
-    byId: ReadonlyArray<keyof NoInfer<Graphs[K]> & string>;
+    byId: ReadonlyArray<keyof Graphs[K]['graph'] & string>;
     /** Deliver this native request as the current viewer to the configured owner. */
     fetch: (request: Request, ctx: Context) => Promise<Response>;
-    graph: Graphs[K];
     /** Relay live selections on the types published with live support. */
     live?: boolean | undefined;
+    mutations?: ReadonlyArray<keyof PublishedActions<Graphs[K]['graph']> & string>;
   };
 };
 
-type Targets<G> = G extends Graph ? G[keyof G] : never;
+type Targets<G> = G extends Graph ? G[keyof G & string] : never;
 export type GraphTypes<Graphs extends ReadonlyArray<Graph>> = {
   [T in Targets<Graphs[number]> as T['typeName']]: T extends GraphTarget<infer Item, string>
     ? Item
@@ -40,9 +56,12 @@ export type GraphTarget<Item extends AnyRecord, Name extends string> = DefinedDa
   readonly [graphTarget]: Metadata;
   typeName: Name;
 };
-export type PublishedGraph<Entities extends Record<string, AnyRecord>> = {
+export type PublishedGraph<
+  Entities extends Record<string, AnyRecord>,
+  A extends Actions = Record<never, never>,
+> = {
   [K in keyof Entities]: GraphTarget<Entities[K], K & string>;
-};
+} & { readonly [actions]: ActionNames<A> };
 
 export type GraphField = true | { type: string } | { listOf: string };
 type GraphFieldFor<Value, Name extends string> = Value extends {
@@ -66,6 +85,7 @@ export function defineGraph<
   Entities extends {
     [K in keyof Entities]: { __typename: K; id: string | number };
   },
+  A extends Actions = Record<never, never>,
 >(
   name: string,
   version: 1,
@@ -81,7 +101,8 @@ export function defineGraph<
       live?: true;
     };
   },
-): PublishedGraph<Entities> {
+  mutations?: { [K in keyof A]: keyof Entities & string },
+): PublishedGraph<Entities, A> {
   if (!name || version !== 1) {
     throw new Error('fate: Unsupported graph contract.');
   }
@@ -109,7 +130,10 @@ export function defineGraph<
       }
     }
   }
-  return graph as PublishedGraph<Entities>;
+  if (mutations) {
+    Object.defineProperty(graph, actions, { value: { names: mutations } });
+  }
+  return graph as PublishedGraph<Entities, A>;
 }
 
 export function isGraphTarget(view: DataView<AnyRecord>): view is Target {
@@ -138,7 +162,7 @@ export function graphLive(source: BoundSource) {
 
 // Install sources on this server only. An adapter can back more than one host.
 export function bindGraphs<Context, SourceContext>(
-  graphs: GraphBindings<Context, ReadonlyArray<Graph>>,
+  graphs: GraphBindings<Context, ReadonlyArray<GraphSpec>>,
   sources: {
     getSource: (view: DataView<AnyRecord>) => SourceDefinition;
     registry: SourceRegistry<SourceContext>;
@@ -149,8 +173,9 @@ export function bindGraphs<Context, SourceContext>(
   const local = new Set(Array.from(registry.keys(), (source) => source.view.typeName));
   const byType = new Map<string, BoundSource>();
   const names = new Set<string>();
+  const writes = new Map<string, BoundSource>();
   const published = new Set<string>();
-  for (const { byId, fetch, graph, live = false } of graphs) {
+  for (const { byId, fetch, graph, live = false, mutations } of graphs) {
     const owner: Binding = { ...limits, fetch: (req, ctx) => fetch(req, ctx as Context), live };
     const name = Object.values(graph)[0]?.[graphTarget]?.name;
     if (!name || names.has(name)) {
@@ -178,6 +203,14 @@ export function bindGraphs<Context, SourceContext>(
       byType.set(type, source);
       registry.set(source, {});
     }
+    for (const action of mutations ?? []) {
+      const names = graph[actions]?.names;
+      const source = names && Object.hasOwn(names, action) && byType.get(names[action]);
+      if (!source || source[binding] !== owner || writes.has(action)) {
+        throw new Error(`fate: Unknown, unbound or duplicate graph mutation '${action}'.`);
+      }
+      writes.set(action, source);
+    }
   }
   const getSource = (view: DataView<AnyRecord>) => {
     if (!isGraphTarget(view)) {
@@ -197,5 +230,5 @@ export function bindGraphs<Context, SourceContext>(
       }
     }
   }
-  return { byType, getSource, original: sources.registry, registry };
+  return { byType, getSource, original: sources.registry, registry, writes };
 }

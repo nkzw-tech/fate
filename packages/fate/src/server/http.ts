@@ -52,13 +52,15 @@ import type { SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveReadByIds, resolveSourcePage } from './executor.ts';
 import { FateFieldError } from './field-error.ts';
 import { subscribeGraph, type GraphStreams } from './graph-live.ts';
+import { writeGraph } from './graph-mutation.ts';
 import {
   bindGraphs,
   getBinding,
   graphLive,
   isGraphTarget,
   serverViews,
-  type Graph,
+  type GraphSpec,
+  type GraphMutations,
   type GraphBindings,
   type GraphTypes,
 } from './graph.ts';
@@ -377,7 +379,7 @@ export type ContextServer<Context> = <
   SourceContext = Context,
   QuerySchemas = Record<string, SchemaLike | undefined>,
   ListSchemas = Record<string, SchemaLike | undefined>,
-  const Graphs extends ReadonlyArray<Graph> = [],
+  const Graphs extends ReadonlyArray<GraphSpec> = [],
 >(
   options: FateServerOptions<
     Context,
@@ -441,7 +443,7 @@ type FateServerOptions<
   SourceContext,
   QuerySchemas,
   ListSchemas,
-  Graphs extends ReadonlyArray<Graph>,
+  Graphs extends ReadonlyArray<GraphSpec>,
 > = {
   /** Optional limits on native request and live subscription batches. */
   complexity?: ComplexityLimits | undefined;
@@ -548,12 +550,14 @@ export type NativeFateAPI<
   Queries extends Record<string, QueryDefinition<any, any, any>>,
   Lists extends Record<string, ListDefinition<any, any, any>>,
   Mutations extends Record<string, MutationDefinition<any, any, any>>,
-  Graphs extends ReadonlyArray<Graph> = [],
+  Graphs extends ReadonlyArray<GraphSpec> = [],
 > = {
   lists: RootLists<Roots> & ListAPI<Lists>;
-  mutations: MutationAPI<Mutations>;
+  mutations: MutationAPI<Mutations> & GraphMutations<Graphs>;
   queries: RootQueries<Roots> & QueryAPI<Queries>;
-} & (Graphs extends readonly [] ? unknown : { graphTypes: GraphTypes<Graphs> });
+} & (Graphs extends readonly []
+  ? unknown
+  : { graphTypes: GraphTypes<Array<Graphs[number]['graph']>> });
 
 export type FateServer<API, AdapterContext = unknown> = {
   readonly __api?: API;
@@ -570,7 +574,7 @@ export type FateServerManifest = Readonly<{
   lists: Record<string, { type: string }>;
   live: Record<string, true>;
   liveConnections?: true;
-  mutations: Record<string, { type: string }>;
+  mutations: Record<string, { selected?: true; type: string }>;
   queries: Record<string, { type: string }>;
   types: Record<string, true>;
 }>;
@@ -702,6 +706,16 @@ const assertProtocolRequest = (value: unknown, maxIds: number): FateProtocolRequ
       throw new FateRequestError('BAD_REQUEST', 'Invalid fate protocol operation.');
     }
 
+    if (
+      operation.maxPageSize !== undefined &&
+      (operation.kind !== 'mutation' ||
+        typeof operation.maxPageSize !== 'number' ||
+        !Number.isSafeInteger(operation.maxPageSize) ||
+        operation.maxPageSize <= 0 ||
+        operation.maxPageSize >= Number.MAX_SAFE_INTEGER)
+    ) {
+      throw new FateRequestError('BAD_REQUEST', 'Invalid mutation page size.');
+    }
     if (
       operation.mutationId !== undefined &&
       (operation.kind !== 'mutation' ||
@@ -911,7 +925,7 @@ export function createFateServer<
   SourceContext = RequestContext,
   QuerySchemas = Record<string, SchemaLike | undefined>,
   ListSchemas = Record<string, SchemaLike | undefined>,
-  const Graphs extends ReadonlyArray<Graph> = [],
+  const Graphs extends ReadonlyArray<GraphSpec> = [],
 >({
   complexity,
   context,
@@ -984,6 +998,22 @@ export function createFateServer<
     ? bindGraphs(graphs, sources, { maxIds, maxOperations })
     : undefined;
   if (imported) {
+    if (imported.writes.size) {
+      const names = new Set(Object.keys(mutations ?? {}));
+      for (const name of imported.writes.keys()) {
+        if (names.has(name)) {
+          throw new Error(`fate: Duplicate mutation '${name}'.`);
+        }
+        names.add(name);
+      }
+      for (const name of names) {
+        for (let i = name.indexOf('.'); i !== -1; i = name.indexOf('.', i + 1)) {
+          if (names.has(name.slice(0, i))) {
+            throw new Error(`fate: Conflicting mutation path '${name}'.`);
+          }
+        }
+      }
+    }
     sources = { ...sources, getSource: imported.getSource, registry: imported.registry };
   }
   const sourcesByType = new Map<string, SourceDefinition<AnyRecord>>(imported?.byType);
@@ -1348,6 +1378,21 @@ export function createFateServer<
         };
       }
 
+      const limit =
+        operation.maxPageSize === undefined
+          ? maxPageSize
+          : pageLimit(operation.maxPageSize, maxPageSize);
+      const target = imported?.writes.get(operation.name);
+      if (target) {
+        return await writeGraph(
+          target,
+          operation,
+          ctx,
+          scope?.graphRequest?.hops ?? 0,
+          limit,
+          report,
+        );
+      }
       const mutation = mutations?.[operation.name];
       if (!mutation) {
         throw new FateRequestError('NOT_FOUND', `No mutation registered for '${operation.name}'.`);
@@ -1361,17 +1406,13 @@ export function createFateServer<
           throw new FateRequestError('NOT_FOUND', 'Mutation receipt was not found.');
         }
         const selectionArgs =
-          maxPageSize === undefined && !validateFields
+          limit === undefined && !validateFields
             ? operation.selectionArgs
-            : await prepareSelectionArgs(
-                operation,
-                rootFor(operation),
-                validateFields,
-                maxPageSize,
-              );
+            : await prepareSelectionArgs(operation, rootFor(operation), validateFields, limit);
         // A durable write may have a transaction context of its own. Read its
         // result in a fresh scope, without sharing pre-write rows.
         const failures = imported ? sourceFailures(operation, report) : undefined;
+        input.maxPageSize = limit;
         input.selectionArgs = selectionArgs;
         if (failures) {
           input.fieldFailure = failures.fieldFailure;
@@ -1455,9 +1496,15 @@ export function createFateServer<
       : {},
     ...(liveBus ? { liveConnections: true as const } : null),
     mutations: Object.fromEntries(
-      Object.entries(mutations ?? {})
-        .map(([name, mutation]) => [name, { type: mutation.type }] as const)
-        .sort(([a], [b]) => a.localeCompare(b)),
+      [
+        ...Object.entries(mutations ?? {}).map(
+          ([name, mutation]) => [name, { type: mutation.type }] as const,
+        ),
+        ...Array.from(
+          imported?.writes ?? [],
+          ([name, source]) => [name, { selected: true, type: source.view.typeName }] as const,
+        ),
+      ].sort(([a], [b]) => a.localeCompare(b)),
     ),
     queries: Object.fromEntries(
       [
@@ -1503,7 +1550,10 @@ export function createFateServer<
         };
       }
       case 'mutation':
-        return { members: resultViews.get(manifest.mutations[operation.name!]?.type) };
+        return {
+          members: resultViews.get(manifest.mutations[operation.name!]?.type),
+          view: imported?.writes.get(operation.name!)?.view,
+        };
       case 'subscribeScopedConnection':
       case 'subscribeConnection': {
         // Events can supply the list's node type or fall back to the subscriber's type.
@@ -1526,6 +1576,7 @@ export function createFateServer<
     operations: Array<FateOperation>,
     ctx: Context,
     overflow: FateRequestError,
+    graphRequest: ReferenceScope['graphRequest'],
   ) => {
     const results = await Promise.all(
       operations.map(async (operation) => {
@@ -1536,6 +1587,7 @@ export function createFateServer<
         const result = await executeOperation(
           { ...operation, mutation: { ...mutation, replayOnly: true } },
           ctx,
+          graphRequest && { batchByIds: false, ctx, graphRequest, registry: sources.registry },
         );
         if (result.ok || mutation.replayOnly || result.error.code !== 'NOT_FOUND') {
           return result;
@@ -2268,7 +2320,7 @@ export function createFateServer<
         } catch (error) {
           if (
             !(error instanceof FateRequestError) ||
-            !idempotency ||
+            (!idempotency && !imported?.writes.size) ||
             !complexity?.complexity ||
             !body.operations.some((op) => op.mutation)
           ) {
@@ -2281,12 +2333,14 @@ export function createFateServer<
           overflow = error;
         }
         const ctx = await getContext(request, adapterContext);
-        const receipts = overflow ? await recoverBatch(body.operations, ctx, overflow) : undefined;
         const graphRequest = imported && {
           hops: Number(request.headers.get('x-fate-hops') ?? 0),
           original: imported.original,
           signal: request.signal,
         };
+        const receipts = overflow
+          ? await recoverBatch(body.operations, ctx, overflow, graphRequest)
+          : undefined;
         const scope = !body.operations.some((op) => op.kind === 'mutation')
           ? {
               batchByIds: body.operations.length > 1,
