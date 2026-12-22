@@ -9,7 +9,7 @@ import { mutation } from '../mutation.ts';
 import type { MutationIdentity, PersistenceSession } from '../persistence-types.ts';
 import { persistenceEntrySize } from '../persistence-utils.ts';
 import { createPersistence, type PersistenceStorage } from '../persistence.ts';
-import { FateHTTPError, FateRequestError } from '../protocol.ts';
+import { FateHTTPError, FateMutationError, FateRequestError } from '../protocol.ts';
 import { toEntityId } from '../ref.ts';
 import { clientRoot } from '../root.ts';
 import { view } from '../view.ts';
@@ -1919,7 +1919,7 @@ test.each([
   }
 });
 
-test.each(['confirm', 'discard'] as const)(
+test.each(['confirm', 'discard', 'expire'] as const)(
   'a suspended caller safely recovers after local %s cleanup',
   async (outcome) => {
     const storage = memoryStorage();
@@ -1927,6 +1927,9 @@ test.each(['confirm', 'discard'] as const)(
     let effects = 0;
     let online = false;
     const deliver = async (input: { id: string; title: string }, identity?: MutationIdentity) => {
+      if (identity?.replayOnly && outcome === 'expire') {
+        throw new FateMutationError('MUTATION_EXPIRED', 'Receipt expired.');
+      }
       if (receipts.has(identity!.id)) {
         return receipts.get(identity!.id);
       }
@@ -1949,9 +1952,9 @@ test.each(['confirm', 'discard'] as const)(
     });
     const settled = submission.catch((error: Error) => error);
     await queued(first.session);
-    const second = setup({ mutate: deliver, online: () => outcome === 'confirm', storage });
+    const second = setup({ mutate: deliver, online: () => outcome !== 'discard', storage });
     await second.session.ready;
-    if (outcome === 'confirm') {
+    if (outcome !== 'discard') {
       await queued(second.session, 0);
       await second.session.flush();
     } else {
@@ -1972,12 +1975,14 @@ test.each(['confirm', 'discard'] as const)(
     first.session.retry();
     if (outcome === 'confirm') {
       expect(await settled).toMatchObject({ result: { title: 'Saved' } });
+    } else if (outcome === 'expire') {
+      expect(await settled).toMatchObject({ code: 'MUTATION_EXPIRED', status: 410 });
     } else {
       expect(await settled).toMatchObject({ message: 'fate: Mutation was discarded.' });
     }
     expect(first.mutate).toHaveBeenCalledTimes(1);
     expect(first.mutate.mock.calls[0][3]).toMatchObject({ replayOnly: true });
-    expect(effects).toBe(outcome === 'confirm' ? 1 : 0);
+    expect(effects).toBe(outcome === 'discard' ? 0 : 1);
     await first.session.flush();
     expect(
       JSON.stringify(

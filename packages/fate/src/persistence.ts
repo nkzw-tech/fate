@@ -141,6 +141,21 @@ const getDeliveryStatus = (error: unknown) => {
   return error instanceof Error ? getErrorStatusCode(error) : undefined;
 };
 
+// A missing route says nothing about a receipt. Only an explicit marker
+// proves that a queued mutation has no stored result.
+const receiptFailure = (error: unknown, status: number | undefined) => {
+  if ((status !== 404 && status !== 410) || !isMutationResponse(error, status)) {
+    return 'unavailable';
+  }
+  if (status === 410) {
+    return 'expired';
+  }
+  const detail = mutationError(error, status);
+  return detail?.code === 'NOT_FOUND' && detail.fateReceiptMissing === true
+    ? 'missing'
+    : 'unmarked';
+};
+
 const isTerminalDeliveryError = (error: unknown, status?: number) =>
   // Retrying the same malformed or oversized request body won't help.
   status === 400 ||
@@ -1152,17 +1167,14 @@ class Session implements PersistenceRuntime {
       if (this.operations.get(id) !== operation) {
         return;
       }
-      const status = getDeliveryStatus(error);
-      if (
-        !(error instanceof Error) ||
-        (status !== 404 && status !== 410) ||
-        !isMutationResponse(error, status)
-      ) {
+      const reason = receiptFailure(error, getDeliveryStatus(error));
+      if (!(error instanceof Error) || reason === 'unavailable') {
         throw error;
       }
+      // Another tab can discard an entry. Existing adapters may return an unmarked 404.
       operation.rollback(false);
-      this.waiters.get(id)?.reject(status === 410 ? error : mutationDiscardedError());
-      if (status === 410) {
+      this.waiters.get(id)?.reject(reason === 'expired' ? error : mutationDiscardedError());
+      if (reason === 'expired') {
         this.report(error);
       }
     }
@@ -1282,9 +1294,7 @@ class Session implements PersistenceRuntime {
           return this.connected;
         }
         const receiptStatus = getDeliveryStatus(receiptError);
-        const missing =
-          receiptStatus === 404 ? mutationError(receiptError, receiptStatus) : undefined;
-        if (missing?.code === 'NOT_FOUND' && missing.fateReceiptMissing === true) {
+        if (receiptFailure(receiptError, receiptStatus) === 'missing') {
           await this.fail(entry.id, error, status, 'server-error');
           return true;
         }
