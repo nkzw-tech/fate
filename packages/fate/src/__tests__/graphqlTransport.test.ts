@@ -5,7 +5,7 @@ import { clientSchema, type EntityOf } from '../client-schema.ts';
 import { createClient } from '../client.ts';
 import { createGraphQLArgumentSchema } from '../codegen/graphql.ts';
 import { memo, dataView, field } from '../data-view.ts';
-import { graphQLOutputRelations } from '../graphqlSchema.ts';
+import { graphQLOutputRelations, isGraphQLEntity } from '../graphqlSchema.ts';
 import { createGraphQLTransport, graphqlValueRoot } from '../graphqlTransport.ts';
 import { mutation, valueMutation } from '../mutation.ts';
 import { clientRoot, clientValueRoot } from '../root.ts';
@@ -524,6 +524,59 @@ test('normalizes interface relations and arrays under their concrete GraphQL typ
   expect(validate(schema, parse(nodeQuery))).toEqual([]);
   expect(nodeQuery).toContain('... on User');
   expect(client.store.read('Node:2')).toBeUndefined();
+});
+
+test('keeps connections whose nodes are not entities embedded', () => {
+  const schema = buildSchema(`
+    type Query { user: User! }
+    type User { id: ID!, name: String!, posts: [Post!]! }
+    type Post { id: ID!, title: String!, changes(first: Int, after: String): ChangeConnection! }
+    type ChangeConnection { edges: [ChangeEdge!]!, pageInfo: PageInfo! }
+    type ChangeEdge { cursor: String!, node: Change! }
+    type Change { field: String!, changedAt: String! }
+    type PageInfo { endCursor: String, hasNextPage: Boolean!, hasPreviousPage: Boolean!, startCursor: String }
+  `);
+  const metadata = createGraphQLArgumentSchema(schema);
+  const types = graphQLOutputRelations(metadata);
+  const post = types.find((entry) => entry.type === 'Post');
+  expect(post?.fields.changes).toEqual({ embedded: 'ChangeConnection' });
+});
+
+test('creates a client when an unselected connection has nodes without an id', async () => {
+  const schema = buildSchema(`
+    type Query { user: User! }
+    type User { id: ID!, name: String!, posts: [Post!]! }
+    type Post { id: ID!, title: String!, changes(first: Int, after: String): ChangeConnection! }
+    type ChangeConnection { edges: [ChangeEdge!]!, pageInfo: PageInfo! }
+    type ChangeEdge { cursor: String!, node: Change! }
+    type Change { field: String!, changedAt: String! }
+    type PageInfo { endCursor: String, hasNextPage: Boolean!, hasPreviousPage: Boolean!, startCursor: String }
+  `);
+  const metadata = createGraphQLArgumentSchema(schema);
+  const types = graphQLOutputRelations(metadata).filter(({ type }) =>
+    isGraphQLEntity(metadata, type),
+  );
+  const fetch = vi.fn(async () =>
+    jsonResponse({ data: { f1: { __typename: 'User', id: 'User-1', name: 'Ada' } } }),
+  );
+  const client = createClient({
+    roots: { user: clientRoot('User') },
+    transport: createGraphQLTransport({
+      fetch,
+      live: false,
+      roots: { user: { type: 'User' } },
+      schema: metadata,
+      types,
+      url: '/graphql',
+    }),
+    types,
+  });
+  const UserView = view<{ __typename: 'User'; id: string; name: string }>()({
+    id: true,
+    name: true,
+  });
+  const { user } = await client.request({ user: { view: UserView } });
+  expect((await client.readView(UserView, user)).data).toMatchObject({ name: 'Ada' });
 });
 
 test('requests mixed GraphQL connection results with masked concrete views', async () => {

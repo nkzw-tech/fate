@@ -95,7 +95,7 @@ export const graphQLOutputRelations = (
       if (outputs[childType].edges && outputs[childType].pageInfo) {
         const edgeType = baseGraphQLType(outputs[childType].edges);
         const nodeType = outputs[edgeType]?.node;
-        if (nodeType) {
+        if (nodeType && isGraphQLEntity(schema, baseGraphQLType(nodeType))) {
           fields[field] = { listOf: baseGraphQLType(nodeType) };
           continue;
         }
