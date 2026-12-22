@@ -4,13 +4,7 @@ import { keyPart } from '../key.ts';
 import { FateRequestError } from '../protocol.ts';
 import type { AnyRecord } from '../types.ts';
 import { memoInputs } from './complexity.ts';
-import {
-  connectionPage,
-  connectionWindow,
-  limitPage,
-  pageArgs,
-  type ConnectionResult,
-} from './connection.ts';
+import { connectionWindow, fromWindow, pageArgs, type ConnectionResult } from './connection.ts';
 import { isReference, isOwnerList, isDataView, isComputedField } from './dataView.ts';
 import type {
   DataView,
@@ -173,12 +167,7 @@ export async function resolveListPages<Context, Views extends ListViews>(
       identities.add(identity);
       cursors.add(entry.cursor);
     }
-    const page = connectionPage(
-      limitPage(entries, window),
-      (entry) => entry.cursor,
-      window,
-      entries.length,
-    );
+    const page = fromWindow(entries, window, 'positioned', (entry) => entry.cursor);
     for (const { node } of page.items) {
       const { __typename: type, id } = node;
       let ids = idsByType.get(type);

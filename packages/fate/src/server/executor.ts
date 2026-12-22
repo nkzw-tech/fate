@@ -1,5 +1,5 @@
 import type { AnyRecord } from '../types.ts';
-import { checkPageTake, limitPage } from './connection.ts';
+import { checkPageTake, selectPage } from './connection.ts';
 import { dynamicColumns } from './dataView.ts';
 import { readReferences, type ReferenceScope } from './reference-reads.ts';
 import {
@@ -202,8 +202,8 @@ export async function resolveSourcePage<Context, Item extends AnyRecord>(
   const { items, plan } = await readConnection(options);
   // The lookahead is only a count. No field, reference or owner list needs
   // to run on it, even if a nested cursor itself depends on a reference.
-  const visible = items.length >= options.take ? limitPage(items, options) : items;
-  return { count: items.length, nodes: await plan.resolveMany(visible) };
+  const page = selectPage(items, options, 'positioned');
+  return { ...page, nodes: await plan.resolveMany(page.nodes) };
 }
 
 export async function resolveSourceRows<Context, Item extends AnyRecord>(

@@ -1,6 +1,6 @@
 import { isRecord } from '../record.ts';
 import type { SelectionArgs, AnyRecord } from '../types.ts';
-import { limitPage, pageLimit } from './connection.ts';
+import { pageLimit, selectPage, type ConnectionWindow } from './connection.ts';
 import {
   createViewPlan,
   getBaseDataView,
@@ -442,7 +442,7 @@ type PlanOptions<Item extends AnyRecord, Context, Adapter> = SourceInput & {
 
 export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adapter = unknown>(
   options: PlanOptions<Item, Context, Adapter>,
-  window?: Parameters<typeof limitPage>[1],
+  window?: ConnectionWindow,
 ) {
   const plan = buildSourcePlan(options, undefined, window);
   if (window && plan.root.references) {
@@ -453,7 +453,7 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
       if (items.length < window.take) {
         return resolve(items);
       }
-      const page = limitPage(items, window);
+      const page = selectPage(items, window, 'positioned').nodes;
       const backward = window.direction === 'backward';
       const extra = backward
         ? items.slice(0, items.length - page.length)
@@ -469,7 +469,7 @@ export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adap
 export function buildSourcePlan<Item extends AnyRecord, Context, Adapter>(
   options: PlanOptions<Item, Context, Adapter>,
   projection?: CursorProjection<Context>,
-  window?: Parameters<typeof limitPage>[1],
+  window?: ConnectionWindow,
 ) {
   const { args, ctx, fieldFailure, orderBy, registry, select, source } = options;
   const maxPageSize = pageLimit(options.maxPageSize, source.maxPageSize);
@@ -506,7 +506,7 @@ export function buildSourcePlan<Item extends AnyRecord, Context, Adapter>(
           input,
           registry,
           ownerLists,
-          page ? limitPage(rows, page) : rows,
+          page ? selectPage(rows, page, 'positioned').nodes : rows,
         );
       }
       return rows;

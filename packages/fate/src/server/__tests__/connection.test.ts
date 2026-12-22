@@ -291,3 +291,15 @@ test.each([
     });
   },
 );
+
+test('a custom mapper can reorder an underfilled page without changing the source', async () => {
+  const rows = [{ id: '1' }, { id: '2' }];
+  const list = createConnectionProcedure({
+    map: ({ items }) => items.reverse(),
+    query: async () => rows,
+  });
+  const caller = router({ list }).createCaller({});
+  const page = await caller.list({ args: { first: 3 }, select: ['id'] });
+  expect(page.items.map(({ cursor }) => cursor)).toEqual(['2', '1']);
+  expect(rows.map(({ id }) => id)).toEqual(['1', '2']);
+});

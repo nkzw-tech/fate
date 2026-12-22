@@ -38,8 +38,7 @@ import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import {
   checkPageTake,
-  connectionPage,
-  limitPage,
+  fromWindow,
   pageLimit,
   withConnection,
   type ConnectionWindow,
@@ -274,7 +273,7 @@ const mapWithConcurrency = async <Input, Output>(
 };
 
 const buildConnection = (items: Array<AnyRecord>, window: ConnectionWindow) =>
-  connectionPage(limitPage(items, window), (item) => String(item.id), window, items.length);
+  fromWindow(items, window, 'positioned');
 
 const mapByField = <T extends AnyRecord>(items: Array<T>, field: string) =>
   new Map(items.map((item) => [item[field], item]));

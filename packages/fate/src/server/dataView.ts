@@ -22,7 +22,7 @@ import { SelectionArgs, AnyRecord } from '../types.ts';
 import {
   connectionPage,
   isConnectionResult,
-  limitPage,
+  selectPage,
   nestedWindow,
   pageLimit,
   arrayToConnection,
@@ -857,13 +857,11 @@ const resolveNode = async <Item extends AnyRecord, Context>(
     } else if (list && relationNode.window && Array.isArray(current)) {
       // Without a cursor, or after an adapter applied it, we already know
       // the visible rows. Only these need their logical IDs and fields.
-      const rows = await Promise.all(limitPage(current, relationNode.window).map(resolve));
-      result[field] = connectionPage(
-        rows,
-        (row) => String(row.id),
-        relationNode.window,
-        current.length,
-      );
+      const page = selectPage(current, relationNode.window, 'positioned');
+      result[field] = connectionPage({
+        ...page,
+        nodes: await Promise.all(page.nodes.map(resolve)),
+      });
     } else if (Array.isArray(current)) {
       const rows = await Promise.all(current.map(resolve));
       result[field] = list ? page(rows) : rows;

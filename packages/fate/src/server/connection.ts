@@ -82,9 +82,9 @@ type QueryFn<TContext, TItem, TInput extends ConnectionInput> = (
   options: QueryOptions<TContext, TInput>,
 ) => Promise<Array<TItem>>;
 
-// Sources can trim the lookahead before resolving fields. The original count
-// is still needed to compute hasNext and hasPrevious.
-type Page<T> = { count: number; nodes: Array<T> };
+// Sources can trim the lookahead before resolving fields. Capture both page flags
+// before mapping changes the row count or the type of the rows.
+export type Page<T> = { hasNext: boolean; hasPrevious: boolean; nodes: Array<T> };
 export const sourcePage = Symbol('fate.sourcePage');
 type SourceQueryFn<Context, Item, Input extends ConnectionInput> = QueryFn<Context, Item, Input> & {
   [sourcePage]?: (options: QueryOptions<Context, Input>) => Promise<Page<Item>>;
@@ -208,34 +208,101 @@ export function nestedWindow(args?: AnyRecord, maxPageSize?: number) {
   return isPaginated(args, maxPageSize) ? connectionWindow(args, 20, maxPageSize) : undefined;
 }
 
-export function limitPage<T>(items: ReadonlyArray<T>, { direction, take }: ConnectionWindow) {
-  return direction === 'backward' && take > 1 ? items.slice(1 - take) : items.slice(0, take - 1);
+// "auto" is for sources where the adapter may have removed the cursor.
+// A missing cursor in an unpositioned array restarts the window instead.
+export type CursorMode = 'array' | 'positioned' | 'auto';
+
+export const cursorMode = (applied?: boolean | 'auto'): CursorMode =>
+  applied === true ? 'positioned' : applied === 'auto' ? 'auto' : 'array';
+
+function planPage<T>(
+  rows: ReadonlyArray<T>,
+  { cursor, direction, take }: ConnectionWindow,
+  mode: CursorMode,
+  locate: (row: T) => string = getIdCursor,
+) {
+  const backward = direction === 'backward';
+  let start = 0;
+  let end = rows.length;
+  if (mode !== 'positioned' && cursor !== undefined) {
+    let index = 0;
+    while (index < end && locate(rows[index]) !== cursor) {
+      index++;
+    }
+    if (index === end) {
+      if (mode === 'array') {
+        cursor = undefined;
+      }
+    } else if (backward) {
+      end = index;
+    } else {
+      start = index + 1;
+    }
+  }
+  // The extra row determines the continuation before any fields are resolved.
+  const more = end - start >= take;
+  if (backward) {
+    start = Math.max(0, end - take + 1);
+  } else {
+    end = Math.min(end, start + take - 1);
+  }
+  return {
+    end,
+    hasNext: backward ? Boolean(cursor) : more,
+    hasPrevious: backward ? more : Boolean(cursor),
+    start,
+  };
 }
 
-export function connectionPage<TNode>(
-  nodes: Array<TNode>,
-  getCursor: (node: TNode) => string,
-  { cursor, direction, take }: ConnectionWindow,
-  count: number,
-): ConnectionResult<TNode> {
-  const isBackward = direction === 'backward';
-  const hasMore = count >= take;
-  const items = nodes.map((node) => ({
-    cursor: getCursor(node),
-    node,
-  }));
-  const firstItem = items[0];
-  const lastItem = items.at(-1);
+export function selectPage<T>(
+  rows: Array<T>,
+  window: ConnectionWindow,
+  mode: CursorMode,
+  locate?: (row: T) => string,
+): Page<T> {
+  const { end, hasNext, hasPrevious, start } = planPage(rows, window, mode, locate);
+  const nodes = start === 0 && end === rows.length ? rows : rows.slice(start, end);
+  return { hasNext, hasPrevious, nodes };
+}
 
+function finishPage<T>(
+  items: Array<ConnectionItem<T>>,
+  { hasNext, hasPrevious }: Pick<Page<T>, 'hasNext' | 'hasPrevious'>,
+): ConnectionResult<T> {
   return {
     items,
     pagination: {
-      hasNext: isBackward ? Boolean(cursor) : hasMore,
-      hasPrevious: isBackward ? hasMore : Boolean(cursor),
-      nextCursor: lastItem?.cursor,
-      previousCursor: (isBackward ? hasMore : Boolean(cursor)) ? firstItem?.cursor : undefined,
+      hasNext,
+      hasPrevious,
+      nextCursor: items.at(-1)?.cursor,
+      previousCursor: hasPrevious ? items[0]?.cursor : undefined,
     },
   };
+}
+
+export function connectionPage<T>(
+  page: Page<T>,
+  getCursor: (node: T) => string = getIdCursor,
+): ConnectionResult<T> {
+  return finishPage(
+    page.nodes.map((node) => ({ cursor: getCursor(node), node })),
+    page,
+  );
+}
+
+export function fromWindow<T>(
+  rows: ReadonlyArray<T>,
+  window: ConnectionWindow,
+  mode: CursorMode,
+  getCursor: (row: T) => string = getIdCursor,
+): ConnectionResult<T> {
+  const plan = planPage(rows, window, mode, getCursor);
+  const items = new Array<ConnectionItem<T>>(plan.end - plan.start);
+  for (let i = plan.start; i < plan.end; i++) {
+    const node = rows[i];
+    items[i - plan.start] = { cursor: getCursor(node), node };
+  }
+  return finishPage(items, plan);
 }
 
 export async function resolveConnection<TContext, TItem, TNode, TInput extends ConnectionInput>({
@@ -263,15 +330,30 @@ export async function resolveConnection<TContext, TItem, TNode, TInput extends C
     }
   }
   const rawItems = await query({ ctx, input, ...window, skip: window.cursor ? 1 : undefined });
-  const { count, nodes: limitedItems } = Array.isArray(rawItems)
-    ? { count: rawItems.length, nodes: limitPage(rawItems, window) }
-    : rawItems;
-  const nodes = map
-    ? await map({ ctx, input, items: limitedItems })
-    : // oxlint-disable-next-line quality/no-chained-type-assertions -- Without a row mapper the connection returns the original items; the public overload defaults TNode to TItem.
-      (limitedItems as unknown as Array<TNode>);
+  const page = Array.isArray(rawItems) ? selectPage(rawItems, window, 'positioned') : rawItems;
+  if (map) {
+    // A custom mapper can mutate its input. Keep the query's original array intact.
+    const items = page.nodes === rawItems ? page.nodes.slice() : page.nodes;
+    const nodes = await map({ ctx, input, items });
+    return connectionPage({ ...page, nodes }, getCursor);
+  }
+  // oxlint-disable-next-line quality/no-chained-type-assertions -- The public overload defaults TNode to TItem when no mapper is supplied.
+  return connectionPage(page as unknown as Page<TNode>, getCursor);
+}
 
-  return connectionPage(nodes, getCursor, window, count);
+export function completeConnection<T>(
+  nodes: Array<T>,
+  getCursor: (row: T) => string = getIdCursor,
+): ConnectionResult<T> {
+  return {
+    items: nodes.map((node) => ({ cursor: getCursor(node), node })),
+    pagination: {
+      hasNext: false,
+      hasPrevious: false,
+      nextCursor: undefined,
+      previousCursor: undefined,
+    },
+  };
 }
 
 /**
@@ -292,36 +374,9 @@ export function arrayToConnection<TNode extends { id: string | number }>(
   }
 
   if (!window) {
-    return {
-      items: nodes.map((node) => ({ cursor: getCursor(node), node })),
-      pagination: {
-        hasNext: false,
-        hasPrevious: false,
-        nextCursor: undefined,
-        previousCursor: undefined,
-      },
-    };
+    return completeConnection(nodes, getCursor);
   }
-
-  const { cursor, direction } = window;
-  const isBackward = direction === 'backward';
-  const cursorIndex =
-    cursorApplied === true || cursor === undefined
-      ? -1
-      : nodes.findIndex((node) => getCursor(node) === cursor);
-
-  const selectedNodes =
-    cursorIndex < 0
-      ? nodes
-      : isBackward
-        ? nodes.slice(0, cursorIndex)
-        : nodes.slice(cursorIndex + 1);
-  // A database skips the cursor row. A missing cursor in a full array starts a new window.
-  const page =
-    !cursorApplied && cursor !== undefined && cursorIndex < 0
-      ? { ...window, cursor: undefined }
-      : window;
-  return connectionPage(limitPage(selectedNodes, window), getCursor, page, selectedNodes.length);
+  return fromWindow(nodes, window, cursorMode(cursorApplied), getCursor);
 }
 
 // Only tRPC procedures need this optional peer, and only on rejected requests.
