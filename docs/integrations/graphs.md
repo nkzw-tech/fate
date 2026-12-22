@@ -13,7 +13,7 @@ vp install
 vp run dev:graphs
 ```
 
-Open [Field Notes](http://localhost:6011). Change Ada's display name and click **Save name**. The first and third bylines update together. Kai's stays the same. In your browser's Network panel, you'll see one request to the blog's `/fate` endpoint to load the page and one to save the name.
+Open Field Notes at `http://localhost:6011`. Change Ada's display name and click **Save name**. The first and third bylines update together. Kai's stays the same. In your browser's Network panel, you'll see one request to the blog's `/fate` endpoint to load the page and one to save the name.
 
 The command generates Directory's graph first and then the blog's client. Both servers run in one Node process and communicate over HTTP. The [blog server](https://github.com/nkzw-tech/fate/blob/main/example/graphs/blog/server.ts) imports the generated contract. The [Directory server](https://github.com/nkzw-tech/fate/blob/main/example/graphs/directory/server.ts) owns the users and the rename mutation.
 
