@@ -50,6 +50,7 @@ import {
 } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveReadByIds, resolveSourcePage } from './executor.ts';
+import { serverViews } from './graph.ts';
 import type { MutationIdempotency } from './idempotency-types.ts';
 import { createLiveAuthorization, type LiveAuthorization } from './live-authorization.ts';
 import {
@@ -2181,6 +2182,7 @@ export function createFateServer<
     manifest,
   };
 
+  Object.defineProperty(server, serverViews, { value: sourcesByType });
   return server;
 }
 

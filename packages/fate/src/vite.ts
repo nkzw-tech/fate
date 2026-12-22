@@ -10,7 +10,7 @@ import {
   type ResolvedConfig,
   type ViteDevServer,
 } from 'vite';
-import { createClientSource, type ClientSourceOptions } from './codegen.ts';
+import { createGraphSource, createClientSource, type ClientSourceOptions } from './codegen.ts';
 
 type ModuleExports = Record<string, unknown>;
 type VoidPluginApi = { voidPrefetchContext?: string };
@@ -20,6 +20,8 @@ export type FateViteTransport = NonNullable<ClientSourceOptions['transport']>;
 export type FateVitePluginOptions = {
   clientModule?: ClientSourceOptions['clientModule'];
   generatedFile?: false | string;
+  /** Publish the server's Graph export with type-only imports from a public module. */
+  graph?: { file?: string; name: string; types: string };
   module: string;
   transport?: FateViteTransport;
   tsconfigFile?: false | string;
@@ -167,6 +169,18 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       : path.resolve(config.root, options.tsconfigFile ?? defaultTsconfigFile);
 
   const writeGeneratedFiles = async (moduleExports: ModuleExports) => {
+    if (options.graph) {
+      const { file = '.fate/graph.generated.ts', name, types } = options.graph;
+      const output = path.resolve(config.root, file);
+      await writeIfChanged(
+        output,
+        createGraphSource({
+          moduleExports,
+          name,
+          types: toGeneratedModuleName({ fromFile: output, moduleName: types, root: config.root }),
+        }),
+      );
+    }
     const generatedFile = getGeneratedFile();
     if (!generatedFile) {
       return;

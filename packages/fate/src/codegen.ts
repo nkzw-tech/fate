@@ -3,6 +3,7 @@ import type { FieldError } from './error-boundary.ts';
 import type { EventSourceConstructor } from './httpTransport.ts';
 import type { Persistence } from './persistence-types.ts';
 
+export { createGraphSource } from './codegen/graph.ts';
 export { createClientSource, type ClientSourceOptions } from './codegen/client.ts';
 
 /** State of the shared Void stream, independent of individual topics. */

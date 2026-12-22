@@ -13,6 +13,7 @@ import {
   type ViewPlanNode,
 } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
+import { isGraphTarget } from './graph.ts';
 import { resolveOwnerLists } from './owner-lists.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, type ReferenceScope } from './reference-reads.ts';
@@ -161,6 +162,9 @@ export const collectDataViewConfigs = (input: DataViewModule): Array<SourceConfi
     seenValues.add(value);
 
     if (isDataView(value)) {
+      if (isGraphTarget(value)) {
+        return;
+      }
       const { orderBy, view } = getDataViewSourceConfig(value);
       if (!configsByFields.has(view.fields)) {
         configsByFields.set(view.fields, { view });
