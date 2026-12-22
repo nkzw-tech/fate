@@ -8,7 +8,7 @@ import {
   type GraphQLByIdConfig,
 } from '../graphqlSchema.ts';
 import type { RefetchConfig } from '../refetch.ts';
-import { isGraphTarget, serverViews } from '../server/graph.ts';
+import { graphTarget, isGraphTarget, serverViews } from '../server/graph.ts';
 import { sortObjectKeys } from '../sortObjectKeys.ts';
 import type { AnyRecord } from '../types.ts';
 import {
@@ -1114,31 +1114,82 @@ ${sharedClientOptions(clientModule)}
         return connectLiveStream(new URL(url, globalThis.location?.href), streamOptions);
       }`
     : 'false';
-  // Void owns local topics. A graph subscription must pass through the
-  // host's native handler so it can register as this viewer with the owner.
-  const graphLive =
-    voidTransport && hasLive && graphViews.size
-      ? `
-  const imported = new Set(${JSON.stringify([...graphViews.keys()])});
+  // Native owners share the host's native relay. Each Void owner manages its
+  // own browser stream. Data reads always use the host's normal RPC endpoint.
+  const routes = new Map<string, string>();
+  const listRoutes = new Map<string, string>();
+  let voidOwner = false;
+  for (const [type, view] of graphViews) {
+    if (!isGraphTarget(view)) {
+      continue;
+    }
+    const meta = view[graphTarget];
+    if (meta.live === 'void' && manifest.live?.[type]) {
+      routes.set(type, meta.name);
+      voidOwner = true;
+    } else if (voidTransport && hasLive) {
+      routes.set(type, '');
+    } else {
+      continue;
+    }
+    for (const [name, field] of Object.entries(view.fields)) {
+      if (isDataView(field) && field.kind === 'list') {
+        listRoutes.set(type + '.' + name, routes.get(type)!);
+      }
+    }
+  }
+  const graphConnector =
+    '(url, options) => connectLiveStream(new URL(url, globalThis.location?.href), options)';
+  const graphEndpoint = voidOwner
+    ? `
+        let liveUrl: URL | undefined;
+        if (graph) {
+          liveUrl = new URL(${voidTransport ? 'url' : 'options.liveUrl ?? url'}, globalThis.location?.href);
+          ${voidTransport ? '' : 'if (!options.liveUrl) '}liveUrl.pathname += liveUrl.pathname.endsWith('/') ? 'live' : '/live';
+          liveUrl.searchParams.set('graph', graph);
+        }`
+    : '';
+  const graphLive = routes.size
+    ? `
   const relay = (local: ReturnType<typeof createHTTPTransport<FateAPI>>): typeof local => {
-    let native: typeof local | undefined;
-    const select = (type: string) => imported.has(type)
-      ? (native ??= createHTTPTransport<FateAPI>({
-          fetch: createVoidFetch(options),
+    const streams = new Map<string, typeof local>();
+    const select = (graph: string | undefined) => {
+      if (graph === undefined) return local;
+      let transport = streams.get(graph);
+      if (!transport) {
+        const url = ${voidTransport ? 'toEndpointUrl(options.url, options.rpcPath ?? defaultVoidFateRpcPath, origin)' : 'options.url'};
+${graphEndpoint}
+        transport = createHTTPTransport<FateAPI>({
+          fetch: ${voidTransport ? 'createVoidFetch(options)' : 'options.fetch'},
           headers: options.headers,
+          ${
+            voidOwner
+              ? `live: graph ? ${graphConnector} : true,
+          liveUrl,`
+              : ''
+          }
+          ${voidOwner && voidTransport ? 'eventSource: graph ? options.eventSource : undefined, releaseHiddenAfter: options.releaseHiddenAfter,' : ''}
           liveRetryMs: options.liveRetryMs,
-          url: toEndpointUrl(options.url, options.rpcPath ?? defaultVoidFateRpcPath, origin),
-        }))
-      : local;
+          url,
+        });
+        streams.set(graph,transport);
+      }
+      return transport;
+    };
     return {
       ...local,
-      subscribeById: (type, ...args) => select(type).subscribeById!(type, ...args),
+      closeLiveSubscriptions() {
+        local.closeLiveSubscriptions?.();
+        for (const stream of streams.values()) stream.closeLiveSubscriptions?.();
+        streams.clear();
+      },
+      subscribeById: (type, ...args) => select(graphRoutes.get(type)).subscribeById!(type, ...args),
       subscribeConnection: (procedure, ...args) =>
-        select(procedure.split('.')[0]!).subscribeConnection!(procedure, ...args),
+        select(graphListRoutes.get(procedure)).subscribeConnection!(procedure, ...args),
     };
   };
 `
-      : '';
+    : '';
   const clientSetup = voidTransport
     ? ` => {
   const origin = options.origin ?? getDefaultOrigin();
@@ -1170,8 +1221,7 @@ ${mixedLists}      eventSource: options.eventSource,
     types: ${typesBlock.trimStart()},
   });
 }`
-    : ` =>
-  createClient<[GeneratedClientRoots, GeneratedClientMutations], typeof hydrationScope>({
+    : ` =>${graphLive ? ' {' + graphLive + '  return ' : '\n  '}createClient<[GeneratedClientRoots, GeneratedClientMutations], typeof hydrationScope>({
     hydrationScope,
     mutations,
     onFieldError: options.onFieldError,
@@ -1179,7 +1229,7 @@ ${mixedLists}      eventSource: options.eventSource,
     persistence: options.persistence,
     requestMode: options.requestMode,
     roots,
-    transport: createHTTPTransport<FateAPI>({
+    transport: ${graphLive ? 'relay(' : ''}createHTTPTransport<FateAPI>({
       durableMutations: options.durableMutations,
 ${mixedLists}      fetch: options.fetch,
       headers: options.headers,
@@ -1188,14 +1238,14 @@ ${mixedLists}      fetch: options.fetch,
       liveUrl: options.liveUrl,
       streaming: options.streaming,
       url: options.url,
-    }),
+    })${graphLive ? ')' : ''},
     types: ${typesBlock.trimStart()},
-  })`;
+  })${graphLive ? ';\n}' : ''}`;
 
   return `// @generated by @nkzw/fate/codegen
 import type { ${importedTypes.join(', ')} } from '${moduleName}';
 import { clientRoot, createClient, createHTTPTransport,${mutationEntries.length ? ' mutation,' : ''}${mutationEntries.some((m) => m.selected) ? ' type SelectedMutationResult,' : ''} type InferFateAPI } from '${clientModule}';
-${voidTransport && hasLive ? "import { connectLiveStream } from 'void/live/client';\n" : ''}${voidServerFetch}
+${(voidTransport && hasLive) || voidOwner ? "import { connectLiveStream } from 'void/live/client';\n" : ''}${voidServerFetch}
 
 type FateAPI = InferFateAPI<typeof fateServer>;
 
@@ -1211,7 +1261,14 @@ export type GeneratedClientMutations = typeof mutations;
 export type GeneratedClientRoots = typeof roots;
 const hydrationScope = ${JSON.stringify(getHydrationScope(moduleName, roots, types))} as const;
 
-export const createFateClient = (${createClientOptions})${clientSetup};
+${
+  graphLive
+    ? `const graphRoutes = new Map<string, string>(${JSON.stringify([...routes])});
+const graphListRoutes = new Map<string, string>(${JSON.stringify([...listRoutes])});
+
+`
+    : ''
+}export const createFateClient = (${createClientOptions})${clientSetup};
 
 ${clientModuleAugmentation(clientModule, types)}
 `;

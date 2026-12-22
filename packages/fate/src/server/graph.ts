@@ -8,7 +8,16 @@ export const graphTarget = Symbol.for('@nkzw/fate/graph-target');
 export const serverViews = Symbol.for('@nkzw/fate/server-views');
 
 type GraphInputs = Record<string, ReadonlyArray<string>>;
-type Metadata = { inputs?: GraphInputs; live: boolean; name: string };
+type Metadata = { inputs?: GraphInputs; live: boolean | 'void'; name: string };
+type ForwardLiveStream = (
+  request: Request,
+  options: {
+    authorize(topic: string): Promise<Response | void>;
+    body: unknown;
+    fetch(request: Request): Promise<Response>;
+    maxOperationsPerControlRequest: number;
+  },
+) => Promise<Response>;
 type Target = DataView<AnyRecord> & {
   readonly [graphTarget]: Metadata;
 };
@@ -36,8 +45,8 @@ export type GraphBindings<Context, Graphs extends ReadonlyArray<GraphSpec>> = {
     byId: ReadonlyArray<keyof Graphs[K]['graph'] & string>;
     /** Deliver this native request as the current viewer to the configured owner. */
     fetch: (request: Request, ctx: Context) => Promise<Response>;
-    /** Relay live selections on the types published with live support. */
-    live?: boolean | undefined;
+    /** Use true for native owners or forwardLiveStream from void/live for Void owners. */
+    live?: boolean | ForwardLiveStream | undefined;
     mutations?: ReadonlyArray<keyof PublishedActions<Graphs[K]['graph']> & string>;
   };
 };
@@ -77,7 +86,7 @@ type GraphFieldFor<Value, Name extends string> = Value extends {
         : true;
 export type GraphShape = Record<
   string,
-  { fields: Record<string, GraphField>; inputs?: GraphInputs; live?: true }
+  { fields: Record<string, GraphField>; inputs?: GraphInputs; live?: true | 'void' }
 >;
 
 /** Construct the reference targets in a generated graph module. */
@@ -98,7 +107,7 @@ export function defineGraph<
         >;
       };
       inputs?: GraphInputs;
-      live?: true;
+      live?: true | 'void';
     };
   },
   mutations?: { [K in keyof A]: keyof Entities & string },
@@ -113,7 +122,7 @@ export function defineGraph<
     }
     graph[type] = {
       fields: Object.create(null),
-      [graphTarget]: { inputs, live: !!live, name },
+      [graphTarget]: { inputs, live: live ?? false, name },
       typeName: type,
     };
   }
@@ -147,7 +156,7 @@ export function graphInputs(view: DataView<AnyRecord>, field: string) {
 
 export type Binding = {
   fetch: (request: Request, ctx: unknown) => Promise<Response>;
-  live: boolean;
+  live: boolean | ForwardLiveStream;
   maxIds: number;
   maxOperations: number;
 };
@@ -172,16 +181,16 @@ export function bindGraphs<Context, SourceContext>(
   const registry = new Map(sources.registry);
   const local = new Set(Array.from(registry.keys(), (source) => source.view.typeName));
   const byType = new Map<string, BoundSource>();
-  const names = new Set<string>();
+  const owners = new Map<string, Binding>();
   const writes = new Map<string, BoundSource>();
   const published = new Set<string>();
   for (const { byId, fetch, graph, live = false, mutations } of graphs) {
     const owner: Binding = { ...limits, fetch: (req, ctx) => fetch(req, ctx as Context), live };
     const name = Object.values(graph)[0]?.[graphTarget]?.name;
-    if (!name || names.has(name)) {
+    if (!name || owners.has(name)) {
       throw new Error(`fate: Missing or duplicate graph '${name}'.`);
     }
-    names.add(name);
+    owners.set(name, owner);
     for (const type of Object.keys(graph)) {
       if (published.has(type)) {
         throw new Error(`fate: Conflicting graph definitions for '${type}'.`);
@@ -189,12 +198,18 @@ export function bindGraphs<Context, SourceContext>(
       published.add(type);
     }
     if (live && !byId.some((type) => graph[type]?.[graphTarget]?.live)) {
-      throw new Error(`fate: Graph '${name}' has no native live lookups.`);
+      throw new Error(`fate: Graph '${name}' has no live lookups.`);
     }
     for (const type of byId) {
       const view = graph[type];
       if (!view || view[graphTarget]?.name !== name || view.typeName !== type) {
         throw new Error(`fate: Unknown lookup '${name}.${type}'.`);
+      }
+      const mode = view[graphTarget].live;
+      if (live && mode && (mode === 'void') !== (typeof live === 'function')) {
+        throw new Error(
+          `fate: Use ${mode === 'void' ? 'forwardLiveStream from void/live' : 'live: true'} for graph '${name}'.`,
+        );
       }
       if (local.has(type) || byType.has(type)) {
         throw new Error(`fate: Conflicting owner for '${type}'.`);
@@ -230,5 +245,5 @@ export function bindGraphs<Context, SourceContext>(
       }
     }
   }
-  return { byType, getSource, original: sources.registry, registry, writes };
+  return { byType, getSource, original: sources.registry, owners, registry, writes };
 }

@@ -51,7 +51,7 @@ import {
 import type { SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveReadByIds, resolveSourcePage } from './executor.ts';
 import { FateFieldError } from './field-error.ts';
-import { subscribeGraph, type GraphStreams } from './graph-live.ts';
+import { forwardGraphStream, subscribeGraph, type GraphStreams } from './graph-live.ts';
 import { writeGraph } from './graph-mutation.ts';
 import {
   bindGraphs,
@@ -1034,9 +1034,16 @@ export function createFateServer<
   let ownerLists: Set<string> | undefined;
   const liveListTypes = liveBus && new Map<string, string>();
   let validateFields = false;
-  const nested = authorize ? new Map<string, string>() : undefined;
+  const nested = authorize || (imported && liveBus) ? new Map<string, string>() : undefined;
+  const graphList = (procedure: string) => {
+    const type = nested?.get(procedure);
+    return type ? imported?.byType.get(type) : undefined;
+  };
   if (imported) {
     for (const [type, source] of imported.byType) {
+      if (graphLive(source) === 'void' && !authorize) {
+        throw new Error('fate: Void graph streams require live.authorize.');
+      }
       if (getBinding(source)?.live && !liveBus) {
         throw new Error('fate: Graph subscriptions require a host live bus.');
       }
@@ -1525,6 +1532,14 @@ export function createFateServer<
       [...sourcesByType.keys()].sort().map((type) => [type, true] as const),
     ),
   };
+
+  if (imported && liveBus) {
+    for (const procedure of Object.keys(manifest.lists)) {
+      if (graphList(procedure)) {
+        throw new Error(`fate: Conflicting owner for list '${procedure}'.`);
+      }
+    }
+  }
 
   const rootFor = (operation: Operation): Root => {
     switch (operation.kind) {
@@ -2080,12 +2095,13 @@ export function createFateServer<
             throw new FateRequestError('BAD_REQUEST', 'Too many live subscriptions.');
           }
 
-          const graph = imported?.byType.get(
-            operation.kind === 'subscribe' ? operation.type : operation.procedure.split('.')[0],
-          );
+          const graph =
+            operation.kind === 'subscribe'
+              ? imported?.byType.get(operation.type)
+              : graphList(operation.procedure);
           if (
             graph &&
-            (!graphLive(graph) ||
+            (graphLive(graph) !== true ||
               (operation.kind !== 'subscribe' &&
                 liveListTypes?.get(operation.procedure) !== operation.type))
           ) {
@@ -2191,9 +2207,7 @@ export function createFateServer<
       const target = parseLiveTopic(topic);
       if (
         !target ||
-        imported?.byType.has(
-          target.kind === 'entity' ? target.type : target.procedure.split('.')[0],
-        )
+        (target.kind === 'entity' ? imported?.byType.has(target.type) : graphList(target.procedure))
       ) {
         return false;
       }
@@ -2229,13 +2243,39 @@ export function createFateServer<
           throw new FateRequestError('NOT_FOUND', 'Live views are not enabled.');
         }
 
+        const url = imported || request.method === 'GET' ? new URL(request.url) : undefined;
+        const name = url?.searchParams.get('graph');
+        if (imported && name != null) {
+          const owner = imported.owners.get(name);
+          if (!owner || typeof owner.live !== 'function' || !policy || !nested) {
+            throw new FateRequestError('NOT_FOUND', 'Unknown live graph.');
+          }
+          const body =
+            request.method === 'POST'
+              ? await parseJSON(request, maxBodyBytes, maxOperations)
+              : undefined;
+          const ctx = await getContext(request, adapterContext);
+          const session = getLiveSession(ctx);
+          const hops = Number(request.headers.get('x-fate-hops') ?? 0);
+          const check = policy(ctx, liveScope(ctx, hops, request.signal));
+          return await forwardGraphStream(request, {
+            body,
+            check,
+            ctx,
+            hops,
+            nested,
+            owner,
+            session,
+            sources: imported.byType,
+          });
+        }
         if (request.method === 'POST') {
           return Response.json(await controlLiveConnection(request, adapterContext), {
             headers: jsonHeaders,
           });
         }
 
-        if (request.method !== 'GET' || new URL(request.url).searchParams.has('connectionId')) {
+        if (request.method !== 'GET' || url?.searchParams.has('connectionId')) {
           throw new FateRequestError('BAD_REQUEST', 'Invalid fate live request.');
         }
 

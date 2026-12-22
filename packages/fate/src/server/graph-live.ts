@@ -7,10 +7,10 @@ import {
   type FateLiveConnectionSubscribeOperation,
 } from '../protocol.ts';
 import { abortable } from '../read-control.ts';
-import { graphSelection, graphTransport, projectGraphRow } from './graph-read.ts';
-import { getBinding, type Binding, type BoundSource } from './graph.ts';
+import { graphHeaders, graphSelection, graphTransport, projectGraphRow } from './graph-read.ts';
+import { graphLive, getBinding, type Binding, type BoundSource } from './graph.ts';
 import type { LiveQueueItem, LiveServerSubscription } from './live-scheduler.ts';
-
+import { parseLiveTopic, type LiveTopic } from './live-topic.ts';
 export type GraphStreams = Map<Binding, ReturnType<typeof graphTransport>>;
 
 // One upstream stream per downstream session and graph. Feed owner-resolved
@@ -165,4 +165,91 @@ export async function subscribeGraph(
     promise,
     AbortSignal.any([subscription.controller.signal, AbortSignal.timeout(30_000)]),
   );
+}
+
+// Void owns the connection and its resume cursors. No session or subscription
+// map lives on the host, so a control POST can reach a different worker.
+export async function forwardGraphStream(
+  request: Request,
+  {
+    body,
+    check,
+    ctx,
+    hops,
+    nested,
+    owner,
+    session,
+    sources,
+  }: {
+    body: unknown;
+    check: (topic: LiveTopic) => Promise<boolean>;
+    ctx: unknown;
+    hops: number;
+    nested: Map<string, string>;
+    owner: Binding;
+    session: { expiresAt: number; signal?: AbortSignal | undefined } | undefined;
+    sources: Map<string, BoundSource>;
+  },
+) {
+  if (typeof owner.live !== 'function') {
+    throw new Error('fate: Missing graph stream forwarder.');
+  }
+  const headers = graphHeaders(hops);
+  const signal =
+    session && request.method === 'GET'
+      ? AbortSignal.any([
+          request.signal,
+          AbortSignal.timeout(Math.min(2_147_483_647, Math.max(0, session.expiresAt - Date.now()))),
+          ...(session.signal ? [session.signal] : []),
+        ])
+      : request.signal;
+  const response = await owner.live(request, {
+    async authorize(topic) {
+      const target = parseLiveTopic(topic);
+      if (target) {
+        const type = target.kind === 'entity' ? target.type : nested.get(target.procedure);
+        const source = type && sources.get(type);
+        if (
+          source &&
+          getBinding(source) === owner &&
+          graphLive(source) === 'void' &&
+          (await check(target))
+        ) {
+          return;
+        }
+      }
+      return new Response('FATE_LIVE_FORBIDDEN', { status: 403 });
+    },
+    body,
+    fetch(input) {
+      signal.throwIfAborted();
+      const url = new URL('https://fate.invalid/fate-live');
+      url.search = new URL(input.url).search;
+      const forwarded = new Request(url, {
+        body: input.body,
+        headers: input.headers,
+        method: input.method,
+        signal,
+        ...(input.body && { duplex: 'half' }),
+      });
+      forwarded.headers.set('x-fate-hops', headers['x-fate-hops']);
+      return owner.fetch(forwarded, ctx);
+    },
+    maxOperationsPerControlRequest: owner.maxOperations,
+  });
+  if (request.method !== 'GET') {
+    return response;
+  }
+  if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== 'text/event-stream') {
+    await response.body?.cancel();
+    return new Response(null, { status: response.ok ? 502 : response.status });
+  }
+  // In-process bindings may return a stream that ignores the request signal.
+  const stream =
+    session && response.body
+      ? response.body.pipeThrough(new TransformStream(), { signal })
+      : response.body;
+  return new Response(stream, {
+    headers: { 'cache-control': 'no-store', 'content-type': 'text/event-stream' },
+  });
 }

@@ -3,7 +3,13 @@ import type { DataView } from '../data-view.ts';
 import { isRecord } from '../record.ts';
 import { memoInputs } from '../server/complexity.ts';
 import { isComputedField } from '../server/dataView.ts';
-import { graphInputs, serverViews, type GraphShape } from '../server/graph.ts';
+import {
+  graphInputs,
+  graphTarget,
+  isGraphTarget,
+  serverViews,
+  type GraphShape,
+} from '../server/graph.ts';
 import type { FateServer } from '../server/http.ts';
 import type { AnyRecord } from '../types.ts';
 
@@ -77,7 +83,10 @@ export function createGraphSource({
     shape[type] = {
       fields,
       inputs,
-      ...(transport === 'native' && server.manifest.live[type] && { live: true }),
+      ...(server.manifest.live[type] &&
+        (!isGraphTarget(view) || (transport === 'native' && view[graphTarget].live === true)) && {
+          live: transport === 'void' ? 'void' : true,
+        }),
     };
   }
   const actions: Record<string, string> = Object.create(null);

@@ -9,6 +9,7 @@ import {
   dataView,
   list,
   createLiveEventBus,
+  liveConnectionTopic,
   defineGraph,
   resolver,
   FateFieldError,
@@ -320,14 +321,57 @@ test.each(['ada', 'revoked'])(
   },
 );
 
-test('Void subscribes to graph owners through the native relay and publishes reads only', () => {
+test('only published list procedures belong to the graph', async () => {
+  const orders = dataView<{ id: string }>('Order')({ id: true });
+  const source = { id: 'id', view: orders };
+  const bus = createLiveEventBus();
+  const start = (procedure: string) =>
+    createFateServer({
+      graphs: [{ byId: ['Person', 'Ticket'], fetch: vi.fn(), graph: directory }],
+      live: { authorize: () => true, bus },
+      roots: { [procedure]: list(orders) },
+      sources: {
+        getSource: () => source,
+        registry: createSourceRegistry([[source, { byIds: async () => [] }]]),
+      },
+    });
+  for (const procedure of ['Person', 'Person.orders']) {
+    const host = start(procedure);
+    const topic = liveConnectionTopic(procedure, {});
+    expect(await host.authorizeTopic({ request: new Request('https://host/live'), topic })).toBe(
+      true,
+    );
+    const handle = createFateFetchHandler(host);
+    const registered = vi.fn();
+    const client = createHTTPTransport({
+      fetch: async (url, init) => {
+        const response = await handle(new Request(url, init));
+        if (init?.method === 'POST') {
+          registered();
+        }
+        return response;
+      },
+      url: 'https://host/fate',
+    });
+    const onEvent = vi.fn();
+    onTestFinished(
+      client.subscribeConnection!(procedure, 'Order', {}, ['id'], undefined, { onEvent }),
+    );
+    await waitFor(() => expect(registered).toHaveBeenCalled());
+    bus.connection(procedure).invalidate();
+    await waitFor(() => expect(onEvent).toHaveBeenCalledWith({ type: 'invalidate' }));
+  }
+  expect(() => start('Person.tickets')).toThrow(/Conflicting.*Person.tickets/);
+});
+
+test('Void consumers relay native subscriptions without republishing a local Void topic', () => {
   const { host } = setup();
   const code = createClientSource({
     moduleExports: { fate: host },
     moduleName: './app.ts',
     transport: 'void',
   });
-  expect(code).toContain('subscribeById: (type, ...args) => select(type)');
+  expect(code).toContain('subscribeById: (type, ...args) => select(graphRoutes.get(type))');
   expect(code).toContain('connectLiveStream');
   expect(code).not.toContain(' mutation,');
   const publish = (transport: 'native' | 'void') =>
@@ -339,4 +383,109 @@ test('Void subscribes to graph owners through the native relay and publishes rea
     });
   expect(publish('native')).toContain('"live": true');
   expect(publish('void')).not.toContain('"live": true');
+});
+
+test('Void owners use a separate stream and admit only authorized published topics', async () => {
+  const graph = defineGraph<{ Person: Person; Ticket: Ticket }>('directory', 1, {
+    Person: { fields: { id: true, label: true, tickets: { listOf: 'Ticket' } }, live: 'void' },
+    Ticket: { fields: { id: true, title: true }, live: 'void' },
+  });
+  const requests: Array<Request> = [];
+  const cancel = vi.fn();
+  const controller = new AbortController();
+  const host = createFateServer({
+    context: () => 'ada',
+    graphs: [
+      {
+        byId: ['Person', 'Ticket'],
+        async fetch(req, ctx) {
+          expect(ctx).toBe('ada');
+          requests.push(req);
+          return new Response(new ReadableStream({ cancel }), {
+            headers: { 'content-type': 'text/event-stream', 'set-cookie': 'owner=private' },
+          });
+        },
+        graph,
+        async live(request, { authorize, body, fetch }) {
+          if (request.method === 'GET') {
+            return fetch(request);
+          }
+          const { topics } = body as { topics: Array<string> };
+          return Response.json(
+            await Promise.all(topics.map(async (topic) => (await authorize(topic))?.status ?? 200)),
+          );
+        },
+      },
+    ],
+    live: {
+      authorize: ({ topic }) =>
+        topic.kind === 'entity' ? topic.id === '1' : topic.kind === 'connection',
+      bus: createLiveEventBus(),
+      session: () => ({
+        expiresAt: Date.now() + 30 * 86_400_000,
+        key: 'ada',
+        signal: controller.signal,
+      }),
+    },
+    roots: {},
+    sources: {
+      getSource() {
+        throw new Error('unexpected');
+      },
+      registry: new Map(),
+    },
+  });
+  const url = 'https://blog/fate/live?graph=directory';
+  const post = await host.handleLiveRequest(
+    new Request(url, {
+      body: JSON.stringify({
+        topics: [
+          'entity:Person:1',
+          'entity:Person:2',
+          'entity:Post:1',
+          liveConnectionTopic('Person.tickets', { id: '1' }),
+          'connection:Person.tickets:*',
+          'connection:Person.other:*',
+        ],
+      }),
+      headers: { 'content-type': 'application/json' },
+      method: 'POST',
+    }),
+  );
+  expect(await post.json()).toEqual([200, 403, 403, 200, 403, 403]);
+  expect(await host.authorizeTopic({ request: new Request(url), topic: 'entity:Person:1' })).toBe(
+    false,
+  );
+  expect((await host.handleLiveRequest(new Request(url + 'x'))).status).toBe(404);
+  const get = await host.handleLiveRequest(new Request(url + '&connectionId=test-connection'));
+  expect(get.headers.has('set-cookie')).toBe(false);
+  expect(requests).toHaveLength(1);
+  expect(new URL(requests[0].url).pathname).toBe('/fate-live');
+  expect(requests[0].headers.get('x-fate-hops')).toBe('1');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(requests[0].signal.aborted).toBe(false);
+  const reader = get.body!.getReader();
+  const pending = reader.read();
+  controller.abort();
+  await expect(pending).rejects.toThrow();
+  expect(requests[0].signal.aborted).toBe(true);
+  expect(cancel).toHaveBeenCalledOnce();
+  for (const transport of ['native', 'void'] as const) {
+    const code = createClientSource({
+      moduleExports: { fate: host },
+      moduleName: './app.ts',
+      transport,
+    });
+    expect(code).toContain('connectLiveStream');
+    expect(code).toContain('["Person","directory"]');
+    expect(code).toContain('["Person.tickets","directory"]');
+    expect(
+      createGraphSource({
+        moduleExports: { fate: host, Graph: graph },
+        name: 'blog',
+        transport,
+        types: './app.ts',
+      }),
+    ).not.toContain('"live":');
+  }
 });
