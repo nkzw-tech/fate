@@ -255,17 +255,56 @@ type Account = {
 };
 const accountView = view<Account>();
 const accounts = () => {
+  const fetchById = vi.fn(async () => []);
   const pending: Array<(data: Record<string, unknown>) => void> = [];
   const client = createClient({
     roots: { account: clientRoot<Account, 'Account'>('Account') },
     transport: {
-      fetchById: async () => [],
+      fetchById,
       fetchQuery: () => new Promise<Record<string, unknown>>((resolve) => pending.push(resolve)),
     },
     types: [{ fields: { profile: { embedded: 'Profile' } }, type: 'Account' }],
   });
-  return { client, pending };
+  return { client, fetchById, pending };
 };
+
+test('a null child preserves sibling coverage across overlapping reads', async () => {
+  const { client, fetchById, pending } = accounts();
+  const options = { mode: 'network-only' } as const;
+  const name = accountView({ id: true, profile: { name: true } });
+  client.write(
+    'Account',
+    { id: '1', profile: { details: { color: 'blue' }, name: 'Old' } },
+    new Set(['profile']),
+  );
+  const older = client.request(
+    { account: { view: accountView({ id: true, profile: { address: true } }) } },
+    options,
+  );
+  const fields = new Set(['profile.name']);
+  // Keep a read open while a large update and a narrower profile refresh finish.
+  for (let i = 2; i <= 1100; i++) {
+    client.write('Account', { id: String(i), profile: { name: 'Other' } }, fields);
+  }
+  const refresh = client.request({ account: { view: name } }, options);
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
+  pending[1]({ id: '1', profile: { name: 'New' } });
+  await refresh;
+
+  const details = client.request(
+    { account: { view: accountView({ id: true, profile: { details: { color: true } } }) } },
+    options,
+  );
+  await vi.waitFor(() => expect(pending).toHaveLength(3));
+  pending[0]({ id: '0', profile: { address: 'Elsewhere' } });
+  await older;
+  pending[2]({ id: '1', profile: { details: null } });
+  await details;
+  expect(client.store.read('Account:1')?.profile).toEqual({ details: null, name: 'New' });
+  expect(client.store.missingForSelection('Account:1', ['profile.name'])).toEqual(new Set());
+  await client.request({ account: { id: '1', view: name } }, { mode: 'cache-first' });
+  expect(fetchById).not.toHaveBeenCalled();
+});
 
 test('merging a sibling does not restore coverage for a rejected embedded array', async () => {
   const { client, pending } = accounts();

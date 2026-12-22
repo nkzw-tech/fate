@@ -544,6 +544,38 @@ test('deduplicated refetches retain their original generation across newer confi
   expect(client.store.read('User:1')).toHaveProperty('bio', 'Confirmed');
 });
 
+test('a shared refetch stays stale until the last batch using it finishes', async () => {
+  const { client, fetchQuery, pending } = native();
+  const options = { mode: 'network-only' } as const;
+  const second = { id: '2', view: Profile };
+  const other = { __typename: 'User', bio: 'Other', id: '2', username: 'other' };
+  client.write('User', other, new Set(['username']));
+  const original = client.request(identityRequest, options);
+
+  // A large update and a completed read must not retire history still needed by a later batch.
+  const fields = new Set(['bio']);
+  for (let i = 1; i <= 1100; i++) {
+    client.write('User', { bio: 'Confirmed', id: String(i) }, fields);
+  }
+  fetchQuery.mockResolvedValueOnce(other);
+  await client.request({ second }, options);
+
+  const delayed = Promise.withResolvers<unknown>();
+  fetchQuery.mockReturnValueOnce(delayed.promise);
+  const batch = client.request({ ...identityRequest, second }, options);
+  expect(fetchQuery.mock.calls.map((call) => call[2])).toEqual([
+    { username: 'old' },
+    { username: 'other' },
+    { username: 'other' },
+  ]);
+  pending.resolve({ __typename: 'User', bio: 'Stale', id: '1', username: 'old' });
+  await original;
+  expect(client.store.read('User:1')?.bio).toBe('Confirmed');
+  delayed.resolve(other);
+  await batch;
+  expect(client.store.read('User:1')?.bio).toBe('Confirmed');
+});
+
 test('a pagination refresh cannot reuse an older shared response to restore its previous window', async () => {
   const { client, fetch, user } = setup();
   const initialFriends = user.friends;
