@@ -340,6 +340,8 @@ test('generates a native HTTP client source', () => {
     transport: 'native',
   });
 
+  expect(sourceText).toContain('streaming?: boolean | undefined');
+  expect(sourceText).toContain('streaming: options.streaming');
   expect(sourceText).toContain('createHTTPTransport<FateAPI>');
   expect(sourceText).toContain('requestMode: options.requestMode');
   expect(sourceText).toContain('durableMutations: options.durableMutations');

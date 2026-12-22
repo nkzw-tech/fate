@@ -390,6 +390,29 @@ Use the `/fate/live` route for [Live Views](/guide/live-views).
 
 Native request batches and live control POSTs require `Content-Type: application/json`. The built-in client sets it automatically. A missing or unsupported media type returns HTTP 415 before fate reads the body. If your app uses cookies for authentication, restrict credentialed CORS to trusted origins and keep your [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) in place.
 
+### Streaming batched reads
+
+Suppose your home page shows the current user and a feed. If the feed takes a second to load, we can show the user menu as soon as the viewer query finishes. Put each component under its own `Suspense` boundary and call `useRequest` in each one. A single `useRequest` still waits for everything it asks for.
+
+In the server example above, add `streaming: true` to `createFateServer`. In the app, enable it on the [generated client](#native-fate-protocol) too.
+
+```ts
+import { createFateClient } from 'react-fate/client';
+
+const client = createFateClient({
+  streaming: true,
+  url: '/fate',
+});
+```
+
+You can also set `streaming` on `createHTTPTransport` or use `<VoidFateClient streaming>`. Streaming is off by default on both sides.
+
+When two or more reads share a POST, the client sends `Accept: application/x-ndjson, application/json`. The server creates one context and sends each complete result on its own line as it finishes. Reads that share a database lookup still wait for it together. Single reads, batches containing mutations and servers without streaming use ordinary JSON.
+
+If a read fails, the other reads can still finish. If the stream ends early, completed results stay in the cache and unfinished reads reject. Canceling one read leaves the others running.
+
+**Check your server setup before enabling streaming.** `handleRequest` can return while resolvers are still running. Keep database connections available until those reads finish, even if the browser disconnects. Make sure your proxy forwards each line as it arrives. A proxy that buffers the response makes the panels wait for the slowest read again.
+
 ### How large can a request be?
 
 The native client sends reads and mutations separately. Each POST, including a request to change live subscriptions, has its own limits. You can adjust them on `createFateServer` with positive integers.

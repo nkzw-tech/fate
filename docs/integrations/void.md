@@ -649,6 +649,8 @@ fate checks the age on the first read of each visit. If the post needs an update
 
 To set the [default request mode](/guide/requests#request-modes) for the app, set the `requestMode` prop on `VoidFateClient` to `{ staleAfter: 60_000 }`. Changing the interval creates a new client. Passing the same interval on each render keeps the existing client.
 
+If the feed and the user menu load together, you can show whichever finishes first. Enable [streaming batched reads](/integrations/server#streaming-batched-reads) on `createFateServer` and pass `streaming` to `VoidFateClient`. Server-side `prefetch` still waits for the full snapshot.
+
 #### Using your own client
 
 If you already have a fate client, pass it to `<VoidFateClient client={client}>` to register it with the router. Your app connects persistence and closes live subscriptions. Change the provider's React `key` when the account changes so private state stays with its owner. If you don't use the react-fate Vite plugin, set `prefetch.context` to `'void-fate/prefetch-context'` in the Void React plugin.

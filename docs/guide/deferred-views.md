@@ -57,7 +57,7 @@ function PostComments({
 
 `title` and `content` are available when `useView(PostView, postRef)` returns. Reading the comments with `useListView` loads any missing data and suspends only `PostComments`.
 
-`useView` and `useLiveListView` can read deferred values too. This works with every transport. GraphQL currently fetches deferred fields with separate queries, rather than streaming `@defer` responses.
+`useView` and `useLiveListView` can read deferred values too. This works with every transport.
 
 ## Prefetching deferred fields
 
@@ -71,6 +71,6 @@ Now the request waits for the comments, too. We don't have to change `PostCard` 
 
 In a Void page prefetch, pass the same option to `context.fate.request(signal, request, { deferred: 'include' })`. When managing the cache lifetime yourself, pass the option to `fate.retain(request, { deferred: 'include' })` too.
 
-## GraphQL streaming
+## Streaming deferred reads
 
-For GraphQL servers with incremental delivery enabled, [streaming batched reads](/integrations/graphql#streaming-batched-reads) allows deferred follow-up requests to resolve independently within one HTTP response. This does not change when a deferred field is read or require different React hooks.
+With streaming enabled on [native HTTP or Void](/integrations/server#streaming-batched-reads) or [GraphQL](/integrations/graphql#streaming-batched-reads), deferred follow-up requests can resolve independently within one HTTP response. Your component still decides when to read each field.

@@ -129,6 +129,7 @@ function ManagedClient<const S extends ClientSchema>({
   releaseHiddenAfter,
   requestMode,
   rpcPath,
+  streaming,
   url,
   userId,
 }: VoidFateClientProps<S>) {
@@ -202,6 +203,7 @@ function ManagedClient<const S extends ClientSchema>({
         releaseHiddenAfter,
         requestMode: typeof mode === 'number' ? { staleAfter: mode } : mode,
         rpcPath,
+        streaming,
         url,
         userId,
       }),
@@ -232,6 +234,7 @@ function ManagedClient<const S extends ClientSchema>({
       releaseHiddenAfter,
       rpcPath,
       storage,
+      streaming,
       url,
       userId,
     ],

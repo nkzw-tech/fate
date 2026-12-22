@@ -1082,6 +1082,7 @@ const createVoidFetch = (options: VoidClientOptions<string>): typeof fetch => {
   liveRetryMs?: number | undefined;
   liveUrl?: string | URL | undefined;
 ${sharedClientOptions(clientModule)}
+  streaming?: boolean | undefined;
   url: string | URL;
 }`;
   const voidLive = hasLive
@@ -1115,6 +1116,7 @@ ${mixedLists}      eventSource: options.eventSource,
         origin,
       ),
       releaseHiddenAfter: options.releaseHiddenAfter,
+      streaming: options.streaming,
       url: toEndpointUrl(options.url, options.rpcPath ?? defaultVoidFateRpcPath, origin),
     }),
     types: ${typesBlock.trimStart()},
@@ -1136,6 +1138,7 @@ ${mixedLists}      fetch: options.fetch,
       live: ${String(hasLive)},
       liveRetryMs: options.liveRetryMs,
       liveUrl: options.liveUrl,
+      streaming: options.streaming,
       url: options.url,
     }),
     types: ${typesBlock.trimStart()},

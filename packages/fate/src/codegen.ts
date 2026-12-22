@@ -29,6 +29,7 @@ export type VoidClientOptions<MutationName extends string = never> = {
   releaseHiddenAfter?: number | false | undefined;
   requestMode?: RequestMode | undefined;
   rpcPath?: string | undefined;
+  streaming?: boolean | undefined;
   url?: string | URL | undefined;
   userId?: null | string | undefined;
 };

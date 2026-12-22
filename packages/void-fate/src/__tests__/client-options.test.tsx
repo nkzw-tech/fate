@@ -11,6 +11,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useFateClient } from 'react-fate';
 import { afterAll, expect, test, vi } from 'vite-plus/test';
+import { createVoidFateLive, defineVoidFateRoute } from '../server.ts';
 import { memoryStorage } from './memoryStorage.ts';
 
 // @ts-expect-error React test environment.
@@ -35,16 +36,20 @@ const live = vi.hoisted(() => ({ generatedClient: '' }));
 vi.mock('react-fate/client', () => import(/* @vite-ignore */ live.generatedClient));
 
 const postDataView = dataView<PostRow>('Post')({ id: true, title: true });
-const Root = { posts: list(postDataView), viewer: postDataView };
+const Root = { featured: postDataView, posts: list(postDataView), viewer: postDataView };
 const fateServer = createFateServer({
   live: createLiveEventBus(),
   mutations: {
     edit: { resolve: () => ({ id: '1', title: 'Edited' }), type: 'Post' },
     publish: { resolve: () => ({ id: '1', title: 'Published' }), type: 'Post' },
   },
-  queries: { viewer: { resolve: () => ({ id: '1', title: 'Saved' }) } },
+  queries: {
+    featured: { resolve: () => ({ id: '2', title: 'Featured' }) },
+    viewer: { resolve: () => ({ id: '1', title: 'Saved' }) },
+  },
   roots: Root,
   sources: { getSource: () => ({ id: 'id', view: postDataView }), registry: new Map() },
+  streaming: true,
 });
 await mkdir(path.join(import.meta.dirname, '.fate'), { recursive: true });
 const generatedDir = await mkdtemp(path.join(import.meta.dirname, '.fate/live-options-'));
@@ -280,6 +285,52 @@ test('VoidFateClient forwards requestMode and preserves the client for equivalen
     expect(fetch).toHaveBeenCalledTimes(2);
     render(60_000);
     expect(client!.requestMode).toEqual({ staleAfter: 60_000 });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+test('VoidFateClient negotiates streaming through the generated client and Void route', async () => {
+  const route = defineVoidFateRoute(fateServer, createVoidFateLive(), {
+    stream: {
+      connect: async () => new Response(null),
+      control: async () => new Response(null),
+      withEnv: () => ({ publish: async () => {} }),
+    },
+  });
+  const types: Array<string | null> = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const response = (await route.POST({
+      env: {},
+      req: { raw: new Request(input, init) },
+    } as Parameters<typeof route.POST>[0])) as Response;
+    types.push(response.headers.get('content-type'));
+    return response;
+  };
+  let client: FateClientType<any, any>;
+  const Capture = () => {
+    client = useFateClient();
+    return null;
+  };
+  const root = createRoot(document.createElement('div'));
+  try {
+    for (const streaming of [false, true]) {
+      act(() => {
+        root.render(
+          <VoidFateClient fetch={fetch} streaming={streaming}>
+            <Capture />
+          </VoidFateClient>,
+        );
+      });
+      await Promise.all([
+        client!.request({ viewer: { view: PostView } }),
+        client!.request({ featured: { view: PostView } }),
+      ]);
+    }
+    expect(types).toEqual([
+      'application/json; charset=utf-8',
+      'application/x-ndjson; charset=utf-8',
+    ]);
   } finally {
     act(() => root.unmount());
   }

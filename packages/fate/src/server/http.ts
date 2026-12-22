@@ -454,6 +454,8 @@ type FateServerOptions<
   queries?: ContextualReads<Queries, QuerySchemas, Context> | undefined;
   roots: Roots;
   sources: SourceResolver<SourceContext>;
+  /** Allow batched reads to outlive handleRequest and stream as they finish. */
+  streaming?: boolean | undefined;
 };
 
 type RootView<Root> = Root extends ServerRootView
@@ -555,6 +557,13 @@ export type FateServerManifest = Readonly<{
   queries: Record<string, { type: string }>;
   types: Record<string, true>;
 }>;
+
+// Only opt in to an explicitly listed, unweighted media type. Fall back to
+// JSON for wildcards or quoted parameters that can contain commas.
+const acceptsNDJSON = (accept: string | null) =>
+  accept &&
+  !accept.includes('"') &&
+  accept.split(',').some((type) => type.trim().toLowerCase() === 'application/x-ndjson');
 
 const jsonHeaders = { 'content-type': 'application/json; charset=utf-8' } as const;
 const sseHeaders = {
@@ -898,6 +907,7 @@ export function createFateServer<
   queries,
   roots,
   sources,
+  streaming = false,
 }: FateServerOptions<
   RequestContext,
   Roots,
@@ -1097,6 +1107,68 @@ export function createFateServer<
   const encodingFailure = (error: unknown, operation: ServerOperation) => {
     report(error, operation);
     return { code: 'INTERNAL_ERROR', message: 'Internal server error.' } as const;
+  };
+
+  const encodeResult = (operation: FateOperation, result: FateOperationResult) => {
+    try {
+      return JSON.stringify(operationResult(operation, result));
+    } catch (error) {
+      return JSON.stringify({
+        ...(operation.kind === 'mutation' &&
+          (result.ok || result.committed) && { committed: true }),
+        error: encodingFailure(error, operation),
+        id: operation.id,
+        ok: false,
+      } satisfies FateOperationResult);
+    }
+  };
+
+  const encoder = new TextEncoder();
+
+  const streamResults = (
+    signal: AbortSignal,
+    operations: Array<FateOperation>,
+    execute: (operation: FateOperation) => Promise<FateOperationResult>,
+  ) => {
+    let output: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const close = () => {
+      output = undefined;
+      signal.removeEventListener('abort', abort);
+    };
+    const abort = () => {
+      output?.error(signal.reason);
+      close();
+    };
+    const stream = new ReadableStream<Uint8Array>({
+      cancel: close,
+      async start(controller) {
+        output = controller;
+        if (signal.aborted) {
+          abort();
+          return;
+        }
+        signal.addEventListener('abort', abort, { once: true });
+        try {
+          // Start every read in the same turn so sources can still batch lookups.
+          await Promise.all(
+            operations.map(async (operation) => {
+              const result = await execute(operation);
+              output?.enqueue(encoder.encode(encodeResult(operation, result) + '\n'));
+            }),
+          );
+          output?.close();
+        } finally {
+          close();
+        }
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        'cache-control': 'no-store',
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        vary: 'Accept',
+      },
+    });
   };
 
   const getContext = async (request: Request, adapterContext?: AdapterContext): Promise<Context> =>
@@ -1428,8 +1500,6 @@ export function createFateServer<
 
   const createQueue = createLiveScheduler(maxConcurrentReads);
   const liveConnections = new Map<string, LiveConnection<Context>>();
-  const encoder = new TextEncoder();
-
   const cleanupLiveConnection = (connectionId: string) => {
     const connection = liveConnections.get(connectionId);
     if (!connection) {
@@ -2077,25 +2147,22 @@ export function createFateServer<
         const scope = !body.operations.some((op) => op.kind === 'mutation')
           ? { batchByIds: body.operations.length > 1, ctx, registry: sources.registry }
           : undefined;
+        if (streaming && scope?.batchByIds && acceptsNDJSON(request.headers.get('accept'))) {
+          return streamResults(request.signal, body.operations, (operation) =>
+            executeOperation(operation, ctx, scope),
+          );
+        }
         const results = await Promise.all(
-          body.operations.map(async (operation, index) => {
-            const result = receipts?.[index] ?? (await executeOperation(operation, ctx, scope));
-            try {
-              return JSON.stringify(operationResult(operation, result));
-            } catch (error) {
-              return JSON.stringify({
-                ...(operation.kind === 'mutation' &&
-                  (result.ok || result.committed) && { committed: true }),
-                error: encodingFailure(error, operation),
-                id: operation.id,
-                ok: false,
-              } satisfies FateOperationResult);
-            }
-          }),
+          body.operations.map(async (operation, index) =>
+            encodeResult(
+              operation,
+              receipts?.[index] ?? (await executeOperation(operation, ctx, scope)),
+            ),
+          ),
         );
-
         return new Response(`{"results":[${results.join(',')}],"version":4}`, {
-          headers: jsonHeaders,
+          headers:
+            streaming && scope?.batchByIds ? { ...jsonHeaders, vary: 'Accept' } : jsonHeaders,
         });
       } catch (error) {
         const protocolError = operationError(error);

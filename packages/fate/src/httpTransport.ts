@@ -1,6 +1,7 @@
 import type { FieldError } from './error-boundary.ts';
 import { readErrorResponse } from './error-response.ts';
 import { getPartial, isFieldError, partialError } from './field-errors.ts';
+import { readResults } from './http-stream.ts';
 import { createLiveEventQueue } from './live-event-queue.ts';
 import { liveRetry, liveRetryGroup, isTransientStatus } from './live-retry.ts';
 import { createLiveSelection } from './liveSelection.ts';
@@ -304,6 +305,20 @@ const resultValue = (result: FateOperationResult, operation?: FateOperation): un
   throw error;
 };
 
+function settle(entry: PendingOperation, result: FateOperationResult | undefined) {
+  if (entry.signal?.aborted) {
+    entry.reject(getAbortReason(entry.signal));
+  } else if (!result) {
+    entry.reject(new Error(`fate(http): Missing result for operation '${entry.operation.id}'.`));
+  } else {
+    try {
+      entry.resolve(resultValue(result, entry.operation));
+    } catch (error) {
+      entry.reject(error);
+    }
+  }
+}
+
 export function createHTTPTransport<
   API extends FateAPIShape,
   Mutations extends TransportMutations = MutationMapFromAPI<API>,
@@ -317,6 +332,7 @@ export function createHTTPTransport<
   liveUrl,
   mixedLists,
   releaseHiddenAfter,
+  streaming = false,
   url,
 }: {
   /** Server mutations eligible for persistence. Omit for all, or pass [] for none. */
@@ -332,6 +348,8 @@ export function createHTTPTransport<
   mixedLists?: ReadonlyArray<string> | undefined;
   /** Forwarded to a custom live connector that manages hidden tabs. */
   releaseHiddenAfter?: number | false | undefined;
+  /** Request complete results as each read in a batch finishes. */
+  streaming?: boolean | undefined;
   url: string | URL;
 }): Transport<Mutations> {
   const endpoint = normalizeEndpoint(url);
@@ -383,8 +401,12 @@ export function createHTTPTransport<
 
     const control = pending === writes ? undefined : batchReadControl(batch);
     try {
+      const readBatch = pending !== writes && batch.length > 1;
       const requestHeadersValue = await requestHeaders(
-        { 'content-type': 'application/json' },
+        {
+          ...(streaming && readBatch && { accept: 'application/x-ndjson, application/json' }),
+          'content-type': 'application/json',
+        },
         headers,
       );
       throwIfAborted(control?.signal);
@@ -400,27 +422,30 @@ export function createHTTPTransport<
       if (!response.ok) {
         throw await responseError(response);
       }
+      if (
+        readBatch &&
+        /^application\/x-ndjson\s*(?:;|$)/i.test(response.headers.get('content-type') ?? '')
+      ) {
+        const waiting = new Map(batch.map((entry) => [entry.operation.id, entry]));
+        await readResults(response, control?.signal, (result) => {
+          const entry = waiting.get(result.id);
+          if (!entry) {
+            throw new Error('fate(http): Unexpected or duplicate operation result.');
+          }
+          waiting.delete(result.id);
+          settle(entry, result);
+          if (!waiting.size) {
+            return true;
+          }
+          control?.complete(entry);
+          return false;
+        });
+        return;
+      }
       const payload = assertProtocolResponse(await response.json());
       const results = new Map(payload.results.map((result) => [result.id, result]));
-
       for (const entry of batch) {
-        if (entry.signal?.aborted) {
-          entry.reject(getAbortReason(entry.signal));
-          continue;
-        }
-        const result = results.get(entry.operation.id);
-        if (!result) {
-          entry.reject(
-            new Error(`fate(http): Missing result for operation '${entry.operation.id}'.`),
-          );
-          continue;
-        }
-
-        try {
-          entry.resolve(resultValue(result, entry.operation));
-        } catch (error) {
-          entry.reject(error);
-        }
+        settle(entry, results.get(entry.operation.id));
       }
     } catch (error) {
       for (const entry of batch) {

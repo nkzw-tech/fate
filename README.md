@@ -1123,7 +1123,7 @@ function PostComments({
 
 `title` and `content` are available when `useView(PostView, postRef)` returns. Reading the comments with `useListView` loads any missing data and suspends only `PostComments`.
 
-`useView` and `useLiveListView` can read deferred values too. This works with every transport. GraphQL currently fetches deferred fields with separate queries, rather than streaming `@defer` responses.
+`useView` and `useLiveListView` can read deferred values too. This works with every transport.
 
 ### Prefetching deferred fields
 
@@ -1137,9 +1137,9 @@ Now the request waits for the comments, too. We don't have to change `PostCard` 
 
 In a Void page prefetch, pass the same option to `context.fate.request(signal, request, { deferred: 'include' })`. When managing the cache lifetime yourself, pass the option to `fate.retain(request, { deferred: 'include' })` too.
 
-### GraphQL streaming
+### Streaming deferred reads
 
-For GraphQL servers with incremental delivery enabled, [streaming batched reads](/docs/integrations/graphql.md#streaming-batched-reads) allows deferred follow-up requests to resolve independently within one HTTP response. This does not change when a deferred field is read or require different React hooks.
+With streaming enabled on [native HTTP or Void](/docs/integrations/server.md#streaming-batched-reads) or [GraphQL](/docs/integrations/graphql.md#streaming-batched-reads), deferred follow-up requests can resolve independently within one HTTP response. Your component still decides when to read each field.
 
 ## List Views
 
@@ -3131,7 +3131,7 @@ const fate = createFateClient({
 
 Queries made together are batched into one GraphQL operation. Mutations run separately and are not retried unless you configure [Persistence](/docs/guide/persistence.md).
 
-[Deferred fields](/docs/guide/deferred-views.md) load when a component reads them. This uses ordinary GraphQL queries; incremental `@defer` responses are not supported yet.
+[Deferred fields](/docs/guide/deferred-views.md) load when a component reads them. These follow-up reads can share a [streaming batch](#streaming-batched-reads).
 
 ### Streaming Batched Reads
 
@@ -3803,6 +3803,29 @@ When you like a post and fetch the feed at the same time, the native and Void cl
 Use the `/fate/live` route for [Live Views](/docs/guide/live-views.md).
 
 Native request batches and live control POSTs require `Content-Type: application/json`. The built-in client sets it automatically. A missing or unsupported media type returns HTTP 415 before fate reads the body. If your app uses cookies for authentication, restrict credentialed CORS to trusted origins and keep your [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) in place.
+
+#### Streaming batched reads
+
+Suppose your home page shows the current user and a feed. If the feed takes a second to load, we can show the user menu as soon as the viewer query finishes. Put each component under its own `Suspense` boundary and call `useRequest` in each one. A single `useRequest` still waits for everything it asks for.
+
+In the server example above, add `streaming: true` to `createFateServer`. In the app, enable it on the [generated client](#native-fate-protocol) too.
+
+```ts
+import { createFateClient } from 'react-fate/client';
+
+const client = createFateClient({
+  streaming: true,
+  url: '/fate',
+});
+```
+
+You can also set `streaming` on `createHTTPTransport` or use `<VoidFateClient streaming>`. Streaming is off by default on both sides.
+
+When two or more reads share a POST, the client sends `Accept: application/x-ndjson, application/json`. The server creates one context and sends each complete result on its own line as it finishes. Reads that share a database lookup still wait for it together. Single reads, batches containing mutations and servers without streaming use ordinary JSON.
+
+If a read fails, the other reads can still finish. If the stream ends early, completed results stay in the cache and unfinished reads reject. Canceling one read leaves the others running.
+
+**Check your server setup before enabling streaming.** `handleRequest` can return while resolvers are still running. Keep database connections available until those reads finish, even if the browser disconnects. Make sure your proxy forwards each line as it arrives. A proxy that buffers the response makes the panels wait for the slowest read again.
 
 #### How large can a request be?
 
@@ -5272,6 +5295,8 @@ fate checks the age on the first read of each visit. If the post needs an update
 `usePageRequest` uses the mode from the closest `FatePage`, or the client default outside a page. Pass `{ mode }` to override it. With `network-only`, the page makes its own request. Plain `useRequest` uses the client default unless you pass a mode.
 
 To set the [default request mode](/docs/guide/requests.md#request-modes) for the app, set the `requestMode` prop on `VoidFateClient` to `{ staleAfter: 60_000 }`. Changing the interval creates a new client. Passing the same interval on each render keeps the existing client.
+
+If the feed and the user menu load together, you can show whichever finishes first. Enable [streaming batched reads](/docs/integrations/server.md#streaming-batched-reads) on `createFateServer` and pass `streaming` to `VoidFateClient`. Server-side `prefetch` still waits for the full snapshot.
 
 ##### Using your own client
 

@@ -226,7 +226,7 @@ const fate = createFateClient({
 
 Queries made together are batched into one GraphQL operation. Mutations run separately and are not retried unless you configure [Persistence](/guide/persistence).
 
-[Deferred fields](/guide/deferred-views) load when a component reads them. This uses ordinary GraphQL queries; incremental `@defer` responses are not supported yet.
+[Deferred fields](/guide/deferred-views) load when a component reads them. These follow-up reads can share a [streaming batch](#streaming-batched-reads).
 
 ## Streaming Batched Reads
 
