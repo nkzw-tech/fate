@@ -9,7 +9,7 @@ import createServerEnv from './create-server-env.mjs';
 
 const variants = {
   'client-only': {
-    description: 'Void pages with local state saved in IndexedDB',
+    description: 'Local state saved in IndexedDB',
     label: 'Client Only',
     template: 'client-only',
   },
@@ -17,6 +17,11 @@ const variants = {
     description: 'tRPC with Drizzle',
     label: 'Drizzle',
     template: 'drizzle',
+  },
+  effect: {
+    description: 'Effect HTTP with Drizzle and native fate live updates',
+    label: 'Effect HTTP',
+    template: 'http',
   },
   graphql: {
     description: 'GraphQL with Prisma',
@@ -46,6 +51,10 @@ const variants = {
 };
 
 const frontendFrameworks = {
+  effect: {
+    description: 'Effect UI with effect-fate Atoms and commands',
+    label: 'Effect UI',
+  },
   react: {
     description: 'React with react-fate',
     label: 'React',
@@ -59,6 +68,7 @@ const frontendFrameworks = {
 const fateDependencyNames = [
   '@nkzw/fate',
   '@nkzw/fate-indexeddb',
+  'effect-fate',
   'react-fate',
   'void-fate',
   'vue-fate',
@@ -66,12 +76,12 @@ const fateDependencyNames = [
 
 const usage = () => {
   process.stdout
-    .write(`Usage: create-fate [directory] [--template ${Object.keys(variants).join('|')}] [--framework react|vue]
+    .write(`Usage: create-fate [directory] [--template ${Object.keys(variants).join('|')}] [--framework react|vue|effect]
 
 Create a new fate app.
 
 Options:
-  --framework, -f UI framework to create (react or vue)
+  --framework, -f UI framework to create (react, vue or effect)
   --template, -t  Template variant to create (default: void)
   --no-setup      Skip dependency installation and fate client generation
   --help, -h      Show this help message
@@ -445,24 +455,19 @@ const replaceInFiles = (dir, replacements) => {
       continue;
     }
 
-    let source = fs.readFileSync(entryPath, 'utf8');
-    for (const [token, value] of Object.entries(replacements)) {
-      source = source.replaceAll(token, value);
-    }
-    fs.writeFileSync(entryPath, source);
+    replaceInFile(entryPath, replacements);
   }
 };
 
-const vueTransportConfigs = {
-  drizzle: {
-    clientImport: `import env from '../src/lib/env.ts';`,
-    createOptions: `{
-  fetch: (input, init) =>
-    fetch(input, {
-      ...init,
-      credentials: 'include',
-    }),
-  links: [
+const replaceInFile = (entryPath, replacements) => {
+  let source = fs.readFileSync(entryPath, 'utf8');
+  for (const [token, value] of Object.entries(replacements)) {
+    source = source.replaceAll(token, value);
+  }
+  fs.writeFileSync(entryPath, source);
+};
+
+const trpcLinks = `  links: [
     httpBatchLink({
       fetch: (input, init) =>
         fetch(input, {
@@ -472,7 +477,18 @@ const vueTransportConfigs = {
       maxItems: 32,
       url: \`\${env('SERVER_URL')}/trpc\`,
     }),
-  ],
+  ],`;
+
+const transportConfigs = {
+  drizzle: {
+    clientImport: `import env from '../src/lib/env.ts';`,
+    createOptions: `{
+  fetch: (input, init) =>
+    fetch(input, {
+      ...init,
+      credentials: 'include',
+    }),
+${trpcLinks}
   liveUrl: \`\${env('SERVER_URL')}/fate\`,
 }`,
     envKeys: `['SERVER_URL']`,
@@ -480,7 +496,7 @@ const vueTransportConfigs = {
   SERVER_URL: import.meta.env.VITE_SERVER_URL,
 }`,
     fateModule: '@app/server/src/router.ts',
-    fateTransport: `transport: 'trpc',`,
+    transport: 'trpc',
     transportImport: `import { httpBatchLink } from '@trpc/client';`,
     typeModule: '@app/server/src/router.ts',
   },
@@ -495,7 +511,7 @@ const vueTransportConfigs = {
   SERVER_URL: import.meta.env.VITE_SERVER_URL,
 }`,
     fateModule: './src/fate/graphql.ts',
-    fateTransport: `transport: 'graphql',`,
+    transport: 'graphql',
     typeModule: './fate/graphql.ts',
   },
   'graphql-client': {
@@ -509,7 +525,7 @@ const vueTransportConfigs = {
     envKeys: `[]`,
     envValues: `{}`,
     fateModule: './src/fate/graphql.ts',
-    fateTransport: `transport: 'graphql',`,
+    transport: 'graphql',
     typeModule: './fate/graphql.ts',
   },
   http: {
@@ -520,7 +536,6 @@ const vueTransportConfigs = {
       ...init,
       credentials: 'include',
     }),
-  liveUrl: \`\${env('SERVER_URL')}/fate\`,
   url: \`\${env('SERVER_URL')}/fate\`,
 }`,
     envKeys: `['SERVER_URL']`,
@@ -528,10 +543,10 @@ const vueTransportConfigs = {
   SERVER_URL: import.meta.env.VITE_SERVER_URL,
 }`,
     fateModule: '@app/server/src/router.ts',
-    fateTransport: `transport: 'native',`,
+    transport: 'native',
     typeModule: '@app/server/src/router.ts',
   },
-  prisma: null,
+
   void: {
     clientImport: `import type { SharedData } from '../src/lib/shared.ts';`,
     createOptions: `{
@@ -541,12 +556,17 @@ const vueTransportConfigs = {
     envKeys: `[]`,
     envValues: `{}`,
     fateModule: './src/fate/server.ts',
-    fateTransport: `transport: 'void',`,
+    transport: 'void',
     transportImport: `import { useShared } from '@void/vue';`,
     typeModule: './fate/server.ts',
   },
 };
-vueTransportConfigs.prisma = vueTransportConfigs.drizzle;
+transportConfigs.prisma = {
+  ...transportConfigs.drizzle,
+  createOptions: `{
+${trpcLinks}
+}`,
+};
 
 const vueTemplatePackage = () =>
   path.resolve(packageRoot, 'templates', 'fate', '_shared', 'vue-app');
@@ -709,7 +729,7 @@ const configureVueRootViteConfig = (targetPath) => {
   );
 };
 
-const configureVueVoidServerFiles = (frontendRoot) => {
+const configureVoidServerFiles = (frontendRoot) => {
   const oldSessionUser = path.join(frontendRoot, 'src', 'user', 'SessionUser.tsx');
   const nextSessionUser = path.join(frontendRoot, 'src', 'user', 'SessionUser.ts');
   if (fs.existsSync(oldSessionUser)) {
@@ -726,7 +746,6 @@ const configureVueVoidServerFiles = (frontendRoot) => {
 };
 
 const configureVueAgents = (targetPath, selectedVariant) => {
-  const agentsPath = path.join(targetPath, 'AGENTS.md');
   const docsDir = path
     .relative(
       targetPath,
@@ -734,7 +753,11 @@ const configureVueAgents = (targetPath, selectedVariant) => {
     )
     .split(path.sep)
     .join('/');
-  const guide = vueAgentsGuide(docsDir);
+  writeAgentsGuide(targetPath, vueAgentsGuide(docsDir));
+};
+
+const writeAgentsGuide = (targetPath, guide) => {
+  const agentsPath = path.join(targetPath, 'AGENTS.md');
   if (!fs.existsSync(agentsPath)) {
     fs.writeFileSync(agentsPath, `${guide}\n`);
     return;
@@ -742,8 +765,8 @@ const configureVueAgents = (targetPath, selectedVariant) => {
 
   const agents = fs.readFileSync(agentsPath, 'utf8');
   const vitePlusIndex = agents.indexOf('<!--VITE PLUS START-->');
-  const suffix = vitePlusIndex === -1 ? agents : agents.slice(vitePlusIndex);
-  fs.writeFileSync(agentsPath, `${guide}\n\n${suffix.trim()}\n`);
+  const suffix = vitePlusIndex === -1 ? '' : agents.slice(vitePlusIndex);
+  fs.writeFileSync(agentsPath, `${guide}\n\n${suffix.trim()}`.trimEnd() + '\n');
 };
 
 const configureVueReadme = (targetPath, selectedVariant) => {
@@ -841,7 +864,7 @@ const configureVueTemplate = (targetPath, selectedVariant) => {
   }
 
   if (selectedVariant === 'void') {
-    configureVueVoidServerFiles(frontendRoot);
+    configureVoidServerFiles(frontendRoot);
   }
 
   configureVuePackageJson(frontendRoot, selectedVariant, originalPackageJson);
@@ -854,7 +877,7 @@ const configureVueTemplate = (targetPath, selectedVariant) => {
     configureVueVoidDemoContent(targetPath);
   }
 
-  const config = vueTransportConfigs[selectedVariant];
+  const config = transportConfigs[selectedVariant];
   const standalone = selectedVariant === 'void' || selectedVariant === 'graphql-client';
   const typeImport = `import type { Post, User } from '${config.typeModule}';`;
   const viewImport = "import { view } from 'vue-fate';";
@@ -904,7 +927,7 @@ dotenv.config({
 });
 
 `,
-    '/* __FATE_TRANSPORT__ */': config.fateTransport,
+    '/* __FATE_TRANSPORT__ */': `transport: '${config.transport}',`,
     '/* __LOCAL_CLIENT_IMPORT__ */\n': config.clientImport ? `${config.clientImport}\n` : '',
     '      /* __PARENT_DIST_FMT__ */\n': standalone ? '' : "      '../dist/',\n",
     '      /* __PARENT_DIST_LINT__ */\n': standalone ? '' : "      '../dist',\n",
@@ -917,6 +940,201 @@ dotenv.config({
       : `${typeImport}\n${viewImport}`,
     '      /* __WRANGLER_IGNORE__ */\n': standalone ? "      '.void-wrangler.jsonc',\n" : '',
   });
+};
+
+const effectDependencies = { effect: '^4.2.1', 'effect-fate': 'latest' };
+
+const configureEffectUI = (target, variant) => {
+  const root = frontendRootForVariant(target, variant);
+  const shared = path.join(packageRoot, 'templates/fate/_shared');
+  const local = variant === 'client-only';
+  const standalone = root === target;
+  const config = transportConfigs[variant];
+
+  if (variant === 'void') {
+    removeReactFrontend(root, variant);
+    configureVoidServerFiles(root);
+    removeIfExists(path.join(root, 'src/lib/formatLabel.tsx'));
+  } else {
+    if (!standalone) {
+      fs.renameSync(path.join(root, 'src/lib/env.tsx'), path.join(root, 'src/env.ts'));
+    }
+    for (const file of [
+      'pages',
+      'src/ui',
+      'src/lib',
+      'src/user',
+      'src/style.css',
+      'translations',
+      'start.mjs',
+      'void.config.ts',
+    ]) {
+      removeIfExists(path.join(root, file));
+    }
+    if (standalone) {
+      fs.writeFileSync(
+        path.join(root, 'void.config.ts'),
+        "import { defineConfig } from 'void/config';\n\nexport default defineConfig({});\n",
+      );
+    }
+  }
+  fs.cpSync(path.join(shared, 'effect-app'), root, { recursive: true });
+  fs.copyFileSync(
+    path.join(shared, local ? 'effect-tasks.ts' : 'effect-feed.ts'),
+    path.join(root, 'src/App.ts'),
+  );
+
+  const manifest = path.join(root, 'package.json');
+  const json = readPackageJson(manifest);
+  const keep = new Set([
+    '@app/server',
+    '@nkzw/define-env',
+    '@nkzw/fate-indexeddb',
+    '@trpc/client',
+    'graphql-sse',
+    'zod',
+    ...(standalone ? ['void'] : []),
+    ...(variant === 'void' ? ['@nkzw/core', 'better-auth', 'drizzle-orm', 'void-fate'] : []),
+  ]);
+  json.dependencies = {
+    ...Object.fromEntries(Object.entries(json.dependencies).filter(([name]) => keep.has(name))),
+    '@nkzw/fate': 'latest',
+    ...effectDependencies,
+  };
+  if (!standalone) {
+    const { devDependencies } = readPackageJson(path.join(target, 'package.json'));
+    for (const name of ['@nkzw/oxlint-config', 'dotenv']) {
+      json.devDependencies[name] = devDependencies[name];
+    }
+  }
+  removePackageEntries(json.devDependencies, [
+    ...reactPackageEntries,
+    '@tailwindcss/vite',
+    'tailwindcss',
+  ]);
+  for (const name of Object.keys(json.scripts)) {
+    if (name.startsWith('fbtee:') || name === 'start' || (!standalone && name === 'prepare:void')) {
+      delete json.scripts[name];
+    }
+  }
+  json.scripts.build = 'vp build';
+  json.scripts['dev:setup'] = [
+    ...(standalone ? ['vp run prepare:void'] : []),
+    ...(variant === 'void' ? ['vp run db:seed'] : []),
+    ...(local ? [] : ['vp run fate:generate']),
+  ].join(' && ');
+  writePackageJson(manifest, json);
+
+  const plugins = [];
+  if (standalone) {
+    plugins.push('voidPlugin()');
+  }
+  if (config) {
+    plugins.push(`fate({ module: '${config.fateModule}', transport: '${config.transport}' })`);
+  }
+  const typeImport = config ? `import type { Post } from '${config.typeModule}';\n` : '';
+  const localType = config?.typeModule.startsWith('.');
+  const replacements = {
+    __CREATE_FATE_OPTIONS__: variant === 'void' ? '' : (config?.createOptions ?? ''),
+    __LIVE__:
+      variant === 'graphql-client'
+        ? '!!import.meta.env.VITE_GRAPHQL_LIVE_URL'
+        : String(variant !== 'prisma'),
+    __PORT__: standalone ? '6001' : '5173',
+    '  "extends": "__EXTENDS__",\n': standalone ? '' : '  "extends": "../tsconfig.json",\n',
+    '/* __DOTENV_IMPORT__ */\n': standalone ? '' : "import dotenv from 'dotenv';\n",
+    '/* __ENV_CONFIG__ */\n': standalone
+      ? ''
+      : "dotenv.config({ path: '../server/.env', quiet: true });\n\n",
+    '/* __ENV_IMPORT__ */\n': standalone ? '' : "import env from './env.ts';\n",
+    '/* __FATE_IMPORT__ */\n': local ? '' : "import { fate } from '@nkzw/fate/vite';\n",
+    '/* __LOCAL_TYPE__ */\n': localType ? typeImport : '',
+    '/* __PLUGINS__ */': plugins.join(', '),
+    '/* __SERVER_TYPE__ */\n': localType ? '' : typeImport,
+    '/* __TRPC_IMPORT__ */\n':
+      !standalone && config.transportImport ? `${config.transportImport}\n` : '',
+    '/* __VOID_IMPORT__ */\n': standalone ? "import { voidPlugin } from 'void';\n" : '',
+  };
+  for (const file of ['src/App.ts', 'tsconfig.json', 'vite.config.ts']) {
+    replaceInFile(path.join(root, file), replacements);
+  }
+};
+
+const configureEffectGuide = (target, variant) => {
+  const standalone = frontendRootForVariant(target, variant) === target;
+  const entry = standalone ? 'src/App.ts' : 'client/src/App.ts';
+  const guide = `# Using fate with Effect UI
+
+Start with \`${entry}\` and the [Effect guide](https://fate.technology/integrations/effect).
+Keep records in fate. Use \`toAtom\` with \`observeRequest\` and \`observeView\` to render the current selection. Run writes through \`mutate\` in an Effect UI command.
+
+Run \`vp check --fix\`, \`vp run test:all\` and \`vp run build\` to verify changes.`;
+  writeAgentsGuide(target, guide);
+
+  const file = path.join(target, 'README.md');
+  const intro = `# fate with Effect UI
+
+\`\`\`sh
+vp create fate -- --template ${variant} --framework effect
+\`\`\`
+
+Open \`${entry}\` to see how [Effect UI](https://fate.technology/integrations/effect) reads from fate and sends mutations.`;
+  if (variant === 'client-only') {
+    fs.writeFileSync(
+      file,
+      `${intro}
+
+Run \`vp run dev:setup\` and \`vp run dev\`. Add a task, check it off and reload. The task list is saved in IndexedDB in this browser. The schema and mutations live in \`src/state.ts\`.
+
+Run \`vp run build\` to build the app. Deploy with \`vp exec void deploy --platform cloudflare\`.
+`,
+    );
+    return;
+  }
+
+  const heading = variant === 'graphql-client' ? '## Connect Your Server' : '## Initial Setup';
+  const original = fs.readFileSync(file, 'utf8');
+  const setup = original
+    .slice(original.indexOf(heading))
+    .split('## Translations')[0]
+    .replace('runs fbtee setup, and ', 'and ')
+    .replace('seed data, translations, and', 'seed data, and')
+    .replace('Generate the _fate_ client:', 'Prepare Void and generate the _fate_ client:')
+    .replace('\nvp run fate:generate\n', '\nvp run dev:setup\n')
+    .replace(', fbtee setup,', ',')
+    .trim();
+  fs.writeFileSync(
+    file,
+    `${intro}
+
+Click Like on a post. The mutation returns the updated post, and the count changes when fate updates the cached record. Click Next page to load the next ten posts.
+${!standalone ? '\nServe the built client from `client/dist/`.\n' : ''}
+${setup}
+`,
+  );
+};
+
+const configureEffectServer = (targetPath) => {
+  const server = path.join(targetPath, 'server');
+  const manifest = path.join(server, 'package.json');
+  const json = readPackageJson(manifest);
+  Object.assign(json.dependencies, effectDependencies);
+  writePackageJson(manifest, json);
+  fs.copyFileSync(
+    path.join(packageRoot, 'templates/fate/_shared/effect-server/handler.ts'),
+    path.join(server, 'src/fate/handler.ts'),
+  );
+  const readme = path.join(targetPath, 'README.md');
+  fs.writeFileSync(
+    readme,
+    fs
+      .readFileSync(readme, 'utf8')
+      .replaceAll('--template http', '--template effect')
+      .replace(
+        '## Initial Setup',
+        'In `server/src/fate/handler.ts`, `fateRoutes` mounts `/fate` and `/fate/live` on an Effect HTTP router. Hono handles CORS and Better Auth.\n\n## Initial Setup',
+      ),
+  );
 };
 
 const runCommand = (command, args, cwd) => {
@@ -939,14 +1157,17 @@ const setupProject = (targetPath, selectedVariant) => {
   runCommand('vp', ['install'], targetPath);
 
   const frontendRoot = frontendRootForVariant(targetPath, selectedVariant);
-  if (readPackageJson(path.join(frontendRoot, 'package.json')).scripts?.['fbtee:all']) {
+  const { scripts } = readPackageJson(path.join(frontendRoot, 'package.json'));
+  if (scripts?.['fbtee:all']) {
     runCommand('vp', ['run', 'fbtee:all'], frontendRoot);
   }
 
   if (selectedVariant === 'graphql' || selectedVariant === 'prisma') {
     runCommand('vp', ['run', '--filter', '@app/server', 'dev:setup'], targetPath);
   }
-  runCommand('vp', ['run', 'prepare:void'], frontendRoot);
+  if (scripts?.['prepare:void']) {
+    runCommand('vp', ['run', 'prepare:void'], frontendRoot);
+  }
   if (selectedVariant !== 'client-only') {
     runCommand('vp', ['run', 'fate:generate'], targetPath);
   }
@@ -1008,7 +1229,8 @@ const main = async () => {
     throw new Error(`Target directory '${targetDir}' is not empty.`);
   }
 
-  const templateRoot = resolveTemplateRoot(variants[selectedVariant].template);
+  const base = variants[selectedVariant].template;
+  const templateRoot = resolveTemplateRoot(base);
   fs.mkdirSync(targetPath, { recursive: true });
   fs.cpSync(templateRoot, targetPath, { recursive: true });
   if (fs.existsSync(path.join(targetPath, 'server'))) {
@@ -1027,12 +1249,19 @@ const main = async () => {
     if (selectedVariant === 'client-only') {
       configureClientOnlyVue(targetPath);
     } else {
-      configureVueTemplate(targetPath, selectedVariant);
+      configureVueTemplate(targetPath, base);
     }
+  }
+  if (selectedFramework === 'effect') {
+    configureEffectUI(targetPath, base);
+    configureEffectGuide(targetPath, base);
   }
   restoreTemplateFileNames(targetPath);
   if (selectedFramework === 'vue') {
-    configureVueReadme(targetPath, selectedVariant);
+    configureVueReadme(targetPath, base);
+  }
+  if (selectedVariant === 'effect') {
+    configureEffectServer(targetPath);
   }
   createServerEnv(
     selectedVariant === 'void' ? targetPath : path.join(targetPath, 'server'),

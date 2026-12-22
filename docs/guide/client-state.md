@@ -500,7 +500,7 @@ You can start with a complete client-only app using `create-fate`:
 vp create fate -- --template client-only
 ```
 
-The template includes React, Void Pages Routing, and a task list saved in IndexedDB. Add `--framework vue` for the Vue version. Try adding or completing a task, then reload the page to see the saved state.
+The template includes a task list saved in IndexedDB. Pick React (the default), `--framework vue` or `--framework effect`. Try adding or completing a task, then reload the page to see the saved state.
 
 Run `vp run build` to create static files in `dist/client/`. You can deploy them to a static host or directly to [Cloudflare](/integrations/cloudflare#client-only-apps).
 

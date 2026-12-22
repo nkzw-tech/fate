@@ -10,10 +10,11 @@ For a new Void app, start from the Void template. It includes the client, Void r
 vp create fate -- --template void
 ```
 
-Use Vue instead of React with:
+Choose Vue for a server-rendered app or [Effect UI](/integrations/effect) for a single-page app.
 
 ```sh
 vp create fate -- --template void --framework vue
+vp create fate -- --template void --framework effect
 ```
 
 ## Existing Project

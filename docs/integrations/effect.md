@@ -18,6 +18,20 @@ The optional `effect-fate` package works with Effect 4.2.1 or later in the 4.x s
 | An existing fate server and Effect UI | Connect the client to Effect UI with `toAtom`.                          |
 | Effect on both sides                  | Combine the two. The browser still uses the native fate HTTP transport. |
 
+## Starting a new app
+
+Choose **Effect HTTP** as the template and **Effect UI** as the framework in `vp create fate`. You can also pass both choices on the command line.
+
+```sh
+vp create fate -- my-feed --template effect --framework effect
+```
+
+Follow the generated README to start Postgres and seed the feed. In `server/src/fate/handler.ts`, `fateRoutes` serves `/fate` and `/fate/live` with Effect HTTP. Hono handles CORS and Better Auth. The starter uses an in-memory event bus for likes, so run one server process while trying live updates.
+
+Open `client/src/App.ts` and find `PostView`. When you like a post, the mutation returns that view. The Atom observing the post picks up the new count from fate. The same view receives updates when someone likes the post in another tab.
+
+To try Effect UI without a database, run `vp create fate -- tasks --template client-only --framework effect`. The app stores tasks in IndexedDB. Open `src/state.ts` for the schema and `src/App.ts` for the commands that add, complete and remove tasks.
+
 ## Serving fate requests with Effect
 
 In [effect-server.ts](https://github.com/nkzw-tech/fate/blob/main/example/effect/effect-server.ts), we use a service called `Stock` to access inventory. A Layer supplies the service when the server starts.

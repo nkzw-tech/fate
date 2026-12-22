@@ -9,12 +9,12 @@ target_dir="${work_root}/${template}-${framework}"
 package_dir="${work_root}/${template}-${framework}-packages"
 templates_root="${repo_root}/packages/create-fate/templates/fate"
 
-if [[ ! -d "${templates_root}/${template}" ]]; then
+if [[ "${template}" != "effect" && ! -d "${templates_root}/${template}" ]]; then
   echo "Unknown fate template: ${template}" >&2
   exit 1
 fi
 
-if [[ "${framework}" != "react" && "${framework}" != "vue" ]]; then
+if [[ "${framework}" != "react" && "${framework}" != "vue" && "${framework}" != "effect" ]]; then
   echo "Unknown UI framework: ${framework}" >&2
   exit 1
 fi
@@ -22,6 +22,9 @@ fi
 cd "${repo_root}"
 vp run --filter '@nkzw/fate' build
 vp run --filter react-fate build
+if [[ "${template}" == "effect" || "${framework}" == "effect" ]]; then
+  vp run --filter effect-fate build
+fi
 if [[ "${framework}" == "vue" ]]; then
   vp run --filter vue-fate build
 fi
@@ -35,7 +38,10 @@ fi
 rm -rf "${target_dir}"
 mkdir -p "${package_dir}"
 vp pm pack --filter create-fate --out "${package_dir}/create-fate.tgz"
-vp dlx -p "file:${package_dir}/create-fate.tgz" create-fate "${target_dir}" --template "${template}" --framework "${framework}" --no-setup
+# vp dlx caches local tarballs by path. Reuse only an identical generator.
+generator="${package_dir}/create-fate-$(cksum <"${package_dir}/create-fate.tgz" | cut -d' ' -f1).tgz"
+mv "${package_dir}/create-fate.tgz" "${generator}"
+vp dlx -p "file:${generator}" create-fate "${target_dir}" --template "${template}" --framework "${framework}" --no-setup
 
 # Isolate generated-project checks from the repository ignore rules.
 git init -q "${target_dir}"
@@ -43,6 +49,9 @@ git init -q "${target_dir}"
 # Install release artifacts so the template resolves its own peer dependencies.
 vp pm pack --filter '@nkzw/fate' --out "${package_dir}/fate.tgz"
 vp pm pack --filter react-fate --out "${package_dir}/react-fate.tgz"
+if [[ "${template}" == "effect" || "${framework}" == "effect" ]]; then
+  vp pm pack --filter effect-fate --out "${package_dir}/effect-fate.tgz"
+fi
 if [[ "${framework}" == "vue" ]]; then
   vp pm pack --filter vue-fate --out "${package_dir}/vue-fate.tgz"
 fi
@@ -78,6 +87,7 @@ TEMPLATE="${template}" \
 FRAMEWORK="${framework}" \
 FATE_PACKAGE="file:${package_dir}/fate.tgz" \
 FATE_INDEXEDDB_PACKAGE="file:${package_dir}/fate-indexeddb.tgz" \
+EFFECT_FATE_PACKAGE="file:${package_dir}/effect-fate.tgz" \
 REACT_FATE_PACKAGE="file:${package_dir}/react-fate.tgz" \
 VUE_FATE_PACKAGE="file:${package_dir}/vue-fate.tgz" \
 VOID_FATE_PACKAGE="file:${package_dir}/void-fate.tgz" \
@@ -89,6 +99,9 @@ const quoteYaml = (value) => `'${value.replaceAll("'", "''")}'`;
 const overrides = [
   `  '@nkzw/fate': ${quoteYaml(process.env.FATE_PACKAGE)}`,
   `  react-fate: ${quoteYaml(process.env.REACT_FATE_PACKAGE)}`,
+  ...(process.env.FRAMEWORK === 'effect' || process.env.TEMPLATE === 'effect'
+    ? [`  effect-fate: ${quoteYaml(process.env.EFFECT_FATE_PACKAGE)}`]
+    : []),
   ...(process.env.FRAMEWORK === 'vue'
     ? [`  vue-fate: ${quoteYaml(process.env.VUE_FATE_PACKAGE)}`]
     : []),
@@ -122,7 +135,14 @@ vp run dev:setup
 if [[ "${template}" != "client-only" ]]; then
   vp run fate:generate
 fi
-node "${repo_root}/scripts/check-template-routes.mjs" "${target_dir}" "${framework}"
+if [[ "${framework}" == "effect" ]]; then
+  vp exec tsrs --project tsconfig.json
+  if [[ -d client ]]; then
+    vp exec tsrs --project client/tsconfig.json
+  fi
+else
+  node "${repo_root}/scripts/check-template-routes.mjs" "${target_dir}" "${framework}"
+fi
 if [[ "${template}" == "prisma" || "${template}" == "graphql" ]]; then
   vp run --filter '@app/server' prisma db push
   vp run --filter '@app/server' prisma db seed
@@ -134,6 +154,6 @@ fi
 vp run build
 vp check
 
-if [[ "${template}" != "graphql-client" ]]; then
+if [[ "${template}" != "graphql-client" || "${framework}" == "effect" ]]; then
   node "${repo_root}/scripts/test-fate-template-browser.mjs" "${target_dir}" "${framework}" "${template}"
 fi

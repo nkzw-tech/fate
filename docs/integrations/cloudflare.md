@@ -11,7 +11,7 @@ vp run dev:setup
 vp run dev
 ```
 
-Add `--framework vue` to the create command to use Vue instead of React.
+Choose `--framework vue` for Vue or `--framework effect` for [Effect UI](/integrations/effect). React is the default.
 
 ## Worker bindings during client generation
 

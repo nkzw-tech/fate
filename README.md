@@ -57,7 +57,7 @@ _[Learn more](/docs/guide/getting-started.md) about fate's core concepts or crea
 
 ## Getting Started
 
-Create a new fate app from a template, or install it in an existing React or Vue project. For an overview of the ideas behind fate, read [Why fate?](/docs/guide/why-fate.md).
+Create a new fate app from a template, or install it in an existing React, Vue or Effect UI project. For an overview of the ideas behind fate, read [Why fate?](/docs/guide/why-fate.md).
 
 ### Template
 
@@ -69,9 +69,20 @@ vp create fate
 
 Explore the [fate stack](https://fate.technology/#stack) to see the tools included in your new project.
 
-Choose a backend in the template selector: Void, tRPC with Drizzle or Prisma, GraphQL with Prisma, or a client for an existing GraphQL server. React is the default. Choose Vue in the selector or pass `--framework vue`.
+Choose a template and a UI framework separately. React is the default. You can also pick Vue or [Effect UI](/docs/integrations/effect.md) with any template.
 
-If you want to build an app entirely with client state, choose **Client Only** or pass `--template client-only`. This template includes Void Pages Routing and a task list saved in IndexedDB. Try editing a task and reloading the page to see persistence in action. See [Client State](/docs/guide/client-state.md).
+For example, let's build a feed with Effect on the server and in the browser.
+
+```sh
+vp create fate -- my-feed --template effect --framework effect
+cd my-feed
+```
+
+Start Postgres as described in the generated README, then run `vp run dev:setup` and `vp run dev`. Open the feed in two tabs and click Like. Both tabs show the new count.
+
+Keep `--template effect` and change the framework to `react` or `vue` to use the same Effect HTTP server with a different UI. Keep `--framework effect` and choose `void`, `http`, `drizzle`, `prisma`, `graphql` or `graphql-client` to change the backend.
+
+If you want to build an app entirely with client state, choose **Client Only** or pass `--template client-only`. All three UIs save the task list in IndexedDB. Try editing a task and reloading the page to see persistence in action. See [Client State](/docs/guide/client-state.md).
 
 Ready to put your app online? See [Deploying a starter](#deploying-a-starter).
 
@@ -135,7 +146,7 @@ yarn add @nkzw/fate
 
 #### Before you deploy
 
-The HTTP, Drizzle, Prisma and GraphQL starters generate `BETTER_AUTH_SECRET` and `FATE_RECEIPT_KEY` for local development in `server/.env`. The Void starter generates `FATE_RECEIPT_KEY` in `.env`. Create separate secrets for production. If you're saving mutations offline, pass the receipt key to [`receiptKeys`](/docs/guide/persistence.md#receipt-fingerprints) on the server.
+The HTTP, Effect, Drizzle, Prisma and GraphQL starters generate `BETTER_AUTH_SECRET` and `FATE_RECEIPT_KEY` for local development in `server/.env`. The Void starter generates `FATE_RECEIPT_KEY` in `.env`. Create separate secrets for production. If you're saving mutations offline, pass the receipt key to [`receiptKeys`](/docs/guide/persistence.md#receipt-fingerprints) on the server.
 
 #### Running a Node server
 
@@ -4657,10 +4668,11 @@ For a new Void app, start from the Void template. It includes the client, Void r
 vp create fate -- --template void
 ```
 
-Use Vue instead of React with:
+Choose Vue for a server-rendered app or [Effect UI](/docs/integrations/effect.md) for a single-page app.
 
 ```sh
 vp create fate -- --template void --framework vue
+vp create fate -- --template void --framework effect
 ```
 
 ### Existing Project
@@ -5397,7 +5409,7 @@ vp run dev:setup
 vp run dev
 ```
 
-Add `--framework vue` to the create command to use Vue instead of React.
+Choose `--framework vue` for Vue or `--framework effect` for [Effect UI](/docs/integrations/effect.md). React is the default.
 
 ### Worker bindings during client generation
 

@@ -41,10 +41,18 @@ const getViteConfigImports = (source: string): Array<string> =>
     getPackageName(specifier!),
   ).filter((specifier) => !specifier.startsWith('.') && !builtinModules.has(specifier));
 
+const readDependencies = (dir: string) =>
+  (
+    JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>;
+    }
+  ).dependencies;
+
 describe.concurrent('create-fate templates', () => {
   const registryVersions = new Map([
     ['@nkzw/fate', '1.2.3'],
     ['@nkzw/fate-indexeddb', '1.2.4'],
+    ['effect-fate', '5.6.7'],
     ['react-fate', '2.3.4'],
     ['void-fate', '3.4.5'],
     ['vue-fate', '4.5.6'],
@@ -420,6 +428,66 @@ describe.concurrent('create-fate templates', () => {
       expect(agents).not.toContain('react-fate/README.md');
     } finally {
       rmSync(tempRoot, { force: true, recursive: true });
+    }
+  });
+
+  test.each([
+    ...[...templateNames(), 'effect'].map((template) => [template, 'effect'] as const),
+    ['effect', 'react'] as const,
+    ['effect', 'vue'] as const,
+  ])('scaffolds %s with %s independently', async (template, framework) => {
+    const target = mkdtempSync(join(tmpdir(), 'create-fate-effect-'));
+    try {
+      await execFileAsync(
+        process.execPath,
+        [
+          join(packageRoot, 'bin/create-fate.mjs'),
+          target,
+          '--template',
+          template,
+          '--framework',
+          framework,
+          '--no-setup',
+        ],
+        { env: { ...process.env, npm_config_registry: registryURL } },
+      );
+      const client = existsSync(join(target, 'client')) ? join(target, 'client') : target;
+      const deps = readDependencies(client);
+      if (framework === 'effect') {
+        expect(deps['effect-fate']).toBe('^5.6.7');
+        expect(deps['@nkzw/fate']).toBe('^1.2.3');
+        expect(deps.effect).toBeDefined();
+        expect(deps).not.toHaveProperty('react');
+        expect(deps).not.toHaveProperty('vue');
+        expect(existsSync(join(client, 'pages'))).toBe(false);
+        const app = readFileSync(join(client, 'src/App.ts'), 'utf8');
+        expect(app).toContain('Html.component(');
+        expect(app).toContain('toAtom(');
+        expect(app).not.toMatch(/__[A-Z_]+__/);
+        expect(readFileSync(join(client, 'vite.config.ts'), 'utf8')).not.toMatch(/__[A-Z_]+__/);
+        expect(app.includes('createFateClient(')).toBe(template !== 'client-only');
+        expect(app.includes('httpBatchLink(')).toBe(['prisma', 'drizzle'].includes(template));
+        expect(readFileSync(join(target, 'AGENTS.md'), 'utf8')).toContain('Effect UI');
+        expect(readFileSync(join(target, 'README.md'), 'utf8')).not.toMatch(/React|fbtee/);
+      } else {
+        expect(deps[`${framework}-fate`]).toBeDefined();
+        expect(deps).not.toHaveProperty('effect-fate');
+      }
+      if (client !== target) {
+        const server = join(target, 'server');
+        if (template === 'effect') {
+          expect(readDependencies(server)['effect-fate']).toBe('^5.6.7');
+          expect(readFileSync(join(server, 'src/fate/handler.ts'), 'utf8')).toContain(
+            'HttpRouter.toWebHandler(fateRoutes(fateServer)',
+          );
+          expect(existsSync(join(server, '.env'))).toBe(true);
+          expect(readFileSync(join(target, 'README.md'), 'utf8')).toContain('--template effect');
+        } else {
+          expect(readDependencies(server)).not.toHaveProperty('effect-fate');
+        }
+      }
+    } finally {
+      rmSync(target, { force: true, recursive: true });
     }
   });
 

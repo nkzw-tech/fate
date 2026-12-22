@@ -39,8 +39,10 @@ jobs:
         framework:
           - react
           - vue
+          - effect
         template:
           - client-only
+          - effect
           - graphql
           - graphql-client
           - void

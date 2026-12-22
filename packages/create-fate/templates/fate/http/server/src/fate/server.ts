@@ -1,4 +1,9 @@
-import { createFateServer, FateRequestError, type SourceInput } from '@nkzw/fate/server';
+import {
+  createFateServer,
+  createLiveEventBus,
+  FateRequestError,
+  type SourceInput,
+} from '@nkzw/fate/server';
 import { createDrizzleSourceAdapter, type DrizzleQueryExtra } from '@nkzw/fate/server/drizzle';
 import { z } from 'zod';
 import db from '../drizzle/db.ts';
@@ -26,6 +31,7 @@ type ResolverOptions<Input> = {
 
 type ReadOptions = ResolverOptions<SourceInput>;
 
+const live = createLiveEventBus();
 const maxPageSize = 120;
 const source = createDrizzleSourceAdapter<AppContext>({
   db,
@@ -118,6 +124,11 @@ export const fateServer = createFateServer({
       },
       type: 'Comment',
     },
+  },
+  live: {
+    // Only posts are public in this feed.
+    authorize: ({ topic }) => topic.kind === 'entity' && topic.type === 'Post',
+    bus: live,
   },
   maxPageSize,
   mutations: {
@@ -216,6 +227,7 @@ export const fateServer = createFateServer({
           throw new FateRequestError('NOT_FOUND', 'Post not found.');
         }
 
+        live.update('Post', input.id, { changed: ['likes'] });
         return resolvePost({ ctx, id: input.id, select, selectionArgs });
       },
       type: 'Post',
@@ -230,6 +242,7 @@ export const fateServer = createFateServer({
           throw new FateRequestError('NOT_FOUND', 'Post not found.');
         }
 
+        live.update('Post', input.id, { changed: ['likes'] });
         return resolvePost({ ctx, id: input.id, select, selectionArgs });
       },
       type: 'Post',

@@ -12,6 +12,7 @@ type User implements Node {
 type Post implements Node {
   author: User
   id: ID!
+  likes: Int!
   title: String!
 }
 

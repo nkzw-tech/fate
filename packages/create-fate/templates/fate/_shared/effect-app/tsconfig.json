@@ -1,0 +1,15 @@
+{
+  "extends": "__EXTENDS__",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "target": "ES2022",
+    "types": ["vite/client"]
+  },
+  "include": [".fate/**/*.ts", ".void/**/*.d.ts", "**/*.ts"]
+}

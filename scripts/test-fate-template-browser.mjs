@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import console from 'node:console';
-import { existsSync, globSync } from 'node:fs';
+import { existsSync, globSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -10,8 +10,8 @@ import { stripVTControlCharacters } from 'node:util';
 import { chromium, expect } from '@playwright/test';
 
 const [target, framework, template] = process.argv.slice(2);
-if (!target || !['react', 'vue'].includes(framework)) {
-  throw new Error('Usage: test-fate-template-browser.mjs <project> <react|vue> <template>');
+if (!target || !['react', 'vue', 'effect'].includes(framework)) {
+  throw new Error('Usage: test-fate-template-browser.mjs <project> <react|vue|effect> <template>');
 }
 
 // The server-rendered heading can appear before the page handles clicks.
@@ -98,6 +98,39 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  if (template === 'graphql-client') {
+    const { buildSchema, graphql } = await import('graphql');
+    const schema = buildSchema(readFileSync(join(projectRoot, 'src/fate/schema.graphql'), 'utf8'));
+    const posts = Array.from({ length: 12 }, (_, index) => ({
+      id: String(index),
+      likes: 0,
+      title: `Post ${index}`,
+    }));
+    const rootValue = {
+      postLike({ input }) {
+        const post = posts[Number(input.id)];
+        post.likes++;
+        return post;
+      },
+      posts({ after, first }) {
+        const start = after ? Number(after) + 1 : 0;
+        const edges = posts.slice(start, start + first).map((node) => ({ cursor: node.id, node }));
+        return {
+          edges,
+          pageInfo: {
+            endCursor: edges.at(-1)?.cursor,
+            hasNextPage: start + first < posts.length,
+            hasPreviousPage: start > 0,
+          },
+        };
+      },
+    };
+    await page.route('http://localhost:9000/graphql', async (route) => {
+      const { query, variables } = route.request().postDataJSON();
+      const result = await graphql({ rootValue, schema, source: query, variableValues: variables });
+      await route.fulfill({ json: result });
+    });
+  }
   // Live streams stay open. Wait for the UI below to signal readiness.
   await page.goto(url);
   if (template === 'client-only') {
@@ -109,6 +142,58 @@ try {
     await page.reload();
     await expect(task).toBeChecked();
     await expect(page.getByText('1 of 1 complete')).toBeVisible();
+    if (framework === 'effect') {
+      await page.getByRole('textbox', { name: 'Task title' }).fill('Another task');
+      await page.getByRole('button', { name: 'Add task' }).click();
+      await expect(page.getByText('1 of 2 complete')).toBeVisible();
+      await page.getByRole('button', { name: 'Remove Another task' }).click();
+      await expect(page.getByText('1 of 1 complete')).toBeVisible();
+    }
+  } else if (framework === 'effect') {
+    const posts = page.locator('article');
+    await expect(posts).toHaveCount(10, { timeout: 30_000 });
+    const first = posts.first();
+    const title = await first.getByRole('heading').innerText();
+    const like = first.getByRole('button');
+    const likes = Number((await like.innerText()).split(' · ')[1]);
+    const live = !['prisma', 'graphql-client'].includes(template);
+    const observer = live ? await browser.newPage() : null;
+    if (observer) {
+      observer.on('pageerror', (error) => errors.push(error.message));
+      // GraphQL SSE subscribes once per post. Native and Void batch the page.
+      let remaining = template === 'graphql' ? await posts.count() : 1;
+      await Promise.all([
+        observer.waitForResponse((response) => {
+          if (response.request().method() !== 'POST' || !response.ok()) {
+            return false;
+          }
+          const { pathname } = new URL(response.url());
+          if (!['/fate/live', '/fate-live', '/graphql/stream'].includes(pathname)) {
+            return false;
+          }
+          remaining--;
+          return remaining === 0;
+        }),
+        observer.goto(url),
+      ]);
+      await expect(observer.locator('article').first().getByRole('heading')).toHaveText(title);
+    }
+    await like.click();
+    await expect(like).toHaveText(`Like · ${likes + 1}`);
+    if (observer) {
+      await expect(observer.locator('article').first().getByRole('button')).toHaveText(
+        `Like · ${likes + 1}`,
+        { timeout: 15_000 },
+      );
+      await observer.close();
+    }
+    await page.getByRole('button', { name: 'Next page' }).click();
+    await expect(page.getByRole('button', { name: 'First page' })).toBeVisible();
+    await expect(posts).not.toHaveCount(0);
+    await expect(page.getByRole('heading', { exact: true, name: title })).toHaveCount(0);
+    await page.getByRole('button', { name: 'First page' }).click();
+    await expect(first.getByRole('heading')).toHaveText(title);
+    await expect(like).toHaveText(`Like · ${likes + 1}`);
   } else if (framework === 'react') {
     await waitForPosts(page);
     const documentRequests = [];
