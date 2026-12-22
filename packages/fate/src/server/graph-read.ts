@@ -5,7 +5,6 @@ import { createHTTPTransport } from '../httpTransport.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord, setRecordValue } from '../record.ts';
 import { compileSelectionTree, type SelectionTree } from '../selection-tree.ts';
-import type { Transport } from '../transport.ts';
 import type { AnyRecord, SelectionArgs } from '../types.ts';
 import { isConnectionResult, nestedWindow, pageArgs } from './connection.ts';
 import { FateFieldError } from './field-error.ts';
@@ -17,10 +16,22 @@ export type GraphReads = {
   ids: number;
   operations: number;
   signal: AbortSignal;
-  transports: Map<Binding, Pick<Transport, 'fetchById'>>;
 };
 
 const invalid = () => new Error('fate: Invalid graph response.');
+
+export function graphTransport(binding: Binding, ctx: unknown, hops: number, live: boolean) {
+  if (!Number.isSafeInteger(hops) || hops < 0 || hops >= 8) {
+    throw new FateRequestError('BAD_REQUEST', 'Graph hop limit exceeded.');
+  }
+  return createHTTPTransport({
+    fetch: (url, init) => binding.fetch(new Request(url, init), ctx),
+    headers: { 'x-fate-hops': String(hops + 1) },
+    live,
+    streaming: true,
+    url: 'https://fate.invalid/fate',
+  });
+}
 
 function transport(scope: ReferenceScope, binding: Binding, count: number) {
   const request = scope.graphRequest;
@@ -31,30 +42,20 @@ function transport(scope: ReferenceScope, binding: Binding, count: number) {
     signal: request
       ? AbortSignal.any([request.signal, AbortSignal.timeout(30_000)])
       : AbortSignal.timeout(30_000),
-    transports: new Map(),
   };
   if (request) {
     request.reads = reads;
   }
   reads.ids += count;
-  if (
-    reads.ids > binding.maxIds ||
-    ++reads.operations > binding.maxOperations ||
-    !Number.isSafeInteger(hops) ||
-    hops < 0 ||
-    hops >= 8
-  ) {
+  if (reads.ids > binding.maxIds || ++reads.operations > binding.maxOperations) {
     throw new FateRequestError('BAD_REQUEST', 'Graph read limit exceeded.');
   }
-  let client = reads.transports.get(binding);
+  // Share limits across the HTTP batch, but never a transaction's viewer or rows.
+  const clients = (scope.graphTransports ??= new Map<Binding, ReturnType<typeof graphTransport>>());
+  let client = clients.get(binding);
   if (!client) {
-    client = createHTTPTransport({
-      fetch: (url, init) => binding.fetch(new Request(url, init), scope.ctx),
-      headers: { 'x-fate-hops': String(hops + 1) },
-      live: false,
-      url: 'https://fate.invalid/fate',
-    });
-    reads.transports.set(binding, client);
+    client = graphTransport(binding, scope.ctx, hops, false);
+    clients.set(binding, client);
   }
   return { client, signal: reads.signal };
 }
@@ -274,6 +275,9 @@ export async function readGraph(
     input.selectionArgs,
     input.maxPageSize,
   );
+  if (!ids.length) {
+    return [];
+  }
   const rows = await readReferences(
     scope,
     source,

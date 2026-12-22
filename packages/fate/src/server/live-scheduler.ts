@@ -2,6 +2,7 @@ import { keyPart } from '../key.ts';
 import type { createLiveSelection } from '../liveSelection.ts';
 import type {
   FateLiveSubscribeOperation,
+  FateLiveMessage,
   FateLiveConnectionSubscribeOperation,
 } from '../protocol.ts';
 import type { AnyRecord } from '../types.ts';
@@ -29,6 +30,7 @@ type MembershipQueue = {
 export type LiveQueueItem = {
   membership?: MembershipQueue;
   record?: string;
+  relayed?: FateLiveMessage;
   subscription: LiveServerSubscription;
 } & (
   | {

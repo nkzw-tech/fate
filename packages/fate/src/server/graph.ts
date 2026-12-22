@@ -21,6 +21,8 @@ export type GraphBindings<Context, Graphs extends ReadonlyArray<Graph>> = {
     /** Deliver this native request as the current viewer to the configured owner. */
     fetch: (request: Request, ctx: Context) => Promise<Response>;
     graph: Graphs[K];
+    /** Relay live selections on the types published with live support. */
+    live?: boolean | undefined;
   };
 };
 
@@ -43,6 +45,17 @@ export type PublishedGraph<Entities extends Record<string, AnyRecord>> = {
 };
 
 export type GraphField = true | { type: string } | { listOf: string };
+type GraphFieldFor<Value, Name extends string> = Value extends {
+  __typename: infer Type extends Name;
+}
+  ? { type: Type }
+  : Value extends ReadonlyArray<{ __typename: infer Type extends Name }>
+    ? { listOf: Type }
+    : Value extends ReadonlyArray<{ id: string | number }>
+      ? true | { listOf: Name }
+      : Value extends { id: string | number }
+        ? true | { type: Name }
+        : true;
 export type GraphShape = Record<
   string,
   { fields: Record<string, GraphField>; inputs?: GraphInputs; live?: true }
@@ -58,7 +71,12 @@ export function defineGraph<
   version: 1,
   shape: GraphShape & {
     [K in keyof Entities]: {
-      fields: Record<Exclude<keyof Entities[K], '__typename'>, GraphField>;
+      fields: {
+        [Field in Exclude<keyof Entities[K], '__typename'>]: GraphFieldFor<
+          NonNullable<Entities[K][Field]>,
+          keyof Entities & string
+        >;
+      };
       inputs?: GraphInputs;
       live?: true;
     };
@@ -105,6 +123,7 @@ export function graphInputs(view: DataView<AnyRecord>, field: string) {
 
 export type Binding = {
   fetch: (request: Request, ctx: unknown) => Promise<Response>;
+  live: boolean;
   maxIds: number;
   maxOperations: number;
 };
@@ -112,6 +131,10 @@ const binding = Symbol('fate.graph');
 export type BoundSource = SourceDefinition & { [binding]: Binding };
 
 export const getBinding = (source: SourceDefinition) => (source as Partial<BoundSource>)[binding];
+
+export function graphLive(source: BoundSource) {
+  return source[binding].live && isGraphTarget(source.view) && source.view[graphTarget].live;
+}
 
 // Install sources on this server only. An adapter can back more than one host.
 export function bindGraphs<Context, SourceContext>(
@@ -126,13 +149,23 @@ export function bindGraphs<Context, SourceContext>(
   const local = new Set(Array.from(registry.keys(), (source) => source.view.typeName));
   const byType = new Map<string, BoundSource>();
   const names = new Set<string>();
-  for (const { byId, fetch, graph } of graphs) {
-    const owner: Binding = { ...limits, fetch: (req, ctx) => fetch(req, ctx as Context) };
+  const published = new Set<string>();
+  for (const { byId, fetch, graph, live = false } of graphs) {
+    const owner: Binding = { ...limits, fetch: (req, ctx) => fetch(req, ctx as Context), live };
     const name = Object.values(graph)[0]?.[graphTarget]?.name;
     if (!name || names.has(name)) {
       throw new Error(`fate: Missing or duplicate graph '${name}'.`);
     }
     names.add(name);
+    for (const type of Object.keys(graph)) {
+      if (published.has(type)) {
+        throw new Error(`fate: Conflicting graph definitions for '${type}'.`);
+      }
+      published.add(type);
+    }
+    if (live && !byId.some((type) => graph[type]?.[graphTarget]?.live)) {
+      throw new Error(`fate: Graph '${name}' has no native live lookups.`);
+    }
     for (const type of byId) {
       const view = graph[type];
       if (!view || view[graphTarget]?.name !== name || view.typeName !== type) {

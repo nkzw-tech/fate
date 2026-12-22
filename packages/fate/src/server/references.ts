@@ -183,16 +183,8 @@ export async function resolveReferences<Context>(
       }
       links.set(owner, target);
     }
-    if (binding && getScopedArgs(input.selectionArgs, path)) {
-      throw new FateRequestError(
-        'BAD_REQUEST',
-        'Graph references accept arguments on their fields only.',
-      );
-    }
-    if (!targets.size) {
-      if (binding) {
-        graphSelection(field.view, select);
-      }
+    // Validate the same graph fields and arguments even on an empty read.
+    if (!targets.size && (!binding || scope.writeResult)) {
       return;
     }
     const { fieldFailure } = input;
@@ -244,14 +236,30 @@ export async function resolveReferences<Context>(
       if (prepared && !remaining.size) {
         records = ids.map((id) => prepared.targets.get(id)!.record as AnyRecord);
       } else {
-        records = await readGraph(
-          binding,
-          scope,
-          source,
-          ids,
-          { ...request, select: remaining },
-          fail,
-        );
+        try {
+          if (request.args) {
+            throw new FateRequestError(
+              'BAD_REQUEST',
+              'Graph references accept arguments on their fields only.',
+            );
+          }
+          records = await readGraph(
+            binding,
+            scope,
+            source,
+            ids,
+            { ...request, select: remaining },
+            fail,
+          );
+        } catch (error) {
+          // A stale selection after a local write is a result error. Retrying
+          // the write would be incorrect even when planning failed locally.
+          if (!scope.writeResult) {
+            throw error;
+          }
+          fail(error, ids);
+          return;
+        }
       }
     } else {
       const plan = buildSourcePlan({ ...request, ctx, registry, source }, projection);

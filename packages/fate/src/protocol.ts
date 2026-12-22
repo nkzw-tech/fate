@@ -102,7 +102,7 @@ export type FateLiveConnectionSubscribeOperation = Readonly<{
   args?: Record<string, unknown>;
   fieldErrors?: true;
   id: string;
-  kind: 'subscribeConnection';
+  kind: 'subscribeConnection' | 'subscribeScopedConnection';
   lastEventId?: string;
   procedure: string;
   resume?: true;

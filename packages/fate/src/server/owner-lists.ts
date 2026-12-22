@@ -86,26 +86,38 @@ export async function resolveOwnerLists<Context>(
       const ownerIds = [...ids.keys()];
       const args = getScopedArgs(input.selectionArgs, path);
       const { fieldFailure } = input;
-      const pages = await resolveListPages(
-        {
-          ctx,
-          input: {
-            [aliasBudget]: input[aliasBudget],
-            args,
-            fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
-            maxPageSize: input.maxPageSize,
-            [referenceScope]: input[referenceScope],
-            select,
-            selectionArgs: nestedArgs(input.selectionArgs, path),
+      let pages;
+      try {
+        pages = await resolveListPages(
+          {
+            ctx,
+            input: {
+              [aliasBudget]: input[aliasBudget],
+              args,
+              fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
+              maxPageSize: input.maxPageSize,
+              [referenceScope]: input[referenceScope],
+              select,
+              selectionArgs: nestedArgs(input.selectionArgs, path),
+            },
+            list,
+            sources,
           },
-          list,
-          sources,
-        },
-        async (window) => {
-          const pages = await list.queryByOwner({ ctx, ownerIds, ...window });
-          return ownerIds.map((id) => pages.get(id) ?? []);
-        },
-      );
+          async (window) => {
+            const pages = await list.queryByOwner({ ctx, ownerIds, ...window });
+            return ownerIds.map((id) => pages.get(id) ?? []);
+          },
+        );
+      } catch (error) {
+        if (!fieldFailure || !input[referenceScope]?.writeResult) {
+          throw error;
+        }
+        const failure = fieldFailure(error, path);
+        for (const owner of owners) {
+          owner[field] = failure;
+        }
+        return;
+      }
       for (const owner of owners) {
         owner[field] = pages[ids.get(String(owner.id))!];
       }

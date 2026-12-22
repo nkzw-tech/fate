@@ -93,10 +93,14 @@ type PendingOperation = {
   signal?: AbortSignal;
 };
 
+// A relay acknowledges a downstream registration only after the owner admits it.
+export const liveScoped = Symbol('fate.liveScoped');
+export const liveRegistered = Symbol('fate.liveRegistered');
 type LiveSubscription = {
-  handlers:
+  handlers: { [liveRegistered]?: () => void } & (
     | Parameters<NonNullable<Transport['subscribeById']>>[4]
-    | Parameters<NonNullable<Transport['subscribeConnection']>>[5];
+    | Parameters<NonNullable<Transport['subscribeConnection']>>[5]
+  );
   nativeQueue?: ReturnType<typeof createLiveEventQueue<FateLiveMessage>>;
   procedure?: string;
   recover: (signal: AbortSignal) => Promise<void> | void;
@@ -872,7 +876,10 @@ export function createHTTPTransport<
                   registrationError(subscription, result.error),
                 );
               }
-            } else if (isRecord(result.data) && result.data.missed === true) {
+              continue;
+            }
+            subscription.handlers[liveRegistered]?.();
+            if (isRecord(result.data) && result.data.missed === true) {
               // Native events already contain data. Only allocate a queue on a gap.
               const queue = (subscription.nativeQueue ??= createLiveEventQueue<FateLiveMessage>(
                 (message) => deliverNativeMessage(subscription, message),
@@ -1288,7 +1295,10 @@ export function createHTTPTransport<
           args,
           id: liveId,
           ...(handlers.fieldErrors && { fieldErrors: true }),
-          kind: 'subscribeConnection',
+          kind:
+            liveScoped in handlers && handlers[liveScoped]
+              ? 'subscribeScopedConnection'
+              : 'subscribeConnection',
           procedure,
           select: subscription.select,
           selectionArgs,

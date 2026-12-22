@@ -92,18 +92,31 @@ const operation = (ids: Array<string>, select: Array<string>) => ({
 const setup = ({
   bad,
   down,
+  intercept,
   invalid,
   limit,
   malformed,
 }: {
   bad?: string;
   down?: boolean;
+  intercept?: (req: Request) => Promise<Response>;
   invalid?: boolean;
   limit?: number;
   malformed?: unknown;
 } = {}) => {
   const calls: Array<Array<{ ids: Array<string>; selectionArgs?: unknown; type: string }>> = [];
-  const ticket = dataView<{ id: string; title: string }>('Ticket')({ id: true, title: true });
+  const ticket = dataView<{ id: string; title: string }>('Ticket')({
+    id: true,
+    title: resolver({
+      resolve: ({ id, title }) => {
+        if (id === bad) {
+          throw new FateFieldError('TITLE', 'Hidden title');
+        }
+        return title;
+      },
+      select: { title: true },
+    }),
+  });
   const team = dataView<{ id: string; name: string }>('Team')({ id: true, name: true });
   const person = dataView<{ id: string; tickets: Array<{ id: string; title: string }> }>('Person')({
     id: true,
@@ -171,6 +184,9 @@ const setup = ({
           calls.push(
             ((await req.clone().json()) as { operations: (typeof calls)[number] }).operations,
           );
+          if (intercept) {
+            return intercept(req);
+          }
           if (down) {
             throw new Error('offline');
           }
@@ -201,7 +217,23 @@ const setup = ({
         graph: directory,
       },
     ],
+    idempotency: { execute: ({ resolve }) => resolve({ viewer: 'transaction' }) },
     maxPageSize: limit,
+    mutations: {
+      rename: {
+        resolve: async ({ ctx, selection }) => {
+          const [row] = await resolveSourceByIds({
+            ctx,
+            ids: ['1'],
+            input: selection,
+            registry: local.registry,
+            source: local.getSource(thread),
+          });
+          return row;
+        },
+        type: 'Thread',
+      },
+    },
     queries: {
       read: {
         resolve: async ({ ctx, input }) => {
@@ -422,6 +454,11 @@ test('checks the graph selection even without IDs and supports the type discrimi
   const { send } = setup();
   const [empty] = await send(operation([], ['owner.secret']));
   expect(empty).toMatchObject({ error: { code: 'BAD_REQUEST' } });
+  const [args] = await send({
+    ...operation([], ['owner.label']),
+    selectionArgs: { owner: { locale: 'de' } },
+  });
+  expect(args).toMatchObject({ error: { code: 'BAD_REQUEST' } });
   const [typed] = await send(operation(['1'], ['owner.__typename', 'owner.label']));
   expect(typed).toMatchObject({
     data: [{ owner: { __typename: 'Person', label: 'p1-ada-undefined' } }],
@@ -595,4 +632,86 @@ test('a mixed feed keeps memo arguments separate from aliases on both sides of a
     ok: true,
   });
   expect(calls.flat().find(({ type }) => type === 'Team')!.selectionArgs).toBeUndefined();
+});
+
+test('local writes can read their selected references without losing the committed result', async () => {
+  const { send } = setup({ down: true });
+  const [result] = await send({
+    id: 'w',
+    kind: 'mutation',
+    name: 'rename',
+    select: ['subject', 'owner.label'],
+  });
+  expect(result).toMatchObject({
+    committed: true,
+    data: { owner: null, subject: 'hello' },
+    fieldErrors: [{ code: 'UNAVAILABLE', path: ['owner'] }],
+    ok: false,
+  });
+});
+
+test('isolates delegated reads inside a write transaction from sibling viewer reads', async () => {
+  const { send } = setup();
+  const results = await send(operation(['1'], ['owner.label']), {
+    id: 'w',
+    kind: 'mutation',
+    mutation: { id: 'a', scope: 'b' },
+    name: 'rename',
+    select: ['owner.label'],
+  });
+  expect(results).toMatchObject([
+    { data: [{ owner: { label: 'p1-ada-undefined' } }] },
+    { data: { owner: { label: 'p1-transaction-undefined' } } },
+  ]);
+});
+
+test('preserves an owner error on the same edge under each referencing record', async () => {
+  const { send } = setup({ bad: 'p11' });
+  const [response] = await send(operation(['1', '2', '3'], ['owner.tickets.title']));
+  expect(response).toMatchObject({
+    fieldErrors: [0, 2].map((i) => ({
+      code: 'TITLE',
+      path: [i, 'owner', 'tickets', 'items', 1, 'node', 'title'],
+    })),
+    ok: false,
+  });
+});
+
+test('cancelling the host read aborts the upstream batch', async () => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const { fate } = setup({
+    intercept: async ({ signal }) => {
+      started.resolve(signal);
+      return new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      );
+    },
+  });
+  const controller = new AbortController();
+  const response = fate.handleRequest(
+    new Request(post([operation(['1'], ['owner.label', 'team.name'])]), {
+      signal: controller.signal,
+    }),
+  );
+  const signal = await started.promise;
+  controller.abort();
+  await response;
+  expect(signal.aborted).toBe(true);
+});
+
+test('a stale graph field on a local mutation result cannot turn a write into a retry', async () => {
+  const { calls, send } = setup();
+  const [response] = await send({
+    id: 'w',
+    kind: 'mutation',
+    name: 'rename',
+    select: ['subject', 'owner.removed'],
+  });
+  expect(response).toMatchObject({
+    committed: true,
+    data: { owner: null, subject: 'hello' },
+    fieldErrors: [{ path: ['owner'] }],
+    ok: false,
+  });
+  expect(calls).toHaveLength(0);
 });

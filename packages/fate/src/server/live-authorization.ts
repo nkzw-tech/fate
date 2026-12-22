@@ -1,6 +1,7 @@
 import { liveEntityTopic } from '../liveTopics.ts';
 import { resolveSourceByIds, type SourceRegistry } from './executor.ts';
 import type { LiveTopic } from './live-topic.ts';
+import { referenceScope, type ReferenceScope } from './reference-reads.ts';
 import type { SourceDefinition } from './source.ts';
 
 export type LiveAuthorization<Context> = (options: {
@@ -19,6 +20,7 @@ export function createLiveAuthorization<SourceContext, Context extends SourceCon
   roots: Readonly<Record<string, unknown>>,
   ctx: Context,
   report: (error: unknown, topic: LiveTopic) => void,
+  scope?: ReferenceScope,
 ) {
   let reads: Map<string, Promise<boolean>> | undefined;
   return async (topic: LiveTopic) => {
@@ -57,7 +59,7 @@ export function createLiveAuthorization<SourceContext, Context extends SourceCon
       const pending = resolveSourceByIds({
         ctx,
         ids: [id],
-        input: { select: [field] },
+        input: { ...(scope && { [referenceScope]: scope }), select: [field] },
         registry,
         source,
       }).then((rows) =>

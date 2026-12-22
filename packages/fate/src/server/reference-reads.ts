@@ -1,7 +1,8 @@
 import { hashArgs } from '../args.ts';
 import { keyPart, keyParts } from '../key.ts';
 import type { AnyRecord } from '../types.ts';
-import type { GraphReads } from './graph-read.ts';
+import type { GraphReads, graphTransport } from './graph-read.ts';
+import type { Binding } from './graph.ts';
 import type { SourceDefinition, SourceInput } from './source.ts';
 
 // Forwarded with SourceInput, never attached to an application's context or registry.
@@ -27,8 +28,10 @@ export type ReferenceScope = {
     reads?: GraphReads;
     signal: AbortSignal;
   };
+  graphTransports?: Map<Binding, ReturnType<typeof graphTransport>>;
   groups?: Map<SourceDefinition, Map<string, Group>>;
   registry: unknown;
+  writeResult?: true;
 };
 
 type ReferenceInput = SourceInput & { prepared?: ReadonlySet<string>; projection?: string | null };

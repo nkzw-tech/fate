@@ -170,6 +170,9 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
 
   const writeGeneratedFiles = async (moduleExports: ModuleExports) => {
     if (options.graph) {
+      if (options.transport !== 'native' && options.transport !== 'void') {
+        throw new Error('fate: Publish graphs from a native or Void server.');
+      }
       const { file = '.fate/graph.generated.ts', name, types } = options.graph;
       const output = path.resolve(config.root, file);
       await writeIfChanged(
@@ -177,6 +180,7 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
         createGraphSource({
           moduleExports,
           name,
+          transport: options.transport,
           types: toGeneratedModuleName({ fromFile: output, moduleName: types, root: config.root }),
         }),
       );

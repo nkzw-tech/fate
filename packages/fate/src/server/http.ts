@@ -51,9 +51,11 @@ import {
 import type { SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveReadByIds, resolveSourcePage } from './executor.ts';
 import { FateFieldError } from './field-error.ts';
+import { subscribeGraph, type GraphStreams } from './graph-live.ts';
 import {
   bindGraphs,
   getBinding,
+  graphLive,
   isGraphTarget,
   serverViews,
   type Graph,
@@ -135,7 +137,7 @@ type ReportError = (error: unknown, source?: ServerOperation | LiveTopic, field?
 export type FateServerFailure = Readonly<{
   /** Selected field path when fieldErrors is enabled. */
   field?: string;
-  kind: ServerOperation['kind'] | 'request';
+  kind: Exclude<ServerOperation['kind'], 'subscribeScopedConnection'> | 'request';
   /** Entity type for by-ID reads and entity subscriptions, otherwise the procedure name. */
   name?: string;
 }>;
@@ -152,6 +154,7 @@ function describeFailure(source?: ServerOperation | LiveTopic): FateServerFailur
       return { kind: 'subscribe', name: source.type };
     case 'global':
     case 'connection':
+    case 'subscribeScopedConnection':
     case 'subscribeConnection':
       return { kind: 'subscribeConnection', name: source.procedure };
     default:
@@ -272,7 +275,12 @@ type ListResolver<Context, Args = Record<string, unknown> | undefined, Output = 
 ) => MaybePromise<ConnectionResult<Output> | PartialData<ConnectionResult<Output>>>;
 
 type MutationResolver<Context, Input = unknown, Output = unknown> = (
-  options: ResolverContext<Context, Input> & { mutationId?: string; selectionArgs?: SelectionArgs },
+  options: ResolverContext<Context, Input> & {
+    mutationId?: string;
+    /** Pass to a source when reading the result of a local write. */
+    selection: SourceInput;
+    selectionArgs?: SelectionArgs;
+  },
 ) => MaybePromise<Output>;
 
 type QueryDefinition<Context, Args = Record<string, unknown> | undefined, Output = unknown> = {
@@ -343,9 +351,11 @@ type LiveConnection<Context> = {
   ctx: Context;
   detach: () => void;
   heartbeat?: ReturnType<typeof setTimeout>;
+  hops?: number;
   id: string;
   queue?: LiveQueue;
   session?: LiveSession;
+  streams?: GraphStreams;
   subscriptions: Map<string, LiveServerSubscription>;
 };
 
@@ -383,10 +393,7 @@ export type ContextServer<Context> = <
   > & {
     context: (options: ContextOptions<AdapterContext>) => MaybePromise<Context>;
   },
-) => FateServer<
-  NativeFateAPI<Roots, Queries, Lists, Mutations> & { graphTypes: GraphTypes<Graphs> },
-  AdapterContext
->;
+) => FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations, Graphs>, AdapterContext>;
 
 type PageArgs = {
   after?: string | undefined;
@@ -444,7 +451,8 @@ type FateServerOptions<
     | undefined;
   /** Collect sanitized resolver failures in native reads. Authorization and source failures stay fatal. */
   fieldErrors?: boolean | undefined;
-  graphs?: GraphBindings<Context, Graphs>;
+  /** Bind published reference targets to their viewer-aware native handlers. */
+  graphs?: GraphBindings<Context, Graphs> | undefined;
   idempotency?: MutationIdempotency<Context> | undefined;
   lists?: ContextualReads<Lists, ListSchemas, Context, PageArgs> | undefined;
   live?: false | LiveConfig<Context> | undefined;
@@ -540,11 +548,12 @@ export type NativeFateAPI<
   Queries extends Record<string, QueryDefinition<any, any, any>>,
   Lists extends Record<string, ListDefinition<any, any, any>>,
   Mutations extends Record<string, MutationDefinition<any, any, any>>,
+  Graphs extends ReadonlyArray<Graph> = [],
 > = {
   lists: RootLists<Roots> & ListAPI<Lists>;
   mutations: MutationAPI<Mutations>;
   queries: RootQueries<Roots> & QueryAPI<Queries>;
-};
+} & (Graphs extends readonly [] ? unknown : { graphTypes: GraphTypes<Graphs> });
 
 export type FateServer<API, AdapterContext = unknown> = {
   readonly __api?: API;
@@ -778,7 +787,10 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
       continue;
     }
 
-    if (operation.kind === 'subscribeConnection') {
+    if (
+      operation.kind === 'subscribeConnection' ||
+      operation.kind === 'subscribeScopedConnection'
+    ) {
       if (
         typeof operation.type !== 'string' ||
         typeof operation.procedure !== 'string' ||
@@ -929,10 +941,7 @@ export function createFateServer<
   QuerySchemas,
   ListSchemas,
   Graphs
->): FateServer<
-  NativeFateAPI<Roots, Queries, Lists, Mutations> & { graphTypes: GraphTypes<Graphs> },
-  AdapterContext
-> {
+>): FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations, Graphs>, AdapterContext> {
   type Context = RequestContext & SourceContext;
   const maxPageSize = pageLimit(limitPerPage, sources.maxPageSize);
   if (live && 'subscribe' in live && 'session' in live) {
@@ -996,6 +1005,20 @@ export function createFateServer<
   const liveListTypes = liveBus && new Map<string, string>();
   let validateFields = false;
   const nested = authorize ? new Map<string, string>() : undefined;
+  if (imported) {
+    for (const [type, source] of imported.byType) {
+      if (getBinding(source)?.live && !liveBus) {
+        throw new Error('fate: Graph subscriptions require a host live bus.');
+      }
+      for (const [name, field] of Object.entries(source.view.fields)) {
+        if (isDataView(field) && field.kind === 'list') {
+          const procedure = type + '.' + name;
+          nested?.set(procedure, type);
+          liveListTypes?.set(procedure, field.typeName);
+        }
+      }
+    }
+  }
   const visitedViews = new Set<DataView<AnyRecord>>();
   const checked = new Set<DataView<AnyRecord>>();
   // References and result-only views can contain schemas without being
@@ -1346,13 +1369,31 @@ export function createFateServer<
                 validateFields,
                 maxPageSize,
               );
-        return mutation.resolve({
+        // A durable write may have a transaction context of its own. Read its
+        // result in a fresh scope, without sharing pre-write rows.
+        const failures = imported ? sourceFailures(operation, report) : undefined;
+        input.selectionArgs = selectionArgs;
+        if (failures) {
+          input.fieldFailure = failures.fieldFailure;
+        }
+        if (scope?.graphRequest) {
+          input[referenceScope] = {
+            batchByIds: false,
+            ctx: context,
+            graphRequest: scope.graphRequest,
+            registry: sources.registry,
+            writeResult: true,
+          };
+        }
+        const result = await mutation.resolve({
           ctx: context,
           input: await parseInput(mutation.input, operation.input),
           ...(mutationId && { mutationId }),
           select: operation.select,
+          selection: input,
           selectionArgs,
         });
+        return failures ? failures.collect(result) : result;
       };
       if (operation.mutation && !idempotency) {
         throw new FateRequestError(
@@ -1404,7 +1445,10 @@ export function createFateServer<
     live: liveBus
       ? Object.fromEntries(
           [...sourcesByType.keys()]
-            .filter((type) => !imported?.byType.has(type))
+            .filter((type) => {
+              const source = imported?.byType.get(type);
+              return !source || graphLive(source);
+            })
             .sort()
             .map((type) => [type, true] as const),
         )
@@ -1460,6 +1504,7 @@ export function createFateServer<
       }
       case 'mutation':
         return { members: resultViews.get(manifest.mutations[operation.name!]?.type) };
+      case 'subscribeScopedConnection':
       case 'subscribeConnection': {
         // Events can supply the list's node type or fall back to the subscriber's type.
         const { procedure, type } = operation;
@@ -1520,9 +1565,19 @@ export function createFateServer<
     return results;
   };
 
+  const liveScope = (
+    ctx: Context,
+    hops: number | undefined,
+    signal: AbortSignal,
+  ): ReferenceScope | undefined =>
+    imported && {
+      ctx,
+      graphRequest: { hops: hops ?? 0, original: imported.original, signal },
+      registry: sources.registry,
+    };
   const policy =
     authorize && nested
-      ? (ctx: Context) =>
+      ? (ctx: Context, scope?: ReferenceScope) =>
           createLiveAuthorization<SourceContext, Context>(
             authorize,
             sources.registry,
@@ -1531,6 +1586,7 @@ export function createFateServer<
             manifest.lists,
             ctx,
             report,
+            scope,
           )
       : undefined;
   const controls = policy
@@ -1683,9 +1739,14 @@ export function createFateServer<
     item: LiveQueueItem,
   ): Promise<string | undefined> => {
     try {
+      if (item.relayed) {
+        return sse(item.relayed, report);
+      }
       if (item.kind === 'error') {
         throw item.error;
       }
+      const scope =
+        imported && liveScope(connection.ctx, connection.hops, item.subscription.controller.signal);
       if (item.kind === 'entity') {
         const { event, operation, source } = item;
         const select = item.filter(event.changed);
@@ -1694,6 +1755,7 @@ export function createFateServer<
         }
 
         const input = {
+          ...(scope && { [referenceScope]: scope }),
           [aliasBudget]: createAliasBudget(),
           maxPageSize,
           select: select ?? operation.select,
@@ -1752,6 +1814,7 @@ export function createFateServer<
                 ctx: connection.ctx,
                 id: event.id,
                 input: {
+                  ...(scope && { [referenceScope]: scope }),
                   ...(capture && { fieldFailure: capture.fieldFailure }),
                   [aliasBudget]: createAliasBudget(),
                   maxPageSize,
@@ -1936,7 +1999,7 @@ export function createFateServer<
         resolve();
       }
     }
-    const check = policy?.(ctx);
+    const check = policy?.(ctx, liveScope(ctx, connection.hops, request.signal));
     const waitUntil = getWaitUntil(adapterContext);
     const results = await Promise.all(
       body.operations.map(async (operation): Promise<FateOperationResult> => {
@@ -1965,6 +2028,17 @@ export function createFateServer<
             throw new FateRequestError('BAD_REQUEST', 'Too many live subscriptions.');
           }
 
+          const graph = imported?.byType.get(
+            operation.kind === 'subscribe' ? operation.type : operation.procedure.split('.')[0],
+          );
+          if (
+            graph &&
+            (!graphLive(graph) ||
+              (operation.kind !== 'subscribe' &&
+                liveListTypes?.get(operation.procedure) !== operation.type))
+          ) {
+            throw new FateRequestError('FORBIDDEN', 'Live subscription refused.');
+          }
           // Reserve the ID before awaiting policy. A replacement, unsubscribe
           // or disconnect while authorization is pending must win.
           subscription = {
@@ -1977,7 +2051,7 @@ export function createFateServer<
             const selectionArgs = await prepareSelectionArgs(operation, rootFor(operation), true);
             operation = { ...operation, selectionArgs };
           }
-          let scopedOnly = false;
+          let scopedOnly = operation.kind === 'subscribeScopedConnection';
           if (operation.kind === 'subscribe') {
             if (
               check &&
@@ -2000,13 +2074,25 @@ export function createFateServer<
                 throw new FateRequestError('FORBIDDEN', 'Live subscription refused.');
               }
               operation = { ...operation, args };
-              scopedOnly =
+              scopedOnly ||=
                 !!check && !signal.aborted && !(await check({ kind: 'global', procedure }));
             }
           }
           // Context, filters and topic checks may finish after the stream ends.
           if (!signal.aborted && isActive(connection)) {
-            if (operation.kind === 'subscribe') {
+            if (graph) {
+              await subscribeGraph(
+                connection,
+                operation,
+                imported!.byType.get(operation.type)!,
+                subscription,
+                (item) => enqueueLiveItem(connection, item),
+                maxPageSize,
+                !!fieldErrors,
+                scopedOnly,
+                () => cleanupLiveConnection(connection.id),
+              );
+            } else if (operation.kind === 'subscribe') {
               subscribeLiveOperation(connection, operation, subscription, waitUntil);
             } else {
               subscribeLiveConnectionOperation(
@@ -2022,7 +2108,8 @@ export function createFateServer<
           if (signal.aborted) {
             subscription.unsubscribe?.();
           }
-          const data = operation.resume && liveBus?.recoverOnReconnect ? { missed: true } : null;
+          const data =
+            operation.resume && (graph || liveBus?.recoverOnReconnect) ? { missed: true } : null;
           return { data, id, ok: true };
         } catch (error) {
           if (subscription && !subscription.controller.signal.aborted) {
@@ -2042,7 +2129,7 @@ export function createFateServer<
   };
 
   const server: FateServer<
-    NativeFateAPI<Roots, Queries, Lists, Mutations> & { graphTypes: GraphTypes<Graphs> },
+    NativeFateAPI<Roots, Queries, Lists, Mutations, Graphs>,
     AdapterContext
   > = {
     async authorizeTopic({ adapterContext, request, topic }) {
@@ -2050,7 +2137,12 @@ export function createFateServer<
         return false;
       }
       const target = parseLiveTopic(topic);
-      if (!target) {
+      if (
+        !target ||
+        imported?.byType.has(
+          target.kind === 'entity' ? target.type : target.procedure.split('.')[0],
+        )
+      ) {
         return false;
       }
       if (target.kind === 'connection') {
@@ -2124,6 +2216,7 @@ export function createFateServer<
               ctx,
               detach: () => signal.removeEventListener('abort', abortLive),
               id: connectionId,
+              ...(imported && { hops: Number(request.headers.get('x-fate-hops') ?? 0) }),
               session: binding,
               subscriptions: new Map(),
             };
