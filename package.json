@@ -10,7 +10,7 @@
   },
   "type": "module",
   "scripts": {
-    "copy-files": "find packages/fate packages/react-fate packages/vue-fate packages/fate-indexeddb -type d -maxdepth 0 -exec cp README.md LICENSE {} \\; && cp LICENSE packages/void-fate/LICENSE && cp LICENSE packages/fate-devtools/LICENSE",
+    "copy-files": "find packages/fate packages/react-fate packages/vue-fate packages/fate-indexeddb -type d -maxdepth 0 -exec cp README.md LICENSE {} \\; && cp LICENSE packages/effect-fate/LICENSE && cp docs/integrations/effect.md packages/effect-fate/README.md && cp LICENSE packages/void-fate/LICENSE && cp LICENSE packages/fate-devtools/LICENSE",
     "copy-package-docs": "node --conditions=development --no-warnings --import @oxc-node/core/register scripts/copy-package-docs.ts",
     "dev": "npm-run-all --parallel dev:client dev:server",
     "dev:client": "cd example/client && vp dev",
@@ -18,6 +18,7 @@
     "dev:docs": "vp run build:api-docs && vitepress dev",
     "dev:drizzle": "npm-run-all --parallel dev:client dev:drizzle-server",
     "dev:drizzle-server": "cd example/server-drizzle && vp run dev",
+    "dev:effect": "vp run --filter @nkzw/fate build && vp run --filter effect-fate build && vp run --filter react-fate build && vp run --filter @nkzw/fate-effect-example dev",
     "dev:graphql": "vp run --filter '@nkzw/fate' build && vp run --filter react-fate build && npm-run-all --parallel dev:client:graphql dev:graphql-server",
     "dev:graphql-server": "cd example/server-graphql && vp run dev",
     "dev:graphs": "vp run --filter @nkzw/fate build && vp run --filter react-fate build && vp run --filter @nkzw/fate-graphs-example dev",

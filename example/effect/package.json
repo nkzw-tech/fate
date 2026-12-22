@@ -1,0 +1,25 @@
+{
+  "name": "@nkzw/fate-effect-example",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "@nkzw/fate": "workspace:*",
+    "effect": "^4.2.1",
+    "effect-fate": "workspace:*",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "react-fate": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

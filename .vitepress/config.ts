@@ -45,6 +45,7 @@ const guideSidebar = [
       { link: '/integrations/graphql', text: 'GraphQL' },
       { link: '/integrations/server', text: 'Server' },
       { link: '/integrations/graphs', text: 'Connecting fate Servers' },
+      { link: '/integrations/effect', text: 'Effect and Effect UI' },
       { link: '/integrations/cloudflare', text: 'Cloudflare' },
       { link: '/integrations/void', text: 'Void' },
     ],

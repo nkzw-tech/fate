@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+ <defs><radialGradient id="orb" cx=".72" cy=".24" r=".76"><stop stop-color="#eff9ff"/><stop offset=".35" stop-color="#95c3ff"/><stop offset=".8" stop-color="#2857ff"/><stop offset="1" stop-color="#0c1780"/></radialGradient>
+ <filter id="noise"><feTurbulence baseFrequency=".5" numOctaves="3"/></filter></defs>
+ <path fill="#2147db" d="M0 0h400v400H0z"/>
+ <circle cx="210" cy="220" r="125" fill="url(#orb)"/>
+ <g fill="none" stroke="white" stroke-width="1.5" transform="translate(210 220) rotate(-32)">
+ <path d="M-125-36C-222-36-249 14-140 29S193 38 206 4Q210-22 122-32"/>
+ <path d="M-125-40C-226-40-257 19-145 34S201 42 211 4Q217-25 122-36"/></g>
+ <path d="M0 0h400v400H0z" filter="url(#noise)" opacity=".31"/>
+ <g font-family="Georgia,serif" fill="white"><text x="18" y="57" font-size="55" letter-spacing="-3">Blue Hour</text><text x="376" y="375" font-size="20" font-style="italic" text-anchor="end">Leo Vale</text></g>
+</svg>

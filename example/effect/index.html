@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Side B · Record shop</title>
+    <link rel="icon" href="/disc.svg" />
+    <link rel="stylesheet" href="/shop.css" />
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="brand"><img src="/disc.svg" width="42" alt="" />Side B</div>
+        <nav aria-label="Demo configuration">
+          <label
+            >Frontend
+            <select id="ui">
+              <option value="effect">Effect UI</option>
+              <option value="react">React</option>
+            </select></label
+          >
+          <label
+            >Server
+            <select id="server">
+              <option value="effect">Effect</option>
+              <option value="native">Plain fate</option>
+            </select></label
+          >
+        </nav>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="heading">
+        <h1>New arrivals</h1>
+        <span>Vinyl / 12″</span>
+      </div>
+      <div id="root" aria-label="Record shop">Loading records…</div>
+      <footer>
+        <span>Side B &nbsp; / &nbsp; Shared inventory demo</span
+        ><a id="compare" target="_blank" rel="noopener"></a>
+      </footer>
+    </main>
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>

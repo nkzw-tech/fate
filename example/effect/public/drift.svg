@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+ <defs>
+ <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#ffdaa1"/><stop offset="1" stop-color="#fa4d1d"/></linearGradient>
+ <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#f84112"/><stop offset="1" stop-color="#ffb445"/></linearGradient>
+ <filter id="grain"><feTurbulence baseFrequency=".58" numOctaves="3" stitchTiles="stitch"/></filter>
+ </defs>
+ <path fill="url(#sky)" d="M0 0h400v400H0z"/>
+ <circle cx="197" cy="202" r="119" fill="url(#sun)"/>
+ <path fill="#f35123" d="M0 214Q53 187 161 241T400 195V400H0"/>
+ <path fill="#b73f22" d="M0 245Q71 217 175 260T400 222V400H0"/>
+ <path fill="#593533" d="M0 279Q52 244 165 286T400 249V400H0"/>
+ <path fill="#1f2336" d="M0 324Q88 257 220 316Q290 343 400 286V400H0"/>
+ <path fill="#0d1627" d="M0 362Q100 300 208 348T400 319V400H0"/>
+ <path filter="url(#grain)" opacity=".36" d="M0 0h400v400H0z"/>
+ <text x="198" y="61" font-family="Georgia,serif" font-style="italic" text-anchor="middle" font-size="59" letter-spacing="-4" fill="#291f28">Soft Focus</text>
+ <text x="200" y="382" font-family="sans-serif" font-size="11" fill="#fff6d6" text-anchor="middle" letter-spacing="5">JUNE HARBOR</text>
+</svg>

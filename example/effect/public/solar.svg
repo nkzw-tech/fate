@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+ <path fill="#ffc93a" d="M0 0h400v400H0z"/>
+ <g fill="#ae3518" transform="translate(202 211)">
+ <g id="rays"><path id="ray" d="M-12-52 0-189 12-52"/><use href="#ray" transform="rotate(15)"/><use href="#ray" transform="rotate(30)"/><use href="#ray" transform="rotate(45)"/><use href="#ray" transform="rotate(60)"/><use href="#ray" transform="rotate(75)"/></g>
+ <use href="#rays" transform="rotate(90)"/><use href="#rays" transform="rotate(180)"/><use href="#rays" transform="rotate(270)"/>
+ <circle r="54"/></g>
+ <g font-family="Arial,sans-serif" font-weight="900"><text x="14" y="45" fill="#522b18" font-size="38" letter-spacing="-3">Mira Sol</text>
+ <text x="196" y="233" fill="#fff7e7" font-size="83" letter-spacing="-6" text-anchor="middle">Sun Room</text></g>
+</svg>

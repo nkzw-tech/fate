@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" fill="#c6f447">
+ <path fill="#171718" d="M0 0h400v400H0z"/>
+ <g font-family="Arial,sans-serif" font-weight="bold" letter-spacing="-3" font-size="39"><text x="18" y="49">NIGHT SIGNAL</text><text x="377" y="378" text-anchor="end">ANIKA WEST</text></g>
+ <g fill="none" stroke="#c6f447" stroke-width="4.5" transform="translate(200 200) scale(.80)">
+ <g id="ring"><ellipse rx="169" ry="58"/><ellipse rx="169" ry="58" transform="rotate(9)"/><ellipse rx="169" ry="58" transform="rotate(18)"/><ellipse rx="169" ry="58" transform="rotate(27)"/><ellipse rx="169" ry="58" transform="rotate(36)"/></g>
+ <use href="#ring" transform="rotate(45)"/><use href="#ring" transform="rotate(90)"/><use href="#ring" transform="rotate(135)"/>
+ </g><path d="M200 158Q202 201 242 202Q201 204 200 246Q198 203 158 202Q198 200 200 158"/>
+</svg>

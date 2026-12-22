@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+ <path fill="#ffeec6" d="M0 0h400v400H0z"/>
+ <g font-family="Arial,sans-serif" fill="#1c3a33" font-weight="900">
+ <text x="16" y="71" font-size="75" letter-spacing="-6">Echo Park</text><text x="21" y="98" font-size="14" letter-spacing="3">KITO &amp; THE WAVES</text></g>
+ <circle cx="310" cy="187" r="65" fill="#ff8a43"/>
+ <g transform="rotate(-15 200 230)">
+ <g id="wave"><path d="M-50 190Q55 120 187 230T466 225v24Q320 364 187 254T-50 214" fill="#08767b"/>
+ <path d="M-50 215Q55 145 187 255T466 250v24Q320 389 187 279T-50 239" fill="#174138"/></g>
+ <use href="#wave" y="51"/><use href="#wave" y="102"/><use href="#wave" y="153"/><use href="#wave" y="204"/><use href="#wave" y="255"/></g>
+</svg>

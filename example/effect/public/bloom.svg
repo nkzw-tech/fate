@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+ <path fill="#fac0ca" d="M0 0h400v400H0z"/>
+ <defs><g id="flower">
+ <g fill="#ec3526"><ellipse cy="-66" rx="45" ry="72" id="petal"/>
+ <use href="#petal" transform="rotate(60)"/><use href="#petal" transform="rotate(120)"/><use href="#petal" transform="rotate(180)"/><use href="#petal" transform="rotate(240)"/><use href="#petal" transform="rotate(300)"/></g>
+ <circle r="34" fill="#512133"/></g></defs>
+ <use href="#flower" transform="translate(341 14) rotate(19) scale(.87)"/>
+ <use href="#flower" transform="translate(143 247) rotate(14) scale(1.31)"/>
+ <use href="#flower" transform="translate(393 363) rotate(-14) scale(.76)"/>
+ <text x="201" y="232" font-size="102" font-family="Georgia,serif" font-style="italic" fill="#fffbe1" text-anchor="middle" letter-spacing="-8">In Bloom</text>
+ <text x="24" y="35" font-size="17" font-family="Georgia,serif" fill="#512133">Garden State</text>
+</svg>
