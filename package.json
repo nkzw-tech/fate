@@ -20,6 +20,7 @@
     "dev:drizzle-server": "cd example/server-drizzle && vp run dev",
     "dev:graphql": "vp run --filter '@nkzw/fate' build && vp run --filter react-fate build && npm-run-all --parallel dev:client:graphql dev:graphql-server",
     "dev:graphql-server": "cd example/server-graphql && vp run dev",
+    "dev:graphs": "vp run --filter @nkzw/fate build && vp run --filter react-fate build && vp run --filter @nkzw/fate-graphs-example dev",
     "dev:persistence": "vp run --filter @nkzw/fate build && vp run --filter react-fate build && cd example/persistence && vp dev",
     "dev:server": "cd example/server-prisma && vp run dev",
     "dev:state": "vp run --filter '@nkzw/fate' build && vp run --filter react-fate build && vp run --filter '@nkzw/fate-indexeddb' build && node scripts/dev-client-only.mjs",

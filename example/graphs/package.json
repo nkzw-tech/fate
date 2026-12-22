@@ -1,0 +1,26 @@
+{
+  "name": "@nkzw/fate-graphs-example",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp run fate:generate && vp dev",
+    "fate:generate": "cd directory && fate generate && cd .. && fate generate"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "@nkzw/fate": "workspace:*",
+    "hono": "^5.0.3",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "react-fate": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
