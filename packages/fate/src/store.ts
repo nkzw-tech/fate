@@ -483,24 +483,26 @@ export function withoutListMembers(list: List, targetIds: EntityId | ReadonlySet
     typeof targetIds === 'string' ? id !== targetIds : !targetIds.has(id);
   let removedNext = false;
   let removedPrevious = false;
-  const entityIds: Array<EntityId> = [];
-  const cursors = list.cursors ? ([] as Array<string | undefined>) : undefined;
-
+  // Moving a pending or hidden edge leaves the visible window untouched.
+  // Copy both arrays only when the first visible member is removed.
+  let entityIds: Array<EntityId> | undefined;
+  let cursors: Array<string | undefined> | undefined;
   for (let index = 0; index < ids.length; index++) {
     const id = ids[index];
-    if (!keep(id)) {
-      // Page tokens can be opaque. Only replace a cursor owned by the removed edge.
-      const cursor = list.cursors?.[index];
-      if (cursor !== undefined) {
-        removedNext ||= cursor === pagination?.nextCursor;
-        removedPrevious ||= cursor === pagination?.previousCursor;
-      }
+    if (keep(id)) {
+      entityIds?.push(id);
+      cursors?.push(list.cursors?.[index]);
       continue;
     }
-
-    entityIds.push(id);
-    if (cursors) {
-      cursors.push(list.cursors?.[index]);
+    if (!entityIds) {
+      entityIds = ids.slice(0, index);
+      cursors = list.cursors?.slice(0, index);
+    }
+    // Page tokens can be opaque. Only replace a cursor owned by the removed edge.
+    const cursor = list.cursors?.[index];
+    if (cursor !== undefined) {
+      removedNext ||= cursor === pagination?.nextCursor;
+      removedPrevious ||= cursor === pagination?.previousCursor;
     }
   }
 
@@ -509,7 +511,7 @@ export function withoutListMembers(list: List, targetIds: EntityId | ReadonlySet
   const coverage = (limit?: number) =>
     limit !== undefined &&
     list.initialPageSize === undefined &&
-    entityIds.length < ids.length &&
+    entityIds &&
     entityIds.length < limit
       ? undefined
       : limit;
@@ -518,9 +520,9 @@ export function withoutListMembers(list: List, targetIds: EntityId | ReadonlySet
     afterCursor: list.afterCursor,
     backwardPageLimit: coverage(list.backwardPageLimit),
     beforeCursor: list.beforeCursor,
-    cursors,
+    cursors: cursors ?? list.cursors,
     forwardPageLimit: coverage(list.forwardPageLimit),
-    ids: entityIds,
+    ids: entityIds ?? ids,
     initialPageSize: list.initialPageSize,
     insertedAfterIds: list.insertedAfterIds?.filter(keep),
     insertedBeforeIds: list.insertedBeforeIds?.filter(keep),

@@ -847,6 +847,125 @@ test.each(['before', 'after'] as const)(
   },
 );
 
+test.each([
+  ['delete missing', '1x234'],
+  ['delete', 'x234'],
+  ['delete outside', '1x23'],
+  ['hidden append', '1x234'],
+  ['echo', '1x234'],
+  ['before', '51x234'],
+  ['after', '1x2534'],
+  ['missing anchor', '15x34'],
+  ['existing', '1x234'],
+  ['pending to hidden', '1x234'],
+  ['existing to hidden', '1x234'],
+  ['pending to visible', '51'],
+  ['insertEdgeBefore', '1x5234'],
+  ['insertEdgeAfter', '15x234'],
+] as const)('a nested preview preserves the rest of a plain list on %s', async (edit, expected) => {
+  type Owner = { __typename: 'Owner'; id: string; items: Array<Item> };
+  const preview = view<Owner>()({ items: { ...Selection, args: { first: 2 } } });
+  const full = view<Owner>()({ items: { id: true, name: true } });
+  const roots = { owner: clientRoot<Owner, 'Owner'>('Owner') };
+  const mutations = { add: mutation<Item, { name: string }, Item>('Item') };
+  const short = edit === 'pending to visible';
+  const original = short
+    ? ['1']
+    : edit === 'missing anchor'
+      ? ['1', 'x', '3', '4']
+      : ['1', 'x', '2', '3', '4'];
+  const fetchById = vi
+    .fn<Transport['fetchById']>()
+    .mockResolvedValueOnce([{ id: 'owner', items: page(short ? ['1'] : ['1', '2']) }])
+    .mockResolvedValueOnce([{ id: 'owner', items: page(original, false) }]);
+  const subscribeConnection = vi.fn<NonNullable<Transport['subscribeConnection']>>(() => () => {});
+  const edge = page([edit.startsWith('existing') ? '4' : '5']).items[0];
+  const client = createClient<[typeof roots, typeof mutations]>({
+    mutations,
+    roots,
+    transport: { fetchById, mutate: vi.fn().mockResolvedValue(edge.node), subscribeConnection },
+    types: [{ fields: { items: { listOf: 'Item' } }, type: 'Owner' }, { type: 'Item' }],
+  });
+  const { owner } = await client.request({ owner: { id: 'owner', view: preview } });
+  const list = (await client.readView(preview, owner!)).data.items;
+  onTestFinished(client.subscribeLiveListView(ItemView, windowMetadata(list)));
+  const { onEvent } = subscribeConnection.mock.calls[0][5];
+  const result = await client.request(
+    { owner: { id: 'owner', view: full } },
+    { mode: 'network-only' },
+  );
+  const ids = async () =>
+    (await client.readView(full, result.owner!)).data.items.map((item) => item.id);
+  expect(await ids()).toEqual(original);
+  if (edit === 'insertEdgeBefore' || edit === 'insertEdgeAfter') {
+    onEvent({
+      edge,
+      nodeType: 'Item',
+      targetCursor: edit === 'insertEdgeBefore' ? '2' : '1',
+      type: edit,
+    });
+  } else if (edit === 'hidden append' || edit === 'echo') {
+    onEvent({
+      edge: edit === 'echo' ? page(['2']).items[0] : edge,
+      nodeType: 'Item',
+      type: 'appendNode',
+    });
+  } else if (edit === 'delete' || edit === 'delete missing' || edit === 'delete outside') {
+    onEvent({
+      id: edit === 'delete' ? '1' : edit === 'delete outside' ? '4' : '9',
+      nodeType: 'Item',
+      type: 'deleteEdge',
+    });
+  } else {
+    await client.mutations.add({
+      input: { name: edge.node.name },
+      insert: { into: list, position: edit === 'before' ? 'before' : 'after' },
+      view: ItemView,
+    });
+    if (edit.endsWith(' to hidden') || short) {
+      onEvent({ edge, nodeType: 'Item', type: 'prependNode' });
+    }
+  }
+  expect((await ids()).join('')).toBe(expected);
+});
+
+test('live edits cannot restore a failed field or a deleted owner from a cached page', async () => {
+  type Owner = { __typename: 'Owner'; id: string; items: Array<Item> };
+  const OwnerView = view<Owner>()({ items: errorBoundary({ ...Selection, args: { first: 3 } }) });
+  const fetchById = vi
+    .fn<Transport['fetchById']>()
+    .mockResolvedValueOnce([{ id: 'owner', items: page(['1', '2'], false) }])
+    .mockRejectedValueOnce(
+      partialError(new Error('offline'), {
+        data: [{ id: 'owner', items: null }],
+        errors: [{ message: 'offline', path: [0, 'items'] }],
+      }),
+    );
+  const subscribeConnection = vi.fn<NonNullable<Transport['subscribeConnection']>>(() => () => {});
+  const client = createClient({
+    roots: { owner: clientRoot('Owner') },
+    transport: { fetchById, subscribeConnection, supportsFieldErrors: true },
+    types: [{ fields: { items: { listOf: 'Item' } }, type: 'Owner' }, { type: 'Item' }],
+  });
+  const request = { owner: { id: 'owner', view: OwnerView } };
+  const { owner } = await client.request(request);
+  const read = async () => (await client.readView(OwnerView, owner!)).data.items;
+  const first = await read();
+  expect.assert(first.ok);
+  const metadata = windowMetadata(first.value);
+  onTestFinished(client.subscribeLiveListView(ItemView, metadata));
+  const { onEvent } = subscribeConnection.mock.calls[0][5];
+
+  await client.request(request, { mode: 'network-only' });
+  expect((await read()).ok).toBe(false);
+  onEvent({ id: '1', nodeType: 'Item', type: 'deleteEdge' });
+  expect((await read()).ok).toBe(false);
+
+  client.deleteRecord('Owner', 'owner');
+  onEvent({ id: '2', nodeType: 'Item', type: 'deleteEdge' });
+  expect(client.store.read(metadata.owner)).toBeUndefined();
+});
+
 test.each([false, true])(
   'pagination keeps the connection boundary when errors bubble to the list %s',
   async (bubbled) => {

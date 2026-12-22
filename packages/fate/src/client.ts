@@ -28,6 +28,15 @@ import {
   type LiveRecovery,
 } from './connection-recovery.ts';
 import {
+  applyEdit,
+  editMemberRefs,
+  getConnectionPageLimit,
+  memberIds,
+  reconcilePage,
+  type ListEdit,
+  type PagePolicy,
+} from './connection-state.ts';
+import {
   createDeferred,
   getDeferredMetadata,
   getDeferredSelection,
@@ -190,7 +199,6 @@ import {
   readRecordPath,
   Store,
   type StorePreview,
-  withoutListMembers,
 } from './store.ts';
 import {
   IsolatedRead,
@@ -353,20 +361,6 @@ const isAccessRefusal = (error: FateRequestError) =>
 
 const maxPendingListEdits = 1000;
 
-type LiveInsert = {
-  connection: ConnectionMetadata;
-  cursor?: string;
-  targetCursor?: string;
-  type: Exclude<FateLiveConnectionEvent['type'], 'deleteEdge' | 'invalidate'>;
-  view: View<any, any>;
-};
-
-type ListEdit = {
-  action: InsertPosition | 'delete' | LiveInsert;
-  generation: number;
-  id: EntityId;
-};
-
 type ConnectionPageOptions = {
   direction?: 'forward' | 'backward';
   invalidation?: number;
@@ -480,25 +474,6 @@ const getDefaultHydrationScope = (
       .sort((left, right) => compareStrings(left.type, right.type)),
   });
 
-const dropCanonicalListIds = (
-  listIds: ReadonlyArray<EntityId> | undefined,
-  ids: ReadonlyArray<EntityId>,
-) => {
-  if (!listIds || listIds.length === 0) {
-    return undefined;
-  }
-
-  const canonicalIds = new Set(ids);
-  const next = listIds.filter((id) => !canonicalIds.has(id));
-  return next.length > 0 ? next : undefined;
-};
-
-const removeListId = (
-  listIds: ReadonlyArray<EntityId> | undefined,
-  entityId: EntityId,
-): ReadonlyArray<EntityId> | undefined =>
-  listIds?.includes(entityId) ? listIds.filter((id) => id !== entityId) : listIds;
-
 const areArraysEqual = <T>(
   left: ReadonlyArray<T> | undefined,
   right: ReadonlyArray<T> | undefined,
@@ -580,11 +555,6 @@ const createNodeRefsForIds = (
   return ids.map((id) => existingRefsById.get(id) ?? createNodeRef(id));
 };
 
-const getConnectionPageLimit = (args: AnyRecord | undefined, direction: 'forward' | 'backward') => {
-  const value = direction === 'forward' ? (args?.first ?? args?.last) : (args?.last ?? args?.first);
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
-};
-
 const hasConnectionCursorCoverage = (
   listState: List,
   args: AnyRecord | undefined,
@@ -661,35 +631,6 @@ const getPaginationMergeInfo = (args: AnyRecord | undefined, continuation = fals
     // Only origin reads establish coverage. A null limit asks the server
     // for its default, whereas a continuation leaves that coverage alone.
     pageLimit: continuation ? undefined : getConnectionPageLimit(args, paginationArgs.direction),
-  };
-};
-
-const markConnectionPageAvailable = (listState: List, direction: 'forward' | 'backward') => {
-  const pagination = {
-    hasNext: Boolean(listState.pagination?.hasNext),
-    hasPrevious: Boolean(listState.pagination?.hasPrevious),
-    nextCursor: listState.pagination?.nextCursor,
-    previousCursor: listState.pagination?.previousCursor,
-  };
-  // Live nodes can lack cursors. Resume at the nearest known edge and
-  // let the page merge reconcile any overlap with those nodes.
-  if (direction === 'forward') {
-    if (!pagination.hasNext || pagination.nextCursor === undefined) {
-      pagination.nextCursor =
-        listState.cursors?.findLast((cursor) => cursor !== undefined) ?? pagination.nextCursor;
-    }
-    pagination.hasNext = true;
-  } else {
-    if (!pagination.hasPrevious || pagination.previousCursor === undefined) {
-      pagination.previousCursor =
-        listState.cursors?.find((cursor) => cursor !== undefined) ?? pagination.previousCursor;
-    }
-    pagination.hasPrevious = true;
-  }
-
-  return {
-    ...listState,
-    pagination,
   };
 };
 
@@ -913,51 +854,35 @@ export class FateClient<
     return !this.newerListEdits(key, generation) && !hasCursorArgs(staleArgs);
   }
 
+  private mergeListState(
+    key: string,
+    generation: number,
+    previous: List | undefined,
+    ids: ReadonlyArray<EntityId>,
+    cursors: ReadonlyArray<string | undefined>,
+    pagination: Pagination | undefined,
+    policy: PagePolicy,
+  ): List {
+    const next = reconcilePage(
+      this.store,
+      this.newerListEdits(key, generation),
+      generation,
+      previous,
+      ids,
+      cursors,
+      pagination,
+      policy,
+    );
+    if ('ids' in next) {
+      return next;
+    }
+    this.invalidateLiveConnection(next.action.view, next.action.connection);
+    return this.store.getListState(key) ?? next.list;
+  }
+
   private markNullRoot(versionKey: string) {
     this.rootValues.set(versionKey, null);
     this.restoredRoots.delete(`value:${versionKey}`);
-  }
-
-  private replayListEdits(key: string, generation: number, list: List) {
-    const edits = this.newerListEdits(key, generation);
-    if (!edits) {
-      return list;
-    }
-    const snapshot = list;
-    for (let index = 0; index < edits.length; index++) {
-      const { action, generation: version, id } = edits[index];
-      if (version <= generation) {
-        continue;
-      }
-      if (action === 'delete') {
-        // Consecutive removals need only a single pass over the page.
-        let removed: Set<EntityId> | undefined;
-        while (edits[index + 1]?.action === 'delete') {
-          (removed ??= new Set([id])).add(edits[++index].id);
-        }
-        list = withoutListMembers(list, removed ?? id);
-      } else if (!this.store.read(id)) {
-        continue;
-      } else if (typeof action === 'string') {
-        list = this.applyListInsert(list, id, action).list;
-      } else {
-        // If a transient anchor was added and removed during the read, a row
-        // already in the snapshot may be in its final position or still need
-        // moving. Only a fresh read can distinguish those orderings.
-        const ambiguous =
-          action.targetCursor &&
-          snapshot.ids.includes(id) &&
-          !snapshot.cursors?.includes(action.targetCursor);
-        const next = ambiguous ? undefined : this.insertConnectionEdge(list, id, action);
-        if (!next) {
-          // The incoming window no longer contains the insertion anchor.
-          this.invalidateLiveConnection(action.view, action.connection);
-          return this.store.getListState(key) ?? list;
-        }
-        list = next;
-      }
-    }
-    return list;
   }
 
   private undoPreviewResolution?: () => void;
@@ -2447,64 +2372,11 @@ export class FateClient<
     lists.add(key);
   }
 
-  private applyListInsert(listState: List, entityId: EntityId, insert: InsertPosition) {
-    const pendingBeforeIds = listState.pendingBeforeIds ?? [];
-    const pendingAfterIds = listState.pendingAfterIds ?? [];
-    const hasEntity =
-      listState.ids.includes(entityId) ||
-      pendingBeforeIds.includes(entityId) ||
-      pendingAfterIds.includes(entityId);
-
-    if (hasEntity) {
-      return { list: listState, pending: false };
-    }
-
-    const insertion =
-      insert === 'before'
-        ? { insertedBeforeIds: [entityId, ...(listState.insertedBeforeIds ?? [])] }
-        : { insertedAfterIds: [...(listState.insertedAfterIds ?? []), entityId] };
-
-    const shouldStayPending =
-      listState.unloaded ||
-      (insert === 'before'
-        ? Boolean(listState.pagination?.hasPrevious)
-        : Boolean(listState.pagination?.hasNext));
-
-    if (shouldStayPending) {
-      return {
-        list:
-          insert === 'before'
-            ? {
-                ...listState,
-                pendingBeforeIds: [entityId, ...pendingBeforeIds],
-              }
-            : {
-                ...listState,
-                pendingAfterIds: [...pendingAfterIds, entityId],
-              },
-        pending: true,
-      };
-    }
-
-    const ids = insert === 'before' ? [entityId, ...listState.ids] : [...listState.ids, entityId];
-    const cursors = listState.cursors
-      ? insert === 'before'
-        ? [undefined, ...listState.cursors]
-        : [...listState.cursors, undefined]
-      : listState.cursors;
-
-    return {
-      list: {
-        ...listState,
-        ...insertion,
-        cursors,
-        ids,
-      },
-      pending: false,
-    };
-  }
-
-  private insertIntoRootLists(type: string, entityId: EntityId, insert: InsertPosition) {
+  private insertIntoRootLists(
+    type: string,
+    entityId: EntityId,
+    insert: ResolvedInsertion['position'],
+  ) {
     const listNames = this.rootLists.get(type);
     if (!listNames) {
       return;
@@ -2517,7 +2389,7 @@ export class FateClient<
       }
 
       this.recordListEdit(key, entityId, insert);
-      const next = this.applyListInsert(listState, entityId, insert).list;
+      const next = applyEdit(listState, entityId, insert);
       if (next === listState) {
         continue;
       }
@@ -2824,13 +2696,10 @@ export class FateClient<
       }
       const previous = this.store.getListState(list.key) ?? { ids: [], unloaded: true };
       this.recordListEdit(list.key, entityId, position);
-      const { list: next } = this.applyListInsert(previous, entityId, position);
+      const next = applyEdit(previous, entityId, position);
       if (next !== previous) {
         this.store.editList(() => {
-          this.store.setList(list.key, next);
-          if (!next.unloaded) {
-            this.syncNestedConnectionOwnerField(list, entityId, next, 'insert');
-          }
+          this.publishMembers(list, previous, next, entityId, position);
         });
       }
     }
@@ -4367,17 +4236,14 @@ export class FateClient<
         return;
       }
       const list = previous ?? { ids: [] };
-      const next = this.insertConnectionEdge(list, entityId, action);
+      const next = applyEdit(list, entityId, action);
       if (!next) {
         this.invalidateLiveConnection(view, connection);
         return;
       }
       this.recordListEdit(connection.key, entityId, action);
       this.store.editList(() => {
-        if (next !== list) {
-          this.store.setList(connection.key, next);
-        }
-        this.syncNestedConnectionOwnerField(connection, entityId, next, 'insert');
+        this.publishMembers(connection, list, next, entityId, action);
       });
     });
   }
@@ -4415,503 +4281,53 @@ export class FateClient<
     this.recordListEdit(connection.key, entityId, 'delete');
     this.store.editList(() => {
       const listState = this.store.getListState(connection.key);
-      const next = listState && withoutListMembers(listState, entityId);
-      if (next && !areListStatesEqual(listState, next)) {
-        this.store.setList(connection.key, next);
-      }
-      this.syncNestedConnectionOwnerField(connection, entityId, next, 'delete');
+      const next = listState && applyEdit(listState, entityId, 'delete');
+      this.publishMembers(
+        connection,
+        listState,
+        next && areListStatesEqual(listState, next) ? listState : next,
+        entityId,
+        'delete',
+      );
     });
   }
 
-  private insertConnectionEdge(
-    listState: List,
-    entityId: EntityId,
-    { connection, cursor, targetCursor, type }: LiveInsert,
-  ): List | undefined {
-    const isAppendEvent = type === 'appendEdge' || type === 'appendNode';
-    const isPrependEvent = type === 'prependEdge' || type === 'prependNode';
-
-    if (
-      (isAppendEvent && listState.pendingAfterIds?.includes(entityId)) ||
-      (isPrependEvent && listState.pendingBeforeIds?.includes(entityId))
-    ) {
-      return listState;
-    }
-
-    // An append or prepend can echo a local insertion. Only a targeted
-    // insert should move an existing row.
-    const visibleIndex = isAppendEvent || isPrependEvent ? listState.ids.indexOf(entityId) : -1;
-    if (visibleIndex >= 0) {
-      const acknowledge =
-        !listState.acknowledgedInsertions?.includes(entityId) &&
-        (listState.insertedBeforeIds?.includes(entityId) ||
-          listState.insertedAfterIds?.includes(entityId));
-      const updateCursor = cursor !== undefined && cursor !== listState.cursors?.[visibleIndex];
-      const nextListState =
-        !updateCursor && !acknowledge
-          ? listState
-          : {
-              ...listState,
-              acknowledgedInsertions: acknowledge
-                ? [...(listState.acknowledgedInsertions ?? []), entityId]
-                : listState.acknowledgedInsertions,
-              cursors: updateCursor
-                ? listState.ids.map((_, index) =>
-                    index === visibleIndex ? cursor : listState.cursors?.[index],
-                  )
-                : listState.cursors,
-            };
-
-      return nextListState;
-    }
-
-    const withoutExisting = withoutListMembers(listState, entityId);
-    let visible = false;
-    if (isAppendEvent || isPrependEvent) {
-      const direction = isAppendEvent ? 'forward' : 'backward';
-      const limit = getConnectionPageLimit(connection.args, direction);
-      const full = limit !== null && withoutExisting.ids.length >= limit;
-      const hasMore = isAppendEvent
-        ? withoutExisting.pagination?.hasNext
-        : withoutExisting.pagination?.hasPrevious;
-      visible = (isAppendEvent ? connection.live?.append : connection.live?.prepend) === 'visible';
-      if (hasMore || (full && (!visible || hasMore === undefined))) {
-        const next = markConnectionPageAvailable(withoutExisting, direction);
-        const pageCursor = isAppendEvent
-          ? next.pagination.nextCursor
-          : next.pagination.previousCursor;
-        // With no cursor a reader can restart only in its original direction.
-        // Show the row if hiding it would leave no way to load it.
-        if (
-          visible ||
-          pageCursor !== undefined ||
-          limit === 0 ||
-          getPaginationArgsInfo(connection.args).direction === direction
-        ) {
-          const after = visible ? 'pendingAfterIds' : 'liveAfterIds';
-          const before = visible ? 'pendingBeforeIds' : 'liveBeforeIds';
-          const nextListState = isAppendEvent
-            ? { ...next, [after]: [...(next[after] ?? []), entityId] }
-            : { ...next, [before]: [entityId, ...(next[before] ?? [])] };
-          return nextListState;
-        }
-        visible = true;
-      }
-    }
-
-    const index = this.getConnectionInsertIndex(withoutExisting, type, targetCursor);
-    if (index == null) {
-      return;
-    }
-    const ids = [...withoutExisting.ids];
-    ids.splice(index, 0, entityId);
-
-    const shouldStoreCursors = Boolean(withoutExisting.cursors) || cursor !== undefined;
-    const cursors = shouldStoreCursors ? [...(withoutExisting.cursors ?? [])] : undefined;
-    if (cursors) {
-      while (cursors.length < withoutExisting.ids.length) {
-        cursors.push(undefined);
-      }
-      cursors.splice(index, 0, cursor);
-    }
-
-    const inserted = visible || type === 'insertEdgeAfter' || type === 'insertEdgeBefore';
-    const nextListState = {
-      ...withoutExisting,
-      acknowledgedInsertions: inserted
-        ? [...(withoutExisting.acknowledgedInsertions ?? []), entityId]
-        : withoutExisting.acknowledgedInsertions,
-      cursors,
-      ids,
-      insertedAfterIds:
-        inserted && !isPrependEvent
-          ? [...(withoutExisting.insertedAfterIds ?? []), entityId]
-          : withoutExisting.insertedAfterIds,
-      insertedBeforeIds:
-        inserted && isPrependEvent
-          ? [entityId, ...(withoutExisting.insertedBeforeIds ?? [])]
-          : withoutExisting.insertedBeforeIds,
-      liveAfterIds: removeListId(withoutExisting.liveAfterIds, entityId),
-      liveBeforeIds: removeListId(withoutExisting.liveBeforeIds, entityId),
-    };
-    return nextListState;
-  }
-
-  private syncNestedConnectionOwnerField(
+  private publishMembers(
     connection: ConnectionMetadata,
-    entityId: EntityId,
-    listState: List | undefined,
-    action: 'delete' | 'insert',
-  ) {
-    if (connection.root) {
-      return;
-    }
-
-    const owner = this.store.read(connection.owner);
-    const current = Array.isArray(owner?.[argumentFieldKey(connection.field, connection.hash)])
-      ? (owner?.[argumentFieldKey(connection.field, connection.hash)] as Array<unknown>)
-      : [];
-    const currentIds = current
-      .map((item) => (isNodeRef(item) ? getNodeRefId(item) : null))
-      .filter((id): id is EntityId => id != null);
-    const nextIds = currentIds.filter((id) => id !== entityId);
-
-    if (action === 'insert' && listState) {
-      const visibleIds = getListEntries(listState).map(({ id }) => id);
-      const visibleIndex = visibleIds.indexOf(entityId);
-
-      if (visibleIndex >= 0) {
-        const nextIndexById = new Map(nextIds.map((id, index) => [id, index]));
-        let insertIndex: number | null = null;
-        for (let index = visibleIndex - 1; index >= 0; index -= 1) {
-          const currentIndex = nextIndexById.get(visibleIds[index]);
-          if (currentIndex != null) {
-            insertIndex = currentIndex + 1;
-            break;
-          }
-        }
-
-        if (insertIndex == null) {
-          for (let index = visibleIndex + 1; index < visibleIds.length; index += 1) {
-            const currentIndex = nextIndexById.get(visibleIds[index]);
-            if (currentIndex != null) {
-              insertIndex = currentIndex;
-              break;
-            }
-          }
-        }
-
-        nextIds.splice(insertIndex ?? (visibleIndex === 0 ? 0 : nextIds.length), 0, entityId);
-      }
-    }
-
-    if (
-      currentIds.length === nextIds.length &&
-      currentIds.every((id, index) => id === nextIds[index])
-    ) {
-      return;
-    }
-
-    this.viewDataCache.invalidate(connection.owner);
-    this.store.merge(
-      connection.owner,
-      {
-        [argumentFieldKey(connection.field, connection.hash)]: createNodeRefsForIds(
-          nextIds,
-          current,
-        ),
-      },
-      [argumentFieldKey(connection.field, connection.hash)],
-    );
-  }
-
-  private getConnectionInsertIndex(
-    listState: List,
-    type: Exclude<FateLiveConnectionEvent['type'], 'deleteEdge' | 'invalidate'>,
-    targetCursor: string | undefined,
-  ): number | null {
-    if (type === 'prependEdge' || type === 'prependNode') {
-      return 0;
-    }
-
-    if (type === 'appendEdge' || type === 'appendNode') {
-      return listState.ids.length;
-    }
-
-    if (targetCursor && listState.cursors) {
-      const index = listState.cursors.indexOf(targetCursor);
-      if (index >= 0) {
-        return type === 'insertEdgeBefore' ? index : index + 1;
-      }
-    }
-
-    return null;
-  }
-
-  private mergeListState(
-    key: string,
-    generation: number,
     previous: List | undefined,
-    incomingIds: ReadonlyArray<EntityId>,
-    incomingCursors: ReadonlyArray<string | undefined>,
-    incomingPagination: Pagination | undefined,
-    options: {
-      after?: string;
-      before?: string;
-      completeSnapshot?: boolean;
-      direction: 'forward' | 'backward';
-      hasCursorArg: boolean;
-      pageLimit?: number | null;
-      refreshStale?: boolean;
-      replace?: boolean;
-      resetInsertions?: boolean;
-    },
-  ): List {
-    const isBackward = options.direction === 'backward';
-    const refreshStale = previous?.stale && options.refreshStale && !options.hasCursorArg;
-    if (refreshStale) {
-      previous = undefined;
+    next: List | undefined,
+    id: EntityId,
+    action: ListEdit['action'],
+  ) {
+    if (next && next !== previous) {
+      this.store.setList(connection.key, next);
     }
-    const preserveTail = Boolean(
-      options.replace &&
-      !options.hasCursorArg &&
-      !options.resetInsertions &&
-      previous &&
-      options.pageLimit != null &&
-      previous.ids.length > Math.min(options.pageLimit, incomingIds.length) &&
-      (isBackward
-        ? incomingPagination?.hasPrevious === true
-        : incomingPagination?.hasNext === true),
-    );
-    const previousWindow =
-      options.replace && !options.hasCursorArg && !preserveTail ? undefined : previous;
-    const existingIds = previousWindow?.ids ?? [];
-    const cursor = isBackward ? options.before : options.after;
-    const cursorIndex =
-      cursor === undefined ? -1 : (previousWindow?.cursors?.indexOf(cursor) ?? -1);
-    const cursorAnchor =
-      cursorIndex >= 0
-        ? cursorIndex
-        : cursor !== undefined &&
-            cursor === (isBackward ? previousWindow?.beforeCursor : previousWindow?.afterCursor)
-          ? isBackward
-            ? existingIds.length
-            : -1
-          : undefined;
-    const terminalPage =
-      (isBackward ? incomingPagination?.hasPrevious : incomingPagination?.hasNext) === false;
-    let preserveCursorContinuation = false;
-
-    const mergeIds = () => {
-      if (!previousWindow) {
-        return [...incomingIds];
-      }
-
-      if (!options.hasCursorArg) {
-        const incomingSet = new Set(incomingIds);
-        const boundary = isBackward ? incomingIds[0] : incomingIds.at(-1);
-        const boundaryIndex = boundary === undefined ? -1 : existingIds.indexOf(boundary);
-        const retained =
-          preserveTail && boundaryIndex >= 0
-            ? isBackward
-              ? existingIds.slice(0, boundaryIndex)
-              : existingIds.slice(boundaryIndex + 1)
-            : existingIds;
-        const remaining = retained.filter((id) => !incomingSet.has(id));
-        return isBackward ? [...remaining, ...incomingIds] : [...incomingIds, ...remaining];
-      }
-
-      if (cursorAnchor !== undefined) {
-        const incomingSet = new Set(incomingIds);
-        const boundary = isBackward ? incomingIds[0] : incomingIds.at(-1);
-        const boundaryIndex = boundary === undefined ? -1 : existingIds.indexOf(boundary);
-        const continuation = terminalPage
-          ? []
-          : isBackward
-            ? existingIds.slice(
-                0,
-                boundaryIndex >= 0 && boundaryIndex < cursorAnchor ? boundaryIndex : cursorAnchor,
-              )
-            : existingIds.slice(
-                boundaryIndex > cursorAnchor ? boundaryIndex + 1 : cursorAnchor + 1,
-              );
-        const remaining = continuation.filter((id) => !incomingSet.has(id));
-        preserveCursorContinuation = remaining.length > 0;
-        const untouched = (
-          isBackward ? existingIds.slice(cursorAnchor) : existingIds.slice(0, cursorAnchor + 1)
-        ).filter((id) => !incomingSet.has(id));
-        return isBackward
-          ? [...remaining, ...incomingIds, ...untouched]
-          : [...untouched, ...incomingIds, ...remaining];
-      }
-
-      const existingSet = new Set(existingIds);
-      const newIds = incomingIds.filter((id) => !existingSet.has(id));
-      return isBackward ? [...newIds, ...existingIds] : [...existingIds, ...newIds];
-    };
-
-    let acknowledgedInsertions = options.resetInsertions
-      ? undefined
-      : previous?.acknowledgedInsertions;
-    let insertedBeforeIds = options.resetInsertions ? undefined : previous?.insertedBeforeIds;
-    let insertedAfterIds = options.resetInsertions ? undefined : previous?.insertedAfterIds;
-    const mergedIds = mergeIds();
-    let ids = mergedIds;
-    if (
-      !options.resetInsertions &&
-      (insertedBeforeIds?.length ||
-        insertedAfterIds?.length ||
-        previous?.pendingBeforeIds?.length ||
-        previous?.pendingAfterIds?.length)
-    ) {
-      const incomingSet = new Set(incomingIds);
-      const confirmInsertions = (
-        existing: ReadonlyArray<EntityId> | undefined,
-        pending: ReadonlyArray<EntityId> | undefined,
-      ) => {
-        const confirmed = pending?.filter((id) => incomingSet.has(id));
-        return confirmed?.length ? [...new Set([...(existing ?? []), ...confirmed])] : existing;
-      };
-      insertedBeforeIds = confirmInsertions(insertedBeforeIds, previous?.pendingBeforeIds);
-      insertedAfterIds = confirmInsertions(insertedAfterIds, previous?.pendingAfterIds);
-      const acknowledged = new Set(acknowledgedInsertions);
-      const boundary = isBackward ? incomingIds[0] : incomingIds.at(-1);
-      const boundaryIndex = boundary === undefined ? -1 : (previous?.ids.indexOf(boundary) ?? -1);
-      const complete =
-        options.completeSnapshot ||
-        (incomingPagination?.hasNext === false && incomingPagination.hasPrevious === false);
-      // Replay new mutation inserts in order with live events. Carrying them
-      // over now would move them ahead of every concurrent live append.
-      let replayed: Set<EntityId> | undefined;
-      const edits = this.newerListEdits(key, generation);
-      if (edits) {
-        for (const edit of edits) {
-          if (
-            edit.generation > generation &&
-            (edit.action === 'before' || edit.action === 'after')
-          ) {
-            (replayed ??= new Set()).add(edit.id);
-          }
-        }
-      }
-      const retainInsertion = (id: EntityId) => {
-        if (incomingSet.has(id)) {
-          acknowledged.add(id);
-          return true;
-        }
-        if (replayed?.has(id)) {
-          return false;
-        }
-        if (!acknowledged.has(id)) {
-          return true;
-        }
-        const index = previous?.ids.indexOf(id) ?? -1;
-        if (options.hasCursorArg) {
-          return (
-            cursorAnchor === undefined ||
-            index < 0 ||
-            (isBackward ? index >= cursorAnchor : index <= cursorAnchor) ||
-            (!terminalPage &&
-              (boundaryIndex < 0 || (isBackward ? index < boundaryIndex : index > boundaryIndex)))
-          );
-        }
-        return (
-          !complete &&
-          (boundaryIndex < 0 ||
-            index < 0 ||
-            (isBackward ? index < boundaryIndex : index > boundaryIndex))
-        );
-      };
-      insertedBeforeIds = insertedBeforeIds?.filter(retainInsertion);
-      insertedAfterIds = insertedAfterIds?.filter(retainInsertion);
-      const retained = new Set([...(insertedBeforeIds ?? []), ...(insertedAfterIds ?? [])]);
-      const confirmed = [...acknowledged].filter((id) => retained.has(id));
-      acknowledgedInsertions = confirmed.length ? confirmed : undefined;
-      const mergedSet = new Set(mergedIds);
-      const pendingIds = new Set([
-        ...(previous?.pendingBeforeIds ?? []),
-        ...(previous?.pendingAfterIds ?? []),
-      ]);
-      const missingInsertions = (values: ReadonlyArray<EntityId> | undefined) =>
-        values?.filter((id) => !mergedSet.has(id) && !pendingIds.has(id)) ?? [];
-      ids = [
-        ...missingInsertions(insertedBeforeIds),
-        ...mergedIds,
-        ...missingInsertions(insertedAfterIds),
-      ];
+    if (connection.root || next?.unloaded) {
+      return;
     }
-    const hasIncomingCursor = incomingCursors.some((cursor) => cursor !== undefined);
-
-    const shouldStoreCursors =
-      hasIncomingCursor ||
-      incomingPagination?.nextCursor !== undefined ||
-      incomingPagination?.previousCursor !== undefined ||
-      Boolean(previousWindow?.cursors) ||
-      options.hasCursorArg;
-    let cursors: Array<string | undefined> | undefined;
-    if (shouldStoreCursors) {
-      const cursorMap = new Map<EntityId, string | undefined>();
-      if (previousWindow?.cursors) {
-        previousWindow.cursors.forEach((cursor, index) => {
-          cursorMap.set(existingIds[index], cursor);
-        });
-      }
-      incomingIds.forEach((id, index) => {
-        const cursor =
-          incomingCursors[index] ??
-          (index === incomingIds.length - 1 ? incomingPagination?.nextCursor : undefined) ??
-          (index === 0 ? incomingPagination?.previousCursor : undefined);
-        if (cursor !== undefined) {
-          cursorMap.set(id, cursor);
-        }
-      });
-      cursors = ids.map((id) => cursorMap.get(id));
+    const key = argumentFieldKey(connection.field, connection.hash);
+    const current = this.store.read(connection.owner)?.[key];
+    // A retained list can outlive its owner or a failed field refresh.
+    if (!Array.isArray(current)) {
+      return;
     }
-
-    const previousPagination = previousWindow?.pagination;
-    const newPagination = incomingPagination;
-    // A continuation preserves the opposite edge. A refresh starting at
-    // the original cursor replaces that edge, including its cursor.
-    const keepOrigin =
-      existingIds.length > 0 &&
-      options.hasCursorArg &&
-      cursorAnchor !== (isBackward ? existingIds.length : -1);
-    const keepContinuation = options.hasCursorArg ? preserveCursorContinuation : preserveTail;
-    const keepLeading = isBackward ? keepContinuation : keepOrigin;
-    const keepTrailing = isBackward ? keepOrigin : keepContinuation;
-    const leadingPagination = keepLeading ? (previousPagination ?? newPagination) : newPagination;
-    const trailingPagination = keepTrailing ? (previousPagination ?? newPagination) : newPagination;
-
-    const pagination =
-      previousPagination || newPagination
-        ? {
-            hasNext: !!(trailingPagination?.hasNext ?? previousPagination?.hasNext),
-            hasPrevious: !!(leadingPagination?.hasPrevious ?? previousPagination?.hasPrevious),
-            nextCursor: trailingPagination?.nextCursor ?? previousPagination?.nextCursor,
-            previousCursor: leadingPagination?.previousCursor ?? previousPagination?.previousCursor,
-          }
-        : undefined;
-
-    // A smaller preview can reuse a larger page until a refresh removes rows.
-    const coverage = ids.length < existingIds.length ? undefined : previousWindow;
-    // Continuations expand one reader. Keep the original page boundary for
-    // other readers of the same connection, including cache-only previews.
-    let initialPageSize = previousWindow?.initialPageSize;
-    const limit = options.pageLimit;
-    const covered = isBackward ? coverage?.backwardPageLimit : coverage?.forwardPageLimit;
-    if (limit !== undefined && (limit !== null || !covered)) {
-      const more = isBackward ? incomingPagination?.hasPrevious : incomingPagination?.hasNext;
-      if (more && incomingIds.length && (limit === null || incomingIds.length < limit)) {
-        initialPageSize = incomingIds.length;
-      } else if (!more || (initialPageSize !== undefined && incomingIds.length > initialPageSize)) {
-        initialPageSize = undefined;
-      }
+    // A pending preview insertion may already belong to the plain list.
+    // Only relocate the owner's reference if the preview introduced it.
+    const movePending =
+      typeof action !== 'string' &&
+      previous !== next &&
+      !!(previous?.pendingBeforeIds?.includes(id) || previous?.pendingAfterIds?.includes(id)) &&
+      !(
+        connection.hash &&
+        key === connection.field &&
+        this.store.getListState(getListKey(connection.owner, key))?.ids.includes(id)
+      );
+    const refs = editMemberRefs(current, next, id, action, movePending);
+    if (refs === current) {
+      return;
     }
-    return this.replayListEdits(key, generation, {
-      acknowledgedInsertions,
-      afterCursor: keepLeading ? previousWindow?.afterCursor : options.after,
-      backwardPageLimit:
-        isBackward && options.pageLimit != null
-          ? Math.max(coverage?.backwardPageLimit ?? 0, options.pageLimit)
-          : coverage?.backwardPageLimit,
-      beforeCursor: keepTrailing ? previousWindow?.beforeCursor : options.before,
-      cursors,
-      forwardPageLimit:
-        !isBackward && options.pageLimit != null
-          ? Math.max(coverage?.forwardPageLimit ?? 0, options.pageLimit)
-          : coverage?.forwardPageLimit,
-      ids,
-      initialPageSize,
-      insertedAfterIds,
-      insertedBeforeIds,
-      liveAfterIds: dropCanonicalListIds(previous?.liveAfterIds, ids),
-      liveBeforeIds: dropCanonicalListIds(previous?.liveBeforeIds, ids),
-      pagination,
-      pendingAfterIds: dropCanonicalListIds(previous?.pendingAfterIds, ids),
-      pendingBeforeIds: dropCanonicalListIds(previous?.pendingBeforeIds, ids),
-      stale: previous?.stale,
-      windows: previous?.windows,
-    });
+    this.viewDataCache.invalidate(connection.owner);
+    this.store.merge(connection.owner, { [key]: refs }, [key]);
   }
 
   registerPendingOptimisticMutation(
@@ -5269,9 +4685,7 @@ export class FateClient<
           if (owner) {
             const key = argumentFieldKey(connection.field, connection.hash);
             const nextField = createNodeRefsForIds(
-              nextListState.pendingBeforeIds?.length || nextListState.pendingAfterIds?.length
-                ? getListEntries(nextListState).map(({ id }) => id)
-                : nextListState.ids,
+              memberIds(nextListState),
               this.store.read(connection.owner)?.[key],
             );
             this.viewDataCache.invalidate(connection.owner);
@@ -8799,9 +8213,7 @@ export class FateClient<
             result,
             storageKey,
             createNodeRefsForIds(
-              nextListState.pendingBeforeIds?.length || nextListState.pendingAfterIds?.length
-                ? getListEntries(nextListState).map(({ id }) => id)
-                : nextListState.ids,
+              memberIds(nextListState),
               this.store.read(entityId)?.[storageKey],
               {
                 reuseCurrentArray: !listChanged,
@@ -9030,7 +8442,7 @@ export class FateClient<
     type: string,
     entityId: EntityId,
     record: AnyRecord,
-    insert: InsertPosition,
+    insert: ResolvedInsertion['position'],
   ) {
     const parents = this.parentLists.get(type);
     if (!parents) {
@@ -9070,7 +8482,7 @@ export class FateClient<
 
       for (const [listKey, listState] of registeredLists) {
         this.recordListEdit(listKey, entityId, insert);
-        const nextListState = this.applyListInsert(listState, entityId, insert).list;
+        const nextListState = applyEdit(listState, entityId, insert);
         if (nextListState === listState) {
           continue;
         }
@@ -9078,24 +8490,18 @@ export class FateClient<
         this.store.setList(listKey, nextListState);
       }
 
-      if (existing[parent.field] === null) {
+      if (existing[parent.field] === null || isFieldFailure(existing[parent.field])) {
         continue;
       }
       const defaultListState = this.store.getListState(defaultListKey);
       let nextField: typeof current;
       if (defaultListState) {
-        const { list: nextDefaultListState, pending } = this.applyListInsert(
-          defaultListState,
-          entityId,
-          insert,
-        );
+        const nextDefaultListState = applyEdit(defaultListState, entityId, insert);
         if (nextDefaultListState !== defaultListState) {
           this.store.setList(defaultListKey, nextDefaultListState);
         }
 
-        const nextFieldIds = pending
-          ? getListEntries(nextDefaultListState).map(({ id }) => id)
-          : nextDefaultListState.ids;
+        const nextFieldIds = memberIds(nextDefaultListState);
         nextField = createNodeRefsForIds(nextFieldIds, current);
       } else {
         const currentIds = current
