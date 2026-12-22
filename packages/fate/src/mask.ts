@@ -1,3 +1,5 @@
+import { isRecord } from './record.ts';
+
 export type FieldMask = {
   all: boolean;
   children: ReadonlyMap<string, FieldMask>;
@@ -183,13 +185,21 @@ export function intersects(a: FieldMask, b: FieldMask): boolean {
 }
 
 /** Removes coverage below a replaced value before applying its new selection. */
-export function removePath(mask: FieldMask, path: string) {
+export function removePath(mask: FieldMask, path: string, previous?: unknown) {
   const parts = path.split('.');
-  const remove = (current: FieldMask, index: number) => {
+  const remove = (current: FieldMask, index: number, value: unknown) => {
     if (current.all) {
       current.all = false;
       current.children = emptyChildren;
-      return;
+      // A whole object has no individual mask entries. Narrow it to the
+      // siblings we actually have, descending only along the replaced path.
+      if (isRecord(value)) {
+        for (const key of Object.keys(value)) {
+          if (key && !key.includes('.')) {
+            writableChildren(current).set(key, { all: true, children: emptyChildren });
+          }
+        }
+      }
     }
     const key = parts[index];
     const child = current.children.get(key);
@@ -199,11 +209,15 @@ export function removePath(mask: FieldMask, path: string) {
     if (index === parts.length - 1) {
       writableChildren(current).delete(key);
     } else {
-      remove(child, index + 1);
+      remove(
+        child,
+        index + 1,
+        isRecord(value) && Object.hasOwn(value, key) ? value[key] : undefined,
+      );
       if (!child.all && child.children.size === 0) {
         writableChildren(current).delete(key);
       }
     }
   };
-  remove(mask, 0);
+  remove(mask, 0, previous);
 }

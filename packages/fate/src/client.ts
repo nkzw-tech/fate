@@ -7349,6 +7349,7 @@ export class FateClient<
     preserveSiblings = true,
     input?: NormalizationInput,
     acceptPath?: (path: string, mode: EmbeddedWrite, previous?: unknown) => boolean | AnyRecord,
+    hasPrevious = true,
   ): unknown {
     if (input && input.connection(value) !== value) {
       return this.normalizeEmbedded(
@@ -7362,6 +7363,7 @@ export class FateClient<
         preserveSiblings,
         undefined,
         acceptPath,
+        hasPrevious,
       );
     }
     if (isFieldFailure(value)) {
@@ -7375,7 +7377,13 @@ export class FateClient<
       }
     }
     if (leaf || (!isRecord(value) && !Array.isArray(value))) {
-      if (isRecord(previous) || Array.isArray(previous)) {
+      // A new null or omitted projection only covers its selected paths,
+      // even when a whole parent previously had no value at this key.
+      if (
+        isRecord(previous) ||
+        Array.isArray(previous) ||
+        (!leaf && (!hasPrevious || value !== previous))
+      ) {
         replacedPaths.add(storagePrefix);
       }
       return reuseNormalizedField(input ? input.materialize(value) : value, previous);
@@ -7418,6 +7426,7 @@ export class FateClient<
       const key = keys[index];
       const path = `${prefix}.${key}`;
       const storageKey = getFieldKey(path, plan);
+      const hadField = !!existing && Object.hasOwn(existing, storageKey);
       const normalized = this.normalizeEmbedded(
         input
           ? index < returned
@@ -7426,7 +7435,7 @@ export class FateClient<
           : Object.hasOwn(value, key)
             ? value[key]
             : undefined,
-        existing && Object.hasOwn(existing, storageKey) ? existing[storageKey] : undefined,
+        hadField ? existing[storageKey] : undefined,
         selection.get(key) ?? emptySelectionTree,
         plan,
         path,
@@ -7435,6 +7444,7 @@ export class FateClient<
         preserveSiblings,
         input?.child(value, key),
         acceptPath,
+        hadField,
       );
       setRecordValue(result, storageKey, normalized);
     }

@@ -1736,7 +1736,7 @@ export class Store {
       shared = false;
     }
     for (const path of replacements) {
-      removePath(mask, path);
+      removePath(mask, path, previous);
     }
     if (replacements.length || !sameCoverage) {
       for (const path of coveragePaths) {

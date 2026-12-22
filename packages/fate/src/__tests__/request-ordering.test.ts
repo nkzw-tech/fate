@@ -268,6 +268,67 @@ const accounts = () => {
   return { client, fetchById, pending };
 };
 
+test('an uncontended nested replacement keeps cached siblings of a whole field', async () => {
+  const { client, fetchById, pending } = accounts();
+  client.write(
+    'Account',
+    { id: '1', profile: { details: { color: 'red', title: 'Old' }, name: 'Old' } },
+    new Set(['profile']),
+  );
+  client.write('Account', { id: '1', profile: { name: 'Local' } }, new Set(['profile.name']));
+  const details = accountView({ id: true, profile: { details: { color: true } } });
+  const read = client.request({ account: { view: details } }, { mode: 'network-only' });
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  pending[0]({ id: '1', profile: { details: null } });
+  await read;
+  const name = accountView({ id: true, profile: { name: true } });
+  await client.request({ account: { id: '1', view: name } }, { mode: 'cache-first' });
+  expect(fetchById).not.toHaveBeenCalled();
+  expect(client.store.read('Account:1')?.profile).toEqual({ details: null, name: 'Local' });
+  expect(
+    client.store.missingForSelection('Account:1', [
+      'profile',
+      'profile.details.title',
+      'profile.details.color',
+      'profile.name',
+    ]),
+  ).toEqual(new Set(['profile', 'profile.details.title']));
+});
+
+test.each([{}, { details: null }])(
+  'narrowing a whole object with %j only retains valid sibling paths through hydration',
+  (profile) => {
+    const { client } = accounts();
+    client.write(
+      'Account',
+      { id: '1', profile: { '': 1, 'details.color': 1, 'details.title': 2, name: 'Cached' } },
+      new Set(['profile']),
+    );
+    client.write('Account', { id: '1', profile }, new Set(['profile.details.color']));
+    client.write('Account', { id: '1', profile: { rows: [] } }, new Set(['profile.rows.unitId']));
+    const restored = accounts().client;
+    restored.hydrate(client.dehydrate());
+    expect(
+      restored.store.missingForSelection('Account:1', [
+        'profile.name',
+        'profile.details.color',
+        'profile.details.title',
+        'profile.rows.color',
+        'profile.rows.unitId',
+      ]),
+    ).toEqual(new Set(['profile.details.title', 'profile.rows.color']));
+  },
+);
+
+test.each([{}, { details: null }])('repeated projections of %j keep both selections', (profile) => {
+  const { client } = accounts();
+  const paths = ['profile.details.color', 'profile.details.title'];
+  for (const path of paths) {
+    client.write('Account', { id: '1', profile }, new Set([path]));
+  }
+  expect(client.store.missingForSelection('Account:1', paths)).toEqual(new Set());
+});
+
 test('a null child preserves sibling coverage across overlapping reads', async () => {
   const { client, fetchById, pending } = accounts();
   const options = { mode: 'network-only' } as const;

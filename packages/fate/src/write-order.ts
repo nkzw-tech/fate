@@ -289,19 +289,6 @@ export class WriteOrder {
     if (!versions) {
       return;
     }
-    // Replacing a nested path also clears its nearest whole ancestor mask.
-    let narrowed: Set<string> | undefined;
-    for (const path of replaced) {
-      let end = path.lastIndexOf('.');
-      while (end > 0) {
-        const parent = path.slice(0, end);
-        if (!this.store.hasCoverage(id, parent)) {
-          break;
-        }
-        (narrowed ??= new Set()).add(parent);
-        end = parent.lastIndexOf('.');
-      }
-    }
     for (const [field, version] of versions) {
       if (typeof version !== 'number' || version === generation) {
         continue;
@@ -319,7 +306,7 @@ export class WriteOrder {
           restore = false;
           break;
         }
-        restore ||= replaced.has(parent) || !!narrowed?.has(parent);
+        restore ||= replaced.has(parent);
       }
       if (restore) {
         selected.push(field);
