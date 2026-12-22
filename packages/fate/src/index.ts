@@ -146,3 +146,4 @@ export {
   type RegisteredClient,
 } from './client-schema.ts';
 export { dataView, list, memo, field } from './data-view.ts';
+export type { ViewObserver, ViewState } from './view-observer.ts';

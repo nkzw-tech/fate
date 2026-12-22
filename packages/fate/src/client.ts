@@ -241,12 +241,14 @@ import {
   RootDefinition,
 } from './types.ts';
 import { mergeViewCoverage, ViewCoverageBuilder, type ViewCoverage } from './view-coverage.ts';
+import { createViewObserver, type ViewObserver } from './view-observer.ts';
 import {
   addViewName,
   viewNamesForType,
   getViewNames,
   getViewPayloadEntries,
   hasMismatchedViewParameters,
+  InvalidViewError,
   resolveView,
 } from './view.ts';
 import { isTypeBranch } from './viewFor.ts';
@@ -3130,6 +3132,56 @@ export class FateClient<
       ?.value;
   }
 
+  /** Watch selected fields in the cache. The parent request owns loading and retention. */
+  observeView<V extends View<any, any>>(
+    view: V,
+    ref: ViewRef<ViewEntityName<V>>,
+    options?: { live?: boolean },
+  ): ViewObserver<ViewData<ViewEntity<V>, ViewSelection<V>>> {
+    return createViewObserver(
+      this.store,
+      () => this.peekView(view, ref),
+      () => {
+        const status = this.persistence?.getSnapshot().status;
+        return this.store.isRebasing ||
+          this.store.isInTransaction ||
+          status === 'restoring' ||
+          status === 'disposed'
+          ? undefined
+          : this.requestRevision;
+      },
+      (notify) => {
+        // A missing or failed view has no snapshot coverage yet. Follow the
+        // same dependencies as a request until we can subscribe to fields.
+        const plan = getSelectionPlan(resolveView(view, ref), ref);
+        const dependencies = new Set<string>();
+        this.missingForSelection(
+          this.resolveEntityId(toEntityId(ref.__typename, ref.id), ref),
+          plan.paths,
+          plan,
+          dependencies,
+        );
+        const stops: Array<() => void> = [];
+        for (const dependency of dependencies) {
+          const key = dependency.slice(dependency.indexOf(':') + 1);
+          stops.push(
+            dependency.startsWith('entity:')
+              ? this.store.subscribe(key, notify)
+              : this.store.subscribeList(key, notify),
+          );
+        }
+        const stopRestore = this.persistence?.subscribe(notify);
+        return () => {
+          for (const stop of stops) {
+            stop();
+          }
+          stopRestore?.();
+        };
+      },
+      options?.live ? () => this.subscribeLiveView(view, ref) : undefined,
+    );
+  }
+
   /** @internal Check a disconnected reader without resolving or fetching its selection. */
   hasCachedView(view: View<any, any>, ref: ViewRef<string>) {
     const id = toEntityId(ref.__typename, ref.id);
@@ -3202,23 +3254,18 @@ export class FateClient<
     cacheOnly: boolean | 'partial' = false,
   ): Pick<FateThenable<ViewSnapshot<T, S>>, 'value'> | undefined {
     view = resolveView(view, ref);
-    const status = this.persistence?.getSnapshot().status;
-    const persistence = status === 'error' ? undefined : this.persistence;
-    if (cacheOnly && persistence && status !== 'ready') {
-      return undefined;
-    }
     const id = ref.id;
     const type = ref.__typename;
     if (id == null) {
       const received = Object.keys(ref).length > 0 ? `'${JSON.stringify(ref)}'` : 'an empty object';
 
-      throw new Error(
+      throw new InvalidViewError(
         `fate: Invalid view reference. Expected 'id' to be provided as part of the reference, received ${received}. Did you forget to spread the correct view into its parent or pass the wrong ref to 'useView'?`,
       );
     }
 
     if (type == null) {
-      throw new Error(
+      throw new InvalidViewError(
         `fate: Invalid view reference. Expected '__typename' to be provided as part of the reference, received '${JSON.stringify(ref)}'.`,
       );
     }
@@ -3245,16 +3292,21 @@ export class FateClient<
       const received = refViews ? [...refViews].join(', ') : JSON.stringify(ref);
 
       if (refViews && hasMismatchedViewParameters(view, ref)) {
-        throw new Error(
+        throw new InvalidViewError(
           `fate: View parameters do not match the reference. Expected '${[...viewNames].join("', '")}', received '${received}'. Bind parameters in the parent request or view, then read the existing binding with useView(ViewDefinition, ref) instead of useView(ViewDefinition(parameters), ref). If the reference carries multiple bindings of this view, use named fragment aliases or an explicitly matching binding.`,
         );
       }
 
-      throw new Error(
+      throw new InvalidViewError(
         `fate: Invalid view reference. Expected the provided ref to include the view(s) '${[...viewNames].join("', '")}', received '${received}'. You can fix this issue by spreading the correct view into its parent so fate can create the correct view refs for you.`,
       );
     }
 
+    const status = this.persistence?.getSnapshot().status;
+    const persistence = status === 'error' ? undefined : this.persistence;
+    if (cacheOnly && persistence && status !== 'ready') {
+      return undefined;
+    }
     const cached = this.viewDataCache.get(entityId, view, ref);
     if (cached && !cacheOnly && (!persistence || status === 'ready' || status === 'restoring')) {
       this.renderReadErrors.clear(view, ref);

@@ -44,6 +44,9 @@ export const addViewName = (names: Set<string>, name: string, payload: ViewPaylo
   payloads.set(name, payload);
 };
 
+// Binding mistakes are programmer errors, distinct from a field that failed to resolve.
+export class InvalidViewError extends Error {}
+
 /** Resolve a definition using the binding carried by its ref, never ambient parameters. */
 export const resolveView = <V extends View<any, any>>(view: V, ref: ViewRef<string> | null): V => {
   if (typeof view !== 'function' || !(ParameterizedViewTag in view)) {
@@ -54,7 +57,7 @@ export const resolveView = <V extends View<any, any>>(view: V, ref: ViewRef<stri
     (payload) => payload.definition === definition,
   );
   if (matches.length !== 1) {
-    throw new Error(
+    throw new InvalidViewError(
       matches.length
         ? 'fate: Multiple bindings for this view are ambiguous. Use named fragment aliases.'
         : 'fate: Bind the view parameters before creating a request or ref.',
