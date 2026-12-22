@@ -10,7 +10,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.13",
     "@nkzw/fate": "workspace:*",
-    "hono": "^5.0.3",
+    "hono": "^5.0.5",
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-fate": "workspace:*",

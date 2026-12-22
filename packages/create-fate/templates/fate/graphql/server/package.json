@@ -16,7 +16,7 @@
     "prisma": "prisma"
   },
   "dependencies": {
-    "@graphql-tools/utils": "^13.2.3",
+    "@graphql-tools/utils": "^13.2.4",
     "@graphql-yoga/plugin-defer-stream": "^4.2.0",
     "@graphql-yoga/plugin-graphql-sse": "^4.2.0",
     "@hono/node-server": "^2.1.13",
@@ -34,19 +34,19 @@
     "better-auth": "^1.7.31",
     "graphql": "^17.1.0",
     "graphql-yoga": "^6.2.0",
-    "hono": "^5.0.3"
+    "hono": "^5.0.5"
   },
   "devDependencies": {
     "@nkzw/eslint-plugin": "^3.0.0",
     "@nkzw/oxlint-config": "^4.2.1",
-    "@oxc-node/core": "^1.0.4",
-    "@swc/core": "^1.16.31",
+    "@oxc-node/core": "^1.1.0",
+    "@swc/core": "^1.16.32",
     "@types/node": "^26.6.12",
     "dotenv": "^18.0.10",
     "eslint-plugin-perfectionist": "^5.14.0",
     "glob": "^15.0.9",
     "nodemon": "^3.1.14",
-    "oxlint": "^1.98.0",
+    "oxlint": "^1.99.0",
     "prisma": "^7.10.1",
     "prisma-json-types-generator": "^6.0.1",
     "tsrs": "7.1.0",

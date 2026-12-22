@@ -67,18 +67,18 @@
     "react-fate": "workspace:*"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.3",
+    "@electric-sql/pglite": "^0.6.4",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "@void/react": "1.18.1",
+    "@void/react": "1.19.1",
     "drizzle-orm": "^0.45.4",
     "happy-dom": "^21.0.4",
-    "miniflare": "5.20261216.0",
+    "miniflare": "5.20261217.1",
     "react": "catalog:",
     "react-dom": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
-    "void": "1.18.1"
+    "void": "1.19.1"
   },
   "peerDependencies": {
     "@nkzw/fate": "workspace:^",

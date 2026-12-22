@@ -26,7 +26,7 @@ export const createSeedAuth = (database: Parameters<typeof drizzleAdapter>[0]) =
       defaults,
       dialect: 'sqlite',
       env: process.env,
-      request: new Request(`${seedAuthURL}/api/auth`),
+      origin: seedAuthURL,
     }),
   );
 };

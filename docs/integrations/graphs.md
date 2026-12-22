@@ -210,7 +210,7 @@ Add `live: true` to the Directory binding. Subscriptions share one upstream stre
 
 ### Directory uses Void live streams
 
-Upgrade Void in both the blog server and its browser bundle to the release that includes `forwardLiveStream`. If the blog accepts fewer subscriptions per request than Directory, the updated browser client retries an oversized request in smaller batches. Older clients can lose those subscriptions. If you deploy the browser separately, update it before enabling forwarding.
+Use Void 1.19.1 or later in both the blog server and its browser bundle for `forwardLiveStream`. If the blog accepts fewer subscriptions per request than Directory, the updated browser client retries an oversized request in smaller batches. Older clients can lose those subscriptions. If you deploy the browser separately, update it before enabling forwarding.
 
 Generate Directory's graph with `transport: 'void'` and configure the [Void live route](/integrations/void) in Directory. In the blog's server, import the helper and set it on the binding.
 

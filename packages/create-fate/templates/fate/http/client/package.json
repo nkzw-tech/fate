@@ -27,18 +27,18 @@
     "@nkzw/define-env": "^1.1.0",
     "@nkzw/stack": "^2.3.2",
     "@radix-ui/react-slot": "^1.5.4",
-    "@void/react": "1.18.1",
+    "@void/react": "1.19.1",
     "better-auth": "^1.7.31",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "fbtee": "^7.0.0",
-    "lucide-react": "^1.94.0",
+    "lucide-react": "^1.95.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",
     "react-fate": "latest",
     "tailwind-merge": "^3.7.3",
-    "void": "1.18.1"
+    "void": "1.19.1"
   },
   "devDependencies": {
     "@nkzw/fbtee-compiler": "^7.0.0",
@@ -47,8 +47,8 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
-    "oxc-transform-react": "^0.163.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "oxc-transform-react": "^0.164.0",
     "tailwindcss": "^4.3.5",
     "vite": "catalog:",
     "vite-plus": "catalog:"

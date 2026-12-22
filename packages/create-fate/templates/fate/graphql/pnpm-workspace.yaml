@@ -23,6 +23,7 @@ minimumReleaseAgeExclude:
   - '@voidzero-dev/*'
   - void
   - vite-plus
+  - '@vitejs/plugin-react@6.4.0'
 
 onlyBuiltDependencies:
   - '@prisma/client'

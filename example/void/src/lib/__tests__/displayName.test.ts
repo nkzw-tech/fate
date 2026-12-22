@@ -6,7 +6,7 @@ test('checks names on signup and account updates and leaves unrelated changes al
     defaults: {},
     dialect: 'sqlite',
     env: {},
-    request: new Request('http://localhost/api/auth'),
+    origin: 'http://localhost',
   });
   expect(emailAndPassword.enabled).toBe(true);
   const { create, update } = databaseHooks.user;
