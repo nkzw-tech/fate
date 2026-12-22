@@ -455,6 +455,80 @@ test('a cursor based on a nested page keeps its visible items when selected', as
   expect(labels).toEqual(['a', 'b', 'c']);
 });
 
+test.each([{ after: '0', first: 2 }, { before: '3', last: 2 }, { first: 2 }])(
+  'nested pages match prepared rows by computed ID with %j',
+  async (args) => {
+    const positioned = !('before' in args || 'after' in args);
+    type Team = { id: string; name: string; score: number; slug: string };
+    const team = dataView<Team>('Team')({
+      id: resolver({ resolve: ({ slug }) => slug, select: { slug: true } }),
+      name: true,
+      score: true,
+    });
+    const author = dataView<{ id: string; team: Array<Team> }>('Author')({
+      handle: memo({ resolve: (_, { team }) => team[0].name, select: { team: { name: true } } }),
+      id: true,
+      team: list(team),
+    });
+    const posts = ['a', 'b'].map((id) => ({ authorId: id, id }));
+    const post = dataView<(typeof posts)[number]>('Post')({
+      author: reference(author, { from: 'authorId' }),
+      id: memo({
+        resolve: (_, { author }: { author: { handle: string } | null }) => author?.handle,
+        select: { author: { handle: true } },
+      }),
+    });
+    const view = dataView<{ id: string; posts: typeof posts }>('Feed')({
+      id: true,
+      posts: list(post),
+    });
+    const registry = createSourceRegistry([
+      [
+        { id: 'id', view: author },
+        {
+          byIds: async ({ ids }) =>
+            ids.map((id) => ({
+              id,
+              // Each visible row's stored ID is the other row's logical ID.
+              team: ['0', '2', '1', '3']
+                .map((raw, score) => ({
+                  id: raw,
+                  name: id + score,
+                  score,
+                  slug: String(score),
+                }))
+                .slice(positioned ? 1 : 0),
+            })),
+        },
+      ],
+    ]);
+    const plan = createSourcePlan({
+      registry,
+      select: ['posts.author.team.id', 'posts.author.team.name', 'posts.author.team.score'],
+      selectionArgs: { posts: { after: 'a1', first: 1 }, 'posts.author.team': args },
+      source: { id: 'id', view },
+    });
+    const result = await plan.resolve({ id: 'feed', posts });
+    expect(result.posts).toMatchObject({
+      items: [
+        {
+          node: {
+            author: {
+              team: {
+                items: [1, 2].map((score) => ({
+                  cursor: String(score),
+                  node: { id: String(score), name: 'b' + score, score },
+                })),
+                pagination: { nextCursor: '2', previousCursor: positioned ? undefined : '1' },
+              },
+            },
+          },
+        },
+      ],
+    });
+  },
+);
+
 test('a page of five over 100 candidates resolves only the visible labels in one batch', async () => {
   const { calls, labels, names, registry, source } = fixture();
   const posts = Array.from({ length: 100 }, (_, index) => ({

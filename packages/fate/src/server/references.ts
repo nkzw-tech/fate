@@ -2,6 +2,7 @@ import type { ReferenceField } from '../data-view.ts';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
+import { cursorMode } from './connection.ts';
 import {
   cursorPlan,
   dynamicColumns,
@@ -70,7 +71,7 @@ export async function resolveReferences<Context>(
   const options = {
     context: ctx,
     fieldFailure: input.fieldFailure,
-    nestedCursorApplied: input.source.nestedCursorApplied,
+    mode: cursorMode(input.source.nestedCursorApplied),
     references: values,
   };
   let projections: Array<() => Promise<void>> | undefined;
@@ -95,8 +96,7 @@ export async function resolveReferences<Context>(
       node = node.relations.get(part)!;
       // A cursor input must be read for every candidate. Keep the outermost
       // requirement when the same reference participates in multiple pages.
-      const required =
-        !previous && !options.nestedCursorApplied && node[cursorPlan]?.references.get(path);
+      const required = !previous && node[cursorPlan]?.references.get(path);
       const next: Array<AnyRecord> = [];
       let pending: Array<unknown> | undefined;
       for (const owner of owners) {
@@ -106,7 +106,8 @@ export async function resolveReferences<Context>(
           if (required) {
             cursor ??= required;
           } else {
-            value = referencePage(raw, node, options, reads);
+            const page = referencePage(raw, node, options, reads);
+            value = isPromise(page) ? page.then((result) => result.nodes) : page.nodes;
           }
         }
         // Start computed cursor reads for all owners before awaiting the first.

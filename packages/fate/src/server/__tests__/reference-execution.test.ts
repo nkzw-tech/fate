@@ -56,7 +56,18 @@ test('references use the stored key before sibling redaction and preserve the ex
   });
 });
 
-test('skip nested records outside the selected window', async () => {
+test('nested references and visible fields locate the page once per request', async () => {
+  const cursor = vi.fn(() => '1');
+  const rows = [
+    {
+      authorId: 'a',
+      get id() {
+        return cursor();
+      },
+    },
+    posts[1],
+    posts[2],
+  ];
   const feed = dataView<{ id: string; posts: typeof posts }>('Feed')({
     id: true,
     posts: list(post),
@@ -67,14 +78,46 @@ test('skip nested records outside the selected window', async () => {
   const registry = createSourceRegistry([[users, { byIds }]]);
   const plan = createSourcePlan({
     registry,
-    select: ['posts.author.name'],
+    select: ['posts.author.name', 'posts.authorId'],
     selectionArgs: { posts: { after: '1', first: 1 } },
     source: { id: 'id', view: feed },
   });
-  expect(await plan.resolve({ id: 'feed', posts })).toMatchObject({
-    posts: { items: [{ node: { author: { id: 'b', name: 'b' } } }] },
+  for (let request = 1; request <= 2; request++) {
+    expect(await plan.resolve({ id: 'feed', posts: rows })).toMatchObject({
+      posts: { items: [{ node: { author: { id: 'b', name: 'b' }, authorId: 'redacted' } }] },
+    });
+    expect(cursor).toHaveBeenCalledTimes(request);
+    expect(byIds).toHaveBeenCalledTimes(request);
+    expect(byIds).toHaveBeenLastCalledWith(expect.objectContaining({ ids: ['b'] }));
+  }
+});
+
+test('a nested resolver and its references do not position a page by an undeclared ID', async () => {
+  const entries = [
+    { authorId: 'a', id: 'internal', title: 'A' },
+    { authorId: 'b', id: 'other', title: 'B' },
+  ];
+  const entry = dataView<{ authorId: string; title: string }>('Entry')({
+    author: reference(user, { from: 'authorId' }),
+    title: resolver({ resolve: ({ title }) => title, select: { title: true } }),
   });
-  expect(byIds).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ids: ['b'] }));
+  const feed = dataView<{ entries: typeof entries; id: string }>('Feed')({
+    entries: list(entry),
+    id: true,
+  });
+  const byIds = vi.fn(async ({ ids }: { ids: Array<string> }) =>
+    ids.map((id) => ({ id, name: id })),
+  );
+  const plan = createSourcePlan({
+    registry: createSourceRegistry([[users, { byIds }]]),
+    select: ['entries.author.name', 'entries.title'],
+    selectionArgs: { entries: { after: 'internal', first: 1 } },
+    source: { id: 'id', view: feed },
+  });
+  expect(await plan.resolve({ entries, id: 'feed' })).toMatchObject({
+    entries: { items: [{ node: { author: { name: 'a' }, title: 'A' } }] },
+  });
+  expect(byIds).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ids: ['a'] }));
 });
 
 test('memos select nested dependencies privately and resolve fields once', async () => {

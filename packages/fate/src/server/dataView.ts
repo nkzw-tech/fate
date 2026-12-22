@@ -20,19 +20,24 @@ import { FateRequestError } from '../protocol.ts';
 import { isDate, isRecord, setRecordValue } from '../record.ts';
 import { SelectionArgs, AnyRecord } from '../types.ts';
 import {
+  completeConnection,
   connectionPage,
+  cursorMode,
+  fromWindow,
   isConnectionResult,
-  selectPage,
   nestedWindow,
   pageLimit,
-  arrayToConnection,
+  selectPage,
   type ConnectionResult,
   type ConnectionWindow,
+  type CursorMode,
+  type Page,
 } from './connection.ts';
 import { fieldBatches, type FieldBatch, type MemoInput } from './fieldBatches.ts';
 import { toPrismaSelect, type CountGroups } from './prismaSelect.ts';
 import { getScopedArgs, fieldArgs } from './queryArgs.ts';
 import type { CursorProjection, ReferenceSelection, ReferenceValues } from './references.ts';
+import { isPromise } from './validation.ts';
 export * from '../data-view.ts';
 
 export const cursorPlan = Symbol('fate.cursorPlan');
@@ -287,7 +292,7 @@ type ResolveOptions<Item extends AnyRecord, Context> = {
   options: {
     context?: Context;
     fieldFailure?: FieldFailureHandler;
-    nestedCursorApplied?: boolean | 'auto';
+    mode: CursorMode;
     references?: ReferenceValues;
   };
   prepared?: AnyRecord;
@@ -436,6 +441,7 @@ function cursorInputs<Context>(
 type PlanningOptions<Context> = {
   ctx?: Context;
   maxPageSize?: number;
+  mode: CursorMode;
   policies?: boolean;
   prepared?: ViewPlanNode<Context>;
   root: SelectedViewNode<Context>;
@@ -609,7 +615,7 @@ const assignPath = <Context>(
       ) {
         relationNode.selectedFields.add('id');
         assignPath(options, relationNode, ['id'], ancestors ?? []);
-        if (relationNode.window?.cursor !== undefined) {
+        if (options.mode !== 'positioned' && relationNode.window?.cursor !== undefined) {
           relationNode[cursorPlan] = cursorInputs(relationNode, root);
         }
       }
@@ -803,36 +809,37 @@ const resolveNode = async <Item extends AnyRecord, Context>(
       continue;
     }
     const raw = item[field];
-    // Trim the lookahead row before resolving page dependencies. Computed
-    // cursors, however, must be formed from the resolved IDs.
     const list = relationNode.view.kind === 'list';
-    const page = (rows: Array<any>) =>
-      arrayToConnection(rows, {
-        cursorApplied: resolverOptions.nestedCursorApplied,
-        window: relationNode.window,
-      });
-    let current = raw;
-    if (list && relationNode.window && Array.isArray(raw)) {
-      if (relationNode.view.fields.id === true) {
-        current = page(raw);
-      } else if (relationNode[cursorPlan] && resolverOptions.nestedCursorApplied !== true) {
-        current = await referencePage(raw, relationNode, {
-          ...resolverOptions,
-          references: (resolverOptions.references ??= new Map()),
-        });
-      }
-    }
-    if (!needsResolution(relationNode)) {
-      result[field] = list && Array.isArray(current) ? page(current) : current;
+    const window = relationNode.window;
+    const resolveFields = needsResolution(relationNode);
+    if (!resolveFields) {
+      result[field] =
+        list && Array.isArray(raw)
+          ? window
+            ? fromWindow(raw, window, resolverOptions.mode)
+            : completeConnection(raw)
+          : raw;
       continue;
     }
     const prior = options.prior?.relations.get(field);
     const previous = prior && needsResolution(prior) ? options.prepared?.[field] : undefined;
-    const pageRows = isConnectionResult(previous)
-      ? new Map(previous.items.map(({ node }) => [(node as AnyRecord).id, node]))
-      : undefined;
+    // Prepared rows are keyed by logical ID. Without one, resolving the row
+    // again is safer than matching its stored ID to another row's computed ID.
+    const storedId = relationNode.view.fields.id === true;
+    const pageRows =
+      isConnectionResult(previous) && (storedId || (relationNode[cursorPlan] && Array.isArray(raw)))
+        ? new Map(previous.items.map(({ node }) => [(node as AnyRecord).id, node]))
+        : undefined;
     const resolve = (child: AnyRecord) => {
-      const prepared = pageRows ? pageRows.get(child.id) : previous;
+      let prepared = list ? undefined : previous;
+      if (pageRows) {
+        const id = storedId
+          ? child.id
+          : resolverOptions.references?.cursorFields?.get(relationNode.path!)?.get(child)?.id;
+        if (id != null) {
+          prepared = pageRows.get(id);
+        }
+      }
       return resolveNode(
         {
           item: child,
@@ -844,29 +851,30 @@ const resolveNode = async <Item extends AnyRecord, Context>(
         cursor?.relations.get(field),
       );
     };
-    if (isConnectionResult(current)) {
+    // A pre-paged result owns its cursors. Full arrays first select the
+    // visible raw rows, then materialize exactly one connection after resolution.
+    if (isConnectionResult(raw)) {
       result[field] = {
-        ...current,
+        ...raw,
         items: await Promise.all(
-          current.items.map(async (entry) => ({
+          raw.items.map(async (entry) => ({
             ...entry,
             node: await resolve(entry.node as AnyRecord),
           })),
         ),
       };
-    } else if (list && relationNode.window && Array.isArray(current)) {
-      // Without a cursor, or after an adapter applied it, we already know
-      // the visible rows. Only these need their logical IDs and fields.
-      const page = selectPage(current, relationNode.window, 'positioned');
-      result[field] = connectionPage({
-        ...page,
-        nodes: await Promise.all(page.nodes.map(resolve)),
-      });
-    } else if (Array.isArray(current)) {
-      const rows = await Promise.all(current.map(resolve));
-      result[field] = list ? page(rows) : rows;
+    } else if (Array.isArray(raw)) {
+      if (list && window) {
+        const selected = referencePage(raw, relationNode, resolverOptions);
+        const page = isPromise(selected) ? await selected : selected;
+        const nodes = await Promise.all(page.nodes.map(resolve));
+        result[field] = connectionPage({ ...page, nodes });
+      } else {
+        const rows = await Promise.all(raw.map(resolve));
+        result[field] = list ? completeConnection(rows) : rows;
+      }
     } else {
-      result[field] = isRecord(current) ? await resolve(current) : current;
+      result[field] = isRecord(raw) ? await resolve(raw) : raw;
     }
   }
 
@@ -969,41 +977,44 @@ const resolveNode = async <Item extends AnyRecord, Context>(
 
 export type ReferencePages = Map<
   string,
-  Map<Array<AnyRecord>, Promise<ConnectionResult<AnyRecord>>>
+  Map<Array<AnyRecord>, Page<AnyRecord> | Promise<Page<AnyRecord>>>
 >;
 
 export function referencePage<Context>(
   rows: Array<AnyRecord>,
   node: ViewPlanNode<Context>,
-  options: ResolveOptions<AnyRecord, Context>['options'] & { references: ReferenceValues },
+  options: ResolveOptions<AnyRecord, Context>['options'],
   reads?: Map<string, Promise<void>>,
 ) {
+  const window = node.window!;
   const cursor = node[cursorPlan];
-  if (!cursor || !rows.length || options.nestedCursorApplied === true) {
-    return arrayToConnection(rows as Array<{ id: string }>, {
-      cursorApplied: options.nestedCursorApplied,
-      window: node.window,
-    });
+  // Only declared IDs can position a page. A stored column omitted by
+  // the view cannot stand in for the logical cursor.
+  const mode = cursor || node.view.fields.id === true ? options.mode : 'positioned';
+  const path = node.path!;
+  // Without reference reads or computed cursor inputs, fields only need
+  // the selected rows once. Avoid creating request state for that case.
+  if (!rows.length || (!reads && !cursor)) {
+    return options.references?.pages?.get(path)?.get(rows) ?? selectPage(rows, window, mode);
   }
-  const pages: ReferencePages = (options.references.pages ??= new Map());
-  let pagesAtPath = pages.get(node.path!);
+  const references: ReferenceValues = (options.references ??= new Map());
+  const pages: ReferencePages = (references.pages ??= new Map());
+  let pagesAtPath = pages.get(path);
   if (!pagesAtPath) {
-    pages.set(node.path!, (pagesAtPath = new Map()));
+    pages.set(path, (pagesAtPath = new Map()));
   }
   let prepared = pagesAtPath.get(rows);
   if (!prepared) {
-    prepared = (async () => {
-      if (reads && cursor.references.size) {
-        await Promise.all([...cursor.references.keys()].map((key) => reads.get(key)));
-      }
-      await Promise.all(rows.map((item) => resolveNode({ item, node, options }, cursor)));
-      const fields = options.references.cursorFields!.get(node.path!)!;
-      return arrayToConnection(rows as Array<{ id: string }>, {
-        cursorApplied: options.nestedCursorApplied,
-        getCursor: (row) => String(fields.get(row)!.id),
-        window: node.window,
-      })!;
-    })();
+    prepared = cursor
+      ? (async () => {
+          if (reads && cursor.references.size) {
+            await Promise.all([...cursor.references.keys()].map((key) => reads.get(key)));
+          }
+          await Promise.all(rows.map((item) => resolveNode({ item, node, options }, cursor)));
+          const fields = references.cursorFields!.get(path)!;
+          return selectPage(rows, window, mode, (row) => String(fields.get(row)!.id));
+        })()
+      : selectPage(rows, window, mode);
     pagesAtPath.set(rows, prepared);
   }
   return prepared;
@@ -1038,9 +1049,11 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
   selectedPaths.add('id');
   const root = createSelectedNode<Context>(view, null, args);
   root.selectedFields.add('id');
+  const mode = cursorMode(nestedCursorApplied);
   const options: PlanningOptions<Context> = {
     ctx,
     maxPageSize,
+    mode,
     prepared: projection?.prior?.root,
     root,
     selectedPaths,
@@ -1077,7 +1090,7 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
     const result = await resolveNode({
       item,
       node: execution,
-      options: { context: ctx, fieldFailure, nestedCursorApplied, references },
+      options: { context: ctx, fieldFailure, mode, references },
       prepared: projection?.prior?.targets.get(String(item.id))?.prepared,
       prior,
     });
