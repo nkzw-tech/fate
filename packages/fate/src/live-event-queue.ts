@@ -1,6 +1,7 @@
 import { GraphQLRequestError } from './graphql-error.ts';
 import { isTransientStatus, type liveRetryGroup } from './live-retry.ts';
 import { FateHTTPError } from './protocol.ts';
+import { ReconcilesLiveUpdates, type LiveHandlers } from './transport.ts';
 
 const liveMaxPendingEvents = 1000;
 // Keep event order while a follow-up read is pending. A single recovery read
@@ -74,22 +75,31 @@ export const createLiveEventQueue = <Event>(
     current = controller;
     queueMicrotask(() => void drain(controller, retry));
   };
+  const push = (event: Event) => {
+    if (pending.length === liveMaxPendingEvents) {
+      pending.length = 0;
+      scheduleRecovery();
+      return;
+    }
+    pending.push(event);
+    if (!current) {
+      current = new AbortController();
+      void drain(current);
+    }
+  };
   return {
-    get busy() {
-      return !!current;
-    },
-    push(event: Event) {
-      if (pending.length === liveMaxPendingEvents) {
-        pending.length = 0;
-        scheduleRecovery();
-        return;
+    // A client with generation checks must see events across subscriptions in wire order.
+    // Direct readers need the snapshot before subsequent events.
+    defer(event: Event, deleted: boolean, handlers: LiveHandlers) {
+      if (deleted) {
+        reset();
+      } else if (current && !handlers[ReconcilesLiveUpdates]) {
+        push(event);
+        return true;
       }
-      pending.push(event);
-      if (!current) {
-        current = new AbortController();
-        void drain(current);
-      }
+      return false;
     },
+    push,
     recover(missed = true) {
       if (missed || recoveryFailed) {
         scheduleRecovery();
