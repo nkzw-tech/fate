@@ -169,6 +169,7 @@ export default defineConfig({
           "vp run --filter '@nkzw/fate' build",
           'vp run --filter react-fate build',
           'vp run --filter vue-fate build',
+          'vp run --filter effect-fate build',
           "vp run --filter '@nkzw/fate-indexeddb' build",
           'vp run --filter void-fate build',
           "vp run --filter '@nkzw/fate-devtools' build",

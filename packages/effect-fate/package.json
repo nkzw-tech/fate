@@ -1,0 +1,43 @@
+{
+  "name": "effect-fate",
+  "version": "3.3.1",
+  "description": "Use fate with Effect and Effect UI.",
+  "homepage": "https://github.com/nkzw-tech/fate",
+  "license": "MIT",
+  "author": {
+    "name": "Christoph Nakazawa",
+    "email": "christoph.pojer@gmail.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nkzw-tech/fate"
+  },
+  "files": [
+    "lib"
+  ],
+  "type": "module",
+  "main": "./lib/index.mjs",
+  "types": "./lib/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.mts",
+      "@nkzw/source": "./src/index.ts",
+      "default": "./lib/index.mjs"
+    },
+    "./server": {
+      "types": "./lib/server.d.mts",
+      "@nkzw/source": "./src/server.ts",
+      "default": "./lib/server.mjs"
+    }
+  },
+  "dependencies": {
+    "@nkzw/fate": "workspace:*"
+  },
+  "devDependencies": {
+    "effect": "^4.2.1",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.1"
+  }
+}
