@@ -5,6 +5,7 @@ import {
   dataView,
   defineGraph,
   list,
+  memo,
   reference,
   resolver,
 } from '../../server.ts';
@@ -14,6 +15,7 @@ const team = dataView<{ id: string; name: string }>('Team')({ id: true, name: tr
 const person = dataView<{ id: string; teams: Array<{ id: string; name: string }> }>('Person')({
   id: true,
   label: resolver({ resolve: () => 'server only' }),
+  summary: memo({ resolve: (_, { label }: { label: string }) => label, select: { label: true } }),
   teams: list(team),
 });
 const sources = [team, person].map((view) => ({ id: 'id', view }));
@@ -37,6 +39,18 @@ test('publishes the exact lookup graph without importing the owning server', () 
   expect(output).toContain('"listOf": "Team"');
   expect(output).toContain('"label": true');
   expect(output).not.toContain('server only');
+  expect(output).toContain('"summary": [');
+  const withoutReads = createFateServer({
+    roots: { teams: list(team) },
+    sources: { getSource: () => sources[0], registry: new Map([[sources[0], {}]]) },
+  });
+  expect(() =>
+    createGraphSource({
+      moduleExports: { fate: withoutReads, Graph: { Team: team } },
+      name: 'directory',
+      types: './public.ts',
+    }),
+  ).toThrow(/registered/);
   expect(() => generate({ Person: person })).toThrow(/Publish the exact/);
   expect(() => generate({ Team: dataView<{ id: string }>('Team')({ id: true }) })).toThrow(
     /registered/,

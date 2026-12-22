@@ -34,6 +34,7 @@ import {
   type Page,
 } from './connection.ts';
 import { fieldBatches, type FieldBatch, type MemoInput } from './fieldBatches.ts';
+import { isGraphTarget } from './graph.ts';
 import { toPrismaSelect, type CountGroups } from './prismaSelect.ts';
 import { getScopedArgs, fieldArgs } from './queryArgs.ts';
 import type { CursorProjection, ReferenceSelection, ReferenceValues } from './references.ts';
@@ -366,6 +367,11 @@ function validateDependency(
       references++;
       view = field.view;
     } else if (isDataViewField(field)) {
+      // The owner resolves singular edges inside a graph reference, including
+      // references published as ordinary object fields.
+      if (references && field.kind !== 'list' && isGraphTarget(view)) {
+        references++;
+      }
       if (checked && field.kind === 'list' && isComputedField(field.fields.id)) {
         validateDependency(field, ['id'], chain, checked);
       }

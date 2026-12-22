@@ -475,7 +475,7 @@ export function buildSourcePlan<Item extends AnyRecord, Context, Adapter>(
   projection?: CursorProjection<Context>,
   window?: ConnectionWindow,
 ) {
-  const { args, ctx, fieldFailure, orderBy, registry, select, source } = options;
+  const { args, ctx, fieldFailure, orderBy, select, source } = options;
   const maxPageSize = pageLimit(options.maxPageSize, source.maxPageSize);
   const plan = createViewPlan<Item, Context>({
     args,
@@ -495,6 +495,15 @@ export function buildSourcePlan<Item extends AnyRecord, Context, Adapter>(
   };
   const { ownerLists, references } = plan.root;
   if (ownerLists || references) {
+    // Adapter helpers close over the original registry. Resolve references in
+    // the host's bound registry only for the matching viewer and adapter.
+    const scope = options[referenceScope];
+    const registry =
+      scope?.graphRequest &&
+      scope.graphRequest.original === options.registry &&
+      Object.is(scope.ctx, ctx)
+        ? (scope.registry as SourceRegistry<Context>)
+        : options.registry;
     if (!registry) {
       throw new Error('fate: queryByOwner and reference require a source registry.');
     }

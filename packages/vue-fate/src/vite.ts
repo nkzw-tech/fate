@@ -1,14 +1,9 @@
-import { fate as coreFate, type FateViteTransport } from '@nkzw/fate/vite';
+import { fate as coreFate, type FateVitePluginOptions as CoreOptions } from '@nkzw/fate/vite';
 
-export type FateVitePluginOptions = {
-  generatedFile?: false | string;
-  module: string;
-  transport?: FateViteTransport;
-  tsconfigFile?: false | string;
-};
+export type FateVitePluginOptions = Omit<CoreOptions, 'clientModule'>;
 
 export const fate: (options: FateVitePluginOptions) => ReturnType<typeof coreFate> = (options) =>
   coreFate({
     ...options,
     clientModule: 'vue-fate',
-  } as Parameters<typeof coreFate>[0]);
+  });

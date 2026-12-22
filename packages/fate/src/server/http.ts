@@ -50,7 +50,16 @@ import {
 } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { resolveSourceById, resolveReadByIds, resolveSourcePage } from './executor.ts';
-import { serverViews } from './graph.ts';
+import { FateFieldError } from './field-error.ts';
+import {
+  bindGraphs,
+  getBinding,
+  isGraphTarget,
+  serverViews,
+  type Graph,
+  type GraphBindings,
+  type GraphTypes,
+} from './graph.ts';
 import type { MutationIdempotency } from './idempotency-types.ts';
 import { createLiveAuthorization, type LiveAuthorization } from './live-authorization.ts';
 import {
@@ -119,16 +128,7 @@ export function partial<T>(data: T, errors: ReadonlyArray<FieldError>): PartialD
 }
 
 // Only the code and message are public, never other properties of the error.
-export class FateFieldError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = 'FateFieldError';
-    this.code = code;
-  }
-}
-
+export { FateFieldError } from './field-error.ts';
 type ServerOperation = FateOperation | FateLiveControlOperation;
 type ReportError = (error: unknown, source?: ServerOperation | LiveTopic, field?: string) => void;
 
@@ -367,6 +367,7 @@ export type ContextServer<Context> = <
   SourceContext = Context,
   QuerySchemas = Record<string, SchemaLike | undefined>,
   ListSchemas = Record<string, SchemaLike | undefined>,
+  const Graphs extends ReadonlyArray<Graph> = [],
 >(
   options: FateServerOptions<
     Context,
@@ -377,11 +378,15 @@ export type ContextServer<Context> = <
     AdapterContext,
     SourceContext,
     QuerySchemas,
-    ListSchemas
+    ListSchemas,
+    Graphs
   > & {
     context: (options: ContextOptions<AdapterContext>) => MaybePromise<Context>;
   },
-) => FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext>;
+) => FateServer<
+  NativeFateAPI<Roots, Queries, Lists, Mutations> & { graphTypes: GraphTypes<Graphs> },
+  AdapterContext
+>;
 
 type PageArgs = {
   after?: string | undefined;
@@ -429,6 +434,7 @@ type FateServerOptions<
   SourceContext,
   QuerySchemas,
   ListSchemas,
+  Graphs extends ReadonlyArray<Graph>,
 > = {
   /** Optional limits on native request and live subscription batches. */
   complexity?: ComplexityLimits | undefined;
@@ -438,6 +444,7 @@ type FateServerOptions<
     | undefined;
   /** Collect sanitized resolver failures in native reads. Authorization and source failures stay fatal. */
   fieldErrors?: boolean | undefined;
+  graphs?: GraphBindings<Context, Graphs>;
   idempotency?: MutationIdempotency<Context> | undefined;
   lists?: ContextualReads<Lists, ListSchemas, Context, PageArgs> | undefined;
   live?: false | LiveConfig<Context> | undefined;
@@ -892,10 +899,12 @@ export function createFateServer<
   SourceContext = RequestContext,
   QuerySchemas = Record<string, SchemaLike | undefined>,
   ListSchemas = Record<string, SchemaLike | undefined>,
+  const Graphs extends ReadonlyArray<Graph> = [],
 >({
   complexity,
   context,
   fieldErrors,
+  graphs,
   idempotency,
   lists,
   live,
@@ -918,8 +927,12 @@ export function createFateServer<
   AdapterContext,
   SourceContext,
   QuerySchemas,
-  ListSchemas
->): FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext> {
+  ListSchemas,
+  Graphs
+>): FateServer<
+  NativeFateAPI<Roots, Queries, Lists, Mutations> & { graphTypes: GraphTypes<Graphs> },
+  AdapterContext
+> {
   type Context = RequestContext & SourceContext;
   const maxPageSize = pageLimit(limitPerPage, sources.maxPageSize);
   if (live && 'subscribe' in live && 'session' in live) {
@@ -958,9 +971,18 @@ export function createFateServer<
     string,
     { source: SourceDefinition<AnyRecord>; view: DataView<AnyRecord> }
   >();
-  const sourcesByType = new Map<string, SourceDefinition<AnyRecord>>();
+  const imported = graphs?.length
+    ? bindGraphs(graphs, sources, { maxIds, maxOperations })
+    : undefined;
+  if (imported) {
+    sources = { ...sources, getSource: imported.getSource, registry: imported.registry };
+  }
+  const sourcesByType = new Map<string, SourceDefinition<AnyRecord>>(imported?.byType);
   const registerSourceByType = (source: SourceDefinition<AnyRecord>) => {
     const existing = sourcesByType.get(source.view.typeName);
+    if (existing && existing !== source && getBinding(existing)) {
+      throw new Error(`fate: Conflicting owner for '${source.view.typeName}'.`);
+    }
     if (!existing || sourceScore(source) > sourceScore(existing)) {
       sourcesByType.set(source.view.typeName, source);
     }
@@ -977,10 +999,17 @@ export function createFateServer<
   const visitedViews = new Set<DataView<AnyRecord>>();
   const checked = new Set<DataView<AnyRecord>>();
   // References and result-only views can contain schemas without being
-  // registered as public by-ID sources. Stop inspecting those on the first hit.
+  // registered as public by-ID sources. Also check every graph binding.
   const visit = (view: DataView<AnyRecord>, register: boolean) => {
+    if (isGraphTarget(view)) {
+      if (!imported) {
+        throw new Error(`fate: Missing graph lookup for '${view.typeName}'.`);
+      }
+      imported.getSource(view);
+      return;
+    }
     const base = getBaseDataView(view);
-    if (visitedViews.has(base) || (!register && (validateFields || checked.has(base)))) {
+    if (visitedViews.has(base) || (!register && checked.has(base))) {
       return;
     }
     if (register) {
@@ -1007,6 +1036,9 @@ export function createFateServer<
           visit(member, false);
         }
       } else if (isDataView(field)) {
+        if (isGraphTarget(field)) {
+          throw new Error(`fate: Use reference() for graph field '${view.typeName}.${name}'.`);
+        }
         if (register && field.kind === 'list' && (nested || liveListTypes)) {
           const procedure = `${view.typeName}.${name}`;
           nested?.set(procedure, view.typeName);
@@ -1031,6 +1063,9 @@ export function createFateServer<
         visit(member, false);
       }
       continue;
+    }
+    if (isGraphTarget(config.view)) {
+      throw new Error('fate: Imported types are available by ID, not as named roots.');
     }
     const source = sources.getSource(config.view);
     visit(config.view, true);
@@ -1367,7 +1402,12 @@ export function createFateServer<
       ].sort(([a], [b]) => a.localeCompare(b)),
     ),
     live: liveBus
-      ? Object.fromEntries([...sourcesByType.keys()].sort().map((type) => [type, true] as const))
+      ? Object.fromEntries(
+          [...sourcesByType.keys()]
+            .filter((type) => !imported?.byType.has(type))
+            .sort()
+            .map((type) => [type, true] as const),
+        )
       : {},
     ...(liveBus ? { liveConnections: true as const } : null),
     mutations: Object.fromEntries(
@@ -1389,6 +1429,7 @@ export function createFateServer<
         ),
       ].sort(([a], [b]) => a.localeCompare(b)),
     ),
+
     types: Object.fromEntries(
       [...sourcesByType.keys()].sort().map((type) => [type, true] as const),
     ),
@@ -2000,7 +2041,10 @@ export function createFateServer<
     return { results, version: 4 };
   };
 
-  const server: FateServer<NativeFateAPI<Roots, Queries, Lists, Mutations>, AdapterContext> = {
+  const server: FateServer<
+    NativeFateAPI<Roots, Queries, Lists, Mutations> & { graphTypes: GraphTypes<Graphs> },
+    AdapterContext
+  > = {
     async authorizeTopic({ adapterContext, request, topic }) {
       if (!policy || !controls) {
         return false;
@@ -2145,8 +2189,18 @@ export function createFateServer<
         }
         const ctx = await getContext(request, adapterContext);
         const receipts = overflow ? await recoverBatch(body.operations, ctx, overflow) : undefined;
+        const graphRequest = imported && {
+          hops: Number(request.headers.get('x-fate-hops') ?? 0),
+          original: imported.original,
+          signal: request.signal,
+        };
         const scope = !body.operations.some((op) => op.kind === 'mutation')
-          ? { batchByIds: body.operations.length > 1, ctx, registry: sources.registry }
+          ? {
+              batchByIds: body.operations.length > 1,
+              ctx,
+              graphRequest,
+              registry: sources.registry,
+            }
           : undefined;
         if (streaming && scope?.batchByIds && acceptsNDJSON(request.headers.get('accept'))) {
           return streamResults(request.signal, body.operations, (operation) =>
@@ -2154,12 +2208,22 @@ export function createFateServer<
           );
         }
         const results = await Promise.all(
-          body.operations.map(async (operation, index) =>
-            encodeResult(
-              operation,
-              receipts?.[index] ?? (await executeOperation(operation, ctx, scope)),
-            ),
-          ),
+          body.operations.map(async (operation, index) => {
+            const result =
+              receipts?.[index] ??
+              (await executeOperation(
+                operation,
+                ctx,
+                scope ??
+                  (graphRequest && {
+                    batchByIds: false,
+                    ctx,
+                    graphRequest,
+                    registry: sources.registry,
+                  }),
+              ));
+            return encodeResult(operation, result);
+          }),
         );
         return new Response(`{"results":[${results.join(',')}],"version":4}`, {
           headers:
@@ -2182,7 +2246,18 @@ export function createFateServer<
     manifest,
   };
 
-  Object.defineProperty(server, serverViews, { value: sourcesByType });
+  Object.defineProperty(server, serverViews, {
+    value: (type: string) => {
+      const source = sourcesByType.get(type);
+      if (source?.id !== 'id') {
+        return;
+      }
+      const executor = sources.registry.get(source);
+      if (executor?.byIds || executor?.byId || getBinding(source)) {
+        return source.view;
+      }
+    },
+  });
   return server;
 }
 

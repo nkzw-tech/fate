@@ -1,6 +1,6 @@
-import type { ReferenceField } from '../data-view.ts';
+import { isDataView, type DataView, type ReferenceField } from '../data-view.ts';
 import { FateRequestError } from '../protocol.ts';
-import { isRecord } from '../record.ts';
+import { isRecord, setRecordValue } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import { cursorMode } from './connection.ts';
 import {
@@ -12,6 +12,9 @@ import {
   type ViewPlanNode,
 } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
+import { FateFieldError } from './field-error.ts';
+import { readGraph, projectGraphRow, graphSelection } from './graph-read.ts';
+import { getBinding } from './graph.ts';
 import { appendOwners, sourceForView } from './owner-lists.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, readReferences, type ReferenceScope } from './reference-reads.ts';
@@ -40,6 +43,32 @@ export type ReferenceValues = Map<string, Map<AnyRecord, Target | null>> & {
   cursorFields?: Map<string, Map<AnyRecord, AnyRecord>>;
   pages?: ReferencePages;
 };
+
+// Cursor and visible fields can share a path. Only combine projections of
+// the same entity, never two different targets or opaque object scalars.
+function reuseCursorFields(view: DataView<AnyRecord>, record: AnyRecord, prior: AnyRecord) {
+  for (const key of Object.keys(prior)) {
+    if (!Object.hasOwn(record, key)) {
+      setRecordValue(record, key, prior[key]);
+      continue;
+    }
+    const value = record[key];
+    if (isRecord(value)) {
+      const field = view.fields[key];
+      if (isDataView(field) && field.kind !== 'list') {
+        const previous = prior[key];
+        if (
+          !isRecord(previous) ||
+          value.id !== previous.id ||
+          !reuseCursorFields(field, value, previous)
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
 
 function referenceId(item: AnyRecord, { field, name }: ReferenceSelection) {
   const value = item[field.from ?? name];
@@ -85,7 +114,8 @@ export async function resolveReferences<Context>(
     let cursor: Set<string> | undefined;
     const source = sourceForView(registry, field.view);
     const executor = registry.get(source);
-    if (!executor?.byIds) {
+    const binding = getBinding(source);
+    if (!executor?.byIds && !binding) {
       throw new Error(
         `fate: Reference '${path}' requires a byIds handler for '${field.view.typeName}'.`,
       );
@@ -153,7 +183,16 @@ export async function resolveReferences<Context>(
       }
       links.set(owner, target);
     }
+    if (binding && getScopedArgs(input.selectionArgs, path)) {
+      throw new FateRequestError(
+        'BAD_REQUEST',
+        'Graph references accept arguments on their fields only.',
+      );
+    }
     if (!targets.size) {
+      if (binding) {
+        graphSelection(field.view, select);
+      }
       return;
     }
     const { fieldFailure } = input;
@@ -167,66 +206,105 @@ export async function resolveReferences<Context>(
         (parentProjection.children ??= new Map()).set(path, projection);
       }
     }
-    const plan = buildSourcePlan(
-      {
-        [aliasBudget]: input[aliasBudget],
-        args: getScopedArgs(input.selectionArgs, path),
-        ctx,
-        fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
-        maxPageSize: input.maxPageSize,
-        [referenceScope]: scope,
-        registry,
-        select: cursor ?? select,
-        selectionArgs,
-        source,
-      },
-      projection,
-    );
-    const { root: query } = plan;
-    const reuseRows =
-      prepared?.root &&
-      !query.resolvers.size &&
-      !projection?.root?.relations.size &&
-      !query.counts &&
-      query.selectedFields.isSubsetOf(prepared.root.selectedFields);
-    const rows = reuseRows
-      ? [...targets.keys()].map((id) => prepared!.targets.get(id)!.row!)
-      : await readReferences(
+    const request: SourceInput = {
+      [aliasBudget]: input[aliasBudget],
+      args: getScopedArgs(input.selectionArgs, path),
+      fieldFailure: fieldFailure && ((error, key) => fieldFailure(error, path + '.' + key)),
+      maxPageSize: input.maxPageSize,
+      [referenceScope]: scope,
+      select: cursor ?? select,
+      selectionArgs,
+    };
+    const fail = (error: unknown, ids: Array<string>) => {
+      if (!fieldFailure || (!binding && error instanceof FateRequestError)) {
+        throw error;
+      }
+      const failure = fieldFailure(
+        binding
+          ? new FateFieldError(
+              error instanceof FateRequestError && error.code === 'FORBIDDEN'
+                ? 'FORBIDDEN'
+                : 'UNAVAILABLE',
+              'Graph read failed.',
+            )
+          : error,
+        path,
+      );
+      for (const id of ids) {
+        const target = targets.get(id)!;
+        target.record = target.value = failure;
+      }
+    };
+    let records: Array<AnyRecord>;
+    if (binding) {
+      const ids = [...targets.keys()];
+      const remaining = prepared
+        ? (cursor ?? select).difference(prepared.select)
+        : (cursor ?? select);
+      if (prepared && !remaining.size) {
+        records = ids.map((id) => prepared.targets.get(id)!.record as AnyRecord);
+      } else {
+        records = await readGraph(
+          binding,
           scope,
           source,
-          {
-            args: plan.args,
-            maxPageSize: input.maxPageSize,
-            prepared: prepared?.select,
-            projection: plan.root[dynamicColumns],
-            select: cursor ?? select,
-            selectionArgs,
-          },
-          [...targets.keys()],
-          (ids) => executor.byIds!({ ctx, ids, plan }),
-          (error, ids) => {
-            if (!fieldFailure || error instanceof FateRequestError) {
-              throw error;
-            }
-            const failure = fieldFailure(error, path);
-            for (const id of ids) {
-              const target = targets.get(id)!;
-              target.record = target.value = failure;
-            }
-          },
+          ids,
+          { ...request, select: remaining },
+          fail,
         );
-    const records = await plan.resolveMany(rows);
+      }
+    } else {
+      const plan = buildSourcePlan({ ...request, ctx, registry, source }, projection);
+      const { root: query } = plan;
+      const reuseRows =
+        prepared?.root &&
+        !query.resolvers.size &&
+        !projection?.root?.relations.size &&
+        !query.counts &&
+        query.selectedFields.isSubsetOf(prepared.root.selectedFields);
+      const rows = reuseRows
+        ? [...targets.keys()].map((id) => prepared!.targets.get(id)!.row!)
+        : await readReferences(
+            scope,
+            source,
+            {
+              args: plan.args,
+              maxPageSize: input.maxPageSize,
+              prepared: prepared?.select,
+              projection: plan.root[dynamicColumns],
+              select: cursor ?? select,
+              selectionArgs,
+            },
+            [...targets.keys()],
+            (ids) => executor!.byIds!({ ctx, ids, plan }),
+            fail,
+          );
+      records = await plan.resolveMany(rows);
+    }
 
     if (cursor) {
       (projections ??= []).push(() => read(path, selection, projection));
     }
     // A memo may require more fields than the client selected on this reference.
-    const project =
-      !cursor && select.size !== selection.select.size
-        ? createProjection(field.view, selection.select, true)
-        : undefined;
+    let project: ((item: AnyRecord) => unknown) | undefined;
+    if (!cursor && select.size !== selection.select.size) {
+      if (binding) {
+        const { tree } = graphSelection(field.view, selection.select);
+        project = (item) => projectGraphRow(item, tree, field.view);
+      } else {
+        project = createProjection(field.view, selection.select, true);
+      }
+    }
     for (const record of records) {
-      const target = targets.get(String(record.id))!;
+      const id = String(record.id);
+      const target = targets.get(id)!;
+      if (binding && prepared) {
+        const prior = prepared.targets.get(id)!.record as AnyRecord;
+        if (prior !== record && !reuseCursorFields(source.view, record, prior)) {
+          fail(new Error('fate: Graph reference changed during pagination.'), [id]);
+          continue;
+        }
+      }
       target.record = record;
       if (cursor) {
         continue;

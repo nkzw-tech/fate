@@ -1,4 +1,5 @@
 import type { GraphQLSchema } from 'graphql';
+import type { DataView } from '../data-view.ts';
 import {
   graphQLOutputRelations,
   isGraphQLEntity,
@@ -7,7 +8,9 @@ import {
   type GraphQLByIdConfig,
 } from '../graphqlSchema.ts';
 import type { RefetchConfig } from '../refetch.ts';
+import { isGraphTarget, serverViews } from '../server/graph.ts';
 import { sortObjectKeys } from '../sortObjectKeys.ts';
+import type { AnyRecord } from '../types.ts';
 import {
   createGraphQLArgumentSchema,
   createGraphQLSchemaSource,
@@ -954,10 +957,27 @@ const createNativeClientSource = ({
     );
   }
 
+  const graphViews = new Map<string, DataView<AnyRecord>>();
+  const lookup = fateServer[serverViews] as
+    | ((type: string) => DataView<AnyRecord> | undefined)
+    | undefined;
+  if (lookup) {
+    for (const name of Object.keys(fateServer.manifest.types)) {
+      const view = lookup(name);
+      if (view && isGraphTarget(view)) {
+        graphViews.set(name, view);
+      }
+    }
+  }
   const { roots, types } = createSchema(
-    Object.values(moduleExports).filter(isDataView),
+    [...Object.values(moduleExports).filter(isDataView), ...graphViews.values()],
     Root ?? {},
   );
+  for (const type of graphViews.keys()) {
+    if (Object.hasOwn(roots, lowerTypeName(type))) {
+      throw new Error(`fate: Graph lookup for '${type}' conflicts with a root.`);
+    }
+  }
   const manifest = fateServer.manifest as {
     live?: Record<string, true>;
     liveConnections?: true;
@@ -977,7 +997,7 @@ const createNativeClientSource = ({
   const rootEntries = [
     ...byIdEntries.map(({ name, type }) => ({
       name,
-      value: `'${name}': clientRoot<Array<${type}>, '${type}'>('${type}'),`,
+      value: `'${name}': clientRoot<Array<${graphViews.has(type) ? `FateAPI['graphTypes']['${type}']` : type}>, '${type}'>('${type}'),`,
     })),
     ...Object.entries(roots).map(([name, root]) => {
       const apiKey = name;
@@ -992,7 +1012,7 @@ const createNativeClientSource = ({
   const importedTypes = Array.from(
     new Set([
       fateExportName === 'fate' ? 'fate as fateServer' : 'fateServer',
-      ...byIdEntries.map(({ type }) => type),
+      ...byIdEntries.filter(({ type }) => !graphViews.has(type)).map(({ type }) => type),
       ...mutationEntries.map((entry) => entry.type),
     ]),
   ).sort((a, b) => a.localeCompare(b));

@@ -67,7 +67,12 @@ export type {
   NativeFateAPI,
 } from './server/http.ts';
 
-export { defineGraph, type PublishedGraph } from './server/graph.ts';
+export {
+  defineGraph,
+  type GraphTarget,
+  type GraphTypes,
+  type PublishedGraph,
+} from './server/graph.ts';
 export { FateRequestError } from './protocol.ts';
 export {
   memo,

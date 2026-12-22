@@ -1,6 +1,9 @@
 import type { AnyRecord } from '../types.ts';
 import { checkPageTake, selectPage } from './connection.ts';
 import { dynamicColumns } from './dataView.ts';
+import { readGraph } from './graph-read.ts';
+import { getBinding } from './graph.ts';
+import { referenceScope } from './reference-reads.ts';
 import { readReferences, type ReferenceScope } from './reference-reads.ts';
 import {
   createSourcePlan,
@@ -107,6 +110,17 @@ export const resolveReadByIds = async <Context, Item extends AnyRecord>(
   { ctx, extra, ids, input, registry, source }: ByIdsOptions<Context, Item>,
   scope?: ReferenceScope,
 ) => {
+  const binding = getBinding(source);
+  if (binding) {
+    const parent = input[referenceScope] ?? scope;
+    return readGraph(
+      binding,
+      parent && parent.ctx === ctx && parent.registry === registry ? parent : { ctx, registry },
+      source,
+      ids,
+      input,
+    );
+  }
   const plan = createSourcePlan({ ...input, ctx, registry, source });
   const executor = getSourceExecutor({ plan, registry });
   const planRecord = plan as SourcePlan<AnyRecord, Context>;
@@ -159,6 +173,10 @@ export const resolveSourceById = async <Context, Item extends AnyRecord>({
   registry: SourceRegistry<Context>;
   source: SourceDefinition<Item, unknown>;
 }) => {
+  if (getBinding(source)) {
+    const [record] = await resolveReadByIds({ ctx, ids: [id], input, registry, source });
+    return record ?? null;
+  }
   const plan = createSourcePlan({ ...input, ctx, registry, source });
   const executor = getSourceExecutor({ plan, registry });
   const planRecord = plan as SourcePlan<AnyRecord, Context>;

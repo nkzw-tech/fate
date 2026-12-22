@@ -14,6 +14,7 @@ import {
 import type { AnyRecord, SelectionArgs } from '../types.ts';
 import { connectionWindow, isPaginated, pageArgs, requestedPageSize } from './connection.ts';
 import { visitMemoInputs, isComputedField, isResolverField, type Ancestors } from './dataView.ts';
+import { graphInputs, isGraphTarget } from './graph.ts';
 import { getScopedArgs, prepareFieldArgs, type FieldSchemas } from './queryArgs.ts';
 
 export type ComplexityLimits = {
@@ -180,8 +181,25 @@ function walkSelection(
             end < 0 || (budget && !selectionArgs && !node.charges) ? path : path.slice(0, end);
           const args = selectionArgs && getScopedArgs(selectionArgs, prefix);
           child = childSelection(node, key, args, maxPageSize, !!fields || !!inputs);
-          if (inputs && implicit && (child.computeds || child.views)) {
-            inputs.add(prefix);
+          if (inputs && implicit) {
+            if (child.computeds || child.views) {
+              inputs.add(prefix);
+            }
+            // The owner runs these resolvers. Their inputs still need independent
+            // argument slots when a sibling alias selects the same field.
+            if (node.views) {
+              for (const view of node.views) {
+                if (isGraphTarget(view)) {
+                  inputs.add(prefix);
+                  const deps = graphInputs(view, schemaField(key));
+                  if (deps) {
+                    for (const dep of deps) {
+                      inputs.add(path.slice(0, start) + dep);
+                    }
+                  }
+                }
+              }
+            }
           }
           if (budget?.charge) {
             // Members share a page, so a common path costs at most its

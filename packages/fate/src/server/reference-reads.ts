@@ -1,6 +1,7 @@
 import { hashArgs } from '../args.ts';
 import { keyPart, keyParts } from '../key.ts';
 import type { AnyRecord } from '../types.ts';
+import type { GraphReads } from './graph-read.ts';
 import type { SourceDefinition, SourceInput } from './source.ts';
 
 // Forwarded with SourceInput, never attached to an application's context or registry.
@@ -20,6 +21,12 @@ type Group = {
 
 export type ReferenceScope = {
   ctx: unknown;
+  graphRequest?: {
+    hops: number;
+    original: unknown;
+    reads?: GraphReads;
+    signal: AbortSignal;
+  };
   groups?: Map<SourceDefinition, Map<string, Group>>;
   registry: unknown;
 };

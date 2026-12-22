@@ -14,6 +14,7 @@ import type {
   PolymorphicList,
 } from './dataView.ts';
 import { resolveReadByIds, type SourceRegistry } from './executor.ts';
+import { graphInputs } from './graph.ts';
 import {
   aliasBudget,
   createAliasBudget,
@@ -61,6 +62,10 @@ function memberStart(
     if (i === parts.length - 1) {
       if (withArgs && isComputedField(view.fields[key])) {
         return () => memoInputs(view, key);
+      }
+      const deps = withArgs && graphInputs(view, key);
+      if (deps) {
+        return () => new Set(deps);
       }
       return -1;
     }
