@@ -249,3 +249,45 @@ test.each([{ after: 'gone' }, { before: 'gone' }])(
     });
   },
 );
+
+test.each([
+  { backward: 'edge-2', cursorApplied: false, forward: 'edge-2', skipped: false },
+  { backward: 'edge-3', cursorApplied: true, forward: 'edge-1', skipped: true },
+  { backward: 'edge-2', cursorApplied: 'auto', forward: 'edge-2', skipped: true },
+] as const)(
+  'cursor ownership for full arrays and query results (cursorApplied: $cursorApplied)',
+  ({ backward, cursorApplied, forward, skipped }) => {
+    const rows = [{ id: 1 }, { id: 2 }, { id: 3 }];
+    const read = (args: Record<string, unknown>) =>
+      arrayToConnection(rows, { args, cursorApplied, getCursor: ({ id }) => 'edge-' + id });
+
+    expect(read({ after: 'edge-1', first: 1 })).toMatchObject({
+      items: [{ cursor: forward }],
+      pagination: {
+        hasNext: true,
+        hasPrevious: true,
+        nextCursor: forward,
+        previousCursor: forward,
+      },
+    });
+    expect(read({ before: 'edge-3', last: 1 })).toMatchObject({
+      items: [{ cursor: backward }],
+      pagination: {
+        hasNext: true,
+        hasPrevious: true,
+        nextCursor: backward,
+        previousCursor: backward,
+      },
+    });
+
+    // Only a full array restarts when the cursor is missing.
+    expect(read({ after: 'gone', first: 0 })).toMatchObject({
+      items: [],
+      pagination: { hasNext: true, hasPrevious: skipped },
+    });
+    expect(read({ before: 'gone', last: 0 })).toMatchObject({
+      items: [],
+      pagination: { hasNext: skipped, hasPrevious: true },
+    });
+  },
+);

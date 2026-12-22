@@ -493,12 +493,13 @@ test('a pre-paged relation fetches its visible fields together', async () => {
     source,
   });
   const posts = {
-    items: [{ cursor: 'public-b', node: feeds[0].posts[1] }],
-    pagination: { hasNext: true, hasPrevious: true },
+    items: [{ cursor: 'opaque', node: feeds[0].posts[1] }],
+    pagination: { hasNext: true, hasPrevious: true, nextCursor: 'resume' },
   };
   const [result] = await plan.resolveMany([{ id: 'feed', posts }]);
   expect(result.posts).toMatchObject({
-    items: [{ cursor: 'public-b', node: { author: { label: 'label b' } } }],
+    items: [{ cursor: 'opaque', node: { author: { label: 'label b' } } }],
+    pagination: posts.pagination,
   });
   expect(calls).toEqual([{ fields: ['id', 'key', 'text'], ids: ['b'] }]);
 });
