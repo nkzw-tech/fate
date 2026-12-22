@@ -155,6 +155,12 @@ function insertMember(listState: List, entityId: EntityId, insert: Position) {
     return listState;
   }
 
+  // A live echo can arrive before mutation confirmation. Promote the row
+  // out of hidden overflow even if it stays pending beyond the page.
+  if (listState.liveAfterIds?.includes(entityId) || listState.liveBeforeIds?.includes(entityId)) {
+    listState = withoutListMembers(listState, entityId);
+  }
+
   const shouldStayPending =
     listState.unloaded ||
     (insert === 'before'

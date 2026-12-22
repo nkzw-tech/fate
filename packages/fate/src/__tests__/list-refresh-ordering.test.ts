@@ -467,6 +467,18 @@ describe.each([
 
   const paged = { first: 2, missed: [], nested, stored: complete };
 
+  test('a mutation promotes a hidden live row without retaining it twice', async () => {
+    const scenario = await setup(paged);
+    scenario.append('5');
+    scenario.append('6');
+    expect(scenario.cachedList()?.liveAfterIds).toEqual(['Comment:5', 'Comment:6']);
+    scenario.replace([...withArrival]);
+    await scenario.add('6');
+    expect(scenario.cachedList()?.pendingAfterIds).toEqual(['Comment:6']);
+    expect(scenario.cachedList()?.liveAfterIds).toEqual(['Comment:5']);
+    expect(await scenario.ids()).toEqual(['1', '2', '6']);
+  });
+
   test('a null cursor response preserves the invalidated window', async () => {
     const scenario = await setup({ ...paged, after: '0', stored: ['0', ...complete] });
     await scenario.invalidate();
