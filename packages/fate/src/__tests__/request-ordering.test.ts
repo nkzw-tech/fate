@@ -222,8 +222,8 @@ test('late requests do not overwrite optimistic mutations after they commit', as
 
 test('write-version history exists only while network responses can still arrive stale', async () => {
   const { client, pending, start } = setup();
-  const fieldWriteVersions = client['fieldWriteVersions'];
-  const writeVersions = client['writeVersions'];
+  const fieldWriteVersions = client['order']['fields'];
+  const writeVersions = client['order']['writeVersions'];
   const historySize = () => fieldWriteVersions.size + writeVersions.size;
   for (let index = 0; index < 1000; index++) {
     client.write('User', { id: String(index), name: 'Local' }, new Set(['name']));
@@ -488,7 +488,7 @@ test('one uncontended root list does not record per-row write versions', async (
     },
     types: [{ fields: { profile: { embedded: 'Profile' } }, type: 'Account' }],
   });
-  const writes = vi.spyOn(client['fieldWriteVersions'], 'set');
+  const writes = vi.spyOn(client['order']['fields'], 'set');
   await client.request({
     accounts: { list: { items: { node: accountView({ id: true, profile: { name: true } }) } } },
   });

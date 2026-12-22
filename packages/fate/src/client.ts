@@ -251,6 +251,7 @@ import {
 } from './view.ts';
 import { isTypeBranch } from './viewFor.ts';
 import { resolveConditionalSelection } from './when.ts';
+import { WriteOrder, type EmbeddedWrite } from './write-order.ts';
 
 /**
  * Strategy used when resolving a request.
@@ -710,13 +711,6 @@ const groupSelectionByPrefix = (select: ReadonlySet<string>): ReadonlyMap<string
 
 const emptySelectionTree: SelectionTree = new Map();
 
-// A number covers a whole selected field. Projections track the latest
-// descendant and replacement separately, even when the value is null or an array.
-type EmbeddedWrite = 'partial' | 'projected' | 'replace';
-type FieldVersion = number | { latest: number; whole: number };
-const latestVersion = (version: FieldVersion | undefined) =>
-  typeof version === 'number' ? version : (version?.latest ?? 0);
-
 type NormalizationField = {
   args: ReturnType<SelectionPlan['args']['get']>;
   descriptor: RelationDescriptor | undefined;
@@ -805,23 +799,12 @@ export class FateClient<
     mutations: Mutations;
     roots: Roots;
   };
-  private writeGeneration = 0;
-  private lastInvalidation = 0;
   private mutationWrite: { fields?: ReadonlySet<string> } | undefined;
-  private applyingGeneration: number | undefined;
-  private applyingPaginationList: string | undefined;
-  private uncontendedWriteGeneration: number | undefined;
-  private readonly writeVersions = new Map<string, number>();
-  private readonly fieldWriteVersions = new Map<EntityId, Map<string, FieldVersion>>();
   private listEdits?: Map<string, Array<ListEdit>>;
   private listEditCount = 0;
 
   private recordListEdit(key: string, id: EntityId, action: ListEdit['action']) {
-    if (
-      !this.pendingNetworkRequests ||
-      this.store.isRecordingOptimistic ||
-      this.store.isPreviewing
-    ) {
+    if (!this.order.networkPending || this.store.isRecordingOptimistic || this.store.isPreviewing) {
       return;
     }
     this.store.afterCommit(() => {
@@ -832,15 +815,15 @@ export class FateClient<
         const [oldest, changes] = edits.entries().next().value!;
         this.listEditCount -= changes.length;
         edits.delete(oldest);
-        const dependency = `list:${oldest}`;
-        this.acceptWrite(dependency, this.recordInvalidation(dependency));
+        const dependency = `list:${oldest}` as const;
+        this.order.acceptList(dependency, this.order.invalidate(dependency));
       }
       this.listEditCount++;
       let list = edits.get(key);
       if (!list) {
         edits.set(key, (list = []));
       }
-      list.push({ action, generation: ++this.writeGeneration, id });
+      list.push({ action, generation: this.order.next(), id });
     });
   }
 
@@ -887,205 +870,12 @@ export class FateClient<
 
   private undoPreviewResolution?: () => void;
 
-  private acceptFieldWrite(
-    id: EntityId,
-    field: string,
-    generation: number,
-    mode: EmbeddedWrite | 'change' = 'replace',
-  ): boolean {
-    if (
-      this.store.isPreviewing ||
-      this.store.isRecordingOptimistic ||
-      !this.pendingNetworkRequests
-    ) {
-      return true;
-    }
-    let fields = this.fieldWriteVersions.get(id);
-    const previous = fields?.get(field);
-    if (typeof previous === 'object') {
-      if (mode === 'partial') {
-        if (previous.whole > generation) {
-          return false;
-        }
-        previous.latest = Math.max(previous.latest, generation);
-        return true;
-      }
-      // Even a superseded replacement rules out older descendants. Store
-      // notifications for a merged sibling don't represent a replacement.
-      if (mode !== 'change' && generation <= previous.latest) {
-        previous.whole = Math.max(previous.whole, generation);
-      }
-    }
-    const latest = latestVersion(previous);
-    if (latest >= generation) {
-      return latest === generation;
-    }
-    if (this.uncontendedWriteGeneration === generation) {
-      return true;
-    }
-    if (!fields) {
-      fields = new Map();
-      this.fieldWriteVersions.set(id, fields);
-    }
-    fields.set(
-      field,
-      mode === 'partial' || mode === 'projected'
-        ? { latest: generation, whole: mode === 'partial' ? latest : generation }
-        : generation,
-    );
-    return true;
-  }
-
-  // A late replacement loses to newer projections, but still clears older
-  // siblings. Narrow any whole-field coverage to just the surviving paths.
-  private keepNewerFields(
-    entityId: EntityId,
-    path: string,
-    previous: unknown,
-    generation: number,
-    replaced: Set<string>,
-  ): AnyRecord | false {
-    const versions = this.fieldWriteVersions.get(entityId)!;
-    const version = versions.get(path);
-    if (typeof version !== 'object' || version.whole !== generation || !isRecord(previous)) {
-      return false;
-    }
-
-    replaced.add(path);
-    const prune = (value: AnyRecord, prefix: string): AnyRecord => {
-      const result: AnyRecord = {};
-      let changed = false;
-      for (const key of Object.keys(value)) {
-        const childPath = prefix + '.' + key;
-        const childVersion = versions.get(childPath);
-        if (latestVersion(childVersion) <= generation) {
-          changed = true;
-          continue;
-        }
-        const child = value[key];
-        let next = child;
-        if (
-          typeof childVersion === 'object' &&
-          childVersion.whole <= generation &&
-          isRecord(child)
-        ) {
-          next = prune(child, childPath);
-          changed ||= next !== child;
-        }
-        setRecordValue(result, key, next);
-      }
-      return changed ? result : value;
-    };
-    return prune(previous, path);
-  }
-
-  private restoreEmbeddedCoverage(
-    id: EntityId,
-    generation: number,
-    replaced: Set<string>,
-    selected: Array<string>,
-  ) {
-    const versions = this.fieldWriteVersions.get(id);
-    if (!versions) {
-      return;
-    }
-    // Replacing a nested path also clears its nearest whole ancestor mask.
-    let narrowed: Set<string> | undefined;
-    for (const path of replaced) {
-      let end = path.lastIndexOf('.');
-      while (end > 0) {
-        const parent = path.slice(0, end);
-        if (!this.store.hasCoverage(id, parent)) {
-          break;
-        }
-        (narrowed ??= new Set()).add(parent);
-        end = parent.lastIndexOf('.');
-      }
-    }
-    for (const [field, version] of versions) {
-      if (typeof version !== 'number' || version === generation) {
-        continue;
-      }
-      let restore = false;
-      for (let end = field.lastIndexOf('.'); end > 0; end = field.lastIndexOf('.', end - 1)) {
-        const parent = field.slice(0, end);
-        const ancestor = versions.get(parent);
-        // A projected replacement owns its own selection until a later
-        // partial write turns that null or array back into an object.
-        if (
-          typeof ancestor === 'number' ||
-          (ancestor && ancestor.whole >= version && ancestor.latest > version)
-        ) {
-          restore = false;
-          break;
-        }
-        restore ||= replaced.has(parent) || !!narrowed?.has(parent);
-      }
-      if (restore) {
-        selected.push(field);
-      }
-    }
-  }
-
-  private acceptWrite(key: string, generation: number): boolean {
-    if (
-      this.store.isPreviewing ||
-      this.store.isRecordingOptimistic ||
-      !this.pendingNetworkRequests
-    ) {
-      return true;
-    }
-    if ((this.writeVersions.get(key) ?? 0) > generation) {
-      return false;
-    }
-    if (this.uncontendedWriteGeneration === generation) {
-      return true;
-    }
-    this.writeVersions.set(key, generation);
-    if (key.startsWith('list:') && key !== `list:${this.applyingPaginationList}`) {
-      this.writeVersions.set(`refresh:${key}`, generation);
-    }
-    return true;
-  }
-
-  private withWriteGeneration<T>(generation: number, apply: () => T): T {
-    const previous = this.applyingGeneration;
-    this.applyingGeneration = generation;
-    try {
-      return apply();
-    } finally {
-      this.applyingGeneration = previous;
-    }
-  }
-
   private withResponseWrite<T>(generation: number | 'live', apply: () => T): T {
     this.remoteWriteDepth++;
-    const previous = this.uncontendedWriteGeneration;
-    // A live event never owns the pending request. Its writes must win over that response.
-    if (
-      this.pendingNetworkRequests === 1 &&
-      generation === this.writeGeneration &&
-      this.writeVersions.size === 0 &&
-      this.fieldWriteVersions.size === 0
-    ) {
-      this.uncontendedWriteGeneration = generation;
-    }
     try {
-      const version = generation === 'live' ? ++this.writeGeneration : generation;
-      return this.store.batch(() => this.withWriteGeneration(version, apply));
+      return this.order.response(generation, apply);
     } finally {
       this.remoteWriteDepth--;
-      this.uncontendedWriteGeneration = previous;
-    }
-  }
-
-  private withPaginationWrite<T>(key: string, generation: number, apply: () => T): T {
-    const previous = this.applyingPaginationList;
-    this.applyingPaginationList = key;
-    try {
-      return this.withWriteGeneration(generation, apply);
-    } finally {
-      this.applyingPaginationList = previous;
     }
   }
 
@@ -1264,7 +1054,6 @@ export class FateClient<
   private lastCollection?: { requests: number; retained: number; roots: number; store: number };
   private gcPending = false;
   private gcScheduled = false;
-  private pendingNetworkRequests = 0;
   // A request stays live through both the render gate and any background read.
   private readonly pendingReads = new Map<RequestDescriptor, number>();
   private readonly persistenceDisposal?: AbortController;
@@ -1287,7 +1076,7 @@ export class FateClient<
       // Only the snapshot itself yields to pending responses. Writes made
       // synchronously by subscribers still claim their own write versions.
       if (!this.store.isRecordingOptimistic && !change.hydrated) {
-        const generation = this.applyingGeneration ?? ++this.writeGeneration;
+        const generation = this.order.local();
         if (change.kind === 'record') {
           if (change.invalidated) {
             // Only staleness restored with the disk data can be cleared by
@@ -1309,14 +1098,14 @@ export class FateClient<
               // Removing an entity can update both an owner’s list and its
               // singular relations. Only the list is an incremental edit.
               if (!change.membership || !Array.isArray(this.store.read(change.key)?.[path])) {
-                this.acceptFieldWrite(change.key, path.split('.')[0], generation, 'change');
+                this.order.acceptField(change.key, path.split('.')[0], generation, 'change');
               }
             }
           } else {
-            this.acceptWrite(`record:${change.key}`, generation);
+            this.order.acceptRecord(change.key, generation);
           }
         } else if (!change.membership) {
-          this.acceptWrite(`list:${change.key}`, generation);
+          this.order.acceptList(`list:${change.key}`, generation);
         }
       }
       if (change.kind === 'record') {
@@ -1362,6 +1151,7 @@ export class FateClient<
   private refSource?: FateClient<Roots, Mutations, HydrationScope>;
   private readonly persistenceScope: string;
   private readonly types: Map<string, TypeConfig>;
+  private readonly order = new WriteOrder(this.store, this.pendingReads);
   private readonly viewDataCache = new ViewDataCache(() => !this.store.isRebasing);
   private readonly clientState = new ClientState(this, this.viewDataCache);
   private remoteWriteDepth = 0;
@@ -1692,7 +1482,7 @@ export class FateClient<
     if (this.hasActiveOptimisticUpdates()) {
       throw new Error(`fate: Cannot dehydrate while optimistic updates are active.`);
     }
-    if (this.hasPendingRequests()) {
+    if (this.order.networkPending) {
       throw new Error(`fate: Cannot dehydrate while requests are pending.`);
     }
 
@@ -1750,7 +1540,7 @@ export class FateClient<
 
     // Replacing would discard data that in-flight responses already wrote, and
     // their write-version bookkeeping would no longer match the store.
-    if (mode === 'replace' && this.hasPendingRequests()) {
+    if (mode === 'replace' && this.order.networkPending) {
       throw new Error(`fate: Cannot hydrate with 'replace' while requests are pending.`);
     }
     this.store.assertCanHydrate();
@@ -2479,10 +2269,8 @@ export class FateClient<
           }
           const list = this.store.getListState(key);
           if (list) {
-            const generation = this.recordInvalidation(`list:${key}`);
-            this.withWriteGeneration(generation, () =>
-              this.store.setList(key, { ...list, stale: true }),
-            );
+            const generation = this.order.invalidate(`list:${key}`);
+            this.order.apply(generation, () => this.store.setList(key, { ...list, stale: true }));
           }
         }
         for (const id of invalidateRecords ?? []) {
@@ -2491,13 +2279,13 @@ export class FateClient<
           if (this.clientState.localTypes.has(type)) {
             continue;
           }
-          const generation = this.recordInvalidation(`entity:${entityId}`);
+          const generation = this.order.invalidate(`entity:${entityId}`);
           // An absent record has no paths for the store to invalidate.
           if (this.missingIds?.delete(entityId)) {
             this.requestRevision++;
           }
-          this.acceptWrite(`record:${entityId}`, generation);
-          this.withWriteGeneration(generation, () =>
+          this.order.acceptRecord(entityId, generation);
+          this.order.apply(generation, () =>
             this.store.invalidateRecord(
               entityId,
               this.clientState.definitions.has(type)
@@ -2510,22 +2298,13 @@ export class FateClient<
     }
   }
 
-  private recordInvalidation(dependency: string) {
-    const generation = ++this.writeGeneration;
-    if (this.pendingNetworkRequests || this.pendingReads.size) {
-      this.lastInvalidation = generation;
-      this.writeVersions.set(`invalidate:${dependency}`, generation);
-    }
-    return generation;
-  }
-
   private requestInvalidation(request: RequestDescriptor, since = 0) {
-    if (this.lastInvalidation <= since) {
+    if (this.order.lastInvalidation <= since) {
       return 0;
     }
     let version = 0;
     for (const dependency of this.requestDependencies(request, true)) {
-      version = Math.max(version, this.writeVersions.get(`invalidate:${dependency}`) ?? 0);
+      version = Math.max(version, this.order.invalidatedAt(dependency));
     }
     return version;
   }
@@ -2988,12 +2767,12 @@ export class FateClient<
               this.store.hasCoverage(entityId, key),
           )
         ) {
-          const generation = this.applyingGeneration ?? ++this.writeGeneration;
+          const generation = this.order.local();
           if (this.restoredFields.has(entityId)) {
             this.confirmRestoredFields(entityId, new Set(keys));
           }
           for (const key of keys) {
-            this.acceptFieldWrite(entityId, key, generation);
+            this.order.acceptField(entityId, key, generation);
           }
           continue;
         }
@@ -3149,7 +2928,7 @@ export class FateClient<
         this.store.deleteRecord(entityId, next);
         deleted.add(entityId);
       }
-      if (this.pendingNetworkRequests && !this.store.isRecordingOptimistic) {
+      if (this.order.networkPending && !this.store.isRecordingOptimistic) {
         for (const id of deleted) {
           for (const key of this.store.getListKeysForEntity(id)) {
             this.recordListEdit(key, id, 'delete');
@@ -3994,7 +3773,7 @@ export class FateClient<
           },
           onRecover: (signal) =>
             this.trackPendingRequest(async () => {
-              const generation = ++this.writeGeneration;
+              const generation = this.order.next();
               const [result] = await this.fetchEntities(
                 type,
                 [id],
@@ -4013,12 +3792,10 @@ export class FateClient<
                 return;
               }
               // A miss deletes the whole record, so any newer field wins.
-              for (const version of this.fieldWriteVersions.get(entityId)?.values() ?? []) {
-                if (latestVersion(version) > generation) {
-                  return;
-                }
+              if (!this.order.allowsFields(entityId, generation)) {
+                return;
               }
-              if (this.acceptWrite(`record:${entityId}`, generation)) {
+              if (this.order.acceptRecord(entityId, generation)) {
                 this.store.batch(() => {
                   this.deleteRecord(type, id);
                   close();
@@ -4471,9 +4248,9 @@ export class FateClient<
       current.windows?.[key],
       options.direction ?? 'forward',
     );
-    this.withPaginationWrite(
+    this.order.paginate(
       connection.key,
-      this.writeVersions.get(`list:${connection.key}`) ?? this.writeGeneration,
+      this.order.listVersion(connection.key) ?? this.order.current,
       () => this.store.setListWindow(connection, current, key, window),
     );
     return this.store.getListState(connection.key);
@@ -4498,7 +4275,7 @@ export class FateClient<
       field: connection.field,
       invalidation: options.invalidation,
       owner: connection.owner,
-      refresh: this.writeVersions.get(`refresh:list:${connection.key}`),
+      refresh: this.order.refreshVersion(connection.key),
       root: connection.root ?? false,
       select: [...selection.plan.paths].sort(),
       selectionArgs: resolvedArgsFromPlan(selection.plan),
@@ -4561,7 +4338,7 @@ export class FateClient<
     options: ConnectionPageOptions = {},
   ) {
     let receivedPage: List | undefined;
-    let generation = ++this.writeGeneration;
+    let generation = this.order.next();
     const direction = options.direction ?? 'forward';
     const { invalidation, recovery } = options;
     const recoverySignal = recovery?.signal;
@@ -4569,17 +4346,13 @@ export class FateClient<
     const replacing = invalidation !== undefined;
     const isPage = !replacing && getPaginationArgsInfo(requestArgs).hasCursorArg;
     const listVersionKey = `list:${connection.key}`;
-    const refreshVersionKey = `refresh:${listVersionKey}`;
-    const refreshVersion = this.writeVersions.get(refreshVersionKey);
+    const refreshVersion = this.order.refreshVersion(connection.key);
     const acceptsList = () =>
       (!replacing || this.liveConnectionInvalidations.get(connection.key) === invalidation) &&
-      (isPage
-        ? this.writeVersions.get(refreshVersionKey) === refreshVersion &&
-          (this.writeVersions.get(refreshVersionKey) ?? 0) <= generation
-        : (this.writeVersions.get(listVersionKey) ?? 0) <= generation);
+      this.order.allowsPage(connection.key, generation, isPage, refreshVersion);
     const applyResponse = <T>(apply: () => T) =>
       this.withResponseWrite(generation, () =>
-        isPage ? this.withPaginationWrite(connection.key, generation, apply) : apply(),
+        isPage ? this.order.paginate(connection.key, generation, apply) : apply(),
       );
     const target = this.prepareConnectionRead(connection, plan, recoverySignal);
     const { nodeSelection, owner } = target;
@@ -4642,10 +4415,7 @@ export class FateClient<
               );
             }
           }
-          if (
-            !acceptsList() ||
-            (owner && (this.writeVersions.get(`record:${connection.owner}`) ?? 0) > generation)
-          ) {
+          if (!acceptsList() || (owner && !this.order.allowsRecord(connection.owner, generation))) {
             return;
           }
           receivedPage = { cursors: incomingCursors, ids: incomingIds, pagination };
@@ -4771,8 +4541,8 @@ export class FateClient<
           const key = argumentFieldKey(connection.field, connection.hash);
           if (
             acceptsList() &&
-            (this.writeVersions.get(`record:${connection.owner}`) ?? 0) <= generation &&
-            this.acceptFieldWrite(connection.owner, key, generation)
+            this.order.allowsRecord(connection.owner, generation) &&
+            this.order.acceptField(connection.owner, key, generation)
           ) {
             applyResponse(() =>
               this.store.update(() => {
@@ -5461,7 +5231,8 @@ export class FateClient<
     // The response may reveal different dependencies. Later readers need their
     // own completion check, but can still share the pending transport.
     const superseded =
-      existingRequest?.status === 'pending' && this.lastInvalidation > existingRequest.generation;
+      existingRequest?.status === 'pending' &&
+      this.order.lastInvalidation > existingRequest.generation;
     if (
       existingRequest &&
       !superseded &&
@@ -5663,8 +5434,7 @@ export class FateClient<
       !this.store.isPreviewing &&
       !this.mutationRecords.size &&
       !this.mutationLists.size &&
-      !this.pendingNetworkRequests &&
-      !this.pendingReads.size &&
+      this.order.idle &&
       !this.optimisticEntityResolutions.size;
     const previous = this.lastCollection;
     if (
@@ -6095,7 +5865,7 @@ export class FateClient<
     mode: RequestMode,
     options?: Omit<RequestStateOptions, 'mode' | 'enabled'>,
   ) {
-    handle.generation = this.writeGeneration;
+    handle.generation = this.order.current;
     const persistence = this.persistenceRuntime;
     const control = readControl(options);
     if (handle.revalidation) {
@@ -6117,7 +5887,7 @@ export class FateClient<
     const read = () => {
       this.assertPersistenceActive();
       throwIfAborted(control?.signal);
-      const joinedAt = this.lastInvalidation;
+      const joinedAt = this.order.lastInvalidation;
       const work = this.executeRequest(handle.descriptor, executionOptions);
       if (!joinedAt) {
         return work;
@@ -6139,7 +5909,7 @@ export class FateClient<
         const active = this.pendingReads.get(descriptor)!;
         if (active === 1) {
           this.pendingReads.delete(descriptor);
-          this.clearWriteVersionsIfIdle();
+          this.order.releaseIfIdle();
         } else {
           this.pendingReads.set(descriptor, active - 1);
         }
@@ -6237,10 +6007,6 @@ export class FateClient<
     return this.store.hasOptimisticUpdates || this.pendingOptimisticMutations.size > 0;
   }
 
-  private hasPendingRequests(): boolean {
-    return this.pendingNetworkRequests > 0;
-  }
-
   /** @internal */
   async withPersistenceLifecycle<T>(request: () => Promise<T>): Promise<T> {
     this.assertPersistenceActive();
@@ -6275,27 +6041,18 @@ export class FateClient<
         await waitForRestore(this.persistence);
       }
       this.assertPersistenceActive();
-      this.pendingNetworkRequests += 1;
+      this.order.beginRequest();
       try {
         return await this.withPersistenceLifecycle(request);
       } finally {
-        this.pendingNetworkRequests -= 1;
-        if (!this.pendingNetworkRequests && this.listEdits) {
+        this.order.endRequest();
+        if (!this.order.networkPending && this.listEdits) {
           this.listEdits = undefined;
           this.listEditCount = 0;
         }
-        this.clearWriteVersionsIfIdle();
         this.persistenceRuntime?.changed();
       }
     });
-  }
-
-  private clearWriteVersionsIfIdle() {
-    if (!this.pendingNetworkRequests && !this.pendingReads.size) {
-      this.lastInvalidation = 0;
-      this.writeVersions.clear();
-      this.fieldWriteVersions.clear();
-    }
   }
 
   private runPendingGarbageCollection() {
@@ -6572,7 +6329,7 @@ export class FateClient<
     signal?: AbortSignal,
     sources?: Map<string, SelectionPlan>,
   ) {
-    const generation = this.writeGeneration;
+    const generation = this.order.current;
     const { fetchAll } = options;
     type GroupKey = string;
     const groups = new Map<
@@ -6669,7 +6426,7 @@ export class FateClient<
     // Argument variants from one request can fill overlapping windows on the same entity.
     const batch =
       argumentGroups > 1
-        ? { generation: ++this.writeGeneration, normalization: createNormalizationContext() }
+        ? { generation: this.order.next(), normalization: createNormalizationContext() }
         : undefined;
     await Promise.all([
       ...promises,
@@ -7256,7 +7013,7 @@ export class FateClient<
     }
     const fetch = async (
       sharedSignal?: AbortSignal,
-      generation = batch?.generation ?? ++this.writeGeneration,
+      generation = batch?.generation ?? this.order.next(),
     ) => {
       await this.trackPendingRequest(async () => {
         const records = await this.fetchEntities(type, ids, select, generation, sharedSignal, plan);
@@ -7287,7 +7044,7 @@ export class FateClient<
           // deletion must not turn a partially loaded record into a miss.
           for (const raw of ids) {
             const id = toEntityId(type, raw);
-            if (!this.store.confirmedRecord(id) && this.acceptWrite(`record:${id}`, generation)) {
+            if (!this.store.confirmedRecord(id) && this.order.acceptRecord(id, generation)) {
               this.markMissingById(id, raw);
             }
           }
@@ -7307,16 +7064,10 @@ export class FateClient<
         read.fields.isSubsetOf(candidate.fields) &&
         ids.every((id) => {
           const entityId = toEntityId(type, id);
-          if ((this.writeVersions.get(`record:${entityId}`) ?? 0) > candidate.generation) {
+          if (!this.order.allowsRecord(entityId, candidate.generation)) {
             return false;
           }
-          const versions = this.fieldWriteVersions.get(entityId);
-          return (
-            !versions ||
-            [...read.fields].every(
-              (field) => latestVersion(versions.get(field)) <= candidate.generation,
-            )
-          );
+          return this.order.allowsFields(entityId, candidate.generation, read.fields);
         })
       ) {
         const pending = this.scalarEntityReads.join(candidate, signal);
@@ -7347,7 +7098,7 @@ export class FateClient<
       }
     }
 
-    const pendingRead = { ...read, generation: ++this.writeGeneration, plan };
+    const pendingRead = { ...read, generation: this.order.next(), plan };
     const entityIds = ids.map((id) => toEntityId(type, id));
     return this.scalarEntityReads.run(
       pendingRead,
@@ -7413,7 +7164,7 @@ export class FateClient<
       );
     }
 
-    const generation = ++this.writeGeneration;
+    const generation = this.order.next();
     const { context, selection } = this.prepareRead(item.type, item.plan, signal);
     await this.trackPendingRequest(async () => {
       let record: unknown;
@@ -7435,9 +7186,8 @@ export class FateClient<
       const acceptRoot = () => {
         const previous = this.rootRequests.get(item.queryKey);
         return (
-          (!previous ||
-            (this.writeVersions.get(`invalidate:entity:${previous}`) ?? 0) <= generation) &&
-          this.acceptWrite(`root:${item.queryKey}`, generation)
+          (!previous || this.order.invalidatedAt(`entity:${previous}`) <= generation) &&
+          this.order.acceptRoot(item.queryKey, generation)
         );
       };
       if (!record || typeof record !== 'object') {
@@ -7463,7 +7213,7 @@ export class FateClient<
     if (!this.transport.fetchQuery) {
       throw new Error(`fate: transport does not support value queries for '${item.name}'.`);
     }
-    const generation = ++this.writeGeneration;
+    const generation = this.order.next();
     await this.trackPendingRequest(async () => {
       const { context, selection } = this.prepareRead(item.type, item.plan, signal, true);
       let value: unknown;
@@ -7482,7 +7232,7 @@ export class FateClient<
       }
       throwIfAborted(signal);
       this.assertPersistenceActive();
-      if (this.acceptWrite(`root:${item.queryKey}`, generation)) {
+      if (this.order.acceptRoot(item.queryKey, generation)) {
         this.rootValues.set(item.queryKey, value);
         this.restoredRoots.delete(`value:${item.queryKey}`);
       }
@@ -7500,7 +7250,7 @@ export class FateClient<
       );
     }
 
-    const generation = ++this.writeGeneration;
+    const generation = this.order.next();
     const { context, selection } = this.prepareRead(item.type, item.plan, signal);
     await this.trackPendingRequest(async () => {
       let connection: Awaited<ReturnType<NonNullable<Transport['fetchList']>>>;
@@ -7519,9 +7269,9 @@ export class FateClient<
       }
       throwIfAborted(signal);
       this.assertPersistenceActive();
-      const listKey = `list:${item.listKey}`;
+      const listKey = `list:${item.listKey}` as const;
       if (connection === null) {
-        const acceptList = this.acceptWrite(listKey, generation);
+        const acceptList = this.order.acceptList(listKey, generation);
         const previous = this.store.getListState(item.listKey);
         if (
           acceptList &&
@@ -7533,7 +7283,7 @@ export class FateClient<
         ) {
           this.markNullRoot(listKey);
           if (previous) {
-            this.withWriteGeneration(generation, () => this.store.restoreList(item.listKey));
+            this.order.apply(generation, () => this.store.restoreList(item.listKey));
           }
         }
         return;
@@ -7543,7 +7293,7 @@ export class FateClient<
       const ids: Array<EntityId> = [];
       this.withResponseWrite(generation, () =>
         this.store.update(() => {
-          const acceptList = this.acceptWrite(listKey, generation);
+          const acceptList = this.order.acceptList(listKey, generation);
           if (acceptList) {
             this.rootValues.delete(listKey);
           }
@@ -7820,17 +7570,16 @@ export class FateClient<
         }
         return true;
       });
-    const generation = this.applyingGeneration ?? ++this.writeGeneration;
+    const generation = this.order.local();
     if (
       deletion === undefined &&
       !this.store.isRecordingOptimistic &&
-      this.writeVersions.size > 0 &&
-      (this.writeVersions.get(`record:${entityId}`) ?? 0) > generation
+      !this.order.allowsRecord(entityId, generation)
     ) {
       return entityId;
     }
     const result: AnyRecord = {};
-    let projectionVersions: Map<string, FieldVersion> | undefined;
+    let projected = false;
     let replacedPaths: Set<string> | undefined;
     let rejectedPaths: Set<string> | undefined;
     let normalized = selections.get(select)?.get(type);
@@ -7895,24 +7644,19 @@ export class FateClient<
               return false;
             }
             if (!snapshot) {
-              return this.acceptFieldWrite(entityId, storageKey, generation);
+              return this.order.acceptField(entityId, storageKey, generation);
             }
             const previous = readOptimisticField(beforeSnapshot, storageKey);
             if (previous && previous.revision > snapshot.revision) {
               return false;
             }
-            this.acceptFieldWrite(entityId, storageKey, generation);
+            this.order.acceptField(entityId, storageKey, generation);
             return true;
           }
         : undefined;
     // Contended responses merge embedded projections at the paths they
     // actually return. Local edits and revisions still own the whole field.
-    const contended =
-      this.applyingGeneration === generation &&
-      this.uncontendedWriteGeneration !== generation &&
-      this.pendingNetworkRequests > 0 &&
-      !this.mutationWrite &&
-      !acceptReconciled;
+    const contended = this.order.contended(generation) && !this.mutationWrite && !acceptReconciled;
     for (const key of keys) {
       const field = normalizationField(fields, key, pathPrefix, config, plan);
       const {
@@ -7937,7 +7681,7 @@ export class FateClient<
         split ||
         (acceptReconciled
           ? acceptReconciled(storageKey)
-          : this.acceptFieldWrite(entityId, storageKey, generation));
+          : this.order.acceptField(entityId, storageKey, generation));
       if (isFieldFailure(value)) {
         this.hasFieldFailures = true;
         if (acceptField) {
@@ -8021,16 +7765,12 @@ export class FateClient<
         const listKey = (field.listKey ??= compileListKey(field.name, fieldArgs?.hash))(entityId);
         const previousList = this.store.getListState(listKey);
         const acceptList =
-          acceptField &&
-          (this.store.isRecordingOptimistic ||
-            ((this.writeVersions.get(`invalidate:list:${listKey}`) ?? 0) <= generation &&
-              (!previousList?.stale ||
-                (this.writeVersions.get(`list:${listKey}`) ?? 0) <= generation)));
+          acceptField && this.order.allowsNested(listKey, generation, previousList?.stale);
         const refreshStale =
           previousList?.stale &&
           !this.mutationWrite &&
           !this.store.isRecordingOptimistic &&
-          this.applyingGeneration !== undefined;
+          this.order.applying !== undefined;
         if (value === null) {
           if (
             acceptList &&
@@ -8248,11 +7988,11 @@ export class FateClient<
           const previousSize = writtenEmbeddedPaths;
           const acceptPath = split
             ? (path: string, mode: EmbeddedWrite, previous?: unknown) => {
-                if (!this.acceptFieldWrite(entityId, path, generation, mode)) {
+                if (!this.order.acceptField(entityId, path, generation, mode)) {
                   (rejectedPaths ??= new Set()).add(path);
                   const retained =
                     mode !== 'partial' &&
-                    this.keepNewerFields(
+                    this.order.keepNewerFields(
                       entityId,
                       path,
                       previous,
@@ -8265,7 +8005,7 @@ export class FateClient<
                   return retained;
                 }
                 if (mode === 'projected') {
-                  projectionVersions = this.fieldWriteVersions.get(entityId);
+                  projected = true;
                 }
                 if (acceptEmbeddedPath) {
                   return acceptEmbeddedPath(path, mode);
@@ -8304,7 +8044,7 @@ export class FateClient<
       if (
         acceptReconciled
           ? acceptReconciled(storageKey)
-          : this.acceptFieldWrite(entityId, storageKey, generation)
+          : this.order.acceptField(entityId, storageKey, generation)
       ) {
         const value = input ? input.get(record, key) : record[key];
         setRecordValue(
@@ -8346,8 +8086,8 @@ export class FateClient<
       if (Object.hasOwn(result, storageKey)) {
         // Arrays and nulls stop normalization before their selection leaves.
         // Record those exact paths so a later mask change can recover them.
-        if (storageKey !== storagePath && typeof projectionVersions?.get(storageKey) === 'object') {
-          projectionVersions.set(storagePath, generation);
+        if (projected && storageKey !== storagePath) {
+          this.order.project(entityId, storageKey, storagePath, generation);
         }
         selectedPaths.push(storagePath);
       } else if (
@@ -8360,9 +8100,9 @@ export class FateClient<
           if (!acceptReconciled(storageKey)) {
             continue;
           }
-        } else if (!this.acceptFieldWrite(entityId, storageKey, generation)) {
+        } else if (!this.order.acceptField(entityId, storageKey, generation)) {
           (rejectedPaths ??= new Set()).add(storageKey);
-          const retained = this.keepNewerFields(
+          const retained = this.order.keepNewerFields(
             entityId,
             storageKey,
             previous?.[storageKey],
@@ -8389,7 +8129,7 @@ export class FateClient<
     }
 
     if (contended && replacedPaths?.size) {
-      this.restoreEmbeddedCoverage(entityId, generation, replacedPaths, selectedPaths);
+      this.order.restoreEmbeddedCoverage(entityId, generation, replacedPaths, selectedPaths);
     }
 
     if (writtenPaths) {
@@ -8420,10 +8160,10 @@ export class FateClient<
       coverage = new CoverageSelection(selectedPaths);
       normalized.coverage.set(prefix, coverage);
     }
-    if (this.applyingGeneration === generation) {
+    if (this.order.applying === generation) {
       this.store.merge(entityId, result, coverage, replacedPaths, !this.mutationWrite);
     } else {
-      this.withWriteGeneration(generation, () =>
+      this.order.apply(generation, () =>
         this.store.merge(entityId, result, coverage, replacedPaths),
       );
     }

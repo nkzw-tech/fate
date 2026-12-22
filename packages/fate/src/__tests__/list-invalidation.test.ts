@@ -235,10 +235,10 @@ test('invalidation still fences a request whose transport has settled before its
   await client.mutations.add({ input: { title: 'Newer' }, invalidate: [posts] });
 
   older.resolve(page('older'));
-  for (let step = 0; step < 30 && client['pendingNetworkRequests']; step++) {
+  for (let step = 0; step < 30 && client['order'].networkPending; step++) {
     await Promise.resolve();
   }
-  expect(client['pendingNetworkRequests']).toBe(0);
+  expect(client['order'].networkPending).toBe(false);
   fetchList.mockResolvedValueOnce(page('newest'));
   expect((await client.request(active)).posts.items[0].node.id).toBe('newest');
   await pending;
