@@ -1,6 +1,7 @@
 import { withAliasSupport } from './alias-transport.ts';
 import { responseField, schemaField, typeCondition } from './alias.ts';
 import { getArgsAtPath, hashArgs } from './args.ts';
+import { outputRelation, relationType } from './embedded.ts';
 import type { FieldError } from './error-boundary.ts';
 import { readErrorResponse } from './error-response.ts';
 import { isFieldFailure, partialError, recoverMappedRecords } from './field-errors.ts';
@@ -496,7 +497,11 @@ const buildRecordSelection = ({
       !schema.outputs[currentType]?.id;
     const fields = new Set([
       ...currentTree.fields.keys(),
-      ...(embedded ? [] : needsConcreteIds ? ['__typename'] : ['id', '__typename']),
+      ...(embedded && (currentTree === tree || !possibleTypes.length)
+        ? []
+        : embedded || needsConcreteIds
+          ? ['__typename']
+          : ['id', '__typename']),
       ...getRefetchFields(config.refetch),
     ]);
     const lines: Array<string> = [];
@@ -687,21 +692,15 @@ class GraphQLInput implements NormalizationInput {
   }
 
   child(record: AnyRecord, key: string): GraphQLInput {
-    const type = typeof record.__typename === 'string' ? record.__typename : this.type;
+    const type =
+      typeCondition(key) ?? (typeof record.__typename === 'string' ? record.__typename : this.type);
     let byType = this.children.get(key);
     const cached = byType?.get(type);
     if (cached) {
       return cached;
     }
-    const descriptor = type ? this.types.get(type)?.fields?.[schemaField(key)] : undefined;
-    const childType =
-      descriptor && typeof descriptor === 'object'
-        ? 'type' in descriptor
-          ? descriptor.type
-          : 'embedded' in descriptor
-            ? descriptor.embedded
-            : descriptor.listOf
-        : undefined;
+    const descriptor = type ? outputRelation(this.types, type, schemaField(key)) : undefined;
+    const childType = relationType(descriptor);
     const shape =
       !descriptor || descriptor === 'scalar'
         ? 'scalar'
@@ -1652,19 +1651,26 @@ export function createGraphQLTransport<
   // for other native transports. Ordinary GraphQL operations keep native aliases.
   const liveTransport = withAliasSupport({ ...transport, supportsAliases: false });
   const subscribeConnection = transport.subscribeConnection;
-  return registerNormalizationTransport({
-    ...transport,
-    subscribeById: liveTransport.subscribeById,
-    subscribeConnection:
-      subscribeConnection &&
-      ((procedure, type, args, select, selectionArgs, handlers) =>
-        (isPolymorphic(type) ? subscribeConnection : liveTransport.subscribeConnection!)(
-          procedure,
-          type,
-          args,
-          select,
-          selectionArgs,
-          handlers,
-        )),
-  });
+  return registerNormalizationTransport(
+    {
+      ...transport,
+      subscribeById: liveTransport.subscribeById,
+      subscribeConnection:
+        subscribeConnection &&
+        ((procedure, type, args, select, selectionArgs, handlers) =>
+          (isPolymorphic(type) ? subscribeConnection : liveTransport.subscribeConnection!)(
+            procedure,
+            type,
+            args,
+            select,
+            selectionArgs,
+            handlers,
+          )),
+    },
+    schema && {
+      aliases: schema.fieldAliases,
+      mutationType: (key) => mutations?.[key as Extract<keyof Mutations, string>]?.type,
+      types,
+    },
+  );
 }

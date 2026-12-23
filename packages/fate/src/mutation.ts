@@ -624,8 +624,11 @@ export function prepareMutation(
       }
     };
     return {
-      commit: (_result: unknown) =>
+      commit: (result: unknown) =>
         finish(() => {
+          if (plan) {
+            client.writeMutationPayload(key, result, plan);
+          }
           client.removeMutationTargets(remove);
           client.invalidateMutationTargets(command);
         }),

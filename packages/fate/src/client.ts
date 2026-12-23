@@ -44,6 +44,13 @@ import {
   isDeferredSelection,
 } from './defer.ts';
 import {
+  embeddedEntity,
+  embeddedOwner,
+  embeddedRelation,
+  mapEmbeddedEntities,
+  type EmbeddedSchema,
+} from './embedded.ts';
+import {
   boundaryMode,
   isBoundary,
   type FieldError,
@@ -104,6 +111,7 @@ import {
 } from './mutation.ts';
 import { createNodeRef, getNodeRefId, isNodeRef } from './node-ref.ts';
 import {
+  embeddedSchema,
   normalizationInput,
   normalizationReadContext,
   type NormalizationInput,
@@ -683,7 +691,10 @@ const reuseNormalizedField = (value: unknown, previous: unknown): unknown => {
   return value;
 };
 
-const groupSelectionByPrefix = (select: ReadonlySet<string>): ReadonlyMap<string, Set<string>> => {
+const groupSelectionByPrefix = (
+  select: ReadonlySet<string>,
+  leaves = false,
+): ReadonlyMap<string, Set<string>> => {
   if (select.size === 0) {
     return new Map();
   }
@@ -693,6 +704,9 @@ const groupSelectionByPrefix = (select: ReadonlySet<string>): ReadonlyMap<string
   for (const path of select) {
     const separatorIndex = path.indexOf('.');
     if (separatorIndex === -1) {
+      if (leaves && !result.has(path)) {
+        result.set(path, new Set());
+      }
       continue;
     }
 
@@ -710,8 +724,6 @@ const groupSelectionByPrefix = (select: ReadonlySet<string>): ReadonlyMap<string
 
   return result;
 };
-
-const emptySelectionTree: SelectionTree = new Map();
 
 type NormalizationField = {
   args: ReturnType<SelectionPlan['args']['get']>;
@@ -747,7 +759,6 @@ const normalizationField = (
 type NormalizationSelection = {
   children: ReadonlyMap<string, Set<string>>;
   coverage: Map<string, CoverageSelection>;
-  embedded: Map<string, SelectionTree>;
   fields: Map<string, Record<string, NormalizationField>>;
   paths: ReadonlySet<string>;
   refetchPaths: ReadonlyArray<string>;
@@ -758,6 +769,7 @@ type NormalizationSelection = {
 };
 type NormalizationSelections = Map<ReadonlySet<string>, Map<string, NormalizationSelection>>;
 type NormalizationContext = {
+  embedded?: Map<ReadonlySet<string>, ReadonlyMap<string, Set<string>>>;
   optimisticMutationId?: string;
   selections: NormalizationSelections;
   windows: Map<
@@ -770,6 +782,15 @@ type NormalizationContext = {
     }
   >;
 };
+function embeddedSelection(context: NormalizationContext, select: ReadonlySet<string>) {
+  const cache = (context.embedded ??= new Map());
+  let fields = cache.get(select);
+  if (!fields) {
+    fields = groupSelectionByPrefix(select, true);
+    cache.set(select, fields);
+  }
+  return fields;
+}
 const createNormalizationContext = (optimisticMutationId?: string): NormalizationContext => ({
   optimisticMutationId,
   selections: new Map(),
@@ -1060,6 +1081,7 @@ export class FateClient<
   private readonly pendingReads = new Map<RequestDescriptor, number>();
   private readonly persistenceDisposal?: AbortController;
   private readonly persistenceRuntime?: PersistenceRuntime;
+  private embedded?: EmbeddedSchema | undefined;
   readonly store = new Store(
     (ids, lists) => {
       for (const id of ids) {
@@ -1137,6 +1159,7 @@ export class FateClient<
         change.kind === 'list' || change.referencesChanged,
       );
     },
+    () => this.embedded,
   );
   private readonly operationLifetime: OperationLifetime;
   private readonly hydrationLimits: HydrationLimits;
@@ -1223,6 +1246,7 @@ export class FateClient<
         throw new Error(`fate: No transport configured for '${type}'.`);
       },
     };
+    this.embedded = embeddedSchema(this.transport, this.types);
     if (!this.transport.supportsAliases) {
       this.aliases = withAliasSupport(
         this.transport,
@@ -1666,6 +1690,7 @@ export class FateClient<
       },
       types: [...this.types.values()],
     });
+    reader.embedded = this.embedded;
     reader.clientState.copyReadDefinitionsFrom(this.clientState);
     reader.refSource = this;
     reader.hydrate(state, { merge: 'replace' });
@@ -2486,6 +2511,15 @@ export class FateClient<
     }
   }
 
+  /** @internal Follow client field dependencies through schema-backed value objects. */
+  selectionField(type: string, field: string) {
+    const descriptor = this.types.get(type)?.fields?.[field];
+    if (descriptor && (descriptor === 'scalar' || !('embedded' in descriptor))) {
+      return descriptor;
+    }
+    return this.embedded && embeddedRelation(this.embedded, type, field);
+  }
+
   getTypeConfig(type: string): TypeConfig {
     const config = this.types.get(type);
     if (!config) {
@@ -2840,6 +2874,46 @@ export class FateClient<
       createNormalizationContext(mutationId),
       undefined,
       id,
+    );
+  }
+
+  /** @internal Commit selected entities without storing or altering the payload. */
+  writeMutationPayload(key: string, result: unknown, plan: SelectionPlan) {
+    const schema = this.embedded;
+    const type = schema?.mutationType(key);
+    if (!schema || !type || !result || this.isClientMutation(key)) {
+      return;
+    }
+    const context = createNormalizationContext();
+    const commit = (entity: string, child: unknown, path: string) => {
+      let select: ReadonlySet<string> = plan.paths;
+      for (const field of path.split('.')) {
+        select = embeddedSelection(context, select).get(field) ?? emptySet;
+      }
+      const write = (value: unknown) => {
+        if (isRecord(value) && !isFieldFailure(value)) {
+          this.writeEntity(
+            entity,
+            this.clientState.sanitize(entity, value),
+            select,
+            plan,
+            path,
+            undefined,
+            context,
+          );
+        }
+      };
+      if (Array.isArray(child)) {
+        for (const item of child) {
+          write(item);
+        }
+      } else {
+        write(child);
+      }
+      return child;
+    };
+    this.withMutationWrite(plan, () =>
+      this.store.batch(() => mapEmbeddedEntities(schema, type, result, commit, '')),
     );
   }
 
@@ -6265,6 +6339,67 @@ export class FateClient<
           return childrenCovered;
         }
       }
+      const schema = this.embedded;
+      if (
+        !last &&
+        schema &&
+        relation &&
+        relation !== 'scalar' &&
+        'embedded' in relation &&
+        !schema.aliases?.[type]?.[schemaField(field)]
+      ) {
+        // Resolve the relationship once per path, before iterating any arrays.
+        let owner = relation.embedded;
+        for (let i = index + 1; i < parts.length; i++) {
+          const descriptor = embeddedRelation(schema, owner, parts[i]);
+          if (!descriptor) {
+            break;
+          }
+          if ('embedded' in descriptor) {
+            owner = descriptor.embedded;
+            continue;
+          }
+          if (!embeddedEntity(descriptor)) {
+            break;
+          }
+          const follow = (current: unknown, j: number, at: string): boolean => {
+            if (Array.isArray(current)) {
+              let ok = true;
+              for (const child of current) {
+                if (!follow(child, j, at)) {
+                  if (!dependencies) {
+                    return false;
+                  }
+                  ok = false;
+                }
+              }
+              return ok;
+            }
+            if (current === null || isFieldFailure(current)) {
+              return true;
+            }
+            if (j > i) {
+              // Old snapshots with inline children must refetch this selection.
+              return (
+                isNodeRef(current) &&
+                (j === parts.length || covered(getNodeRefId(current), parts, j, at))
+              );
+            }
+            if (!isRecord(current)) {
+              return false;
+            }
+            if (
+              typeof current.__typename === 'string' &&
+              !fieldAppliesTo(parts[j], current.__typename)
+            ) {
+              return true;
+            }
+            const sub = at + '.' + parts[j];
+            return follow(current[getFieldKey(sub, plan)], j + 1, sub);
+          };
+          return follow(value, index + 1, path);
+        }
+      }
       return this.store.hasCoverage(
         id,
         last ? storageKey : getStoragePath(parts.slice(index).join('.'), plan, prefix),
@@ -7393,7 +7528,9 @@ export class FateClient<
   private normalizeEmbedded(
     value: unknown,
     previous: unknown,
-    selection: SelectionTree,
+    select: ReadonlySet<string>,
+    context: NormalizationContext,
+    relation: RelationDescriptor | undefined,
     plan: SelectionPlan | undefined,
     prefix: string,
     storagePrefix: string,
@@ -7407,7 +7544,9 @@ export class FateClient<
       return this.normalizeEmbedded(
         input.materialize(value),
         previous,
-        selection,
+        select,
+        context,
+        relation,
         plan,
         prefix,
         storagePrefix,
@@ -7421,7 +7560,38 @@ export class FateClient<
     if (isFieldFailure(value)) {
       this.hasFieldFailures = true;
     }
-    const leaf = selection.size === 0 || isFieldFailure(value);
+    const entity = embeddedEntity(relation);
+    const leaf = select.size === 0 || isFieldFailure(value);
+    if (entity && value && typeof value === 'object' && !isFieldFailure(value)) {
+      const write = (record: unknown, old: unknown) => {
+        if (!isRecord(record) || isFieldFailure(record) || isNodeRef(record)) {
+          return record;
+        }
+        const id = this.writeEntity(
+          entity,
+          record,
+          select,
+          plan,
+          prefix,
+          undefined,
+          context,
+          input,
+        );
+        if (!this.canReferenceEntity(id, record)) {
+          return null;
+        }
+        return isNodeRef(old) && getNodeRefId(old) === id ? old : createNodeRef(id);
+      };
+      const related = Array.isArray(value)
+        ? reuseNormalizedField(
+            value.map((item, i) => write(item, Array.isArray(previous) ? previous[i] : undefined)),
+            previous,
+          )
+        : write(value, previous);
+      // The link and the child fields have independent write ordering.
+      const accepted = acceptPath?.(storagePrefix, 'replace', previous) ?? true;
+      return accepted === true ? related : accepted || previous;
+    }
     if (acceptPath && (leaf || !isRecord(value))) {
       const accepted = acceptPath(storagePrefix, leaf ? 'replace' : 'projected', previous);
       if (accepted !== true) {
@@ -7448,7 +7618,9 @@ export class FateClient<
         this.normalizeEmbedded(
           item,
           existing?.[index],
-          selection,
+          select,
+          context,
+          relation,
           plan,
           prefix,
           storagePrefix,
@@ -7462,15 +7634,32 @@ export class FateClient<
     if (acceptPath && !acceptPath(storagePrefix, 'partial')) {
       return previous;
     }
-    const existing = isRecord(previous) && !isFieldFailure(previous) ? previous : undefined;
+    const schema = this.embedded;
+    const owner =
+      schema && relation && relation !== 'scalar' && 'embedded' in relation
+        ? embeddedOwner(schema, relation.embedded, value)
+        : undefined;
+    const existing =
+      isRecord(previous) &&
+      !isFieldFailure(previous) &&
+      (!owner ||
+        previous.__typename === undefined ||
+        value.__typename === undefined ||
+        previous.__typename === value.__typename)
+        ? previous
+        : undefined;
     if (!existing) {
       replacedPaths.add(storagePrefix);
     }
     const result: AnyRecord = preserveSiblings ? { ...existing } : {};
     const keys = input ? input.keys(value) : Object.keys(value);
     const returned = keys.length;
+    const selection = embeddedSelection(context, select);
     for (const key of selection.keys()) {
-      if (!(input ? input.has(value, key) : Object.hasOwn(value, key))) {
+      if (
+        (!owner || !plan?.hasTypeBranches || fieldAppliesTo(key, owner)) &&
+        !(input ? input.has(value, key) : Object.hasOwn(value, key))
+      ) {
         keys.push(key);
       }
     }
@@ -7479,22 +7668,27 @@ export class FateClient<
       const path = `${prefix}.${key}`;
       const storageKey = getFieldKey(path, plan);
       const hadField = !!existing && Object.hasOwn(existing, storageKey);
+      const entry = input
+        ? index < returned
+          ? input.get(value, key)
+          : undefined
+        : Object.hasOwn(value, key)
+          ? value[key]
+          : undefined;
       const normalized = this.normalizeEmbedded(
-        input
-          ? index < returned
-            ? input.get(value, key)
-            : undefined
-          : Object.hasOwn(value, key)
-            ? value[key]
-            : undefined,
+        entry,
         hadField ? existing[storageKey] : undefined,
-        selection.get(key) ?? emptySelectionTree,
+        selection.get(key) ?? emptySet,
+        context,
+        schema && owner && entry && typeof entry === 'object'
+          ? embeddedRelation(schema, owner, key)
+          : undefined,
         plan,
         path,
         `${storagePrefix}.${storageKey}`,
         replacedPaths,
         preserveSiblings,
-        input?.child(value, key),
+        input && entry && typeof entry === 'object' ? input.child(value, key) : undefined,
         acceptPath,
         hadField,
       );
@@ -7652,7 +7846,7 @@ export class FateClient<
         // Each child adds its own implicit locators when present in the response.
         children: groupSelectionByPrefix(select),
         coverage: new Map(),
-        embedded: new Map(),
+
         fields: new Map(),
         paths,
         refetchPaths: [...paths].filter((path) => !select.has(path) && !path.includes('.')),
@@ -8042,11 +8236,6 @@ export class FateClient<
         }
       } else {
         if (acceptField) {
-          let embedded = normalized.embedded.get(key);
-          if (!embedded) {
-            embedded = compileSelectionTree(selectionTree.get(key) ?? emptySet);
-            normalized.embedded.set(key, embedded);
-          }
           const previousSize = writtenEmbeddedPaths;
           const acceptPath = split
             ? (path: string, mode: EmbeddedWrite, previous?: unknown) => {
@@ -8081,7 +8270,9 @@ export class FateClient<
           const embeddedValue = this.normalizeEmbedded(
             value,
             this.store.read(entityId)?.[storageKey],
-            embedded,
+            selectionTree.get(key) ?? emptySet,
+            normalization,
+            this.embedded?.aliases?.[type]?.[field.name] ? undefined : relationDescriptor,
             plan,
             fieldPath,
             storageKey,

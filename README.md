@@ -3225,6 +3225,8 @@ You can check these arguments with `RefetchArguments<User, GraphQLFieldArguments
 
 ### Object IDs
 
+Let's say a post has a byline without an ID, but its author is a `User` with an ID. We can select `byline: { author: UserView }` in `PostView`. fate keeps the byline on the post and shares the author with other views. When the author changes their name, the byline updates too.
+
 The transport converts between fate entity IDs and GraphQL node IDs. By default, it sends IDs as `${type}-${id}` and strips that prefix from returned IDs. Override this if your schema uses Relay global IDs, raw database IDs, or another encoding:
 
 ```tsx
@@ -3381,6 +3383,19 @@ if (result) {
 Without a selection, entity results expose only identity fields. For React Actions, use [`.with()`](/docs/guide/actions.md#selecting-a-view-with-actions) to select additional fields.
 
 For mappings without a schema, use `graphqlMutation` from `@nkzw/fate` to declare mutation types manually.
+
+#### Reading a Post from a Mutation Payload
+
+What if `postLike` returns a `PostLikePayload` with a `post` field? Import `graphqlValueMutation` from `@nkzw/fate` and change the `'post.like'` mapping in `src/fate/graphql.ts` to `graphqlValueMutation({ field: 'postLike', type: 'PostLikePayload' })`. Regenerate the client and select the fields you want from the post.
+
+```tsx
+const { result } = await fate.mutations.post.like({
+  input: { id: post.id },
+  select: { post: { likes: true } },
+});
+```
+
+We can read the new count from `result?.post?.likes`. fate also updates any open `PostView` that displays the count for this post. The payload itself doesn't need an ID.
 
 ### Live Views
 

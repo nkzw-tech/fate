@@ -17,6 +17,7 @@ import {
   type MemoField,
   type MemoSelection,
 } from './data-view.ts';
+import { relationType } from './embedded.ts';
 import { isFieldFailure } from './field-errors.ts';
 import { getFieldKey } from './field-key.ts';
 import type { MutationOptions } from './mutation.ts';
@@ -26,13 +27,7 @@ import { isOptimisticFieldKey, optimisticSnapshotKey } from './optimistic-snapsh
 import { isDate, isRecord, setRecordValue } from './record.ts';
 import { parseEntityId, toEntityId } from './ref.ts';
 import type { SelectionPlan } from './selection.ts';
-import type {
-  SelectionArgs,
-  AnyRecord,
-  EntityId,
-  RelationDescriptor,
-  TypeConfig,
-} from './types.ts';
+import type { SelectionArgs, AnyRecord, EntityId, TypeConfig } from './types.ts';
 import {
   addViewCoverage,
   mergeViewCoverage,
@@ -71,15 +66,6 @@ export const recordPaths = (
   }
   return paths;
 };
-
-const relationType = (field?: RelationDescriptor) =>
-  !field || field === 'scalar'
-    ? undefined
-    : 'type' in field
-      ? field.type
-      : 'listOf' in field
-        ? field.listOf
-        : undefined;
 
 const isComputed = (field: unknown): field is MemoField<any, any, any, any> =>
   isRecord(field) && field.kind === 'computed';
@@ -421,7 +407,7 @@ export default class ClientState {
             let owner = current;
             const segments = dependency.path.split('.');
             for (const [index, segment] of segments.entries()) {
-              const descriptor = this.client.getTypeConfig(owner).fields?.[segment];
+              const descriptor = this.client.selectionField(owner, segment);
               if (descriptor && descriptor !== 'scalar') {
                 if (index === segments.length - 1) {
                   throw new Error(
@@ -460,7 +446,7 @@ export default class ClientState {
       if (remote && this.isLocalField(current, name)) {
         continue;
       }
-      const child = relationType(this.client.getTypeConfig(current).fields?.[name]);
+      const child = relationType(this.client.selectionField(current, name));
       if (tail.length && child) {
         const nested = this.expand(
           child,
@@ -538,7 +524,7 @@ export default class ClientState {
         if (this.isLocalField(current, name)) {
           continue paths;
         }
-        const child = relationType(this.client.getTypeConfig(current).fields?.[name]);
+        const child = relationType(this.client.selectionField(current, name));
         if (!child) {
           break;
         }
@@ -572,7 +558,7 @@ export default class ClientState {
       if (this.isLocalField(type, name) && name !== 'id' && name !== '__typename') {
         continue;
       }
-      const child = relationType(this.client.getTypeConfig(type).fields?.[name]);
+      const child = relationType(this.client.selectionField(type, name));
       result[key] = child
         ? Array.isArray(entry)
           ? entry.map((item) => this.sanitize(child, item))

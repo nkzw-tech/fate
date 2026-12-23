@@ -1,4 +1,5 @@
-import type { AnyRecord } from './types.ts';
+import type { EmbeddedSchema } from './embedded.ts';
+import type { AnyRecord, TypeConfig } from './types.ts';
 
 export type NormalizationInput = {
   child(record: AnyRecord, key: string): NormalizationInput;
@@ -22,11 +23,19 @@ export const withNormalizationInput = <T>(value: T, input: NormalizationInput): 
   return value;
 };
 
-const transports = new WeakSet<object>();
+type TransportSchema = Omit<EmbeddedSchema, 'entities'>;
+const transports = new WeakMap<object, TransportSchema | undefined>();
+export function embeddedSchema(transport: object, entities: ReadonlyMap<string, TypeConfig>) {
+  const schema = transports.get(transport);
+  return schema && { ...schema, entities };
+}
 const contexts = new WeakSet<object>();
 
-export const registerNormalizationTransport = <T extends object>(transport: T): T => {
-  transports.add(transport);
+export const registerNormalizationTransport = <T extends object>(
+  transport: T,
+  schema?: TransportSchema,
+): T => {
+  transports.set(transport, schema);
   return transport;
 };
 

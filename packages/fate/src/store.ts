@@ -1,4 +1,5 @@
 import ViewDataCache from './cache.ts';
+import { embeddedRelation, mapEmbeddedEntities, type EmbeddedSchema } from './embedded.ts';
 import { argumentFieldKey } from './field-key.ts';
 import { keyPart } from './key.ts';
 import type { ListWindow } from './list.ts';
@@ -32,6 +33,7 @@ import {
   restoreField,
 } from './optimistic-snapshot.ts';
 import { isDate } from './record.ts';
+import { parseEntityId } from './ref.ts';
 import {
   addIndexValue,
   appendIndexValue,
@@ -548,6 +550,20 @@ export function withoutListMembers(list: List, targetIds: EntityId | ReadonlySet
   };
 }
 
+function collectReferences(ids: IndexedValues | undefined, value: unknown) {
+  if (isNodeRef(value)) {
+    return appendIndexValue(ids, getNodeRefId(value));
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (isNodeRef(item)) {
+        ids = appendIndexValue(ids, getNodeRefId(item));
+      }
+    }
+  }
+  return ids;
+}
+
 export function withoutReferences(value: unknown, targetIds: ReadonlySet<EntityId>) {
   if (Array.isArray(value)) {
     const filtered = value.filter(
@@ -601,6 +617,7 @@ export class Store {
   constructor(
     private readonly onRebase?: (ids: ReadonlySet<EntityId>, lists: ReadonlySet<string>) => void,
     private readonly onChange?: (change: PublishedChange, owner?: ListKeyParts | null) => void,
+    private readonly embedded?: () => EmbeddedSchema | undefined,
   ) {}
 
   private transactionSnapshots: Snapshots | undefined;
@@ -1186,7 +1203,7 @@ export class Store {
     for (const [owner, { record }] of this.optimisticBase.records) {
       for (const [field, value] of Object.entries(record ?? {})) {
         if (include(owner, field)) {
-          const refs = this.getRecordFieldReferences(value);
+          const refs = this.getRecordFieldReferences(owner, field, value);
           if (typeof refs === 'string' ? refs === target : refs?.has(target)) {
             return true;
           }
@@ -1499,7 +1516,7 @@ export class Store {
         !areMasksEqual(visibleCoverage.get(id), this.coverage.get(id))
       ) {
         changedRecordIds.add(id);
-        if (this.recordReferencesChanged(visibleRecords.get(id), this.records.get(id))) {
+        if (this.recordReferencesChanged(id, visibleRecords.get(id), this.records.get(id))) {
           changedRecordReferences.add(id);
         }
       }
@@ -1530,7 +1547,7 @@ export class Store {
         ) {
           continue;
         }
-        const referencesChanged = this.recordReferencesChanged(previousRecords.get(id), record);
+        const referencesChanged = this.recordReferencesChanged(id, previousRecords.get(id), record);
         if (changedRecordIds.has(id)) {
           if (referencesChanged) {
             changedRecordReferences.add(id);
@@ -1789,7 +1806,12 @@ export class Store {
       }
 
       const nextRecord = { ...previous, ...partial };
-      const referencesChanged = this.recordReferencesChanged(previous, nextRecord, changedPaths);
+      const referencesChanged = this.recordReferencesChanged(
+        id,
+        previous,
+        nextRecord,
+        changedPaths,
+      );
       this.records.set(id, nextRecord);
       this.updateRecordReferenceIndexes(id, previous, nextRecord, changedPaths);
       return { patchPaths, paths: changedPaths, referencesChanged };
@@ -2470,7 +2492,10 @@ export class Store {
         const paths = new Set<string>();
 
         for (const key of fields) {
-          const value = withoutReferences(record[key], targetIds);
+          const value = withoutReferences(
+            this.mapNested(id, key, record[key], (_, child) => withoutReferences(child, targetIds)),
+            targetIds,
+          );
           if (!Object.is(value, record[key])) {
             updated = true;
             paths.add(key);
@@ -2575,20 +2600,42 @@ export class Store {
     return ids;
   }
 
-  private getRecordFieldReferences(value: unknown): IndexedValues | undefined {
-    if (Array.isArray(value)) {
-      let ids: IndexedValues | undefined;
-      for (const item of value) {
-        if (isNodeRef(item)) {
-          ids = appendIndexValue(ids, getNodeRefId(item));
-        }
-      }
-      return ids;
+  private mapNested(
+    id: EntityId,
+    field: string,
+    value: unknown,
+    visit: (type: string, value: unknown) => unknown,
+  ) {
+    const schema = this.embedded?.();
+    if (!schema) {
+      return value;
     }
-    return isNodeRef(value) ? getNodeRefId(value) : undefined;
+    const relation = embeddedRelation(schema, parseEntityId(id).type, field.split('(', 1)[0]);
+    return relation && 'embedded' in relation
+      ? mapEmbeddedEntities(schema, relation.embedded, value, visit)
+      : value;
+  }
+
+  private getRecordFieldReferences(
+    id: EntityId,
+    field: string,
+    value: unknown,
+  ): IndexedValues | undefined {
+    if (!value || typeof value !== 'object') {
+      return;
+    }
+    let ids = collectReferences(undefined, value);
+    if (ids === undefined && this.embedded?.()) {
+      this.mapNested(id, field, value, (_, child) => {
+        ids = collectReferences(ids, child);
+        return child;
+      });
+    }
+    return ids;
   }
 
   private recordReferencesChanged(
+    id: EntityId,
     previous: AnyRecord | undefined,
     next: AnyRecord | undefined,
     fields: Iterable<string> = new Set([
@@ -2600,8 +2647,8 @@ export class Store {
       if (previous?.[field] === next?.[field]) {
         continue;
       }
-      const before = this.getRecordFieldReferences(previous?.[field]);
-      const after = this.getRecordFieldReferences(next?.[field]);
+      const before = this.getRecordFieldReferences(id, field, previous?.[field]);
+      const after = this.getRecordFieldReferences(id, field, next?.[field]);
       if (before === after) {
         continue;
       }
@@ -2623,7 +2670,7 @@ export class Store {
   }
 
   private addRecordFieldReferenceIndex(id: EntityId, field: string, value: unknown) {
-    const targets = this.getRecordFieldReferences(value);
+    const targets = this.getRecordFieldReferences(id, field, value);
     if (targets === undefined) {
       return;
     }
