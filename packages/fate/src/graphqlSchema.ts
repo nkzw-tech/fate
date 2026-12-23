@@ -71,9 +71,20 @@ export const isGraphQLEntity = (schema: GraphQLArgumentSchema | undefined, type:
   return Boolean(possible?.length && possible.every((name) => schema?.outputs?.[name]?.id));
 };
 
-/** Infer relation storage shapes from GraphQL output types. */
 const baseGraphQLType = (type: string) => type.replaceAll(/[![\]]/g, '');
 
+/** Only connections with identifiable nodes can use fate's normalized lists. */
+export const graphQLConnectionNode = (schema: GraphQLArgumentSchema | undefined, type: string) => {
+  const fields = schema?.outputs?.[type];
+  if (!fields?.edges || !fields.pageInfo) {
+    return undefined;
+  }
+  const node = schema?.outputs?.[baseGraphQLType(fields.edges)]?.node;
+  const name = node && baseGraphQLType(node);
+  return name && isGraphQLEntity(schema, name) ? name : undefined;
+};
+
+/** Infer relation storage shapes from GraphQL output types. */
 export const graphQLOutputRelations = (
   schema: GraphQLArgumentSchema | undefined,
 ): Array<{
@@ -92,13 +103,10 @@ export const graphQLOutputRelations = (
       if (!outputs[childType]) {
         continue;
       }
-      if (outputs[childType].edges && outputs[childType].pageInfo) {
-        const edgeType = baseGraphQLType(outputs[childType].edges);
-        const nodeType = outputs[edgeType]?.node;
-        if (nodeType && isGraphQLEntity(schema, baseGraphQLType(nodeType))) {
-          fields[field] = { listOf: baseGraphQLType(nodeType) };
-          continue;
-        }
+      const node = graphQLConnectionNode(schema, childType);
+      if (node) {
+        fields[field] = { listOf: node };
+        continue;
       }
       const array = outputType.replaceAll('!', '').startsWith('[');
       const possibleTypes = schema?.unions?.[childType] ?? schema?.possibleTypes?.[childType];

@@ -526,57 +526,49 @@ test('normalizes interface relations and arrays under their concrete GraphQL typ
   expect(client.store.read('Node:2')).toBeUndefined();
 });
 
-test('keeps connections whose nodes are not entities embedded', () => {
+test('reads connections without node identity as embedded GraphQL fields', async () => {
   const schema = buildSchema(`
-    type Query { user: User! }
-    type User { id: ID!, name: String!, posts: [Post!]! }
-    type Post { id: ID!, title: String!, changes(first: Int, after: String): ChangeConnection! }
+    type Query { post: Post! }
+    type Post { id: ID!, title: String!, changes(first: Int): ChangeConnection! }
     type ChangeConnection { edges: [ChangeEdge!]!, pageInfo: PageInfo! }
     type ChangeEdge { cursor: String!, node: Change! }
-    type Change { field: String!, changedAt: String! }
-    type PageInfo { endCursor: String, hasNextPage: Boolean!, hasPreviousPage: Boolean!, startCursor: String }
-  `);
-  const metadata = createGraphQLArgumentSchema(schema);
-  const types = graphQLOutputRelations(metadata);
-  const post = types.find((entry) => entry.type === 'Post');
-  expect(post?.fields.changes).toEqual({ embedded: 'ChangeConnection' });
-});
-
-test('creates a client when an unselected connection has nodes without an id', async () => {
-  const schema = buildSchema(`
-    type Query { user: User! }
-    type User { id: ID!, name: String!, posts: [Post!]! }
-    type Post { id: ID!, title: String!, changes(first: Int, after: String): ChangeConnection! }
-    type ChangeConnection { edges: [ChangeEdge!]!, pageInfo: PageInfo! }
-    type ChangeEdge { cursor: String!, node: Change! }
-    type Change { field: String!, changedAt: String! }
-    type PageInfo { endCursor: String, hasNextPage: Boolean!, hasPreviousPage: Boolean!, startCursor: String }
+    type Change { field: String! }
+    type PageInfo { hasNextPage: Boolean! }
   `);
   const metadata = createGraphQLArgumentSchema(schema);
   const types = graphQLOutputRelations(metadata).filter(({ type }) =>
     isGraphQLEntity(metadata, type),
   );
-  const fetch = vi.fn(async () =>
-    jsonResponse({ data: { f1: { __typename: 'User', id: 'User-1', name: 'Ada' } } }),
-  );
+  const changes = { edges: [{ node: { field: 'title' } }] };
   const client = createClient({
-    roots: { user: clientRoot('User') },
+    roots: { post: clientRoot('Post') },
     transport: createGraphQLTransport({
-      fetch,
+      fetch: async (_url, init) => {
+        const { query, variables } = JSON.parse(String(init?.body));
+        return jsonResponse(
+          await graphql({
+            rootValue: { post: { changes, id: 'Post-1', title: 'Hello' } },
+            schema,
+            source: query,
+            variableValues: variables,
+          }),
+        );
+      },
       live: false,
-      roots: { user: { type: 'User' } },
+      roots: { post: { type: 'Post' } },
       schema: metadata,
       types,
       url: '/graphql',
     }),
     types,
   });
-  const UserView = view<{ __typename: 'User'; id: string; name: string }>()({
-    id: true,
-    name: true,
-  });
-  const { user } = await client.request({ user: { view: UserView } });
-  expect((await client.readView(UserView, user)).data).toMatchObject({ name: 'Ada' });
+  const postView = view<{ __typename: 'Post'; changes: typeof changes; title: string }>();
+  const Title = postView({ title: true });
+  const History = postView({ changes: { args: { first: 1 }, edges: { node: { field: true } } } });
+  const { post } = await client.request({ post: { view: Title } });
+  expect((await client.readView(Title, post)).data.title).toBe('Hello');
+  const { post: updated } = await client.request({ post: { view: History } });
+  expect((await client.readView(History, updated)).data.changes).toEqual(changes);
 });
 
 test('requests mixed GraphQL connection results with masked concrete views', async () => {

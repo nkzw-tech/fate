@@ -1,6 +1,10 @@
 import { createRequire } from 'node:module';
 import type { GraphQLInterfaceType, GraphQLSchema } from 'graphql';
-import type { GraphQLArgumentSchema, GraphQLArguments } from '../graphqlSchema.ts';
+import {
+  graphQLConnectionNode,
+  type GraphQLArgumentSchema,
+  type GraphQLArguments,
+} from '../graphqlSchema.ts';
 import type { ClientSourceOptions } from './client.ts';
 
 const require = createRequire(import.meta.url);
@@ -168,14 +172,6 @@ ${Object.entries(schema.fields)
 };
 `;
 
-const baseType = (type: string) => type.replaceAll(/[![\]]/g, '');
-
-const connectionNode = (name: string, schema: GraphQLArgumentSchema) => {
-  const fields = schema.outputs?.[name];
-  const edge = fields?.edges && fields.pageInfo && schema.outputs?.[baseType(fields.edges)];
-  return edge && edge.node ? baseType(edge.node) : undefined;
-};
-
 /** Generates schema contracts independently of the application's mapping module. */
 export const createGraphQLSchemaSource = (
   source: string | GraphQLSchema | GraphQLArgumentSchema,
@@ -194,7 +190,7 @@ export const createGraphQLSchemaSource = (
   const outputType = (type: string, map: string): string => {
     const nonNull = type.endsWith('!');
     const name = nonNull ? type.slice(0, -1) : type;
-    const node = map !== 'GraphQLTypes' && connectionNode(name, schema);
+    const node = map !== 'GraphQLTypes' && graphQLConnectionNode(schema, name);
     const value = name.startsWith('[')
       ? `Array<${outputType(name.slice(1, -1), map)}>`
       : node
