@@ -120,7 +120,7 @@ test('GraphQL handles a failed field once, keeps its sibling and recovers after 
   expect((await client.readView(Nullable, other.viewer!)).data.bio).toBe(null);
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(onFieldError).toHaveBeenCalledExactlyOnceWith(errors[0]);
-  respond({ data: { f2: user } });
+  respond({ data: { f1: user } });
   await client.request({ viewer: { view: Result } }, { mode: 'network-only' });
   expect((await client.readView(Result, viewer!)).data.bio).toEqual({ ok: true, value: null });
 });
@@ -171,7 +171,7 @@ test.each([
     await expect(client.request(strict)).rejects.toThrow('Unavailable');
     expect(onFieldError).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledTimes(1);
-    respond({ data: { f2: { ...user, bio: 'ok' } } });
+    respond({ data: { f1: { ...user, bio: 'ok' } } });
     await client.request(tolerant, { mode: 'network-only' });
     const { viewer } = await client.requestForRender(strict);
     expect((await client.readView(Strict, viewer!)).data.bio).toBe('ok');
@@ -614,7 +614,7 @@ test('strict value observers report cached field failures and recover on a succe
   const fetch = vi
     .fn<typeof globalThis.fetch>()
     .mockResolvedValueOnce(Response.json({ data: { f1: { bio: null } }, errors: [failure] }))
-    .mockResolvedValueOnce(Response.json({ data: { f2: { bio: 'ok' } } }));
+    .mockResolvedValueOnce(Response.json({ data: { f1: { bio: 'ok' } } }));
   const client = createClient({
     roots: { profile: clientValueRoot<{ bio: string }>() },
     transport: createGraphQLTransport({
@@ -899,9 +899,9 @@ test.each(['cache-first', 'network-only', 'stale-while-revalidate'] as const)(
     await shared;
     expect(client.requestForRender(strict, { mode })).toBe(first);
 
-    respond({ data: { f2: { ...user, bio: 'restored' } } });
+    respond({ data: { f1: { ...user, bio: 'restored' } } });
     await client.request(bounded, { mode: 'network-only' });
-    respond({ data: { f3: { ...user, bio: 'fresh' } } });
+    respond({ data: { f1: { ...user, bio: 'fresh' } } });
     const { promise } = client.prepareRequestForRender(strict, { mode });
     const { viewer } = await promise;
     await promise.revalidation;
@@ -915,7 +915,7 @@ test.each(['cache-first', 'network-only', 'stale-while-revalidate'] as const)(
 test('a strict stale-while-revalidate reader rejects a failed shared refresh', async () => {
   const { client, respond } = setup({ data: { f1: { ...user, bio: 'previous' } } });
   await client.request({ viewer: { view: Strict } });
-  respond({ data: { f2: user }, errors: [{ ...failure, path: ['f2', 'bio'] }] });
+  respond({ data: { f1: user }, errors: [failure] });
   const strict = client.prepareRequestForRender(
     { viewer: { view: Strict } },
     { mode: 'stale-while-revalidate' },
@@ -929,7 +929,7 @@ test('a strict stale-while-revalidate reader rejects a failed shared refresh', a
 test('a strict request waits for fresh data when its stale field failed', async () => {
   const { client, respond } = setup();
   await client.request({ viewer: { view: Result } });
-  respond({ data: { f2: { ...user, bio: 'restored' } } });
+  respond({ data: { f1: { ...user, bio: 'restored' } } });
   const { viewer } = await client.request(
     { viewer: { view: Strict } },
     { mode: 'stale-while-revalidate' },
@@ -1047,7 +1047,7 @@ test('stale computed requests wait for a failed dependency to recover', async ()
   client.registerClientSchema(local);
   await client.request({ viewer: { view: Result } });
   const Label = view<User & { label: string }>()({ label: true });
-  respond({ data: { f2: { ...user, bio: 'restored' } } });
+  respond({ data: { f1: { ...user, bio: 'restored' } } });
   const { viewer } = await client.request(
     { viewer: { view: Label } },
     { mode: 'stale-while-revalidate' },
@@ -1073,7 +1073,7 @@ test('a failed refresh cannot resurrect an older field from persistent storage',
   try {
     await first.client.request(request, { persist });
     await first.client.persistence!.flush();
-    first.respond({ data: { f2: user }, errors: [{ ...failure, path: ['f2', 'bio'] }] });
+    first.respond({ data: { f1: user }, errors: [failure] });
     await first.client.request(request, { mode: 'network-only', persist });
     await first.client.persistence!.flush();
   } finally {
@@ -1139,9 +1139,9 @@ test('a recent timestamp cannot hide a field failure written by another request'
   const request = { viewer: { view: Strict } };
   const options = { mode: { staleAfter: 60_000 } };
   await client.request(request, options);
-  respond({ data: { f2: user }, errors: [{ ...failure, path: ['f2', 'bio'] }] });
+  respond({ data: { f1: user }, errors: [failure] });
   await client.request({ viewer: { view: Result } }, { mode: 'network-only' });
-  respond({ data: { f3: { ...user, bio: 'restored' } } });
+  respond({ data: { f1: { ...user, bio: 'restored' } } });
   const { viewer } = await client.request(request, options);
   expect((await client.readView(Strict, viewer!)).data.bio).toBe('restored');
   expect(fetch).toHaveBeenCalledTimes(3);

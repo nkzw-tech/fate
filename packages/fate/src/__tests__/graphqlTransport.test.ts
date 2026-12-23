@@ -1408,6 +1408,18 @@ const createArgumentTransport = () => {
   return { fetch, maps, transport, update };
 };
 
+test('reuses query and mutation documents across batches with different variables', async () => {
+  const { fetch, transport } = createArgumentTransport();
+  const read = (biome: string) => transport.fetchQuery!('map', new Set(['name']), { biome });
+  const edit = (biome: string) => transport.mutate!('edit', { biome }, new Set(['name']));
+
+  await Promise.all([read('Grassland'), edit('Desert'), read('Desert'), edit('Grassland')]);
+  const results = await Promise.all([read('Desert'), read('Grassland')]);
+  expect(results).toMatchObject([{ name: 'Desert' }, { name: 'Grassland' }]);
+  const queries = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).query);
+  expect(queries).toEqual([queries[0], queries[1], queries[1], queries[0]]);
+});
+
 test('batches independent variables and preserves input defaults and explicit nulls', async () => {
   const { fetch, maps, transport } = createArgumentTransport();
   const [list, map] = await Promise.all([

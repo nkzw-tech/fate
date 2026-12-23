@@ -577,7 +577,7 @@ test.each(['react-fate', 'vue-fate'] as const)(
           const mutation = JSON.parse(init.body as string).query.startsWith('mutation');
           return new Response(
             JSON.stringify({
-              data: { [mutation ? 'f2' : 'f1']: mutation ? false : { amount: 7 } },
+              data: { f1: mutation ? false : { amount: 7 } },
             }),
           );
         },

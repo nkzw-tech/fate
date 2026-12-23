@@ -932,10 +932,10 @@ export function createGraphQLTransport<
       validateGraphQLQueryRefetch(config.type, config.refetch, roots, schema);
     }
   }
-  let nextId = 0;
-  let nextVariableId = 0;
-  const operationArguments = (durable = false) => {
-    let nextDurableVariableId = 0;
+  let nextQueryId = 0;
+  let nextQueryVariableId = 0;
+  const operationArguments = (kind: PendingOperation['kind'] = 'query') => {
+    let nextMutationVariableId = 0;
     const variables: NonNullable<PendingOperation['variables']> = {};
     const argumentsForField: ArgumentsForField = (type, field, args) => {
       if (!schema) {
@@ -947,7 +947,7 @@ export function createGraphQLTransport<
       }
       const values = validateGraphQLArguments(schema, definitions, args, `${type}.${field}`);
       const entries = Object.entries(values).map(([key, value]) => {
-        const name = `v${durable ? ++nextDurableVariableId : ++nextVariableId}`;
+        const name = `v${kind === 'mutation' ? ++nextMutationVariableId : ++nextQueryVariableId}`;
         variables[name] = { type: definitions[key].type, value };
         return `${key}: $${name}`;
       });
@@ -965,7 +965,12 @@ export function createGraphQLTransport<
       new Promise<unknown>((resolve, reject) => {
         pending.push({
           ...operation,
-          alias: operation.identity ? durableMutationAlias : `f${++nextId}`,
+          alias:
+            operation.kind === 'query'
+              ? `f${++nextQueryId}`
+              : operation.identity
+                ? durableMutationAlias
+                : 'f1',
           reject,
           resolve,
         });
@@ -1137,6 +1142,9 @@ export function createGraphQLTransport<
     scheduled = false;
     const batch = pending;
     pending = [];
+    // Names belong to one GraphQL document so servers can reuse parsed queries.
+    nextQueryId = 0;
+    nextQueryVariableId = 0;
 
     await Promise.all([
       execute(batch.filter((operation) => operation.kind === 'query')),
@@ -1164,7 +1172,7 @@ export function createGraphQLTransport<
       throw new Error(`fate(graphql): Missing mutation mapping for '${name}'.`);
     }
 
-    const { argumentsForField, variables } = operationArguments(Boolean(identity));
+    const { argumentsForField, variables } = operationArguments('mutation');
     const field = assertIdentifier(mutation.field, 'mutation');
     const tree = buildSelectionTree(select);
     const args =

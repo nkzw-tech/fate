@@ -202,7 +202,7 @@ test('a refetch recovers from a cached field failure on a strict entity request'
     )
     .mockResolvedValueOnce(
       Response.json({
-        data: { f2: { __typename: 'User', bio: 'Available', id: '1' } },
+        data: { f1: { __typename: 'User', bio: 'Available', id: '1' } },
       }),
     );
   const client = createClient({
