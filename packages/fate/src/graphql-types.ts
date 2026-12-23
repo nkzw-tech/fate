@@ -23,7 +23,7 @@ export declare const MutationSelectionBrand: unique symbol;
 
 /** Marks a schema output whose result depends on the requested selection. */
 export type SelectedMutationResult<T, Objects extends boolean = true> = {
-  readonly [SelectedResultKind]: [T, Objects];
+  readonly [SelectedResultKind]: { readonly objects: Objects; readonly result: T };
 };
 export type GraphQLSelectedResult<T> = SelectedMutationResult<T, false>;
 

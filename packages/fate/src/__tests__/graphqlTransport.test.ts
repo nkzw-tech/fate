@@ -5,6 +5,7 @@ import { clientSchema, type EntityOf } from '../client-schema.ts';
 import { createClient } from '../client.ts';
 import { createGraphQLArgumentSchema } from '../codegen/graphql.ts';
 import { memo, dataView, field } from '../data-view.ts';
+import type { GraphQLSelectedResult } from '../graphql-types.ts';
 import { graphQLOutputRelations, isGraphQLEntity } from '../graphqlSchema.ts';
 import { createGraphQLTransport, graphqlValueRoot } from '../graphqlTransport.ts';
 import { mutation, valueMutation } from '../mutation.ts';
@@ -335,11 +336,22 @@ test('fetches and caches ID-less object query roots with nested selections', asy
   });
   const roots = {
     prices: clientValueRoot<
-      { amount: number; currency: string; details: { label: string } },
+      GraphQLSelectedResult<{
+        __typename: 'Price';
+        amount: number;
+        currency: string;
+        details: { __typename: 'PriceDetails'; label: string };
+      }>,
       { locale: string }
     >(),
   };
-  const client = createClient({ roots, transport, types: [] });
+  const create = () =>
+    createClient<[typeof roots, Record<never, never>]>({
+      roots,
+      transport,
+      types: [],
+    }).registerClientSchema(clientSchema({}));
+  const client = create();
   const request = {
     prices: {
       args: { locale: 'en' },
@@ -347,7 +359,9 @@ test('fetches and caches ID-less object query roots with nested selections', asy
     },
   } as const;
 
-  await expect(client.request(request)).resolves.toEqual({
+  const result = await client.request(request);
+  expectTypeOf(result.prices.details.label).toEqualTypeOf<string>();
+  expect(result).toEqual({
     prices: {
       amount: 42,
       currency: 'USD',
@@ -359,7 +373,7 @@ test('fetches and caches ID-less object query roots with nested selections', asy
   const query = getRequestBody(fetch).query;
   expect(validate(schema, parse(query))).toEqual([]);
   expect(query).toContain('details { label }');
-  const restored = createClient({ roots, transport, types: [] });
+  const restored = create();
   restored.hydrate(client.dehydrate());
   await expect(restored.request(request)).resolves.toEqual({
     prices: {
