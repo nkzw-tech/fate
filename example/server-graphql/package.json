@@ -41,7 +41,7 @@
     "@types/node": "^26.6.12",
     "dotenv": "^18.0.10",
     "eslint-plugin-perfectionist": "^5.14.0",
-    "glob": "^15.0.9",
+    "glob": "^15.0.10",
     "nodemon": "^3.1.14",
     "oxlint": "^1.99.0",
     "prisma": "^7.10.1",

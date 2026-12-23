@@ -70,11 +70,11 @@ minimumReleaseAgeExclude:
   - '@tsrs/win32-arm64@7.1.0'
   - '@tsrs/win32-x64@7.1.0'
   - better-auth@1.7.31
-  - glob@15.0.9
-  - minimatch@11.0.19
+  - glob@15.0.10
+  - minimatch@11.0.19 || 11.0.22
   - tsrs@7.1.0
   - '@electric-sql/pglite@0.6.4'
-  - '@lucide/vue@1.95.0'
+  - '@lucide/vue@1.96.0'
   - '@oxc-minify/binding-android-arm-eabi@0.164.0'
   - '@oxc-minify/binding-android-arm64@0.164.0'
   - '@oxc-minify/binding-darwin-arm64@0.164.0'
@@ -134,8 +134,10 @@ minimumReleaseAgeExclude:
   - '@oxlint/binding-win32-x64-msvc@1.99.0'
   - '@vitejs/plugin-react@6.4.0'
   - hono@5.0.5
-  - lucide-react@1.95.0
+  - lucide-react@1.96.0
   - miniflare@5.20261217.1
   - oxc-minify@0.164.0
   - oxc-transform-react@0.164.0
   - oxlint@1.99.0
+  - '@isaacs/nonrecursive-glob-match@1.1.10'
+  - path-scurry@4.1.5
