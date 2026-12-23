@@ -63,8 +63,8 @@ jobs:
       - name: Install dependencies
         run: vp install
 
-      - name: Install browser
-        run: vp exec playwright install --with-deps chromium
+      - name: Install Chromium Headless Shell
+        run: vp exec playwright install --only-shell chromium
 
       - name: Test ${{ matrix.template }} template (${{ matrix.framework }})
         run: scripts/test-fate-template.sh ${{ matrix.template }} ${{ matrix.framework }}
