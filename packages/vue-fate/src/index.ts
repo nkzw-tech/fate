@@ -42,6 +42,7 @@ export {
   type GraphQLMutationInput,
   type GraphQLMutationMap,
   type GraphQLMutationOutput,
+  type GraphQLPage,
   type GraphQLSelectedResult,
   type SelectedMutationResult,
   type GraphQLRootInput,

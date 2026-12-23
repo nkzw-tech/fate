@@ -144,6 +144,23 @@ export const graphQLArgumentsType = (
   return fields.length ? `{ ${fields.join(' ')} }` : 'Record<string, never>';
 };
 
+export const embeddedOutputType = (type: string, map: string) =>
+  `${map}[${JSON.stringify(type.replace(/!$/, ''))}]${type.endsWith('!') ? '' : ' | null'}`;
+
+const withFieldAliases = <T>(
+  fields: Readonly<Record<string, T>>,
+  aliases?: Readonly<Record<string, string>>,
+) => {
+  if (!aliases) {
+    return fields;
+  }
+  const mapped = { ...fields };
+  for (const [alias, field] of Object.entries(aliases)) {
+    mapped[alias] = fields[field];
+  }
+  return mapped;
+};
+
 export const graphQLArgumentContracts = (
   schema: GraphQLArgumentSchema,
   scalars: GraphQLScalarTypes = {},
@@ -161,7 +178,9 @@ export type GraphQLFieldArguments = {
 ${Object.entries(schema.fields)
   .map(
     ([type, fields]) =>
-      `  readonly ${JSON.stringify(type)}: {\n${Object.entries(fields)
+      `  readonly ${JSON.stringify(type)}: {\n${Object.entries(
+        withFieldAliases(fields, schema.fieldAliases?.[type]),
+      )
         .map(
           ([field, args]) =>
             `    readonly ${JSON.stringify(field)}: ${graphQLArgumentsType(args, schema, scalars)};`,
@@ -177,11 +196,21 @@ export const createGraphQLSchemaSource = (
   source: string | GraphQLSchema | GraphQLArgumentSchema,
   scalars: GraphQLScalarTypes = {},
   clientModule: ClientSourceOptions['clientModule'] = '@nkzw/fate',
-): string => {
-  const schema =
+): string =>
+  createMappedGraphQLSchemaSource(
     typeof source === 'object' && 'queryType' in source
       ? source
-      : createGraphQLArgumentSchema(source);
+      : createGraphQLArgumentSchema(source),
+    scalars,
+    clientModule,
+  );
+
+export const createMappedGraphQLSchemaSource = (
+  schema: GraphQLArgumentSchema,
+  scalars: GraphQLScalarTypes = {},
+  clientModule: ClientSourceOptions['clientModule'] = '@nkzw/fate',
+  embeddedType?: (type: string, field: string) => string | undefined,
+): string => {
   for (const name of Object.keys(scalars)) {
     if (!schema.scalars?.includes(name)) {
       throw new Error(`fate(graphql): Unknown scalar mapping '${name}'.`);
@@ -212,6 +241,15 @@ export const createGraphQLSchemaSource = (
               'unknown');
     return nonNull ? value : `${value} | null`;
   };
+  const fieldType = (type: string, map: string, embedded?: string) => {
+    if (!embedded || embedded !== type.replace(/!$/, '')) {
+      return outputType(type, map);
+    }
+    if (map !== 'GraphQLEntities' || !schema.outputs?.[embedded]?.edges) {
+      return embeddedOutputType(type, map);
+    }
+    return `import('${clientModule}').GraphQLPage<${embeddedOutputType(type, 'GraphQLResponses')}>`;
+  };
   const maps = ['GraphQLTypes', 'GraphQLEntities', 'GraphQLResponses']
     .map(
       (map) => `
@@ -226,8 +264,16 @@ ${Object.entries({
       ? possible.map((type) => `${map}[${JSON.stringify(type)}]`).join(' | ') || 'never'
       : `{
     readonly __typename: ${JSON.stringify(name)};
-${Object.entries(fields)
-  .map(([field, type]) => `    readonly ${JSON.stringify(field)}: ${outputType(type, map)};`)
+${Object.entries(
+  withFieldAliases<string>(
+    fields,
+    map === 'GraphQLTypes' ? undefined : schema.fieldAliases?.[name],
+  ),
+)
+  .map(([field, type]) => {
+    const value = fieldType(type, map, embeddedType?.(name, field));
+    return `    readonly ${JSON.stringify(field)}: ${value};`;
+  })
   .join('\n')}
   }`;
     return `  readonly ${JSON.stringify(name)}: ${body};`;

@@ -61,11 +61,12 @@ export const isFieldError = (value: unknown): value is FieldError =>
   value.path.length > 0 &&
   value.path.every((part) => typeof part === 'string' || (Number.isSafeInteger(part) && part >= 0));
 
+type FieldResolver = (key: string, edge: boolean) => string | undefined;
 type PartialResponse = {
   committed?: boolean;
   data: unknown;
   errors: ReadonlyArray<FieldError>;
-  fieldResolver?: () => (key: string) => string;
+  fieldResolver?: () => FieldResolver;
   transform?: (data: unknown) => unknown;
 };
 export const publicFieldError = ({ code, message, path }: FieldError) => ({
@@ -112,7 +113,7 @@ function selectedPath(
   plan: SelectionPlan,
   path: FieldError['path'],
   error: ReturnType<typeof publicFieldError>,
-  resolve?: (key: string) => string,
+  resolve?: FieldResolver,
   shared?: ReadonlySet<string>,
 ) {
   const covered: Array<boolean | undefined> = [];
@@ -122,15 +123,15 @@ function selectedPath(
     if (typeof key === 'number') {
       continue;
     }
-    if (
+    const edge =
       (key === 'edges' || key === 'items') &&
       typeof path[i + 1] === 'number' &&
-      path[i + 2] === 'node'
-    ) {
+      path[i + 2] === 'node';
+    const resolved = resolve ? resolve(key, edge) : edge ? undefined : key;
+    if (resolved === undefined) {
       i += 2;
       continue;
     }
-    const resolved = resolve?.(key) ?? key;
     let field;
     for (const selected of plan.paths) {
       if (!selected.startsWith(prefix)) {

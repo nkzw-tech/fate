@@ -46,6 +46,7 @@ export const validateGraphQLRefetchMappings = (
 
 /** Build-time schema metadata needed to validate inputs and declare wire variables. */
 export type GraphQLArgumentSchema = Readonly<{
+  fieldAliases?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   fields: Readonly<Record<string, Readonly<Record<string, GraphQLArguments>>>>;
   inputs: Readonly<
     Record<

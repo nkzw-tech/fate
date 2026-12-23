@@ -10,7 +10,7 @@ import {
   type RunnableDevEnvironment,
   type UserConfig,
 } from 'vite';
-import { expect, test, vi } from 'vite-plus/test';
+import { expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { fate } from '../vite.ts';
 
 const setExampleEnv = () => {
@@ -273,53 +273,43 @@ test.each(['.fate/client.generated.ts', 'types/nested/client.ts'])(
   },
 );
 
-test('generated GraphQL clients refetch by username through configured query roots', async () => {
-  const root = await mkdtemp(path.join(process.cwd(), 'node_modules/.fate-refetch-'));
-  const sdl =
-    'type Query { viewer: User, user(username: String!): User } type User { id: ID!, username: String!, bio: String! }';
-  const schema = buildSchema(sdl);
-  const user = { bio: 'Biography', id: 'User-1', username: 'cpojer' };
+const generatedGraphQL = async (
+  config: { [key: string]: unknown; schema: string },
+  rootValue: Record<string, unknown>,
+) => {
+  const root = await mkdtemp(path.join(process.cwd(), 'node_modules/.fate-graphql-'));
+  const schema = buildSchema(config.schema);
   const queries: Array<string> = [];
-  let server: Awaited<ReturnType<typeof createServer>> | undefined;
-  try {
-    await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
-    await writeFile(
-      path.join(root, 'graphql.ts'),
-      `
-      export const fateGraphQL = ${JSON.stringify({
-        nodes: false,
-        refetch: { User: { args: { username: { field: 'username' } }, root: 'user' } },
-        roots: { user: { type: 'User' }, viewer: { type: 'User' } },
-        schema: sdl,
-      })};
-    `,
-    );
-    server = await createServer({
-      configFile: false,
-      logLevel: 'silent',
-      plugins: [fate({ module: './graphql.ts', transport: 'graphql' })],
-      resolve: {
-        alias: [
-          { find: /^@nkzw\/fate$/, replacement: path.resolve(import.meta.dirname, '../index.ts') },
-        ],
-      },
-      root,
-      server: { middlewareMode: true },
-    });
-    const runtime = await server.ssrLoadModule('@nkzw/fate');
-    const generated = await server.ssrLoadModule('@nkzw/fate/client');
-    const client = generated.createFateClient({
+  onTestFinished(() => rm(root, { force: true, recursive: true }));
+  await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+  await writeFile(
+    path.join(root, 'graphql.ts'),
+    `export const fateGraphQL = ${JSON.stringify(config)};`,
+  );
+  const server = await createServer({
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [fate({ module: './graphql.ts', transport: 'graphql' })],
+    resolve: {
+      alias: [
+        { find: /^@nkzw\/fate$/, replacement: path.resolve(import.meta.dirname, '../index.ts') },
+      ],
+    },
+    root,
+    server: { middlewareMode: true },
+  });
+  onTestFinished(() => server.close());
+  const runtime = await server.ssrLoadModule('@nkzw/fate');
+  const generated = await server.ssrLoadModule('@nkzw/fate/client');
+  const createClient = () =>
+    generated.createFateClient({
       fetch: async (_url: string, init: RequestInit) => {
         const { query, variables } = JSON.parse(init.body as string);
         queries.push(query);
         return new Response(
           JSON.stringify(
             await graphql({
-              rootValue: {
-                user: ({ username }: { username: string }) =>
-                  username === user.username ? user : null,
-                viewer: () => user,
-              },
+              rootValue,
               schema,
               source: query,
               variableValues: variables,
@@ -330,19 +320,131 @@ test('generated GraphQL clients refetch by username through configured query roo
       live: false,
       url: '/graphql',
     });
-    const Identity = runtime.view()({ id: true });
-    const Profile = runtime.view()({ bio: true });
-    await client.request({ viewer: { view: Identity } });
-    expect(client.store.read('User:1')).toHaveProperty('username', 'cpojer');
-    await client.request({ user: { id: '1', view: Profile } });
-    expect(client.store.read('User:1')).toHaveProperty('bio', 'Biography');
-    expect(queries).toHaveLength(2);
-    expect(queries[1]).toContain('user(');
-    expect(queries[1]).not.toContain('nodes(');
-  } finally {
-    await server?.close();
-    await rm(root, { force: true, recursive: true });
-  }
+
+  return { client: createClient(), createClient, queries, runtime };
+};
+
+test('generated GraphQL clients refetch by username through configured query roots', async () => {
+  const user = { bio: 'Biography', id: 'User-1', username: 'cpojer' };
+  const { client, queries, runtime } = await generatedGraphQL(
+    {
+      nodes: false,
+      refetch: { User: { args: { username: { field: 'username' } }, root: 'user' } },
+      roots: { user: { type: 'User' }, viewer: { type: 'User' } },
+      schema:
+        'type Query { viewer: User, user(username: String!): User } type User { id: ID!, username: String!, bio: String! }',
+    },
+    {
+      user: ({ username }: { username: string }) => (username === user.username ? user : null),
+      viewer: () => user,
+    },
+  );
+  const Identity = runtime.view()({ id: true });
+  const Profile = runtime.view()({ bio: true });
+  await client.request({ viewer: { view: Identity } });
+  expect(client.store.read('User:1')).toHaveProperty('username', 'cpojer');
+  await client.request({ user: { id: '1', view: Profile } });
+  expect(client.store.read('User:1')).toHaveProperty('bio', 'Biography');
+  expect(queries).toHaveLength(2);
+  expect(queries[1]).toContain('user(');
+  expect(queries[1]).not.toContain('nodes(');
+});
+
+test('reads embedded GraphQL pages alongside normalized lists', async () => {
+  const node = {
+    id: 'Song-1',
+    title: 'Gravity',
+    unavailable() {
+      throw new Error('Unavailable');
+    },
+  };
+  const songs = vi.fn(({ first }: { first: number }) => ({
+    edges: [
+      { addedAt: 'Monday', cursor: 'a', node },
+      { addedAt: 'Friday', cursor: 'b', node },
+      null,
+    ].slice(0, first),
+    pageInfo: { hasNextPage: first < 3, hasPreviousPage: false },
+    totalCount: 3,
+  }));
+  const { client, createClient, queries, runtime } = await generatedGraphQL(
+    {
+      roots: { playlist: {}, songStats: { embedded: true, field: 'songs' } },
+      schema: `
+      type Query { playlist: Playlist!, songs(first: Int!): SongConnection! }
+      type Playlist { id: ID!, songs(first: Int!): SongConnection! }
+      type SongConnection { totalCount: Int!, edges: [SongEdge], pageInfo: PageInfo! }
+      type SongEdge { addedAt: String!, cursor: String!, node: Song }
+      type Song { id: ID!, title: String, unavailable: String }
+      type PageInfo { hasNextPage: Boolean!, hasPreviousPage: Boolean!, startCursor: String, endCursor: String }
+    `,
+      types: [{ fields: { songPage: { embedded: true, field: 'songs' } }, type: 'Playlist' }],
+    },
+    { playlist: { id: 'Playlist-1', songs }, songs },
+  );
+  const args = { first: 3 };
+  const page = {
+    args,
+    edges: { addedAt: true, node: { title: true } },
+    pageInfo: { hasNextPage: true },
+  };
+  const read = async (selection: Record<string, unknown>) => {
+    const view = runtime.view()(selection);
+    const { playlist } = await client.request({ playlist: { view } }, { mode: 'network-only' });
+    return (await client.readView(view, playlist)).data;
+  };
+  expect((await read({ songPage: { args, totalCount: true } })).songPage).toEqual({
+    totalCount: 3,
+  });
+  expect(queries[0]).not.toContain('edges');
+  const snapshot = await read({ songPage: page });
+  expect(snapshot.songPage.edges).toEqual([
+    { addedAt: 'Monday', node: { title: 'Gravity' } },
+    { addedAt: 'Friday', node: { title: 'Gravity' } },
+    null,
+  ]);
+  expect(client.store.read('Song:1')).toBeUndefined();
+  const restored = createClient();
+  restored.hydrate(client.dehydrate());
+  const view = runtime.view()({ songPage: page });
+  const { playlist } = await restored.request({ playlist: { view } }, { mode: 'cache-first' });
+  expect((await restored.readView(view, playlist)).data.songPage).toEqual(snapshot.songPage);
+  expect(queries).toHaveLength(2);
+
+  const both = await read({
+    preview: runtime.alias('songPage', { ...page, args: { first: 1 } }),
+    songPage: page,
+    songs: { args: { first: 1 }, items: { node: { title: true } } },
+  });
+  expect(both.songs.items).toHaveLength(1);
+  expect(both.preview.edges).toHaveLength(1);
+  expect(both.songPage.edges).toHaveLength(3);
+  expect(queries).toHaveLength(3);
+  expect(songs).toHaveBeenCalledTimes(5);
+  expect(await client.request({ songStats: { args, value: { totalCount: true } } })).toEqual({
+    songStats: { totalCount: 3 },
+  });
+  await expect(
+    read({ other: runtime.alias('songPage', { args, totalCount: true }), songPage: page }),
+  ).rejects.toThrow(/Combine selections/);
+  await expect(read({ songPage: { args: { first: 'bad' }, totalCount: true } })).rejects.toThrow(
+    /Playlist.songs.first/,
+  );
+  const partial = await read({
+    songPage: {
+      args: { first: 1 },
+      edges: { addedAt: true, node: { unavailable: runtime.errorBoundary(true) } },
+    },
+  });
+  expect(partial.songPage.edges[0]).toMatchObject({
+    addedAt: 'Monday',
+    node: {
+      unavailable: {
+        errors: [{ path: ['songPage', 'edges', 0, 'node', 'unavailable'] }],
+        ok: false,
+      },
+    },
+  });
 });
 
 test('generates and executes the schema-driven GraphQL client template', async () => {

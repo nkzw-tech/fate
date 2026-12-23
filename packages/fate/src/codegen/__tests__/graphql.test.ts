@@ -20,9 +20,9 @@ const schema = `
   type ImageEdge { cursor: String!, node: Image! }
   type ImageConnection { edges: [ImageEdge!]!, pageInfo: PageInfo! }
   interface Node { id: ID! }
-  type MapEdge { cursor: String, node: Map }
+  type MapEdge { addedAt: String!, cursor: String, node: Map }
   type PageInfo { hasNextPage: Boolean!, hasPreviousPage: Boolean!, endCursor: String, startCursor: String }
-  type MapConnection { edges: [MapEdge], pageInfo: PageInfo! }
+  type MapConnection { totalCount: Int!, edges: [MapEdge], pageInfo: PageInfo! }
   type Map implements Node { replay: Replay, related: MapConnection, id: ID!, name: String!, image: Image, json: JSON, state(biome: Biome!): String! }
   extend type Map { images(first: Int): ImageConnection! }
   union Result = Map | Image
@@ -31,7 +31,8 @@ const schema = `
   type SearchConnection { edges: [SearchEdge], pageInfo: PageInfo! }
   type Price { amount: Int! }
   type Receipt { code: String! }
-  type Read { search: SearchConnection!, prices: Price!, map(filter: Filter!): Map, optionalMap(biome: Biome): Map, viewer: Map }
+  extend type Map { history: MapConnection, nearby(first: Int): MapConnection! }
+  type Read { maps(first: Int): MapConnection, search: SearchConnection!, prices: Price!, map(filter: Filter!): Map, optionalMap(biome: Biome): Map, viewer: Map }
   type Write { end: Boolean!, receipt: Receipt!, edit(input: Filter!): Map, rename(id: ID!, name: String!): Map }
 `;
 type MapEntity = { __typename: 'Map'; id: string; name: string; state: string };
@@ -47,8 +48,22 @@ const moduleExports = {
         inputArg: false,
       }),
     },
-    roots: { prices: { embedded: true, type: 'Price' }, search: {}, selectedMap: { field: 'map' } },
+    roots: {
+      mapPage: { embedded: true, field: 'maps', type: 'MapConnection' },
+      prices: { embedded: true, type: 'Price' },
+      search: {},
+      selectedMap: { field: 'map' },
+    },
     schema,
+    types: [
+      {
+        fields: {
+          history: { embedded: 'MapConnection' },
+          nearbyPage: { embedded: true, field: 'nearby' },
+        },
+        type: 'Map',
+      },
+    ],
   },
   mapDataView,
   Root: { optionalMap: mapDataView, selectedMap: mapDataView, viewer: mapDataView },
@@ -60,6 +75,26 @@ const generate = (fateGraphQL: object) =>
     moduleName: './contract.ts',
     transport: 'graphql',
   });
+
+const connectionMapping = (name: string, field: string) => ({
+  ...moduleExports.fateGraphQL,
+  types: [{ fields: Object.freeze({ [name]: { embedded: true, field } }), type: 'Map' }],
+});
+
+test('validates embedded aliases at generation without modifying the mapping', () => {
+  const config = connectionMapping('nearbyPage', 'nearby');
+  expect(generate(config)).toEqual(generate(config));
+  expect(() => generate({ ...config, types: [...config.types, ...config.types] })).toThrow(
+    /duplicate/i,
+  );
+  for (const name of ['related', 'with space', '__typename', 'args', 'pagination']) {
+    expect(() => generate(connectionMapping(name, 'nearby'))).toThrow(/alias/);
+  }
+  for (const source of ['id', 'missing', 'image']) {
+    expect(() => generate(connectionMapping('nearbyPage', source))).toThrow(/connection/);
+  }
+  expect(() => generate({ types: config.types })).toThrow(/schema/);
+});
 
 test('extracts input defaults and custom root names from SDL and schema objects', () => {
   const metadata = createGraphQLArgumentSchema(schema);
@@ -238,6 +273,62 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
         }
       });
 
+      // @ts-expect-error A normalized list only exposes its items and pagination.
+      view<Map>()({ related: { totalCount: true, items: { node: { name: true } } } });
+      // @ts-expect-error An item only exposes cursor and node.
+      view<Map>()({ related: { items: { addedAt: true, node: { name: true } } } });
+      const first = { first: 1 } satisfies GraphQLFieldArguments['Map']['nearbyPage'];
+      const Nearby = view<Map>()({
+        nearby: { args: first, items: { cursor: true, node: MapView } },
+        nearbyPage: { args: first, totalCount: true, pageInfo: { hasNextPage: true } },
+      });
+      const nearby = await client.mutations.edit({ input: { biome: 'Desert' }, view: Nearby });
+      if (!nearby.error && nearby.result) {
+        const total: number = nearby.result.nearbyPage.totalCount;
+        void total;
+        // @ts-expect-error The embedded selection didn't request edges.
+        nearby.result.nearbyPage.edges;
+      }
+      // @ts-expect-error The alias is local to fate.
+      (null as unknown as GraphQLTypes['Map']).nearbyPage;
+      // @ts-expect-error An embedded page exposes the schema's fields.
+      view<Map>()({ nearbyPage: { items: { node: MapView } } });
+      // @ts-expect-error A snapshot needs an explicit selection.
+      view<Map>()({ nearbyPage: true });
+      // @ts-expect-error Arguments alone do not select any fields.
+      view<Map>()({ nearbyPage: { args: first } });
+      // @ts-expect-error Edges need a selection too.
+      view<Map>()({ nearbyPage: { edges: true } });
+      // @ts-expect-error Edges are embedded, not another normalized list.
+      view<Map>()({ nearbyPage: { edges: { items: { node: { addedAt: true } } } } });
+      // @ts-expect-error Embedded nodes do not produce refs.
+      view<Map>()({ nearbyPage: { edges: { node: MapView } } });
+      // @ts-expect-error Empty selections don't request any page fields.
+      view<Map>()({ nearbyPage: {} });
+      // @ts-expect-error A nested normalized connection needs its own page mapping.
+      view<Map>()({ nearbyPage: { edges: { node: { nearby: { name: true } } } } });
+      view<Map>()({ nearbyPage: { edges: { node: { nearbyPage: { totalCount: true } } } } });
+      view<{ __typename: 'Project'; data: { __typename?: 'Message'; text: string } | null }>()({ data: true });
+      const History = view<Map>()({ history: { edges: { __typename: true, addedAt: true, node: { name: true } } } });
+      const { viewer } = await client.request({ viewer: { view: History } });
+      if (viewer) {
+        const { data } = await client.readView(History, viewer);
+        const name: string | undefined = data.history?.edges?.[0]?.node?.name;
+        void name;
+        if (data.history?.edges?.[0]) {
+          const type: 'MapEdge' = data.history.edges[0].__typename;
+          void type;
+        }
+        // @ts-expect-error Embedded pages only expose selected fields.
+        data.history?.__typename;
+        // @ts-expect-error An edge can be null.
+        data.history?.edges?.[0].addedAt;
+      }
+      const { mapPage } = await client.request({ mapPage: { args: { first: 1 }, value: { totalCount: true } } });
+      const count: number | undefined = mapPage?.totalCount;
+      void count;
+      // @ts-expect-error Unselected edges aren't part of a count-only root.
+      mapPage?.edges;
       const RelatedView = view<Map>()({ related: { items: { node: { name: true } } } });
       view<Map>()({ images: { args: { first: 1 }, edges: { node: { url: true } } } });
       // @ts-expect-error Images have no identity, so this is an embedded connection.

@@ -1,7 +1,11 @@
 import type { AliasedSelection, AliasedView } from './alias.ts';
 import type { ClientTypes } from './clientStub.ts';
 import type { BoundaryMode, ErrorBoundary, BoundaryValue, FieldResult } from './error-boundary.ts';
-import type { SelectedGraphQLResult, GraphQLSelectedResult } from './graphql-types.ts';
+import type {
+  GraphQLPageKind,
+  SelectedGraphQLResult,
+  GraphQLSelectedResult,
+} from './graphql-types.ts';
 import { FateMutations } from './mutation.ts';
 import type { RefetchConfig } from './refetch.ts';
 import type { WithBoundaries } from './selection-result.ts';
@@ -230,8 +234,11 @@ export type ConnectionSelection<T extends Entity> =
   | (FieldWithArgs & ConnectionSelectionBase<T>);
 
 type BaseSelectionFieldValue<T extends Entity, K extends keyof T> =
-  NonNullable<T[K]> extends Array<infer U extends Entity>
-    ? true | Selection<U> | ConnectionSelection<U> | View<U, Selection<U>>
+  NonNullable<T[K]> extends Array<infer U extends Entity | null>
+    ? | true
+      | Selection<NonNullable<U>>
+      | ConnectionSelection<NonNullable<U>>
+      | View<NonNullable<U>, Selection<NonNullable<U>>>
     : NonNullable<T[K]> extends Entity
       ? true | Selection<NonNullable<T[K]>> | View<NonNullable<T[K]>, Selection<NonNullable<T[K]>>>
       : NonNullable<T[K]> extends AnyRecord
@@ -273,24 +280,30 @@ type SelectionMetadata =
   | 'live'
   | typeof __FateEntityBrand
   | typeof __FateSelectionBrand;
+
+type SelectionTarget<T> =
+  NonNullable<T> extends Array<infer Item> ? NonNullable<Item> : NonNullable<T>;
+type InvalidLeaf<T> = Extract<keyof SelectionTarget<T>, typeof GraphQLPageKind>;
 type InvalidSelectedValue<T, S> = S extends true
-  ? never
+  ? InvalidLeaf<T>
   : S extends DeferredSelection<infer Value> | ErrorBoundary<infer Value>
     ? InvalidSelectedValue<T, Value>
-    : S extends FieldWithArgs
+    : S extends object
       ? Exclude<keyof S, 'args'> extends never
-        ? never
+        ? InvalidLeaf<T>
         : InvalidSelectionObject<T, S>
-      : InvalidSelectionObject<T, S>;
-type InvalidSelectionObject<T, S> = S extends object
-  ? NonNullable<T> extends Array<infer Item>
+      : 'selection';
+type InvalidSelectionObject<T, S, Value = SelectionTarget<T>> =
+  NonNullable<T> extends Array<Entity | null>
     ? S extends { items: { node: infer Node } }
-      ? InvalidSelection<Item, Node extends ErrorBoundary<infer V> ? V : Node>
-      : InvalidSelection<Item, S>
-    : NonNullable<T> extends object
-      ? InvalidSelection<NonNullable<T>, S>
-      : 'selection'
-  : 'selection';
+      ? | Exclude<keyof S, keyof ConnectionSelectionBase<Entity> | 'args'>
+        | Exclude<keyof S['items'], keyof ConnectionSelectionBase<Entity>['items']>
+        | InvalidSelection<Value, Node extends ErrorBoundary<infer V> ? V : Node>
+      : InvalidSelection<Value, S>
+    : [Value] extends [object]
+      ? | InvalidSelection<Value, S>
+        | (InvalidLeaf<T> extends never ? never : Extract<keyof S, ViewTag>)
+      : 'selection';
 type InvalidSelectionEntry<T, K, S> =
   S extends TypeBranchSelection<infer Type>
     ? Type extends EntityName<T>
@@ -434,20 +447,24 @@ type MaskSelectionEntry<T, K, S> = [S] extends [never]
       : S extends AliasedSelection<infer Field, infer Value>
         ? MaskField<NonNullish<T>[Extract<Field, keyof T>], Value>
         : S extends true
-          ? NonNullish<T>[Extract<K, keyof T>]
+          ? K extends '__typename'
+            ? Required<NonNullish<T>>[Extract<K, keyof T>]
+            : NonNullish<T>[Extract<K, keyof T>]
           : S extends DeferredSelection<infer Value>
             ? Deferred<MaskField<NonNullish<T>[Extract<K, keyof T>], Value>>
             : MaskField<NonNullish<T>[Extract<K, keyof T>], Extract<S, object>>;
 
 type MaskNonNullish<T, S> =
-  T extends Array<infer U extends Entity>
+  T extends Array<infer U>
     ? S extends true
       ? Array<U>
-      : S extends ConnectionLikeSelection
-        ? ConnectionMask<U, S>
-        : HasViewTag<S> extends true
-          ? Array<ViewRef<U['__typename']>>
-          : Array<Mask<U, S>>
+      : NonNullable<U> extends Entity
+        ? S extends ConnectionLikeSelection
+          ? ConnectionMask<NonNullable<U>, S>
+          : HasViewTag<S> extends true
+            ? Array<WithNullish<U, ViewRef<NonNullable<U>['__typename']>>>
+            : Array<Mask<U, S>>
+        : Array<Mask<U, S>>
     : S extends true
       ? T
       : S extends object

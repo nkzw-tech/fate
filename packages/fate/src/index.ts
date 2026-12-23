@@ -127,7 +127,11 @@ export type { RequestObserver, RequestState, RequestStateOptions } from './reque
 
 export { when, type ConditionalSelection } from './when.ts';
 
-export type { GraphQLSelectedResult, SelectedMutationResult } from './graphql-types.ts';
+export type {
+  GraphQLPage,
+  GraphQLSelectedResult,
+  SelectedMutationResult,
+} from './graphql-types.ts';
 
 export type { RefetchConfig, RefetchArgument, RefetchArguments } from './refetch.ts';
 

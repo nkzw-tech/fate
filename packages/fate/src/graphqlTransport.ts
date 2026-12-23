@@ -1,6 +1,6 @@
 import { withAliasSupport } from './alias-transport.ts';
 import { responseField, schemaField, typeCondition } from './alias.ts';
-import { getArgsAtPath } from './args.ts';
+import { getArgsAtPath, hashArgs } from './args.ts';
 import type { FieldError } from './error-boundary.ts';
 import { readErrorResponse } from './error-response.ts';
 import { isFieldFailure, partialError, recoverMappedRecords } from './field-errors.ts';
@@ -166,6 +166,7 @@ type PendingOperation = {
 };
 
 type SelectionTree = {
+  connection?: boolean;
   fields: Map<string, SelectionTree>;
   responseFields: Map<string, { field: string; key: string; selection: SelectionTree }>;
   wireAliases?: {
@@ -178,7 +179,11 @@ type SelectionTree = {
 // union aliases against the same selection fields as successful reads.
 function fieldResolver(tree: SelectionTree) {
   let current: SelectionTree | undefined = tree;
-  return (key: string) => {
+  return (key: string, edge: boolean) => {
+    // Only normalized connections insert an implicit edges[index].node wrapper.
+    if (edge && current?.connection) {
+      return undefined;
+    }
     const field =
       current?.wireAliases?.fieldsByAlias.get(key) ?? current?.responseFields.get(key)?.key ?? key;
     current = current?.fields.get(field);
@@ -423,7 +428,12 @@ const buildSelectionTree = (select: Iterable<string>): SelectionTree => {
   return root;
 };
 
-const concreteFieldName = (tree: SelectionTree, field: string, type: string): string => {
+const concreteFieldName = (
+  tree: SelectionTree,
+  field: string,
+  type: string,
+  source = schemaField(field),
+): string => {
   let alias = `fate_union_${type.length}_${type}_${responseField(field)}`;
   while (tree.responseFields.has(alias)) {
     alias = `_${alias}`;
@@ -439,7 +449,7 @@ const concreteFieldName = (tree: SelectionTree, field: string, type: string): st
   }
   aliases.add(alias);
   fieldsByAlias.set(alias, field);
-  return `${assertIdentifier(alias, 'alias')}: ${assertIdentifier(schemaField(field), 'field')}`;
+  return `${assertIdentifier(alias, 'alias')}: ${assertIdentifier(source, 'field')}`;
 };
 
 type ArgumentsForField = (type: string, field: string, args?: Record<string, unknown>) => string;
@@ -466,7 +476,9 @@ const buildRecordSelection = ({
   const hasConflictingTypes = (field: string, concreteTypes: ReadonlyArray<string>) =>
     concreteTypes.length > 1 &&
     concreteTypes.some(
-      (type) => schema?.outputs?.[type]?.[field] !== schema?.outputs?.[concreteTypes[0]]?.[field],
+      (type) =>
+        schema?.fieldAliases?.[type]?.[field] ||
+        schema?.outputs?.[type]?.[field] !== schema?.outputs?.[concreteTypes[0]]?.[field],
     );
 
   const walk = (
@@ -488,6 +500,7 @@ const buildRecordSelection = ({
       ...getRefetchFields(config.refetch),
     ]);
     const lines: Array<string> = [];
+    let pages: Set<string> | undefined;
     let fragments: Map<string, Array<string>> | undefined;
     const fragment = (type: string) => {
       fragments ??= new Map();
@@ -515,9 +528,6 @@ const buildRecordSelection = ({
         continue;
       }
       const fieldPath = currentPath ? `${currentPath}.${field}` : field;
-      const responseName = field.includes(':')
-        ? `${assertIdentifier(responseField(field), 'alias')}: ${assertIdentifier(sourceField, 'field')}`
-        : assertIdentifier(field, 'field');
       const fieldTypes = condition
         ? [condition]
         : sourceField === '__typename'
@@ -527,20 +537,33 @@ const buildRecordSelection = ({
 
       const needsAlias = hasConflictingTypes(sourceField, fieldTypes);
       for (const fieldType of fieldTypes) {
+        const aliases = schema?.fieldAliases?.[fieldType];
+        const mapped =
+          aliases && Object.hasOwn(aliases, sourceField) ? aliases[sourceField] : undefined;
+        const values = getArgsAtPath(args, fieldPath);
+        // Two projections of one snapshot would overwrite the same embedded array.
+        if (mapped && currentTree.fields.size > 1) {
+          const key = `${fieldType}.${sourceField}:${hashArgs(values ?? {})}`;
+          if (pages?.has(key)) {
+            throw new Error(
+              `fate(graphql): Combine selections for '${fieldType}.${sourceField}' with the same arguments.`,
+            );
+          }
+          (pages ??= new Set()).add(key);
+        }
+        const wireField = mapped ?? sourceField;
         const fieldName = needsAlias
-          ? concreteFieldName(currentTree, field, fieldType)
-          : responseName;
+          ? concreteFieldName(currentTree, field, fieldType, wireField)
+          : mapped || field.includes(':')
+            ? `${assertIdentifier(responseField(field), 'alias')}: ${assertIdentifier(wireField, 'field')}`
+            : assertIdentifier(field, 'field');
         const selections = fieldType === currentType ? lines : fragment(fieldType);
         const descriptor = types.get(fieldType)?.fields?.[sourceField];
         if (sourceField === '__typename') {
           selections.push(fieldName);
           continue;
         }
-        const fieldArguments = argumentsForField(
-          fieldType,
-          sourceField,
-          getArgsAtPath(args, fieldPath),
-        );
+        const fieldArguments = argumentsForField(fieldType, wireField, values);
 
         if (descriptor && typeof descriptor === 'object' && 'type' in descriptor) {
           selections.push(
@@ -563,6 +586,7 @@ const buildRecordSelection = ({
             );
             continue;
           }
+          childTree.connection = true;
           selections.push(
             `${fieldName}${fieldArguments} { edges { cursor node { ${walk(
               descriptor.listOf,
@@ -1258,6 +1282,7 @@ export function createGraphQLTransport<
       const { argumentsForField, variables } = operationArguments();
       const field = assertIdentifier(root.field ?? name, 'field');
       const tree = buildSelectionTree(select);
+      tree.connection = true;
       const selection = buildRecordSelection({
         args: context?.selectionArgs,
         argumentsForField,

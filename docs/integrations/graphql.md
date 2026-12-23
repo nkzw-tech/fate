@@ -126,7 +126,7 @@ const UserCardView = view<User>()({
 });
 ```
 
-These types describe the fields you can select; the view exposes only the fields it selects. Connections appear as node arrays for composing views. Use `GraphQLTypes` for the original schema shapes or `GraphQLResponses` for response types with fate's `{ items, pagination }` connections.
+These types describe the fields you can select. Your view exposes only the fields it selects. Normalized connections appear as node arrays for composing views. Use `GraphQLTypes` for the original schema shapes or `GraphQLResponses` for response types with fate's `{ items, pagination }` connections.
 
 Custom scalars default to `unknown`. Set `fateGraphQL.scalars` to describe their TypeScript types, for example `{ DateTime: 'string' }`. Use `{ input: 'string', output: 'string' }` when specifying each side separately. These mappings change types; they do not convert returned values.
 
@@ -355,6 +355,50 @@ const { posts } = useRequest({
 ```
 
 This produces a root `posts(first: 10)` field and a nested `comments(first: 3)` field in the generated GraphQL selection.
+
+### Reading Counts and Edge Fields
+
+Let's show the total number of comments next to each post. Our schema exposes `totalCount` on `CommentConnection` and `isPinned` on each `CommentEdge`. We still want to paginate through `comments` on the post page.
+
+In `src/fate/graphql.ts`, add a second name for `Post.comments` to `fateGraphQL.types` and regenerate the client.
+
+```tsx
+types: [
+  {
+    type: 'Post',
+    fields: {
+      commentPage: { field: 'comments', embedded: true },
+    },
+  },
+],
+```
+
+Choose a new name on a concrete type. fate checks the mapping against your schema and gives `commentPage` the same arguments as `comments`. To display just the count, select `commentPage: { totalCount: true }`. The query won't ask for any edges.
+
+For a preview, we can select the first three comments and show which ones are pinned.
+
+```tsx
+import { view } from 'react-fate';
+import type { GraphQLEntities } from '../../.fate/client.generated.ts';
+
+const PostPreviewView = view<GraphQLEntities['Post']>()({
+  title: true,
+  commentPage: {
+    args: { first: 3 },
+    totalCount: true,
+    edges: { isPinned: true, node: { text: true } },
+    pageInfo: { hasNextPage: true },
+  },
+});
+```
+
+Read `post.commentPage.edges` directly. Each entry keeps its own `isPinned` value, even if the same comment appears twice. Select node fields inline. If you need another connection within the page, give it its own embedded mapping.
+
+The page is a snapshot, so editing a comment elsewhere won't update this preview. Refetch the post to refresh it. When several components display the same page, share their selection. A new array of edges replaces the previous one.
+
+Keep using `comments` with `items: { node: CommentView }` for shared records and automatic pagination. Selecting both shapes sends one GraphQL operation and runs the `comments` resolver twice. If you just need a count and a preview, combine them in one `commentPage` selection as above. Use separate aliases only for different arguments.
+
+For a connection on `Query`, add `postStats: { field: 'posts', embedded: true }` to `fateGraphQL.roots`. If `PostConnection` exposes `totalCount`, you can read it with `useRequest({ postStats: { value: { totalCount: true } } })`.
 
 ### Requesting Scalars
 

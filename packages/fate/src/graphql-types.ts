@@ -1,5 +1,22 @@
 import type { SelectedResult } from './selection-result.ts';
-import type { SelectionOf, View } from './types.ts';
+import type { Entity, Pagination, SelectionOf, View } from './types.ts';
+
+export declare const GraphQLPageKind: unique symbol;
+/** Fields of a GraphQL page that can be selected inline without creating entity refs. */
+export type GraphQLPage<T> =
+  T extends Array<infer Item>
+    ? Array<GraphQLPage<Item>>
+    : T extends Entity
+      ? { readonly __typename?: T['__typename']; readonly [GraphQLPageKind]?: true } & {
+          [
+            K in keyof T as K extends '__typename'
+              ? never
+              : NonNullable<T[K]> extends { items: Array<unknown>; pagination: Pagination }
+                ? never
+                : K
+          ]: GraphQLPage<T[K]>;
+        }
+      : T;
 
 declare const SelectedResultKind: unique symbol;
 export declare const MutationSelectionBrand: unique symbol;

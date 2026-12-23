@@ -11,10 +11,11 @@ import {
 import type { RefetchConfig } from '../refetch.ts';
 import { graphTarget, isGraphTarget, serverViews } from '../server/graph.ts';
 import { sortObjectKeys } from '../sortObjectKeys.ts';
-import type { AnyRecord } from '../types.ts';
+import type { AnyRecord, RelationDescriptor } from '../types.ts';
 import {
   createGraphQLArgumentSchema,
-  createGraphQLSchemaSource,
+  createMappedGraphQLSchemaSource,
+  embeddedOutputType,
   type GraphQLScalarTypes,
   graphQLTypeScriptType,
 } from './graphql.ts';
@@ -509,6 +510,79 @@ const formatGraphQLObject = (value: unknown, depth = 0): string => {
     .join('\n')}\n${indent}}`;
 };
 
+type GraphQLTypeMapping = {
+  fields?: Record<string, RelationDescriptor | { embedded: true; field: string }>;
+  type: string;
+};
+
+const graphQLMappings = (
+  source?: string | GraphQLSchema,
+  mappings: ReadonlyArray<GraphQLTypeMapping> = [],
+) => {
+  const schema = source ? createGraphQLArgumentSchema(source) : undefined;
+  let fieldAliases: Record<string, Record<string, string>> | undefined;
+  const explicitTypes = mappings.map((entry) => {
+    const { fields, type } = entry;
+    const relations: Record<string, RelationDescriptor> = {};
+    for (const [alias, mapping] of Object.entries(fields ?? {})) {
+      if (mapping === 'scalar' || !('embedded' in mapping) || mapping.embedded !== true) {
+        relations[alias] = mapping;
+        continue;
+      }
+      if (!schema) {
+        throw new Error(`fate(graphql): Embedded alias '${type}.${alias}' requires a schema.`);
+      }
+      const { field } = mapping;
+      const owner = schema.outputs?.[type];
+      const output =
+        typeof field === 'string' && owner && Object.hasOwn(owner, field)
+          ? owner[field].replace(/!$/, '')
+          : undefined;
+      const connection = output && schema.outputs?.[output];
+      if (
+        !output ||
+        !connection ||
+        !connection.pageInfo ||
+        !connection.edges?.startsWith('[') ||
+        !schema.outputs?.[connection.edges.replaceAll(/[![\]]/g, '')]?.node ||
+        schema.possibleTypes?.[type]
+      ) {
+        throw new Error(
+          `fate(graphql): Expected a connection on a concrete type for '${type}.${field}'.`,
+        );
+      }
+      if (
+        !/^[_A-Za-z][_0-9A-Za-z]*$/.test(alias) ||
+        alias.startsWith('__') ||
+        ['args', 'live', 'pagination', 'items', 'id'].includes(alias) ||
+        owner?.[alias]
+      ) {
+        throw new Error(
+          `fate(graphql): Invalid or conflicting connection alias '${type}.${alias}'.`,
+        );
+      }
+      fieldAliases ??= Object.create(null) as Record<string, Record<string, string>>;
+      (fieldAliases[type] ??= {})[alias] = field;
+      relations[alias] = { embedded: output };
+    }
+    return { ...entry, fields: relations };
+  });
+  const argumentSchema = schema && fieldAliases ? { ...schema, fieldAliases } : schema;
+  const explicitByType = new Map(explicitTypes.map((entry) => [entry.type, entry]));
+  if (fieldAliases && explicitByType.size !== explicitTypes.length) {
+    throw new Error(
+      'fate(graphql): Duplicate type mapping. Group fields for each type in one entry.',
+    );
+  }
+  const embeddedType = (type: string, field: string) => {
+    const relation = explicitByType.get(type)?.fields[field];
+    return relation && relation !== 'scalar' && 'embedded' in relation
+      ? relation.embedded
+      : undefined;
+  };
+  return { argumentSchema, embeddedType, explicitByType, explicitTypes };
+};
+
 const createGraphQLClientSource = ({
   clientModule,
   moduleExports,
@@ -534,11 +608,12 @@ const createGraphQLClientSource = ({
     roots?: Record<string, { embedded?: boolean; field?: string; type?: string }>;
     scalars?: GraphQLScalarTypes;
     schema?: string | GraphQLSchema;
-    types?: ReadonlyArray<{ fields?: Record<string, any>; type: string }>;
+    types?: ReadonlyArray<GraphQLTypeMapping>;
   };
-  const argumentSchema = graphQLConfig.schema
-    ? createGraphQLArgumentSchema(graphQLConfig.schema)
-    : undefined;
+  const { argumentSchema, embeddedType, explicitByType, explicitTypes } = graphQLMappings(
+    graphQLConfig.schema,
+    graphQLConfig.types,
+  );
   validateGraphQLRefetchMappings(graphQLConfig.byId, argumentSchema);
   for (const [name, root] of Object.entries(graphQLConfig.roots ?? {})) {
     if (roots[name] || root.embedded) {
@@ -598,7 +673,6 @@ const createGraphQLClientSource = ({
   }
   const inferredTypes = graphQLOutputRelations(argumentSchema);
   const inferredByType = new Map(inferredTypes.map((entry) => [entry.type, entry]));
-  const explicitByType = new Map((graphQLConfig.types ?? []).map((entry) => [entry.type, entry]));
   const transportTypes = [
     ...types.map((entry) => ({
       ...entry,
@@ -609,7 +683,7 @@ const createGraphQLClientSource = ({
       },
       possibleTypes: inferredByType.get(entry.type)?.possibleTypes,
     })),
-    ...(graphQLConfig.types ?? [])
+    ...explicitTypes
       .filter((entry) => !types.some((type) => type.type === entry.type))
       .map((entry) => ({
         ...entry,
@@ -620,7 +694,7 @@ const createGraphQLClientSource = ({
       (entry) =>
         isGraphQLEntity(argumentSchema, entry.type) &&
         !types.some((type) => type.type === entry.type) &&
-        !(graphQLConfig.types ?? []).some((type) => type.type === entry.type),
+        !explicitByType.has(entry.type),
     ),
   ];
   for (const [type, refetch] of Object.entries(graphQLConfig.refetch ?? {})) {
@@ -681,6 +755,14 @@ const createGraphQLClientSource = ({
       }
     }
   }
+  const embeddedRootType = (name: string, schema: NonNullable<typeof argumentSchema>) => {
+    const field = graphQLConfig.roots?.[name]?.field ?? name;
+    const output = schema.outputs?.[schema.queryType]?.[field];
+    const fields = output && schema.outputs?.[output.replace(/!$/, '')];
+    return fields && fields.edges && fields.pageInfo
+      ? embeddedOutputType(output, 'GraphQLResponses')
+      : `GraphQLResponses[${JSON.stringify(schema.queryType)}][${JSON.stringify(field)}]`;
+  };
   const rootArgumentsType = (name: string) => {
     if (!argumentSchema) {
       return '';
@@ -749,7 +831,7 @@ const createGraphQLClientSource = ({
         name,
         type: '__value__',
         value: argumentSchema
-          ? `'${name}': clientValueRoot<GraphQLSelectedResult<GraphQLResponses[${JSON.stringify(argumentSchema.queryType)}][${JSON.stringify(graphQLConfig.roots?.[name]?.field ?? name)}]>${rootArgumentsType(name)}>(),`
+          ? `'${name}': clientValueRoot<GraphQLSelectedResult<${embeddedRootType(name, argumentSchema)}>${rootArgumentsType(name)}>(),`
           : `'${name}': clientValueRoot<GraphQLRootOutput<typeof ${graphQLConfigExportName}.roots['${name}']>, GraphQLRootInput<typeof ${graphQLConfigExportName}.roots['${name}']>>(),`,
       })),
   ].sort((a, b) => a.name.localeCompare(b.name));
@@ -814,7 +896,12 @@ const createGraphQLClientSource = ({
         connection: 'kind' in root && root.kind === 'list' ? 'relay' : undefined,
         embedded: graphQLConfig.roots?.[name]?.embedded,
         field: graphQLConfig.roots?.[name]?.field,
-        type: graphQLConfig.roots?.[name]?.type ?? root.type,
+        type:
+          graphQLConfig.roots?.[name]?.type ??
+          root.type ??
+          argumentSchema?.outputs?.[argumentSchema.queryType]?.[
+            graphQLConfig.roots?.[name]?.field ?? name
+          ]?.replace(/!$/, ''),
       },
     ]),
   );
@@ -860,7 +947,7 @@ const createGraphQLClientSource = ({
   return `// @generated by @nkzw/fate/codegen
 ${typeImportLine}import { clientRoot, createClient, createGraphQLTransport${Object.values(graphQLConfig.roots ?? {}).some((root) => root.embedded) ? `, clientValueRoot${argumentSchema ? '' : ', type GraphQLRootInput, type GraphQLRootOutput'}` : ''}${mutationEntries.some((entry) => entry.entity !== '__value__') ? ', mutation' : ''}${mutationEntries.some((entry) => entry.entity === '__value__') ? ', valueMutation' : ''}${argumentSchema ? ', type GraphQLSelectedResult' : mutationEntries.length ? ', type GraphQLMutationOutput' : ''}${!argumentSchema && graphQLConfig.mutations ? ', type GraphQLMutationMap' : ''}${!argumentSchema && mutationEntries.length ? ', type GraphQLMutationInput' : ''} } from '${clientModule}';
 
-${argumentSchema ? createGraphQLSchemaSource(argumentSchema, graphQLConfig.scalars, clientModule) : ''}
+${argumentSchema ? createMappedGraphQLSchemaSource(argumentSchema, graphQLConfig.scalars, clientModule, embeddedType) : ''}
 ${entityAliases}
 type GraphQLTransportMutations = ${mutationMapType};
 
