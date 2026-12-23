@@ -17,11 +17,14 @@ const schema = `
   scalar JSON
   type Replay implements Node { id: ID!, content: String! }
   type Image { url: String!, width: Int }
+  type ImageEdge { cursor: String!, node: Image! }
+  type ImageConnection { edges: [ImageEdge!]!, pageInfo: PageInfo! }
   interface Node { id: ID! }
   type MapEdge { cursor: String, node: Map }
   type PageInfo { hasNextPage: Boolean!, hasPreviousPage: Boolean!, endCursor: String, startCursor: String }
   type MapConnection { edges: [MapEdge], pageInfo: PageInfo! }
   type Map implements Node { replay: Replay, related: MapConnection, id: ID!, name: String!, image: Image, json: JSON, state(biome: Biome!): String! }
+  extend type Map { images(first: Int): ImageConnection! }
   union Result = Map | Image
   union SearchResult = Map | Replay
   type SearchEdge { cursor: String, node: SearchResult! }
@@ -236,6 +239,11 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       });
 
       const RelatedView = view<Map>()({ related: { items: { node: { name: true } } } });
+      view<Map>()({ images: { args: { first: 1 }, edges: { node: { url: true } } } });
+      // @ts-expect-error Images have no identity, so this is an embedded connection.
+      view<Map>()({ images: { items: { node: { url: true } } } });
+      const image: GraphQLResponses['Map']['images']['edges'][number]['node'] = { __typename: 'Image', url: 'photo.jpg', width: 1 };
+      void image;
       void ImageView;
       // @ts-expect-error Generated entities reject fields absent from GraphQL.
       view<Map>()({ absent: true });

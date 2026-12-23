@@ -5,7 +5,7 @@ import { clientSchema, type EntityOf } from '../client-schema.ts';
 import { createClient } from '../client.ts';
 import { createGraphQLArgumentSchema } from '../codegen/graphql.ts';
 import { memo, dataView, field } from '../data-view.ts';
-import { graphQLOutputRelations } from '../graphqlSchema.ts';
+import { graphQLOutputRelations, isGraphQLEntity } from '../graphqlSchema.ts';
 import { createGraphQLTransport, graphqlValueRoot } from '../graphqlTransport.ts';
 import { mutation, valueMutation } from '../mutation.ts';
 import { clientRoot, clientValueRoot } from '../root.ts';
@@ -524,6 +524,51 @@ test('normalizes interface relations and arrays under their concrete GraphQL typ
   expect(validate(schema, parse(nodeQuery))).toEqual([]);
   expect(nodeQuery).toContain('... on User');
   expect(client.store.read('Node:2')).toBeUndefined();
+});
+
+test('reads connections without node identity as embedded GraphQL fields', async () => {
+  const schema = buildSchema(`
+    type Query { post: Post! }
+    type Post { id: ID!, title: String!, changes(first: Int): ChangeConnection! }
+    type ChangeConnection { edges: [ChangeEdge!]!, pageInfo: PageInfo! }
+    type ChangeEdge { cursor: String!, node: Change! }
+    type Change { field: String! }
+    type PageInfo { hasNextPage: Boolean! }
+  `);
+  const metadata = createGraphQLArgumentSchema(schema);
+  const types = graphQLOutputRelations(metadata).filter(({ type }) =>
+    isGraphQLEntity(metadata, type),
+  );
+  const changes = { edges: [{ node: { field: 'title' } }] };
+  const client = createClient({
+    roots: { post: clientRoot('Post') },
+    transport: createGraphQLTransport({
+      fetch: async (_url, init) => {
+        const { query, variables } = JSON.parse(String(init?.body));
+        return jsonResponse(
+          await graphql({
+            rootValue: { post: { changes, id: 'Post-1', title: 'Hello' } },
+            schema,
+            source: query,
+            variableValues: variables,
+          }),
+        );
+      },
+      live: false,
+      roots: { post: { type: 'Post' } },
+      schema: metadata,
+      types,
+      url: '/graphql',
+    }),
+    types,
+  });
+  const postView = view<{ __typename: 'Post'; changes: typeof changes; title: string }>();
+  const Title = postView({ title: true });
+  const History = postView({ changes: { args: { first: 1 }, edges: { node: { field: true } } } });
+  const { post } = await client.request({ post: { view: Title } });
+  expect((await client.readView(Title, post)).data.title).toBe('Hello');
+  const { post: updated } = await client.request({ post: { view: History } });
+  expect((await client.readView(History, updated)).data.changes).toEqual(changes);
 });
 
 test('requests mixed GraphQL connection results with masked concrete views', async () => {

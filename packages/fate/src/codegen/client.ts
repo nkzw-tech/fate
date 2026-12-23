@@ -1,6 +1,7 @@
 import type { GraphQLSchema } from 'graphql';
 import type { DataView } from '../data-view.ts';
 import {
+  graphQLConnectionNode,
   graphQLOutputRelations,
   isGraphQLEntity,
   validateGraphQLRefetchMappings,
@@ -543,11 +544,11 @@ const createGraphQLClientSource = ({
     if (roots[name] || root.embedded) {
       continue;
     }
-    const output = argumentSchema?.outputs?.[argumentSchema.queryType]?.[root.field ?? name];
-    const outputFields = argumentSchema?.outputs?.[output?.replace(/!$/, '') ?? ''];
-    const edge = outputFields?.pageInfo && outputFields.edges;
-    const node = edge && argumentSchema?.outputs?.[edge.replaceAll(/[![\]]/g, '')]?.node;
-    const type = root.type ?? (node ? node.replaceAll(/[![\]]/g, '') : output?.replace(/!$/, ''));
+    const output = argumentSchema?.outputs?.[argumentSchema.queryType]?.[
+      root.field ?? name
+    ]?.replace(/!$/, '');
+    const node = output && graphQLConnectionNode(argumentSchema, output);
+    const type = root.type ?? node ?? output;
     if (!type || !isGraphQLEntity(argumentSchema, type)) {
       throw new Error(
         `fate(graphql): Root '${name}' needs an entity query or an explicit embedded mapping.`,
@@ -575,16 +576,8 @@ const createGraphQLClientSource = ({
       if (!expected || expected === '__value__') {
         return;
       }
-      let actual = output.replaceAll(/[![\]]/g, '');
-      if (list) {
-        const edge = argumentSchema.outputs?.[actual]?.edges;
-        actual = edge
-          ? (argumentSchema.outputs?.[edge.replaceAll(/[![\]]/g, '')]?.node?.replaceAll(
-              /[![\]]/g,
-              '',
-            ) ?? actual)
-          : actual;
-      }
+      const name = output.replaceAll(/[![\]]/g, '');
+      const actual = list ? (graphQLConnectionNode(argumentSchema, name) ?? name) : name;
       if (actual !== expected) {
         throw new Error(
           `fate(graphql): Output '${parent}.${field}' returns '${output}', not '${expected}'.`,
