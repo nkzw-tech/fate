@@ -21,6 +21,7 @@ const waitForPosts = (tab) =>
       .locator('#app[data-hydrated="true"]')
       .getByRole('heading', { exact: true, name: 'Latest posts' }),
   ).toBeVisible({ timeout: 30_000 });
+const likeCount = (post) => post.getByText(/^\d+ likes?$/);
 const isLiveControl = (response) =>
   response.request().method() === 'POST' && new URL(response.url()).pathname === '/fate-live';
 
@@ -154,8 +155,8 @@ try {
     await expect(posts).toHaveCount(10, { timeout: 30_000 });
     const first = posts.first();
     const title = await first.getByRole('heading').innerText();
-    const like = first.getByRole('button');
-    const likes = Number((await like.innerText()).split(' · ')[1]);
+    const nextCount = Number.parseInt(await likeCount(first).innerText(), 10) + 1;
+    const expectedLikes = `${nextCount} ${nextCount === 1 ? 'like' : 'likes'}`;
     const live = !['prisma', 'graphql-client'].includes(template);
     const observer = live ? await browser.newPage() : null;
     if (observer) {
@@ -178,13 +179,12 @@ try {
       ]);
       await expect(observer.locator('article').first().getByRole('heading')).toHaveText(title);
     }
-    await like.click();
-    await expect(like).toHaveText(`Like · ${likes + 1}`);
+    await first.getByRole('button', { exact: true, name: 'Like' }).click();
+    await expect(likeCount(first)).toHaveText(expectedLikes);
     if (observer) {
-      await expect(observer.locator('article').first().getByRole('button')).toHaveText(
-        `Like · ${likes + 1}`,
-        { timeout: 15_000 },
-      );
+      await expect(likeCount(observer.locator('article').first())).toHaveText(expectedLikes, {
+        timeout: 15_000,
+      });
       await observer.close();
     }
     await page.getByRole('button', { name: 'Next page' }).click();
@@ -193,7 +193,7 @@ try {
     await expect(page.getByRole('heading', { exact: true, name: title })).toHaveCount(0);
     await page.getByRole('button', { name: 'First page' }).click();
     await expect(first.getByRole('heading')).toHaveText(title);
-    await expect(like).toHaveText(`Like · ${likes + 1}`);
+    await expect(likeCount(first)).toHaveText(expectedLikes);
   } else if (framework === 'react') {
     await waitForPosts(page);
     const documentRequests = [];
@@ -213,7 +213,7 @@ try {
     await page.getByRole('link', { exact: true, name: 'Login' }).first().click();
     await page.locator('input[name=email]').fill('alex@example.com');
     await page.locator('input[name=password]').fill('password-alex');
-    await page.getByRole('button', { exact: true, name: 'Sign In' }).click();
+    await page.getByRole('button', { exact: true, name: 'Sign in' }).click();
     await page.waitForURL(url);
     await expect(page.getByText('Logout', { exact: true })).toBeVisible();
     await waitForPosts(page);
@@ -228,9 +228,13 @@ try {
     ]);
     await waitForPosts(observer);
     const comment = `Template browser test ${Date.now()}`;
-    const input = page.getByPlaceholder('Share your thoughts...', { exact: true }).first();
+    const form = page
+      .locator('form')
+      .filter({ has: page.getByRole('textbox', { name: 'Add a comment' }) })
+      .first();
+    const input = form.getByRole('textbox', { name: 'Add a comment' });
     await input.fill(comment);
-    await input.locator('..').getByRole('button', { exact: true, name: 'Post comment' }).click();
+    await form.getByRole('button', { exact: true, name: 'Post comment' }).click();
     await expect(input).toHaveValue('', { timeout: 30_000 });
     const searchComments = async () => {
       await observer.goto(`${url}search`);

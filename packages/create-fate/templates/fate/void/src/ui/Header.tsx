@@ -33,7 +33,8 @@ export default function Header() {
             action={async () => {
               await AuthClient.signOut();
               router.flushAll();
-              await router.refresh({ preserveState: false });
+              // The refresh can only commit once this action finishes.
+              void router.refresh({ preserveState: false });
             }}
             icon={<LogOut />}
           >
