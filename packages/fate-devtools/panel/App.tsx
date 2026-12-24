@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import logoDark from '../../../public/fate-logo-dark.svg';
+import logo from '../../../public/fate-logo.svg';
+import icon from '../src/icon.ts';
 import {
   parseListKey,
   referencesRecord,
@@ -840,7 +843,7 @@ function ChangesTab({ navigate, snapshot }: { navigate: Navigate; snapshot: Clie
 function Waiting() {
   return (
     <div className="waiting">
-      <div className="logo large">f</div>
+      <img alt="" height={56} src={icon} width={56} />
       <h2>Waiting for a fate client…</h2>
       <p>Connect your client in development:</p>
       <pre className="code">{`import { connectFateDevtools } from '@nkzw/fate-devtools';
@@ -889,8 +892,10 @@ export default function App() {
     <div className="app">
       <header className="toolbar">
         <div className="brand">
-          <span className="logo">f</span>
-          <span className="brand-name">fate</span>
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcSet={logoDark} />
+            <img alt="fate" height={26} src={logo} width={48} />
+          </picture>
           {clients.length > 1 && (
             <select onChange={(event) => select(event.target.value)} value={selectedId ?? ''}>
               {clients.map((client) => (

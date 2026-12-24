@@ -1,15 +1,12 @@
 import type { Comment, Post } from '@app/server/src/trpc/views.ts';
+import { Card, SearchField } from '@nkzw/design';
 import Stack, { VStack } from '@nkzw/stack';
 import { fbs } from 'fbtee';
 import { Suspense, useDeferredValue, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { useRequest, useView, view, ViewRef } from 'react-fate';
-import cx from '../src/lib/cx.tsx';
-import Card from '../src/ui/Card.tsx';
 import CommentCard, { CommentView } from '../src/ui/CommentCard.tsx';
 import Error from '../src/ui/Error.tsx';
-import Input from '../src/ui/Input.tsx';
-import Section from '../src/ui/Section.tsx';
 
 const CommentPostView = view<Post>()({
   commentCount: true,
@@ -51,7 +48,7 @@ const SearchResults = ({ isStale, query }: { isStale: boolean; query: string }) 
   }
 
   return (
-    <VStack className={cx(isStale && 'opacity-50')} gap={12}>
+    <VStack aria-busy={isStale} className="results" gap={12}>
       {commentSearch.map((comment) => (
         <CommentResult comment={comment} key={comment.id} />
       ))}
@@ -65,18 +62,18 @@ export default function SearchPage() {
   const isStale = query !== deferredQuery;
 
   return (
-    <Section>
+    <VStack as="main" gap={32}>
       <Card>
-        <Stack alignCenter between gap={16}>
-          <Input
-            className="w-64"
-            onChange={(e) => setQuery(e.target.value)}
+        <Stack alignCenter gap={12} wrap>
+          <SearchField
+            autoFocus
+            label={fbs('Search comments...', 'Search input placeholder')}
+            onChange={setQuery}
             placeholder={fbs('Search comments...', 'Search input placeholder')}
-            ref={(ref) => ref?.focus()}
             value={query}
           />
           {isDevelopment ? (
-            <div className="text-xs text-muted-foreground">
+            <div className="muted">
               <fbt desc="Slowdown label explanation">500ms artificial slowdown</fbt>
             </div>
           ) : null}
@@ -94,6 +91,6 @@ export default function SearchPage() {
           </Suspense>
         </ErrorBoundary>
       </Card>
-    </Section>
+    </VStack>
   );
 }

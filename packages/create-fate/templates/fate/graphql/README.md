@@ -1,6 +1,6 @@
 # _fate_
 
-**_fate_** is a modern data client for the web inspired by [Relay](https://relay.dev/) and [GraphQL](https://graphql.org/). It combines view composition, normalized caching, data masking, Async React features, and type-safe data fetching.
+A modern data client for the web.
 
 Check out [fate.technology](https://fate.technology) for documentation, examples, and guides.
 
@@ -39,7 +39,7 @@ Next to [_fate_](https://fate.technology), it comes with the following technolog
 
 - [Vite 8](https://vitejs.dev/)
 - [React](https://reactjs.org/) with [React Compiler](https://react.dev/learn/react-compiler) enabled
-- [Tailwind](https://tailwindcss.com/)
+- [Apollo](https://design.nakazawa.tech) for components and styling
 - [fbtee](https://github.com/nkzw-tech/fbtee) for i18n
 - [Better Auth](https://www.better-auth.com/) for authentication
 - [Void Pages Router](https://void.cloud/docs)

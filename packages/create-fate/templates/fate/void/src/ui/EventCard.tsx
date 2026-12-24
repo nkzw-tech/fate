@@ -1,3 +1,4 @@
+import { Badge, Card } from '@nkzw/design';
 import Stack, { VStack } from '@nkzw/stack';
 import { fbs } from 'fbtee';
 import { ArrowUpRight, CalendarDays, MapPin, Users } from 'lucide-react';
@@ -5,8 +6,6 @@ import { useEffect, useState } from 'react';
 import { useView, view, ViewRef } from 'react-fate';
 import type { Event, EventAttendee } from '../fate/views.ts';
 import formatLabel from '../lib/formatLabel.tsx';
-import { Badge } from '../ui/Badge.tsx';
-import Card from '../ui/Card.tsx';
 import { UserView } from '../ui/UserCard.tsx';
 
 const EventAttendeeView = view<EventAttendee>()({
@@ -41,7 +40,7 @@ const EventAttendeeChip = ({ attendee: attendeeRef }: { attendee: ViewRef<'Event
   const user = useView(UserView, attendee.user);
 
   return (
-    <Badge className="text-nowrap" key={attendee.id} variant="outline">
+    <Badge key={attendee.id} variant="outline">
       {user?.name ?? fbs('Guest', 'Unnamed event attendee')} · {formatLabel(attendee.status)}
     </Badge>
   );
@@ -91,26 +90,24 @@ export default function EventCard({ event: eventRef }: { event: ViewRef<'Event'>
       <VStack gap={12}>
         <Stack alignCenter between gap={12}>
           <div>
-            <h4 className="text-base font-semibold text-foreground">{event.name}</h4>
-            <p className="text-sm text-muted-foreground">{event.description}</p>
+            <h4>{event.name}</h4>
+            <p className="muted">{event.description}</p>
           </div>
-          <Badge className="text-nowrap" variant="secondary">
-            {formatLabel(event.type)}
-          </Badge>
+          <Badge>{formatLabel(event.type)}</Badge>
         </Stack>
         <Stack alignCenter gap>
-          <CalendarDays className="text-muted-foreground" size={14} />
-          <span className="text-sm text-foreground/80">
+          <CalendarDays className="muted" size={14} />
+          <span>
             <EventDateTime endAt={event.endAt} startAt={event.startAt} />
           </span>
         </Stack>
         <Stack alignCenter gap>
-          <MapPin className="text-muted-foreground" size={14} />
-          <span className="text-sm text-foreground/80">{event.location}</span>
+          <MapPin className="muted" size={14} />
+          <span>{event.location}</span>
         </Stack>
         <Stack alignCenter gap>
-          <Users className="text-muted-foreground" size={14} />
-          <span className="text-sm text-foreground/80">
+          <Users className="muted" size={14} />
+          <span>
             <fbt desc="Event attendance and capacity">
               <fbt:param name="attending">{event.attendingCount ?? attendees.length}</fbt:param>{' '}
               attending · capacity <fbt:param name="capacity">{event.capacity}</fbt:param>
@@ -118,8 +115,8 @@ export default function EventCard({ event: eventRef }: { event: ViewRef<'Event'>
           </span>
         </Stack>
         <Stack alignCenter gap>
-          <ArrowUpRight className="text-muted-foreground" size={14} />
-          <span className="text-sm text-foreground/80">
+          <ArrowUpRight className="muted" size={14} />
+          <span>
             <fbt desc="Event host">
               Hosted by{' '}
               <fbt:param name="host">
@@ -131,7 +128,7 @@ export default function EventCard({ event: eventRef }: { event: ViewRef<'Event'>
         {topics.length ? (
           <Stack gap wrap>
             {topics.map((topic) => (
-              <Badge className="text-nowrap" key={topic} variant="outline">
+              <Badge key={topic} variant="outline">
                 {topic}
               </Badge>
             ))}
@@ -139,7 +136,7 @@ export default function EventCard({ event: eventRef }: { event: ViewRef<'Event'>
         ) : null}
         {attendees.length ? (
           <VStack gap>
-            <span className="text-xs text-muted-foreground">
+            <span className="muted">
               <fbt desc="EventCard: Community RSVPs">Community RSVPs</fbt>
             </span>
             <Stack gap wrap>
@@ -150,12 +147,7 @@ export default function EventCard({ event: eventRef }: { event: ViewRef<'Event'>
           </VStack>
         ) : null}
         {event.livestreamUrl ? (
-          <a
-            className="text-primary text-sm font-medium hover:underline"
-            href={event.livestreamUrl}
-            rel="noreferrer"
-            target="_blank"
-          >
+          <a href={event.livestreamUrl} rel="noreferrer" target="_blank">
             <fbt desc="EventCard: Join livestream">Join livestream</fbt>{' '}
           </a>
         ) : null}

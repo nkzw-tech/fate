@@ -73,22 +73,26 @@ export function createCounter(client: Client) {
         h.section.class('records').children(
           rows.map(({ artist, copies, held, id, price, title }) => {
             const left = copies - held;
-            return h.article.key(id).children(
-              h.img.attrs({ alt: '', src: '/' + id + '.svg' }),
-              h.div.class('line').children(h.h3(title), h.b('$' + price)),
-              h.p(artist),
-              h.div.class('line').children(
-                h.small(left ? left + ' left' : 'All held'),
-                h.button
-                  .attr('aria-label', 'Hold ' + title)
-                  .disabled(!left || pending)
-                  .on('click', Message.Clicked({ delta: 1, id }))
-                  .children('+ Hold'),
-              ),
-            );
+            return h.article
+              .class('nkzw-panel')
+              .key(id)
+              .children(
+                h.img.attrs({ alt: '', src: '/' + id + '.svg' }),
+                h.div.class('line').children(h.h3(title), h.b('$' + price)),
+                h.p(artist),
+                h.div.class('line').children(
+                  h.small(left ? left + ' left' : 'All held'),
+                  h.button
+                    .class('nkzw-button')
+                    .attr('aria-label', 'Hold ' + title)
+                    .disabled(!left || pending)
+                    .on('click', Message.Clicked({ delta: 1, id }))
+                    .children('+ Hold'),
+                ),
+              );
           }),
         ),
-        h.aside(
+        h.aside.class('nkzw-panel').children(
           h.div.class('line').children(h.h2('Pickup crate'), h.strong(String(count))),
           h.p('Holds are shared across all counters.'),
           held.length === 0 && h.p.class('empty').children('Hold a record to add it here.'),
@@ -102,12 +106,14 @@ export function createCounter(client: Client) {
                   h.h3(title),
                   h.div.class('step').children(
                     h.button
+                      .class('nkzw-button')
                       .attr('aria-label', 'Release ' + title)
                       .disabled(pending)
                       .on('click', Message.Clicked({ delta: -1, id }))
                       .children('−'),
                     h.span(String(held)),
                     h.button
+                      .class('nkzw-button')
                       .attr('aria-label', 'Add another ' + title)
                       .disabled(held === copies || pending)
                       .on('click', Message.Clicked({ delta: 1, id }))

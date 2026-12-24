@@ -1,6 +1,5 @@
 import { join } from 'node:path';
 import { fateDevtools } from '@nkzw/fate-devtools/vite';
-import tailwindcss from '@tailwindcss/vite';
 import { voidReact } from '@void/react/plugin';
 import dotenv from 'dotenv';
 import { fate } from 'react-fate/vite';
@@ -21,7 +20,6 @@ if (!process.env.VITE_SERVER_URL) {
 }
 
 const lazyClientPlugins = (): Array<PluginOption> => [
-  tailwindcss() as PluginOption,
   voidPlugin() as PluginOption,
   voidReact({ react: { compiler: true } }) as PluginOption,
 ];
@@ -39,5 +37,17 @@ export default defineConfig({
     fateDevtools(),
   ],
   resolve: { conditions: ['@nkzw/source'] },
+  run: {
+    tasks: {
+      'prepare:void': {
+        cache: {
+          input: [{ auto: true }, '!.', '!.void', '!.void/**'],
+          // Keep local databases and dev server state out of the task cache.
+          output: ['.void/*.ts', '.void/*.json'],
+        },
+        command: 'void prepare',
+      },
+    },
+  },
   server: { port: 6001 },
 });

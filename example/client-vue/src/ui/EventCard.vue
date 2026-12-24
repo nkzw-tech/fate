@@ -5,8 +5,6 @@ import type { ViewRef } from 'vue-fate';
 import { useView } from 'vue-fate';
 import { EventAttendeeView, EventView, UserView } from '../fateViews.ts';
 import formatLabel from '../lib/formatLabel.ts';
-import Badge from './Badge.vue';
-import Card from './Card.vue';
 
 const props = defineProps<{
   event: ViewRef<'Event'>;
@@ -40,7 +38,7 @@ const EventAttendeeChip = defineComponent({
       attendee.value
         ? h(
             Badge,
-            { class: 'text-nowrap', variant: 'outline' },
+            { class: 'nkzw-link', variant: 'outline' },
             {
               default: () =>
                 `${user.value?.name ?? 'Guest'} · ${formatLabel(attendee.value?.status ?? '')}`,
@@ -52,44 +50,42 @@ const EventAttendeeChip = defineComponent({
 </script>
 
 <template>
-  <Card v-if="event" :key="event.id">
-    <div class="flex flex-col gap-3">
-      <div class="flex items-center justify-between gap-3">
+  <article class="nkzw-card" v-if="event" :key="event.id">
+    <div class="nkzw-stack" data-nkzw-gap="12">
+      <div class="nkzw-row nkzw-between" data-nkzw-gap="12">
         <div>
-          <h4 class="text-base font-semibold text-foreground">{{ event.name }}</h4>
-          <p class="text-sm text-muted-foreground">{{ event.description }}</p>
+          <h4>{{ event.name }}</h4>
+          <p class="muted">{{ event.description }}</p>
         </div>
-        <Badge class="text-nowrap" variant="secondary">{{ formatLabel(event.type) }}</Badge>
+        <span class="nkzw-badge">{{ formatLabel(event.type) }}</span>
       </div>
-      <div class="flex items-center gap-2">
-        <CalendarDays class="text-muted-foreground" :size="14" />
-        <span class="text-sm text-foreground/80">
-          {{ formatDateTime(event.startAt) }} -> {{ formatDateTime(event.endAt) }}
-        </span>
+      <div class="nkzw-row" data-nkzw-gap="8">
+        <CalendarDays class="muted" :size="14" />
+        <span> {{ formatDateTime(event.startAt) }} -> {{ formatDateTime(event.endAt) }} </span>
       </div>
-      <div class="flex items-center gap-2">
-        <MapPin class="text-muted-foreground" :size="14" />
-        <span class="text-sm text-foreground/80">{{ event.location }}</span>
+      <div class="nkzw-row" data-nkzw-gap="8">
+        <MapPin class="muted" :size="14" />
+        <span>{{ event.location }}</span>
       </div>
-      <div class="flex items-center gap-2">
-        <Users class="text-muted-foreground" :size="14" />
-        <span class="text-sm text-foreground/80">
+      <div class="nkzw-row" data-nkzw-gap="8">
+        <Users class="muted" :size="14" />
+        <span>
           {{ event.attendingCount ?? event.attendees?.items?.length ?? 0 }} attending · capacity
           {{ event.capacity }}
         </span>
       </div>
-      <div class="flex items-center gap-2">
-        <ArrowUpRight class="text-muted-foreground" :size="14" />
-        <span class="text-sm text-foreground/80">Hosted by {{ host?.name ?? 'Unknown' }}</span>
+      <div class="nkzw-row" data-nkzw-gap="8">
+        <ArrowUpRight class="muted" :size="14" />
+        <span>Hosted by {{ host?.name ?? 'Unknown' }}</span>
       </div>
-      <div v-if="event.topics?.length" class="flex flex-wrap gap-2">
-        <Badge v-for="topic in event.topics" :key="topic" class="text-nowrap" variant="outline">
+      <div v-if="event.topics?.length" class="nkzw-row" data-nkzw-gap="8">
+        <span class="nkzw-badge" v-for="topic in event.topics" :key="topic">
           {{ topic }}
-        </Badge>
+        </span>
       </div>
-      <div v-if="event.attendees?.items?.length" class="flex flex-col gap-2">
-        <span class="text-xs text-muted-foreground">Community RSVPs</span>
-        <div class="flex flex-wrap gap-2">
+      <div v-if="event.attendees?.items?.length" class="nkzw-stack" data-nkzw-gap="8">
+        <span class="muted">Community RSVPs</span>
+        <div class="nkzw-row" data-nkzw-gap="8">
           <EventAttendeeChip
             v-for="{ node } in event.attendees.items.slice(0, 4)"
             :key="node.id"
@@ -97,15 +93,9 @@ const EventAttendeeChip = defineComponent({
           />
         </div>
       </div>
-      <a
-        v-if="event.livestreamUrl"
-        class="text-primary text-sm font-medium hover:underline"
-        :href="event.livestreamUrl"
-        rel="noreferrer"
-        target="_blank"
-      >
+      <a v-if="event.livestreamUrl" :href="event.livestreamUrl" rel="noreferrer" target="_blank">
         Join livestream
       </a>
     </div>
-  </Card>
+  </article>
 </template>

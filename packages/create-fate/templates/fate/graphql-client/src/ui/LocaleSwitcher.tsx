@@ -1,3 +1,4 @@
+import { Select } from '@nkzw/design';
 import { useLocaleContext } from 'fbtee';
 import { startTransition } from 'react';
 import AvailableLanguages from '../lib/AvailableLanguages.tsx';
@@ -5,15 +6,13 @@ import AvailableLanguages from '../lib/AvailableLanguages.tsx';
 export default function LocaleSwitcher() {
   const { locale, localeChangeIsPending, setLocale } = useLocaleContext();
   return (
-    <label className="inline-flex items-center gap-2 text-sm">
-      <span className="sr-only">
+    <label>
+      <span className="visually-hidden">
         <fbt desc="Locale switcher button">Change Language</fbt>
       </span>
-      <select
-        className="rounded-md border border-gray-300 px-2 py-1"
+      <Select
         disabled={localeChangeIsPending}
-        onChange={(event) => {
-          const nextLocale = event.target.value;
+        onChange={(nextLocale) => {
           try {
             localStorage.setItem('fbtee:locale', nextLocale);
           } catch {
@@ -28,7 +27,7 @@ export default function LocaleSwitcher() {
             {name}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }

@@ -1,13 +1,10 @@
+import { Badge, Button, Card } from '@nkzw/design';
 import type { Category, Post } from '@nkzw/fate-server/src/trpc/views.ts';
 import Stack, { VStack } from '@nkzw/stack';
+import { Link } from '@void/react';
 import { useListView, useView, view, ViewRef } from 'react-fate';
-import { Badge } from '../ui/Badge.tsx';
-import { Button } from '../ui/Button.tsx';
-import Card from '../ui/Card.tsx';
-import Link from '../ui/Link.tsx';
 import TagBadge, { TagView } from '../ui/TagBadge.tsx';
 import { UserView } from '../ui/UserCard.tsx';
-import H3 from './H3.tsx';
 
 const CategoryPostView = view<Post>()({
   author: UserView,
@@ -29,15 +26,13 @@ const CategoryPost = ({ post: postRef }: { post: ViewRef<'Post'> }) => {
   return (
     <VStack gap key={post.id}>
       <Stack alignCenter between gap={12}>
-        <Link to={`/post/${post.id}`}>
-          <span className="font-medium text-blue-600 no-underline hover:underline dark:text-blue-200">
-            {post.title}
-          </span>
+        <Link href={`/post/${post.id}`}>
+          <span>{post.title}</span>
         </Link>
-        <span className="text-xs text-muted-foreground">{post.likes} likes</span>
+        <span className="muted">{post.likes} likes</span>
       </Stack>
       <Stack alignCenter gap wrap>
-        <span className="text-xs text-muted-foreground">
+        <span className="muted">
           {author?.name ? `by ${author.name}` : 'By an anonymous collaborator'}
         </span>
         {tags.length ? (
@@ -74,14 +69,12 @@ export default function CategoryCard({ category: categoryRef }: { category: View
       <VStack gap={12}>
         <Stack alignCenter between gap={12}>
           <div>
-            <Link to={`/category/${category.id}`}>
-              <H3>{category.name}</H3>
+            <Link href={`/category/${category.id}`}>
+              <h3>{category.name}</h3>
             </Link>
-            <p className="text-sm text-muted-foreground">{category.description}</p>
+            <p className="muted">{category.description}</p>
           </div>
-          <Badge className="text-nowrap" variant="outline">
-            {category.postCount} posts
-          </Badge>
+          <Badge variant="outline">{category.postCount} posts</Badge>
         </Stack>
         <VStack gap={12}>
           {posts.map(({ node }) => (
@@ -89,7 +82,7 @@ export default function CategoryCard({ category: categoryRef }: { category: View
           ))}
         </VStack>
         {loadNext ? (
-          <Button onClick={loadNext} variant="ghost">
+          <Button onClick={loadNext} variant="quiet">
             Load more posts
           </Button>
         ) : null}

@@ -1,6 +1,5 @@
 import { join } from 'node:path';
 import fbtee from '@nkzw/vite-plugin-fbtee';
-import tailwindcss from '@tailwindcss/vite';
 import { voidReact } from '@void/react/plugin';
 import dotenv from 'dotenv';
 import { fate } from 'react-fate/vite';
@@ -22,12 +21,7 @@ if (!process.env.VITE_SERVER_URL) {
 export default defineConfig({
   build: { outDir: 'dist/client' },
   plugins: [
-    ...(lazyPlugins(() => [
-      fbtee(),
-      tailwindcss(),
-      voidPlugin(),
-      voidReact({ react: { compiler: true } }),
-    ]) ?? []),
+    ...(lazyPlugins(() => [fbtee(), voidPlugin(), voidReact({ react: { compiler: true } })]) ?? []),
     fate({
       module: '@app/server/src/router.ts',
     }),

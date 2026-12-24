@@ -4,15 +4,16 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Side B · Effect UI and React</title>
-    <link rel="icon" href="/disc.svg" />
+    <link rel="icon" href="/icon.svg" />
     <style>
+      @import '@nkzw/design/apollo.css';
       body {
         margin: 0;
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         height: 100dvh;
         gap: 2px;
-        background: #393936;
+        background: var(--nkzw-border);
       }
       iframe {
         width: 100%;
@@ -32,7 +33,7 @@
       }
     </style>
   </head>
-  <body>
+  <body data-nkzw="auto">
     <iframe title="Effect UI counter" src="/"></iframe>
     <iframe title="React counter" src="/?ui=react"></iframe>
   </body>

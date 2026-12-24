@@ -1,42 +1,38 @@
-:root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
-}
-
 body {
-  margin: 0 auto;
-  max-width: 38rem;
-  padding: 2rem 1rem;
+  margin: 0;
 }
-
-nav,
-form,
-li {
-  align-items: center;
-  display: flex;
-  gap: 1rem;
+[data-nkzw] {
+  min-height: 100dvh;
 }
-
-form input {
-  flex: 1;
+nav {
+  margin-bottom: 24px;
 }
-
-input,
-button {
-  font: inherit;
-  padding: 0.4rem;
-}
-
-li {
-  border-bottom: 1px solid GrayText;
-  justify-content: space-between;
-  padding: 0.75rem 0;
-}
-
+h1,
 ul {
+  margin: 0;
   padding: 0;
 }
-
-[aria-current='page'] {
-  font-weight: bold;
+main {
+  display: grid;
+  gap: 16px;
+}
+form,
+li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+form input {
+  flex: 1;
+  min-width: 0;
+}
+li {
+  border-top: 1px solid var(--nkzw-border);
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+li:has(:checked) label {
+  text-decoration: line-through;
+  color: var(--nkzw-muted);
 }

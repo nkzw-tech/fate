@@ -20,6 +20,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
+import icon from './icon.ts';
 
 export type FateDevtoolsPluginOptions = Readonly<{
   /** Path the panel is served from. Defaults to `/__fate-devtools/`. */
@@ -56,11 +57,6 @@ const contentTypes = new Map(
     '.svg': 'image/svg+xml',
   }),
 );
-
-// The fate app icon.
-const icon = `data:image/svg+xml,${encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#3d87f5"/><text x="18" y="47" fill="white" font-family="Georgia,serif" font-style="italic" font-size="52">f</text></svg>',
-)}`;
 
 const findPanelDirectory = () => {
   const candidates = [

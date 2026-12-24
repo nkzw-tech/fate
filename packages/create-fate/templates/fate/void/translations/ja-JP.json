@@ -12,34 +12,12 @@
       ],
       "types": []
     },
-    "G7H+7X7c7UTEnQYdTDQxFQ==": {
-      "description": "Sign in button",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "サインイン",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "GjQuNGdVoQW88RkFt7fMBw==": {
       "description": "Try again button",
       "tokens": [],
       "translations": [
         {
           "translation": "もう一度試す",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "pxlvTZmpYNhXWc31iqf+uQ==": {
-      "description": "fate library tagline",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "React のためのモダンなデータクライアント。",
           "variations": {}
         }
       ],
@@ -172,28 +150,6 @@
       "translations": [
         {
           "translation": "500ms の人工的な遅延",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "mz6EqB/vFEIHqLpLtXPvAQ==": {
-      "description": "Headline for update name section",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "更新名",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "Dak4b7/tonGn0/lBSJtAsQ==": {
-      "description": "Username label",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "ユーザー名",
           "variations": {}
         }
       ],
@@ -430,56 +386,12 @@
       ],
       "types": []
     },
-    "8lvoq8uf2l2Q/kHMPHHuGg==": {
-      "description": "Description of fate",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "fate は Relay と GraphQL に着想を得た、React 向けのモダンなデータクライアントです。",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "9FjR7/2xdl6DTCpPzSMaMA==": {
-      "description": "index: fate combines view composition, normalized caching, data masking, Async React features, and type-safe data fetching.",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "fate はビューの合成、正規化キャッシュ、データマスキング、React の非同期機能、型安全なデータ取得を組み合わせています。",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "QQezjWtwy5sIytWefNDhfw==": {
       "description": "Text for thinking/loading screen",
       "tokens": [],
       "translations": [
         {
           "translation": "考え中…",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "FpzXpQ9lOXBNTSORlyDd7Q==": {
-      "description": "login: placeholder",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "メールアドレス",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "pNEY4q6tA85KvbAJyvw//Q==": {
-      "description": "login: placeholder",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "パスワード",
           "variations": {}
         }
       ],
@@ -496,45 +408,12 @@
       ],
       "types": []
     },
-    "NSt+vt0wt7Xi+Hq5+soloA==": {
-      "description": "CreatePost: Create a Post",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "投稿を作成",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "7dwyWSgK8W4pBbkeh4Nmzg==": {
-      "description": "CreatePost: placeholder",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "投稿タイトル",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "XAJHDYfbScLftPuAQwwBTg==": {
       "description": "CreatePost: placeholder",
       "tokens": [],
       "translations": [
         {
           "translation": "fate についての思いを共有しましょう…",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "Zf7otVI4cmxT6u3pVxVsNw==": {
-      "description": "CreatePost: Mutation Debug Options",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "ミューテーションのデバッグ設定",
           "variations": {}
         }
       ],
@@ -601,28 +480,6 @@
       "translations": [
         {
           "translation": "名前",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "AaRoazDc5eF6QwmdWIqgVg==": {
-      "description": "Example account instructions",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "初期データの {=Example Accounts [=m1]} をお試しください。",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "SIc154vl363J+amQWwn5zw==": {
-      "description": "In the phrase: \"Try one of the {=Example Accounts [=m1]} in the seed data.\"",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "サンプルアカウント {=}",
           "variations": {}
         }
       ],
@@ -843,6 +700,138 @@
       "translations": [
         {
           "translation": "コメント 1 件",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "R9XX98GnFwWc/twnVHSDLg==": {
+      "description": "CreatePost: Create a post",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "投稿を作成",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "KjKZxpc+9edZDMSYD/c/QA==": {
+      "description": "Post title label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "タイトル",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "a7dorPq7HS3ACFoyW5v5kQ==": {
+      "description": "Post content label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "本文",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "VBec7s6LV6LWQKx0bMmWrQ==": {
+      "description": "CreatePost: Mutation debug options",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "ミューテーションのデバッグ設定",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "FxX+DDe6lbQRAyzWjrWFSQ==": {
+      "description": "Create post button",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "投稿する",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "08xlQovtKaWMXQoGbZ6GJQ==": {
+      "description": "Headline for update name section",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "名前を変更",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "VLvJd5Vv+ArJ6Sj2hQTYvg==": {
+      "description": "Description of fate",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "ウェブのためのモダンなデータクライアント。",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "jttRq98y9Y5mw8PAjfvU/g==": {
+      "description": "Sign in button",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "ログイン",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "+iss51ghDTnBmpvO0Xc0nA==": {
+      "description": "Email label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "メールアドレス",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "8bZY+ti24R4bNmSd564yEQ==": {
+      "description": "Password label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "パスワード",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "IhxN9szqTB1kb5nctQF13w==": {
+      "description": "Example account instructions",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "シードデータの{=example accounts [=m1]}を使ってみてください。",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "pj0++hH+ywelLFiwsQaXlw==": {
+      "description": "In the phrase: \"Try one of the {=example accounts [=m1]} in the seed data.\"",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "サンプルアカウント {=}",
           "variations": {}
         }
       ],

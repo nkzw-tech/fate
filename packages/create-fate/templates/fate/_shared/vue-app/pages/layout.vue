@@ -16,10 +16,8 @@ const fate = computed(() => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-background text-foreground">
-    <div
-      class="min-h-screen bg-[radial-gradient(circle_at_20%_20%,rgba(59,130,246,0.08),transparent_35%),radial-gradient(circle_at_80%_0,rgba(99,102,241,0.08),transparent_28%)]"
-    >
+  <div class="app" data-nkzw="auto">
+    <div class="nkzw-page" data-nkzw-width="wide">
       <Header />
       <FateClient :client="fate">
         <ErrorBoundary>

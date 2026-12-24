@@ -1,7 +1,7 @@
+import { VStack } from '@nkzw/stack';
 import { useParams } from '@void/react';
 import { useRequest } from 'react-fate';
 import CategoryCard, { CategoryView } from '../../src/ui/CategoryCard.tsx';
-import Section from '../../src/ui/Section.tsx';
 
 export default function CategoryPage() {
   const { id } = useParams<'/category/[id]'>();
@@ -16,8 +16,8 @@ export default function CategoryPage() {
   );
 
   return (
-    <Section>
+    <VStack as="main" gap={32}>
       <CategoryCard category={category} />
-    </Section>
+    </VStack>
   );
 }

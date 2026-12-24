@@ -1,8 +1,12 @@
 <script setup lang="ts">
+import { useData } from 'vitepress';
+import { VPImage } from 'vitepress/theme-without-fonts';
 import CreateProject from './CreateProject.vue';
 import ProjectCard, { type Project } from './ProjectCard.vue';
 import StackShaders from './StackShaders.vue';
 import './stack.css';
+
+const { theme } = useData();
 
 const layers: ReadonlyArray<
   Readonly<{
@@ -23,12 +27,12 @@ const layers: ReadonlyArray<
         type: 'data',
       },
       {
-        description: 'An internationalization framework for JavaScript & React.',
-        domain: 'fbtee.dev',
-        href: 'https://fbtee.dev',
-        name: 'fbtee',
+        description: 'A design system for every app, interactive report and mockup.',
+        domain: 'design.nakazawa.tech',
+        href: 'https://design.nakazawa.tech',
+        name: 'Apollo',
         tone: 'purple',
-        type: 'i18n',
+        type: 'design',
       },
     ],
   },
@@ -132,19 +136,13 @@ const layers: ReadonlyArray<
         tone: 'blue',
         type: 'config',
       },
-    ],
-  },
-  {
-    name: 'Utilities',
-    projects: [
       {
-        description:
-          'Zero-dependency, type-safe Stack component for streamlining flexbox usage in React & React Native.',
-        domain: 'github.com/nkzw-tech',
-        href: 'https://github.com/nkzw-tech/stack',
-        name: '@nkzw/stack',
+        description: 'An internationalization framework for JavaScript & React.',
+        domain: 'fbtee.dev',
+        href: 'https://fbtee.dev',
+        name: 'fbtee',
         tone: 'purple',
-        type: 'layout',
+        type: 'i18n',
       },
       {
         description: 'Lightweight core JavaScript functions.',
@@ -190,7 +188,7 @@ const layers: ReadonlyArray<
     ],
   },
   {
-    name: 'Developer Tools',
+    name: 'Developer tools',
     projects: [
       {
         description: 'A fast local diff viewer.',
@@ -206,12 +204,14 @@ const layers: ReadonlyArray<
 </script>
 
 <template>
-  <main class="fate-stack site-container">
+  <main class="fate-stack nkzw-page" data-nkzw="auto" data-nkzw-width="standard">
     <section aria-labelledby="hero-title" class="hero">
-      <h1 id="hero-title"><i class="fate-name">fate</i></h1>
-      <p class="hero-tagline">
+      <h1 id="hero-title">
+        <VPImage :image="theme.logo" />
+      </h1>
+      <p class="hero-tagline nkzw-row">
         <span>A modern data client for the web.</span>
-        <a class="hero-get-started" href="/guide/getting-started">Get Started →</a>
+        <a class="hero-get-started" href="/guide/getting-started">Get started →</a>
       </p>
       <CreateProject />
     </section>
@@ -224,11 +224,14 @@ const layers: ReadonlyArray<
         :aria-labelledby="`layer-${index}`"
         class="stack-layer"
       >
-        <div class="layer-heading">
+        <div class="layer-heading nkzw-row">
           <h3 :id="`layer-${index}`">{{ name }}</h3>
           <span v-if="note" class="layer-note">{{ note }}</span>
         </div>
-        <div :class="`project-grid shader-grid columns-${Math.min(projects.length, 3)}`">
+        <div
+          class="project-grid shader-grid nkzw-grid"
+          :data-nkzw-columns="Math.min(projects.length, 3)"
+        >
           <ProjectCard v-for="project in projects" :key="project.name" v-bind="project" />
           <StackShaders
             :count="projects.length"

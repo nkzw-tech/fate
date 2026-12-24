@@ -1,12 +1,10 @@
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite-plus';
 import { createBackend } from './server.ts';
 
 export default defineConfig({
   plugins: [
-    tailwindcss(),
     {
       configureServer(server) {
         const directory = new URL('./.data/', import.meta.url);

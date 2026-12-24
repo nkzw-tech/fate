@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from 'react';
+import { Badge, Button, Checkbox, Notice, TextField } from '@nkzw/design';
+import { useState } from 'react';
 import { useFateClient, useRequest, useView } from 'react-fate';
 import { WorkspaceView } from '../src/state.ts';
 
@@ -25,10 +26,9 @@ export default function Tasks() {
     }
   };
 
-  const add = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const add = async () => {
     if (title.trim()) {
-      void run(async () => {
+      await run(async () => {
         const result = await fate.mutations.task.add({ input: { title } });
         if (!result.error) {
           setTitle('');
@@ -40,40 +40,41 @@ export default function Tasks() {
 
   return (
     <>
-      <h1>Tasks</h1>
-      <p>{progress}</p>
-      <form onSubmit={add}>
-        <input
+      <div className="nkzw-row nkzw-between">
+        <h1>Tasks</h1>
+        <Badge>{progress}</Badge>
+      </div>
+      <form action={add}>
+        <TextField
           aria-label="Task title"
+          disabled={pending}
           onChange={(event) => setTitle(event.target.value)}
+          placeholder="Add a task"
           required
           value={title}
         />
-        <button disabled={pending} type="submit">
+        <Button disabled={pending || !title.trim()} type="submit">
           Add task
-        </button>
+        </Button>
       </form>
-      {error && <p role="alert">{error}</p>}
+      {error && <Notice title={error} tone="danger" />}
       <ul>
         {tasks.map(({ done, id, title }) => (
           <li key={id}>
-            <label>
-              <input
-                checked={done}
-                disabled={pending}
-                onChange={() => void run(() => fate.mutations.task.toggle({ input: { id } }))}
-                type="checkbox"
-              />
-              {title}
-            </label>
-            <button
+            <Checkbox
+              action={() => run(() => fate.mutations.task.toggle({ input: { id } }))}
+              checked={done}
+              disabled={pending}
+              label={title}
+            />
+            <Button
+              action={() => run(() => fate.mutations.task.remove({ input: { id } }))}
               aria-label={`Remove ${title}`}
               disabled={pending}
-              onClick={() => void run(() => fate.mutations.task.remove({ input: { id } }))}
-              type="button"
+              variant="quiet"
             >
               Remove
-            </button>
+            </Button>
           </li>
         ))}
       </ul>

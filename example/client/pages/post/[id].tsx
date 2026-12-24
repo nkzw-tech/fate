@@ -1,7 +1,7 @@
+import { VStack } from '@nkzw/stack';
 import { useParams } from '@void/react';
 import { useRequest } from 'react-fate';
 import { PostCard, PostView } from '../../src/ui/PostCard.tsx';
-import Section from '../../src/ui/Section.tsx';
 
 export default function PostPage() {
   const { id } = useParams<'/post/[id]'>();
@@ -13,8 +13,8 @@ export default function PostPage() {
   const { post } = useRequest({ post: { id, view: PostView } });
 
   return (
-    <Section>
+    <VStack as="main" gap={32}>
       <PostCard detail key={id} post={post} />
-    </Section>
+    </VStack>
   );
 }

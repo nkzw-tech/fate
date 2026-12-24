@@ -1,0 +1,112 @@
+body {
+  margin: 0;
+}
+.app {
+  min-height: 100dvh;
+  overflow-wrap: anywhere;
+}
+.app :is(h1, h2, h3, h4, p) {
+  margin: 0;
+}
+.app :is(h1, h2, h3, h4) {
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.app h1 {
+  font-size: clamp(24px, 4vw, 36px);
+  max-width: 34ch;
+}
+.app h2 {
+  font-size: 21px;
+}
+.app h3 {
+  font-size: 17px;
+}
+.app h4 {
+  font-size: 15px;
+}
+.app a:not(.nkzw-button) {
+  color: var(--nkzw-accent);
+  text-decoration: none;
+}
+.app a:not(.nkzw-button):hover {
+  text-decoration: underline;
+}
+.app :is(.muted, small) {
+  color: var(--nkzw-muted);
+  font-size: 13px;
+}
+.app .intro {
+  display: grid;
+  gap: 16px;
+  align-content: center;
+  padding-block: 16px;
+}
+.app header {
+  margin-bottom: 32px;
+}
+.app .nkzw-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.app .comment {
+  --nkzw-panel-padding: 12px;
+}
+.app .post-body {
+  font-size: 16px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.app .login {
+  width: min(336px, 100%);
+}
+.app [role='alert'] {
+  color: var(--nkzw-danger);
+}
+.app [aria-busy='true'].results {
+  opacity: 0.6;
+}
+.feed > *,
+.app form {
+  min-width: 0;
+}
+.app .nkzw-badge {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+.app .feed {
+  display: grid;
+  gap: 32px;
+  align-items: start;
+}
+.app .inline-link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+@media (min-width: 880px) {
+  .app .feed:has(> :nth-child(2)) {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  }
+}
+@media (max-width: 540px) {
+  .app header {
+    margin-bottom: 20px;
+  }
+  .compact-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

@@ -18,9 +18,6 @@ export default defineConfig({
     experimentalSortPackageJson: {
       sortScripts: true,
     },
-    experimentalTailwindcss: {
-      stylesheet: 'client/src/App.css',
-    },
     ignorePatterns: [
       '**/.cloudflare/**',
       'coverage/',

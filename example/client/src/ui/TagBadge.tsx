@@ -1,6 +1,6 @@
+import { Badge } from '@nkzw/design';
 import { Tag } from '@nkzw/fate-server/src/trpc/router.ts';
 import { useView, view, ViewRef } from 'react-fate';
-import { Badge } from './Badge.tsx';
 
 export const TagView = view<Tag>()({
   description: true,
@@ -15,9 +15,5 @@ export default function TagBadge({ tag: tagRef }: { tag: ViewRef<'Tag'> }) {
     return null;
   }
 
-  return (
-    <Badge className="bg-secondary/70 text-secondary-foreground" variant="secondary">
-      #{tag.name}
-    </Badge>
-  );
+  return <Badge>#{tag.name}</Badge>;
 }

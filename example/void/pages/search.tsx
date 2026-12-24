@@ -1,14 +1,11 @@
+import { Card, SearchField } from '@nkzw/design';
 import Stack, { VStack } from '@nkzw/stack';
 import { Suspense, useDeferredValue, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { useRequest, useView, view, ViewRef } from 'react-fate';
 import type { Comment, Post } from '../src/fate/views.ts';
-import cx from '../src/lib/cx.tsx';
-import Card from '../src/ui/Card.tsx';
 import CommentCard, { CommentView } from '../src/ui/CommentCard.tsx';
 import Error from '../src/ui/Error.tsx';
-import Input from '../src/ui/Input.tsx';
-import Section from '../src/ui/Section.tsx';
 
 const CommentPostView = view<Post>()({
   commentCount: true,
@@ -45,7 +42,7 @@ const SearchResults = ({ isStale, query }: { isStale: boolean; query: string }) 
   }
 
   return (
-    <VStack className={cx(isStale && 'opacity-50')} gap={12}>
+    <VStack aria-busy={isStale} className="results" gap={12}>
       {commentSearch.map((comment) => (
         <CommentResult comment={comment} key={comment.id} />
       ))}
@@ -59,19 +56,17 @@ export default function SearchPage() {
   const isStale = query !== deferredQuery;
 
   return (
-    <Section>
+    <VStack as="main" gap={32}>
       <Card>
-        <Stack alignCenter between gap={16}>
-          <Input
-            className="w-64"
-            onChange={(e) => setQuery(e.target.value)}
+        <Stack alignCenter gap={12} wrap>
+          <SearchField
+            autoFocus
+            label="Search comments..."
+            onChange={setQuery}
             placeholder="Search comments..."
-            ref={(ref) => ref?.focus()}
             value={query}
           />
-          {isDevelopment ? (
-            <div className="text-xs text-muted-foreground">500ms artificial slowdown</div>
-          ) : null}
+          {isDevelopment ? <div className="muted">500ms artificial slowdown</div> : null}
         </Stack>
 
         <ErrorBoundary FallbackComponent={Error}>
@@ -80,6 +75,6 @@ export default function SearchPage() {
           </Suspense>
         </ErrorBoundary>
       </Card>
-    </Section>
+    </VStack>
   );
 }

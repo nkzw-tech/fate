@@ -1,4 +1,3 @@
-import tailwindcss from '@tailwindcss/vite';
 import { voidReact } from '@void/react/plugin';
 import { fate } from 'react-fate/vite';
 import type { PluginOption } from 'vite-plus';
@@ -6,7 +5,6 @@ import { defineConfig, lazyPlugins } from 'vite-plus';
 import { voidPlugin } from 'void';
 
 const lazyVoidPlugins = (): Array<PluginOption> => [
-  tailwindcss() as PluginOption,
   voidPlugin() as PluginOption,
   voidReact({ react: { compiler: true } }) as PluginOption,
 ];
@@ -17,22 +15,19 @@ export default defineConfig({
       optimizeDeps: {
         include: [
           '@nkzw/core/safeParse.js',
+          '@nkzw/design',
           '@nkzw/stack',
-          '@radix-ui/react-slot',
           '@void/react',
           '@void/react/pages-server',
           'better-auth',
           'better-auth/adapters/drizzle',
           'better-auth/plugins',
-          'class-variance-authority',
-          'clsx',
           'drizzle-orm',
           'lucide-react',
           'react',
           'react-error-boundary',
           'react/jsx-dev-runtime',
           'react/jsx-runtime',
-          'tailwind-merge',
           'void/schema-d1',
           'zod',
         ],
@@ -65,7 +60,7 @@ export default defineConfig({
       'fate:generate': {
         cache: {
           input: [{ auto: true }, '!.', '!.fate', '!.fate/**', '!.void', '!.void/**'],
-          output: ['.fate/**', '.void/**'],
+          output: ['.fate/**'],
         },
         command:
           'node --conditions=development --no-warnings --import @oxc-node/core/register ../../packages/fate/src/cli.ts generate',
@@ -73,7 +68,8 @@ export default defineConfig({
       'prepare:void': {
         cache: {
           input: [{ auto: true }, '!.', '!.void', '!.void/**'],
-          output: ['.void/**'],
+          // Keep local databases and dev server state out of the task cache.
+          output: ['.void/*.ts', '.void/*.json'],
         },
         command: 'void prepare',
       },

@@ -4,24 +4,24 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Side B · Record shop</title>
-    <link rel="icon" href="/disc.svg" />
+    <link rel="icon" href="/icon.svg" />
     <link rel="stylesheet" href="/shop.css" />
   </head>
-  <body>
+  <body data-nkzw="auto">
     <header>
       <div class="wrap">
-        <div class="brand"><img src="/disc.svg" width="42" alt="" />Side B</div>
+        <img alt="fate" height="36" src="/fate-logo.svg" width="67" />
         <nav aria-label="Demo configuration">
           <label
             >Frontend
-            <select id="ui">
+            <select class="nkzw-input" id="ui">
               <option value="effect">Effect UI</option>
               <option value="react">React</option>
             </select></label
           >
           <label
             >Server
-            <select id="server">
+            <select class="nkzw-input" id="server">
               <option value="effect">Effect</option>
               <option value="native">Plain fate</option>
             </select></label
@@ -32,7 +32,7 @@
     <main class="wrap">
       <div class="heading">
         <h1>New arrivals</h1>
-        <span>Vinyl / 12″</span>
+        <span class="nkzw-badge">Vinyl / 12″</span>
       </div>
       <div id="root" aria-label="Record shop">Loading records…</div>
       <footer>

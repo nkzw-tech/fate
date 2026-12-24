@@ -1,70 +1,39 @@
-:root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
-  background: light-dark(#f3f5fb, #101523);
-  color: light-dark(#182035, #eef2ff);
+@import '@nkzw/design/apollo.css';
+body {
+  margin: 0;
 }
-
-main {
-  margin: 4rem auto;
-  max-width: 42rem;
-  padding: 0 1rem;
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+  padding: 0;
 }
-
-h1 {
-  letter-spacing: -0.04em;
+h2 {
+  font-size: 18px;
 }
-
-article,
+p,
+small {
+  color: var(--nkzw-muted);
+}
+form,
 li,
-form {
+article {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 0.75rem;
-  padding: 1rem;
-  background: light-dark(white, #1d253a);
-  border-radius: 1rem;
+  gap: 12px;
 }
-
-ul {
-  padding: 0;
-}
-
-h2 {
-  font-size: 1.1rem;
-  margin: 0 0 0.25rem;
-}
-
-button,
-input {
-  font: inherit;
-  accent-color: #4657cd;
-}
-
 form input {
-  min-width: 0;
   flex: 1;
-  padding: 0.5rem;
+  min-width: 0;
 }
-
-button {
-  flex-shrink: 0;
-  font-weight: 600;
-  border: 0;
-  border-radius: 0.75rem;
-  padding: 0.6rem 1rem;
-  color: white;
-  background: #4657cd;
-  cursor: pointer;
+li {
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--nkzw-border);
+  padding-block: 12px;
 }
-
-button:hover {
-  background: #3443b3;
-}
-
-button:disabled {
-  opacity: 0.65;
-  cursor: wait;
+li:has(:checked) label {
+  text-decoration: line-through;
+  color: var(--nkzw-muted);
 }

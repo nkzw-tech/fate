@@ -23,7 +23,8 @@ const fragmentShader = ditheringFragmentShader
     'uniform float u_type;',
     `uniform float u_type;
 uniform vec2 u_viewportOffset;
-uniform float u_cornerRadius;`,
+uniform float u_cornerRadius;
+uniform float u_cornerPower;`,
   )
   .replaceAll('gl_FragCoord.xy', '(gl_FragCoord.xy - u_viewportOffset)')
   .replace(
@@ -32,8 +33,8 @@ uniform float u_cornerRadius;`,
   vec2 cornerDistance = abs(tilePosition) - .5 * u_resolution + vec2(u_cornerRadius);
   vec2 outsideCorner = max(cornerDistance, 0.);
   float squircleDistance = pow(
-    pow(outsideCorner.x, 4.) + pow(outsideCorner.y, 4.),
-    .25
+    pow(outsideCorner.x, u_cornerPower) + pow(outsideCorner.y, u_cornerPower),
+    1. / u_cornerPower
   ) + min(max(cornerDistance.x, cornerDistance.y), 0.)
     - u_cornerRadius;
   float tileMask = 1. - smoothstep(-1., 0., squircleDistance);
@@ -169,6 +170,7 @@ onMounted(() => {
   const uniforms = {
     colorBack: uniform('u_colorBack'),
     colorFront: uniform('u_colorFront'),
+    cornerPower: uniform('u_cornerPower'),
     cornerRadius: uniform('u_cornerRadius'),
     fit: uniform('u_fit'),
     offsetX: uniform('u_offsetX'),
@@ -188,6 +190,10 @@ onMounted(() => {
     worldWidth: uniform('u_worldWidth'),
   };
 
+  // CSS superellipse(k) uses an exponent of 2^k. Round fallback corners use 2.
+  const shape = getComputedStyle(grid).getPropertyValue('--nkzw-shape');
+  const exponent = shape.match(/superellipse\(([\d.]+)\)/)?.[1];
+  gl.uniform1f(uniforms.cornerPower, exponent ? 2 ** Number(exponent) : 2);
   gl.uniform4fv(uniforms.colorBack, transparent);
   gl.uniform1f(uniforms.fit, 0);
   gl.uniform1f(uniforms.originX, 0.5);

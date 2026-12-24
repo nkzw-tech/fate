@@ -1,3 +1,7 @@
+// Import styles directly so Void can include them in the initial HTML.
+import '@nkzw/design/apollo.css';
+import '@nkzw/design/cards.css';
+import { Notice, Page } from '@nkzw/design';
 import { ReactNode, Suspense, useMemo } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import '../src/App.css';
@@ -10,7 +14,7 @@ const graphQLURL = import.meta.env.VITE_GRAPHQL_URL;
 const graphQLLiveURL = import.meta.env.VITE_GRAPHQL_LIVE_URL;
 
 const Loading = () => (
-  <main className="mx-auto flex min-h-screen max-w-4xl items-center px-6 py-16 text-slate-500">
+  <main>
     <fbt desc="layout: Loading...">Loading...</fbt>{' '}
   </main>
 );
@@ -27,22 +31,27 @@ export default function Layout({ children }: { children: ReactNode }) {
 
   return (
     <LocaleContext>
-      <div className="mx-auto max-w-4xl px-6 pt-6">
-        <LocaleSwitcher />
+      <div data-nkzw="auto">
+        <Page width="reading">
+          <div className="language nkzw-row nkzw-between">
+            <img alt="fate" height={36} src="/fate-logo.svg" width={67} />
+            <LocaleSwitcher />
+          </div>
+          <FateClient client={fate}>
+            <ErrorBoundary
+              fallbackRender={({ error }) => (
+                <main>
+                  <Notice title="Error" tone="danger">
+                    {String(error)}
+                  </Notice>
+                </main>
+              )}
+            >
+              <Suspense fallback={<Loading />}>{children}</Suspense>
+            </ErrorBoundary>
+          </FateClient>
+        </Page>
       </div>
-      <FateClient client={fate}>
-        <ErrorBoundary
-          fallbackRender={({ error }) => (
-            <main className="mx-auto min-h-screen max-w-4xl px-6 py-16">
-              <div className="rounded-lg border border-red-200 bg-red-50 p-5 text-red-950 dark:border-red-900 dark:bg-red-950 dark:text-red-50">
-                {error instanceof Error ? error.message : String(error)}
-              </div>
-            </main>
-          )}
-        >
-          <Suspense fallback={<Loading />}>{children}</Suspense>
-        </ErrorBoundary>
-      </FateClient>
     </LocaleContext>
   );
 }

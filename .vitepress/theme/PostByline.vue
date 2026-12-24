@@ -33,7 +33,7 @@
 
 .post-byline img {
   margin: 0;
-  border-radius: 32px;
-  corner-shape: squircle;
+  border-radius: var(--nkzw-radius);
+  corner-shape: var(--nkzw-shape);
 }
 </style>

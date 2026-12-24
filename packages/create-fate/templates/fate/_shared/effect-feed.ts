@@ -85,29 +85,44 @@ export const App = Html.component({
       return h.p(page === 'loading' ? 'Loading posts…' : 'Could not load posts. Reload to retry.');
     }
     const pending = h.isRunning(like);
-    return h.div(
-      h.h1('Latest posts'),
-      error && h.p.attr('role', 'alert').children(error),
-      !page.posts.length && h.p('No posts yet.'),
-      page.posts.map(({ author, id, likes, title }) =>
-        h.article.key(id).children(
-          h.div(h.h2(title), author?.name && h.small(author.name)),
-          h.button
-            .disabled(pending)
-            .on('click', Message.Liked({ id }))
-            .children('Like · ' + likes),
+    return h.div
+      .class('nkzw-stack')
+      .attr('data-nkzw-gap', '16')
+      .children(
+        h.h1('A modern data client for the web.'),
+        h.h2('Latest posts'),
+        error && h.p.attr('role', 'alert').children(error),
+        !page.posts.length && h.p('No posts yet.'),
+        page.posts.map(({ author, id, likes, title }) =>
+          h.article
+            .class('nkzw-panel')
+            .key(id)
+            .children(
+              h.div(h.h2(title), author?.name && h.small(author.name)),
+              h.div
+                .class('nkzw-row')
+                .children(
+                  h.span.class('nkzw-badge').children(likes + (likes === 1 ? ' like' : ' likes')),
+                  h.button
+                    .class('nkzw-button')
+                    .disabled(pending)
+                    .on('click', Message.Liked({ id }))
+                    .children('Like'),
+                ),
+            ),
         ),
-      ),
-      page.next &&
-        h.button
-          .disabled(pending)
-          .on('click', Message.Page({ after: page.next }))
-          .children('Next page'),
-      after &&
-        h.button
-          .disabled(pending)
-          .on('click', Message.Page({ after: '' }))
-          .children('First page'),
-    );
+        page.next &&
+          h.button
+            .class('nkzw-button')
+            .disabled(pending)
+            .on('click', Message.Page({ after: page.next }))
+            .children('Next page'),
+        after &&
+          h.button
+            .class('nkzw-button')
+            .disabled(pending)
+            .on('click', Message.Page({ after: '' }))
+            .children('First page'),
+      );
   },
 });

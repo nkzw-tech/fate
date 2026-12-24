@@ -3,7 +3,6 @@ import { useParams } from '@void/vue';
 import { useRequest } from 'vue-fate';
 import { PostView } from '../../src/fateViews.ts';
 import PostCard from '../../src/ui/PostCard.vue';
-import Section from '../../src/ui/Section.vue';
 
 const params = useParams<'/post/[id]'>();
 const id = params.id;
@@ -18,7 +17,7 @@ const { post } = await useRequest({
 </script>
 
 <template>
-  <Section>
+  <main class="nkzw-stack" data-nkzw-gap="16">
     <PostCard :post="post" />
-  </Section>
+  </main>
 </template>

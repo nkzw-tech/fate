@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { onErrorCaptured, ref } from 'vue';
-import Card from './Card.vue';
 import Error from './Error.vue';
-import Section from './Section.vue';
 
 const error = ref<unknown>(null);
 
@@ -13,10 +11,10 @@ onErrorCaptured((capturedError) => {
 </script>
 
 <template>
-  <Section v-if="error">
-    <Card>
+  <main class="nkzw-stack" data-nkzw-gap="16" v-if="error">
+    <article class="nkzw-card">
       <Error :error="error" />
-    </Card>
-  </Section>
+    </article>
+  </main>
   <slot v-else />
 </template>

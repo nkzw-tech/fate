@@ -1,6 +1,5 @@
 /* __PATH_IMPORT__ */
 import nkzw from '@nkzw/oxlint-config/vite-plus/with-sorting';
-import tailwindcss from '@tailwindcss/vite';
 import vue from '@vitejs/plugin-vue';
 import { voidVue } from '@void/vue/plugin';
 /* __DOTENV_IMPORT__ */
@@ -30,9 +29,6 @@ export default defineConfig({
     },
     experimentalSortPackageJson: {
       sortScripts: true,
-    },
-    experimentalTailwindcss: {
-      stylesheet: 'src/App.css',
     },
     ignorePatterns: [
       '**/.cloudflare/**',
@@ -88,8 +84,7 @@ export default defineConfig({
     exclude: ['@nkzw/fate/client', 'vue-fate/client'],
   },
   plugins: [
-    ...(lazyPlugins(() => [tailwindcss(), ...(isTest ? [vue()] : [voidPlugin(), voidVue()])]) ??
-      []),
+    ...(lazyPlugins(() => (isTest ? [vue()] : [voidPlugin(), voidVue()])) ?? []),
     fate({
       module: '__FATE_MODULE__',
       /* __FATE_TRANSPORT__ */

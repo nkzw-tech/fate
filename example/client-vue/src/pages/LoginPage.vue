@@ -3,10 +3,6 @@ import { ExternalLinkIcon } from '@lucide/vue';
 import { onMounted, ref } from 'vue';
 import { visit } from '../router.ts';
 import Button from '../ui/Button.vue';
-import Card from '../ui/Card.vue';
-import H2 from '../ui/H2.vue';
-import Input from '../ui/Input.vue';
-import Section from '../ui/Section.vue';
 import AuthClient from '../user/AuthClient.ts';
 
 const isDevelopment = import.meta.env.DEV;
@@ -39,41 +35,54 @@ onMounted(() => {
 </script>
 
 <template>
-  <Section v-if="!session.data">
-    <div class="flex flex-col items-center gap-4">
-      <H2 class="pl-5">Sign In</H2>
-      <div class="flex flex-wrap gap-8">
-        <Card class="w-84">
-          <form class="flex flex-col gap-3" @submit.prevent="signIn">
-            <Input v-model="email" class="w-48" name="email" placeholder="email" type="email" />
-            <Input
-              v-model="password"
-              class="w-48"
-              name="password"
-              placeholder="password"
-              type="password"
-            />
+  <main class="nkzw-stack" data-nkzw-gap="16" v-if="!session.data">
+    <div class="nkzw-stack" data-nkzw-gap="16">
+      <h2>Sign in</h2>
+      <div class="nkzw-row" data-nkzw-gap="32">
+        <article class="nkzw-card login">
+          <form class="nkzw-stack" data-nkzw-gap="12" @submit.prevent="signIn">
+            <label class="nkzw-form-field"
+              ><span class="nkzw-label">Email</span
+              ><input
+                class="nkzw-input"
+                v-model="email"
+                name="email"
+                required
+                autocomplete="email"
+                type="email"
+            /></label>
+            <label class="nkzw-form-field"
+              ><span class="nkzw-label">Password</span
+              ><input
+                class="nkzw-input"
+                v-model="password"
+                name="password"
+                required
+                autocomplete="current-password"
+                type="password"
+            /></label>
             <div>
-              <Button type="submit" variant="outline">Sign In</Button>
+              <Button type="submit">Sign in</Button>
             </div>
           </form>
-        </Card>
-        <Card v-if="isDevelopment" class="w-84">
+        </article>
+        <article v-if="isDevelopment" class="nkzw-card login">
           <p>
             Try one of the
             <a
-              class="inline-flex items-center gap-1 px-1 underline hover:no-underline"
+              class="nkzw-row"
+              data-nkzw-gap="4"
               href="https://github.com/nkzw-tech/fate/blob/main/example/seedData.ts#L1"
               rel="noreferrer"
               target="_blank"
             >
-              Example Accounts
-              <ExternalLinkIcon class="h-4 w-4" />
+              example accounts
+              <ExternalLinkIcon :size="16" />
             </a>
             in the seed data.
           </p>
-        </Card>
+        </article>
       </div>
     </div>
-  </Section>
+  </main>
 </template>

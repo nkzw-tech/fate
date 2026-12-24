@@ -12,67 +12,12 @@
       ],
       "types": []
     },
-    "hgJmGY0Nk8kIfZm4QB34Zg==": {
-      "description": "Sign In headline",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Anmelden",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "fjAChxxl9YYALSgXtLJkew==": {
-      "description": "Email placeholder",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "E-Mail",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "cpewlSg5zFW0qSMLNtcxFw==": {
-      "description": "Password placeholder",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Passwort",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "G7H+7X7c7UTEnQYdTDQxFQ==": {
-      "description": "Sign in button",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Anmelden",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "GjQuNGdVoQW88RkFt7fMBw==": {
       "description": "Try again button",
       "tokens": [],
       "translations": [
         {
           "translation": "Erneut versuchen",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "pxlvTZmpYNhXWc31iqf+uQ==": {
-      "description": "fate library tagline",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Ein moderner Daten-Client für React.",
           "variations": {}
         }
       ],
@@ -331,28 +276,6 @@
       ],
       "types": []
     },
-    "mz6EqB/vFEIHqLpLtXPvAQ==": {
-      "description": "Headline for update name section",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Update-Name",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "Dak4b7/tonGn0/lBSJtAsQ==": {
-      "description": "Username label",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Benutzername",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "oIBMQemmmzQYvVo4ilURGw==": {
       "description": "name input field placeholder",
       "tokens": [],
@@ -573,28 +496,6 @@
       ],
       "types": []
     },
-    "8lvoq8uf2l2Q/kHMPHHuGg==": {
-      "description": "Description of fate",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "fate ist ein moderner Datenclient für React, inspiriert von Relay und GraphQL.",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "oNAybv4r6KfJmXOwwzWEKg==": {
-      "description": "Tagline for fate",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "fate kombiniert View-Komposition, normalisiertes Caching, Datenmaskierung, asynchrone React-Funktionen und typsicheres Laden von Daten.",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "QQezjWtwy5sIytWefNDhfw==": {
       "description": "Text for thinking/loading screen",
       "tokens": [],
@@ -606,19 +507,85 @@
       ],
       "types": []
     },
-    "D+Sj8NnepF6xtGZ8B9F43Q==": {
-      "description": "Login details",
+    "08xlQovtKaWMXQoGbZ6GJQ==": {
+      "description": "Headline for update name section",
       "tokens": [],
       "translations": [
         {
-          "translation": "Probiere eines der {=Example Accounts [=m1]} aus den Beispieldaten aus.",
+          "translation": "Namen ändern",
           "variations": {}
         }
       ],
       "types": []
     },
-    "SIc154vl363J+amQWwn5zw==": {
-      "description": "In the phrase: \"Try one of the {=Example Accounts [=m1]} in the seed data.\"",
+    "VLvJd5Vv+ArJ6Sj2hQTYvg==": {
+      "description": "Description of fate",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Ein moderner Datenclient fürs Web.",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "Yxez0bbtQakzUh3W3nesMQ==": {
+      "description": "Sign In headline",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Anmelden",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "+iss51ghDTnBmpvO0Xc0nA==": {
+      "description": "Email label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "E-Mail",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "8bZY+ti24R4bNmSd564yEQ==": {
+      "description": "Password label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Passwort",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "jttRq98y9Y5mw8PAjfvU/g==": {
+      "description": "Sign in button",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Anmelden",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "NWaTjszYBcpyGLmrrpq19A==": {
+      "description": "Login details",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Probiere eines der {=example accounts [=m1]} aus den Beispieldaten aus.",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "pj0++hH+ywelLFiwsQaXlw==": {
+      "description": "In the phrase: \"Try one of the {=example accounts [=m1]} in the seed data.\"",
       "tokens": [],
       "translations": [
         {

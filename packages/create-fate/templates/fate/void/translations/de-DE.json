@@ -12,34 +12,12 @@
       ],
       "types": []
     },
-    "G7H+7X7c7UTEnQYdTDQxFQ==": {
-      "description": "Sign in button",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Anmelden",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "GjQuNGdVoQW88RkFt7fMBw==": {
       "description": "Try again button",
       "tokens": [],
       "translations": [
         {
           "translation": "Erneut versuchen",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "pxlvTZmpYNhXWc31iqf+uQ==": {
-      "description": "fate library tagline",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Ein moderner Daten-Client für React.",
           "variations": {}
         }
       ],
@@ -172,28 +150,6 @@
       "translations": [
         {
           "translation": "500 ms künstliche Verzögerung",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "mz6EqB/vFEIHqLpLtXPvAQ==": {
-      "description": "Headline for update name section",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Update-Name",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "Dak4b7/tonGn0/lBSJtAsQ==": {
-      "description": "Username label",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Benutzername",
           "variations": {}
         }
       ],
@@ -430,56 +386,12 @@
       ],
       "types": []
     },
-    "8lvoq8uf2l2Q/kHMPHHuGg==": {
-      "description": "Description of fate",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "fate ist ein moderner Datenclient für React, inspiriert von Relay und GraphQL.",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "9FjR7/2xdl6DTCpPzSMaMA==": {
-      "description": "index: fate combines view composition, normalized caching, data masking, Async React features, and type-safe data fetching.",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "fate kombiniert View-Komposition, normalisiertes Caching, Datenmaskierung, asynchrone React-Funktionen und typsicheres Laden von Daten.",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "QQezjWtwy5sIytWefNDhfw==": {
       "description": "Text for thinking/loading screen",
       "tokens": [],
       "translations": [
         {
           "translation": "Denke nach…",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "FpzXpQ9lOXBNTSORlyDd7Q==": {
-      "description": "login: placeholder",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "E-Mail",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "pNEY4q6tA85KvbAJyvw//Q==": {
-      "description": "login: placeholder",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Passwort",
           "variations": {}
         }
       ],
@@ -496,45 +408,12 @@
       ],
       "types": []
     },
-    "NSt+vt0wt7Xi+Hq5+soloA==": {
-      "description": "CreatePost: Create a Post",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Beitrag erstellen",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "7dwyWSgK8W4pBbkeh4Nmzg==": {
-      "description": "CreatePost: placeholder",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Beitragstitel",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
     "XAJHDYfbScLftPuAQwwBTg==": {
       "description": "CreatePost: placeholder",
       "tokens": [],
       "translations": [
         {
           "translation": "Teile deine Gedanken zu fate…",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "Zf7otVI4cmxT6u3pVxVsNw==": {
-      "description": "CreatePost: Mutation Debug Options",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Debug-Optionen für Mutationen",
           "variations": {}
         }
       ],
@@ -601,28 +480,6 @@
       "translations": [
         {
           "translation": "Name",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "AaRoazDc5eF6QwmdWIqgVg==": {
-      "description": "Example account instructions",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Probiere eines der {=Example Accounts [=m1]} aus den Beispieldaten aus.",
-          "variations": {}
-        }
-      ],
-      "types": []
-    },
-    "SIc154vl363J+amQWwn5zw==": {
-      "description": "In the phrase: \"Try one of the {=Example Accounts [=m1]} in the seed data.\"",
-      "tokens": [],
-      "translations": [
-        {
-          "translation": "Beispielkonten {=}",
           "variations": {}
         }
       ],
@@ -843,6 +700,138 @@
       "translations": [
         {
           "translation": "Ein Kommentar",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "R9XX98GnFwWc/twnVHSDLg==": {
+      "description": "CreatePost: Create a post",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Beitrag erstellen",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "KjKZxpc+9edZDMSYD/c/QA==": {
+      "description": "Post title label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Titel",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "a7dorPq7HS3ACFoyW5v5kQ==": {
+      "description": "Post content label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Inhalt",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "VBec7s6LV6LWQKx0bMmWrQ==": {
+      "description": "CreatePost: Mutation debug options",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Debug-Optionen für Mutationen",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "FxX+DDe6lbQRAyzWjrWFSQ==": {
+      "description": "Create post button",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Beitrag erstellen",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "08xlQovtKaWMXQoGbZ6GJQ==": {
+      "description": "Headline for update name section",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Namen ändern",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "VLvJd5Vv+ArJ6Sj2hQTYvg==": {
+      "description": "Description of fate",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Ein moderner Datenclient fürs Web.",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "jttRq98y9Y5mw8PAjfvU/g==": {
+      "description": "Sign in button",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Anmelden",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "+iss51ghDTnBmpvO0Xc0nA==": {
+      "description": "Email label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "E-Mail",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "8bZY+ti24R4bNmSd564yEQ==": {
+      "description": "Password label",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Passwort",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "IhxN9szqTB1kb5nctQF13w==": {
+      "description": "Example account instructions",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Probiere eines der {=example accounts [=m1]} aus den Beispieldaten aus.",
+          "variations": {}
+        }
+      ],
+      "types": []
+    },
+    "pj0++hH+ywelLFiwsQaXlw==": {
+      "description": "In the phrase: \"Try one of the {=example accounts [=m1]} in the seed data.\"",
+      "tokens": [],
+      "translations": [
+        {
+          "translation": "Beispielkonten {=}",
           "variations": {}
         }
       ],

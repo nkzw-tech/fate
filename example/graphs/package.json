@@ -4,11 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vp run fate:generate && vp dev",
-    "fate:generate": "cd directory && fate generate && cd .. && fate generate"
+    "dev": "vp run fate:generate && vp dev"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",
+    "@nkzw/design": "1.0.1",
     "@nkzw/fate": "workspace:*",
     "hono": "^5.0.5",
     "react": "catalog:",

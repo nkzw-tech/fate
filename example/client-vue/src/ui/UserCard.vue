@@ -6,9 +6,6 @@ import { useFateClient, useView } from 'vue-fate';
 import { UserCardView, UserView } from '../fateViews.ts';
 import AuthClient from '../user/AuthClient.ts';
 import Button from './Button.vue';
-import Card from './Card.vue';
-import H2 from './H2.vue';
-import Input from './Input.vue';
 
 const props = defineProps<{
   viewer: ViewRef<'User'>;
@@ -75,37 +72,35 @@ const submit = async () => {
 </script>
 
 <template>
-  <Card v-if="viewer">
-    <div class="flex h-full flex-col justify-between gap-4">
-      <div class="flex flex-col gap-4">
-        <H2>Your account</H2>
-        <div class="flex items-center justify-between gap-4">
-          <p class="text-sm text-muted-foreground">
+  <article class="nkzw-card" v-if="viewer">
+    <div class="nkzw-stack nkzw-between" data-nkzw-gap="16">
+      <div class="nkzw-stack" data-nkzw-gap="16">
+        <h2>Your account</h2>
+        <div class="nkzw-row nkzw-between" data-nkzw-gap="16">
+          <p class="muted">
             Signed in as {{ viewer.name }}{{ viewer.email ? ` <${viewer.email}>` : '' }}.
           </p>
         </div>
       </div>
-      <form class="flex flex-col gap-3" @submit.prevent="submit">
-        <h3 class="font-semibold">Update Name</h3>
-        <label class="sr-only" for="header-username">Username</label>
-        <Input
+      <form class="nkzw-stack" data-nkzw-gap="12" @submit.prevent="submit">
+        <h3>Update Name</h3>
+        <label class="visually-hidden" for="header-username">Username</label>
+        <input
+          class="nkzw-input"
           id="header-username"
           v-model="name"
           :aria-describedby="error ? 'header-username-error' : undefined"
           :aria-invalid="error ? 'true' : undefined"
-          class="w-48"
           :disabled="isPending"
           name="name"
           placeholder="Name"
           :title="error ?? undefined"
         />
         <div>
-          <Button :disabled="isSaveDisabled" size="sm" type="submit" variant="secondary">
-            Save
-          </Button>
+          <Button :disabled="isSaveDisabled" data-size="small" type="submit"> Save </Button>
         </div>
         <span v-if="error" id="header-username-error">{{ error }}</span>
       </form>
     </div>
-  </Card>
+  </article>
 </template>

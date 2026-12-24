@@ -374,7 +374,6 @@ const removePackageEntries = (record, names) => {
 const reactPackageEntries = [
   '@nkzw/babel-preset-fbtee',
   '@nkzw/fbtee-compiler',
-  '@radix-ui/react-slot',
   '@nkzw/stack',
   '@nkzw/vite-plugin-fbtee',
   '@rolldown/plugin-babel',
@@ -623,7 +622,6 @@ const removeReactFrontend = (frontendRoot, selectedVariant) => {
       removeIfExists(path.join(frontendRoot, entry));
     }
     removeIfExists(path.join(frontendRoot, 'src', 'App.css'));
-    removeIfExists(path.join(frontendRoot, 'src', 'lib', 'cx.tsx'));
     removeIfExists(path.join(frontendRoot, 'src', 'user', 'AuthClient.tsx'));
     return;
   }
@@ -803,11 +801,15 @@ const configureVueReadme = (targetPath, selectedVariant) => {
       .replaceAll('React client', 'Vue client')
       .replaceAll('`react-fate`', '`vue-fate`')
       .replaceAll('`@void/react`', '`@void/vue`')
+      .replaceAll(
+        'This template uses the Void pages router',
+        'This template uses Vue and the Void pages router',
+      )
       .replaceAll(', and React Compiler', '')
       .replaceAll(' and React Compiler', '')
       .replaceAll(
-        'This template uses the Void pages router with Drizzle, `void-fate`, `vue-fate`, Better Auth, Tailwind.',
-        'This template uses Vue, the Void pages router with Drizzle, `void-fate`, `vue-fate`, Better Auth, and Tailwind.',
+        'Better Auth, [Apollo](https://design.nakazawa.tech).',
+        'Better Auth and [Apollo](https://design.nakazawa.tech).',
       ),
   );
 };
@@ -989,6 +991,7 @@ const configureEffectUI = (target, variant) => {
   const keep = new Set([
     '@app/server',
     '@nkzw/define-env',
+    '@nkzw/design',
     '@nkzw/fate-indexeddb',
     '@trpc/client',
     'graphql-sse',
@@ -1007,11 +1010,7 @@ const configureEffectUI = (target, variant) => {
       json.devDependencies[name] = devDependencies[name];
     }
   }
-  removePackageEntries(json.devDependencies, [
-    ...reactPackageEntries,
-    '@tailwindcss/vite',
-    'tailwindcss',
-  ]);
+  removePackageEntries(json.devDependencies, reactPackageEntries);
   for (const name of Object.keys(json.scripts)) {
     if (name.startsWith('fbtee:') || name === 'start' || (!standalone && name === 'prepare:void')) {
       delete json.scripts[name];
@@ -1078,7 +1077,7 @@ Run \`vp check --fix\`, \`vp run test:all\` and \`vp run build\` to verify chang
 vp create fate -- --template ${variant} --framework effect
 \`\`\`
 
-Open \`${entry}\` to see how [Effect UI](https://fate.technology/integrations/effect) reads from fate and sends mutations.`;
+Open \`${entry}\` to see how [Effect UI](https://fate.technology/integrations/effect) reads from fate and sends mutations. The interface uses [Apollo](https://design.nakazawa.tech) through its CSS classes.`;
   if (variant === 'client-only') {
     fs.writeFileSync(
       file,
@@ -1134,6 +1133,25 @@ const configureEffectServer = (targetPath) => {
         '## Initial Setup',
         'In `server/src/fate/handler.ts`, `fateRoutes` mounts `/fate` and `/fate/live` on an Effect HTTP router. Hono handles CORS and Better Auth.\n\n## Initial Setup',
       ),
+  );
+};
+
+const addDesignGuide = (target, framework) => {
+  const usage =
+    framework === 'react'
+      ? 'Import components from `@nkzw/design`. Use `action` for async buttons and keep fate mutations in the app.'
+      : 'Use `@nkzw/design/apollo.css` with semantic HTML and Apollo classes such as `nkzw-button`, `nkzw-input` and `nkzw-panel`.';
+  const guide = `## Design
+
+Use [Apollo](https://design.nakazawa.tech/components) for controls and layout. ${usage} Keep the system appearance and configure accents, corners and density once at the app root. Use the shared tokens for app-specific styles.`;
+  const file = path.join(target, 'AGENTS.md');
+  const agents = fs.readFileSync(file, 'utf8');
+  const marker = '<!--VITE PLUS START-->';
+  fs.writeFileSync(
+    file,
+    agents.includes(marker)
+      ? agents.replace(marker, `${guide}\n\n${marker}`)
+      : `${agents.trimEnd()}\n\n${guide}\n`,
   );
 };
 
@@ -1256,6 +1274,13 @@ const main = async () => {
     configureEffectUI(targetPath, base);
     configureEffectGuide(targetPath, base);
   }
+  const frontendRoot = frontendRootForVariant(targetPath, base);
+  const shared = path.join(packageRoot, 'templates/fate/_shared');
+  fs.cpSync(path.join(shared, 'public'), path.join(frontendRoot, 'public'), { recursive: true });
+  if (selectedFramework === 'react' && base !== 'client-only' && base !== 'graphql-client') {
+    fs.copyFileSync(path.join(shared, 'feed.css'), path.join(frontendRoot, 'src/App.css'));
+  }
+  addDesignGuide(targetPath, selectedFramework);
   restoreTemplateFileNames(targetPath);
   if (selectedFramework === 'vue') {
     configureVueReadme(targetPath, base);

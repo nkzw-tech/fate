@@ -28,7 +28,6 @@ onlyBuiltDependencies:
   - '@prisma/client'
   - '@prisma/engines'
   - '@swc/core'
-  - '@tailwindcss/oxide'
   - better-sqlite3
   - esbuild
   - msgpackr-extract

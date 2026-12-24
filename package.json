@@ -34,6 +34,7 @@
     "test:selective-hydration": "node node_modules/@playwright/test/cli.js test --config example/client/__tests__/selective-hydration/playwright.config.ts"
   },
   "devDependencies": {
+    "@nkzw/design": "1.0.1",
     "@nkzw/eslint-plugin": "^3.0.0",
     "@nkzw/fate-server": "workspace:*",
     "@nkzw/oxlint-config": "^4.2.1",
@@ -53,7 +54,6 @@
     "oxc-minify": "^0.164.0",
     "oxlint": "^1.99.0",
     "prisma": "^7.10.1",
-    "tailwindcss": "^4.3.5",
     "tsrs": "7.1.0",
     "vite": "catalog:",
     "vite-plus": "catalog:",

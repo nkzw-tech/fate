@@ -36,25 +36,22 @@ const deleteComment = async () => {
 </script>
 
 <template>
-  <div
-    v-if="comment"
-    class="group squircle border border-gray-200/80 bg-gray-100/50 p-3 text-sm dark:border-neutral-800 dark:bg-neutral-900/40"
-  >
-    <div class="flex justify-between gap-4">
-      <p class="font-medium text-gray-900 dark:text-gray-200">
+  <div v-if="comment" class="nkzw-panel comment">
+    <div class="nkzw-row nkzw-between" data-nkzw-gap="16">
+      <p>
         {{ comment.author?.name ?? 'Anonymous' }}
       </p>
       <Button
-        class="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
-        size="sm"
-        variant="ghost"
+        data-size="small"
+        data-variant="quiet"
+        aria-label="Delete comment"
         :action="deleteComment"
       >
         <X :size="14" />
       </Button>
     </div>
-    <p class="text-foreground/80">{{ comment.content }}</p>
-    <Link v-if="link" class="text-blue-500 underline hover:no-underline" :to="`/post/${post.id}`">
+    <p>{{ comment.content }}</p>
+    <Link v-if="link" :to="`/post/${post.id}`">
       {{ post.title }}
     </Link>
   </div>

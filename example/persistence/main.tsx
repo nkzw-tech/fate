@@ -1,10 +1,15 @@
-import { Badge } from '@nkzw/fate-client/ui/Badge';
-import { Button } from '@nkzw/fate-client/ui/Button';
-import Card from '@nkzw/fate-client/ui/Card';
-import H2 from '@nkzw/fate-client/ui/H2';
-import H3 from '@nkzw/fate-client/ui/H3';
-import Input, { CheckBox } from '@nkzw/fate-client/ui/Input';
-import Section from '@nkzw/fate-client/ui/Section';
+import {
+  Badge,
+  Box,
+  Button,
+  Card,
+  Checkbox,
+  Grid,
+  Page,
+  Select,
+  Switch,
+  TextField,
+} from '@nkzw/design';
 import { createIndexedDBStorage } from '@nkzw/fate-indexeddb';
 import { createPersistence } from '@nkzw/fate/persistence';
 import { Component, type ReactNode, Suspense, useState, useSyncExternalStore } from 'react';
@@ -79,40 +84,36 @@ function NoteRow({ noteRef, report }: { noteRef: ViewRef<'Note'>; report(message
       .catch((error: Error) => report(error.message));
   };
   return (
-    <li>
-      <Card>
-        <H3>{note.title}</H3>
-        <div className="flex flex-wrap items-center gap-3">
-          <Badge variant="secondary">{note.likes} likes</Badge>
-          <Button
-            onClick={() =>
-              handle(
-                client.mutations.like({
-                  input: { id: note.id },
-                  optimistic: true,
-                  view: NoteView,
-                }),
-              )
-            }
-            type="button"
-            variant="secondary"
-          >
-            Like
-          </Button>
-          <Button
-            onClick={() => {
-              void client.mutations
-                .remove({ delete: true, input: { id: note.id } })
-                .catch((error: Error) => report(error.message));
-            }}
-            type="button"
-            variant="secondary"
-          >
-            Delete
-          </Button>
-        </div>
-      </Card>
-    </li>
+    <Card>
+      <h3>{note.title}</h3>
+      <div className="nkzw-row" data-nkzw-gap="12">
+        <Badge>{note.likes} likes</Badge>
+        <Button
+          onClick={() =>
+            handle(
+              client.mutations.like({
+                input: { id: note.id },
+                optimistic: true,
+                view: NoteView,
+              }),
+            )
+          }
+          type="button"
+        >
+          Like
+        </Button>
+        <Button
+          onClick={() => {
+            void client.mutations
+              .remove({ delete: true, input: { id: note.id } })
+              .catch((error: Error) => report(error.message));
+          }}
+          type="button"
+        >
+          Delete
+        </Button>
+      </div>
+    </Card>
   );
 }
 
@@ -123,11 +124,11 @@ function Notes({ report }: { report(message: string): void }) {
   });
   const [items] = useListView(NotesView, notes);
   return (
-    <ul className="grid gap-6 sm:grid-cols-2">
+    <Grid columns={2}>
       {items.map(({ node }) =>
         node ? <NoteRow key={node.id} noteRef={node} report={report} /> : null,
       )}
-    </ul>
+    </Grid>
   );
 }
 
@@ -138,9 +139,9 @@ class RequestBoundary extends Component<{ children: ReactNode }, { error: Error 
   }
   override render() {
     return this.state.error ? (
-      <p className="flex flex-wrap items-center gap-3 text-sm text-destructive" role="alert">
+      <p className="nkzw-row" data-nkzw-gap="12" role="alert">
         {this.state.error.message}{' '}
-        <Button onClick={() => this.setState({ error: null })} type="button" variant="secondary">
+        <Button onClick={() => this.setState({ error: null })} type="button">
           Retry reads
         </Button>
       </p>
@@ -153,202 +154,165 @@ class RequestBoundary extends Component<{ children: ReactNode }, { error: Error 
 function App() {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const [isOffline, setOffline] = useState(offline);
+  const [transient, setTransient] = useState(false);
   const [message, setMessage] = useState('');
   return (
     <FateClient client={client}>
-      <div className="min-h-screen bg-background text-foreground">
-        <div className="min-h-screen bg-[radial-gradient(circle_at_20%_20%,rgba(59,130,246,0.08),transparent_35%),radial-gradient(circle_at_80%_0,rgba(99,102,241,0.08),transparent_28%)]">
-          <header className="sticky top-0 z-50 border-b border-white/60 bg-white/60 backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/70">
-            <div className="container mx-auto flex h-16 max-w-5xl items-center justify-between gap-4 px-4 lg:px-8">
-              <a
-                className="bg-linear-to-r from-gray-500 to-gray-900 bg-clip-text text-xl font-semibold text-transparent italic dark:from-gray-200 dark:to-white"
-                href="/"
-              >
-                fate
-              </a>
-            </div>
-          </header>
-          <main>
-            <Section className="max-w-5xl" gap={32}>
-              <Card className="border border-white/20 bg-linear-to-r from-blue-500 to-sky-500 text-white dark:from-blue-600 dark:to-sky-600">
-                <span className="squircle self-start bg-white/20 px-2 py-1 text-xs font-semibold tracking-widest uppercase">
-                  <span className="lowercase italic">fate</span> persistence
-                </span>
-                <h1 className="text-3xl leading-tight font-semibold text-balance lg:text-4xl">
-                  Your work survives the network.
-                </h1>
-                <p className="text-sm text-white/80 lg:text-base">
-                  Add a note, go offline, then like it and reload. Reconnect to deliver the queue.
-                  Each Like increments the SQLite counter once, even when its response is lost.
-                </p>
-              </Card>
-              <Card>
-                <H3>Connection controls</H3>
-                <section
-                  aria-label="Connection controls"
-                  className="flex flex-wrap items-center gap-4"
-                >
-                  <label className="flex items-center gap-2 text-sm">
-                    Account{' '}
-                    <select
-                      className="squircle border-input h-10 border bg-background px-3 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      onChange={(event) => {
-                        session.dispose();
-                        location.search = `account=${event.target.value}`;
-                      }}
-                      value={account}
-                    >
-                      <option value="alice">Alice</option>
-                      <option value="bob">Bob</option>
-                    </select>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 text-sm">
-                    <CheckBox
-                      checked={isOffline}
-                      onChange={(event) => {
-                        offline = event.target.checked;
-                        sessionStorage.setItem('offline', String(offline));
-                        setOffline(offline);
-                        session.retry();
-                      }}
-                      type="checkbox"
-                    />{' '}
-                    Offline
-                  </label>
-                  <Button
-                    onClick={() => {
-                      loseResponse = true;
-                      setMessage(
-                        'The next mutation response will be lost after the server commits.',
-                      );
-                    }}
-                    type="button"
-                    variant="secondary"
-                  >
-                    Lose next response
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      void session
-                        .flush()
-                        .then(() => location.reload())
-                        .catch((error: Error) => setMessage(error.message));
-                    }}
-                    type="button"
-                    variant="secondary"
-                  >
-                    Reload
-                  </Button>
-                  <Button
-                    disabled={isOffline}
-                    onClick={() => {
-                      void client
-                        .request(request, { mode: 'network-only' })
-                        .then(() => setMessage('Server state refreshed.'))
-                        .catch((error: Error) => setMessage(error.message));
-                    }}
-                    type="button"
-                    variant="secondary"
-                  >
-                    Refresh from server
-                  </Button>
-                </section>
-              </Card>
-              <Card>
-                <H3>Create a note</H3>
-                <form
-                  className="flex flex-wrap items-center gap-4"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const form = event.currentTarget;
-                    const data = new FormData(form);
-                    const input = {
-                      id: crypto.getRandomValues(new Uint32Array(4)).join('-'),
-                      title: String(data.get('title')),
-                    };
-                    void client.mutations
-                      .save({
-                        input,
-                        optimistic: { ...input, likes: 0 },
-                        persist: data.get('transient') !== 'on',
-                      })
-                      .then(({ error }) => {
-                        if (error) {
-                          setMessage(error.message);
-                        }
-                      })
-                      .catch((error: Error) => setMessage(error.message));
-                    form.reset();
-                  }}
-                >
-                  <Input
-                    aria-label="Note title"
-                    className="min-w-0 flex-1 basis-56"
-                    name="title"
-                    placeholder="A note to keep…"
-                    required
-                  />
-                  <Button type="submit" variant="secondary">
-                    Add note
-                  </Button>
-                  <label className="flex w-full cursor-pointer items-center gap-2 text-sm text-muted-foreground">
-                    <CheckBox name="transient" /> Skip persistence for this call
-                  </label>
-                </form>
-              </Card>
-              <p className="text-sm text-muted-foreground" role="status">
-                {snapshot.status} ·{' '}
-                {snapshot.mutations.filter((entry) => entry.status !== 'failed').length} pending{' '}
-                {message && `· ${message}`}
+      <div data-nkzw="auto">
+        <Page width="standard">
+          <main className="nkzw-stack" data-nkzw-gap="24">
+            <img alt="fate" height={36} src="/fate-logo.svg" width={67} />
+            <header>
+              <h1>Offline notes</h1>
+              <p>
+                Add a note, go offline, then like it and reload. Reconnect to deliver the queue.
+                Each Like increments the SQLite counter once, even when its response is lost.
               </p>
-              {snapshot.error && (
-                <p className="text-sm text-destructive" role="alert">
-                  {snapshot.error.message}
-                </p>
-              )}
-              {snapshot.status === 'ready' && (
-                <section aria-label="Notes" className="space-y-4">
-                  <H2 className="pl-5">Notes</H2>
-                  <RequestBoundary>
-                    <Suspense
-                      fallback={
-                        <p className="px-5 text-sm text-muted-foreground">Loading notes…</p>
+            </header>
+            <Box>
+              <h3>Connection controls</h3>
+              <section aria-label="Connection controls" className="nkzw-row" data-nkzw-gap="12">
+                <label className="nkzw-row" data-nkzw-gap="12">
+                  Account{' '}
+                  <Select
+                    onChange={(next) => {
+                      session.dispose();
+                      location.search = `account=${next}`;
+                    }}
+                    value={account}
+                  >
+                    <option value="alice">Alice</option>
+                    <option value="bob">Bob</option>
+                  </Select>
+                </label>
+                <Switch
+                  checked={isOffline}
+                  label="Offline"
+                  onChange={(value) => {
+                    offline = value;
+                    sessionStorage.setItem('offline', String(offline));
+                    setOffline(offline);
+                    session.retry();
+                  }}
+                />
+                <Button
+                  onClick={() => {
+                    loseResponse = true;
+                    setMessage('The next mutation response will be lost after the server commits.');
+                  }}
+                  type="button"
+                >
+                  Lose next response
+                </Button>
+                <Button
+                  onClick={() => {
+                    void session
+                      .flush()
+                      .then(() => location.reload())
+                      .catch((error: Error) => setMessage(error.message));
+                  }}
+                  type="button"
+                >
+                  Reload
+                </Button>
+                <Button
+                  disabled={isOffline}
+                  onClick={() => {
+                    void client
+                      .request(request, { mode: 'network-only' })
+                      .then(() => setMessage('Server state refreshed.'))
+                      .catch((error: Error) => setMessage(error.message));
+                  }}
+                  type="button"
+                >
+                  Refresh from server
+                </Button>
+              </section>
+            </Box>
+            <Box>
+              <h3>Create a note</h3>
+              <form
+                className="nkzw-row"
+                data-nkzw-gap="12"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const form = event.currentTarget;
+                  const data = new FormData(form);
+                  const input = {
+                    id: crypto.getRandomValues(new Uint32Array(4)).join('-'),
+                    title: String(data.get('title')),
+                  };
+                  void client.mutations
+                    .save({
+                      input,
+                      optimistic: { ...input, likes: 0 },
+                      persist: !transient,
+                    })
+                    .then(({ error }) => {
+                      if (error) {
+                        setMessage(error.message);
                       }
-                    >
-                      <Notes report={setMessage} />
-                    </Suspense>
-                  </RequestBoundary>
-                </section>
-              )}
-              {snapshot.mutations.length > 0 && (
-                <aside>
-                  <Card>
-                    <H3>Pending delivery</H3>
-                    {snapshot.mutations.map((entry) => (
-                      <p
-                        className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
-                        key={entry.id}
-                      >
-                        {entry.name} · {entry.status} {entry.error && `· ${entry.error}`}{' '}
-                        {entry.status === 'failed' && (
-                          <Button
-                            onClick={() => {
-                              void session.discard(entry.id);
-                            }}
-                            type="button"
-                            variant="secondary"
-                          >
-                            Dismiss
-                          </Button>
-                        )}
-                      </p>
-                    ))}
-                  </Card>
-                </aside>
-              )}
-            </Section>
+                    })
+                    .catch((error: Error) => setMessage(error.message));
+                  form.reset();
+                  setTransient(false);
+                }}
+              >
+                <TextField
+                  aria-label="Note title"
+                  className="note-title"
+                  name="title"
+                  placeholder="A note to keep…"
+                  required
+                />
+                <Button type="submit">Add note</Button>
+                <Checkbox
+                  checked={transient}
+                  label="Skip persistence for this call"
+                  onChange={setTransient}
+                />
+              </form>
+            </Box>
+            <p role="status">
+              {snapshot.status} ·{' '}
+              {snapshot.mutations.filter((entry) => entry.status !== 'failed').length} pending{' '}
+              {message && `· ${message}`}
+            </p>
+            {snapshot.error && <p role="alert">{snapshot.error.message}</p>}
+            {snapshot.status === 'ready' && (
+              <section aria-label="Notes" className="nkzw-stack" data-nkzw-gap="16">
+                <h2>Notes</h2>
+                <RequestBoundary>
+                  <Suspense fallback={<p>Loading notes…</p>}>
+                    <Notes report={setMessage} />
+                  </Suspense>
+                </RequestBoundary>
+              </section>
+            )}
+            {snapshot.mutations.length > 0 && (
+              <aside>
+                <Card>
+                  <h3>Pending delivery</h3>
+                  {snapshot.mutations.map((entry) => (
+                    <p className="nkzw-row" data-nkzw-gap="12" key={entry.id}>
+                      {entry.name} · {entry.status} {entry.error && `· ${entry.error}`}{' '}
+                      {entry.status === 'failed' && (
+                        <Button
+                          onClick={() => {
+                            void session.discard(entry.id);
+                          }}
+                          type="button"
+                        >
+                          Dismiss
+                        </Button>
+                      )}
+                    </p>
+                  ))}
+                </Card>
+              </aside>
+            )}
           </main>
-        </div>
+        </Page>
       </div>
     </FateClient>
   );

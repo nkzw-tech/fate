@@ -1,3 +1,4 @@
+import { Box, Button, Card, Grid, Page, TextField } from '@nkzw/design';
 import { Suspense, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -24,7 +25,7 @@ function PostCard({ post }: { post: ViewRef<'Post'> }) {
   const { author: ref, location, title } = useView(PostView, post);
   const author = useView(UserView, ref);
   return (
-    <article>
+    <Card>
       <img alt="" src={`/${location}.svg`} />
       <small>{location}</small>
       <h2>{title}</h2>
@@ -33,7 +34,7 @@ function PostCard({ post }: { post: ViewRef<'Post'> }) {
           By <strong>{author.name}</strong>
         </p>
       )}
-    </article>
+    </Card>
   );
 }
 
@@ -48,27 +49,29 @@ function Profile({ user }: { user: ViewRef<'User'> }) {
     return result.error?.message ?? '';
   }, '');
   return (
-    <form action={save}>
-      <div>
-        <h2>
-          <label htmlFor="name">Your byline</label>
-        </h2>
-        <p>Blog stores the posts. Rename yourself in Directory to update both of your bylines.</p>
-      </div>
-      <div>
-        <input
-          id="name"
-          maxLength={32}
-          onChange={(e) => setDraft(e.target.value)}
-          required
-          value={draft}
-        />
-        <button disabled={pending || !draft.trim() || name === draft.trim()} type="submit">
-          {pending ? 'Saving…' : 'Save name'}
-        </button>
-        <output>{name === draft.trim() || pending ? '' : message}</output>
-      </div>
-    </form>
+    <Box>
+      <form action={save}>
+        <div>
+          <h2>
+            <label htmlFor="name">Your byline</label>
+          </h2>
+          <p>Blog stores the posts. Rename yourself in Directory to update both of your bylines.</p>
+        </div>
+        <div>
+          <TextField
+            id="name"
+            maxLength={32}
+            onChange={(e) => setDraft(e.target.value)}
+            required
+            value={draft}
+          />
+          <Button disabled={pending || !draft.trim() || name === draft.trim()} type="submit">
+            Save name
+          </Button>
+          <output>{name === draft.trim() || pending ? '' : message}</output>
+        </div>
+      </form>
+    </Box>
   );
 }
 
@@ -80,20 +83,24 @@ function Journal() {
   const [items] = useListView(Feed, posts);
   return (
     <>
-      <header>
-        <h1>Field Notes</h1>
-        <small>Japan &nbsp; / &nbsp; Vol. 01</small>
-      </header>
-      <section>{items.map(({ node }) => node && <PostCard key={node.id} post={node} />)}</section>
+      <h1>Field notes</h1>
+      <Grid columns={2}>
+        {items.map(({ node }) => node && <PostCard key={node.id} post={node} />)}
+      </Grid>
       {user && <Profile user={user} />}
     </>
   );
 }
 
 createRoot(document.getElementById('root')!).render(
-  <FateClient client={client}>
-    <Suspense fallback="Loading posts…">
-      <Journal />
-    </Suspense>
-  </FateClient>,
+  <div data-nkzw="auto">
+    <Page className="nkzw-stack" data-nkzw-gap="24" width="standard">
+      <img alt="fate" height={36} src="/fate-logo.svg" width={67} />
+      <FateClient client={client}>
+        <Suspense fallback="Loading posts…">
+          <Journal />
+        </Suspense>
+      </FateClient>
+    </Page>
+  </div>,
 );

@@ -96,6 +96,7 @@ export default defineConfig({
       copyright: `Copyright © 2025-present Nakazawa Tech`,
       message: `Released under the MIT License`,
     },
+    logo: { alt: 'fate', dark: '/fate-logo-dark.svg', light: '/fate-logo.svg' },
     nav: [
       { link: '/', text: 'Home' },
       { activeMatch: '^/(guide|integrations)/', link: '/guide/why-fate', text: 'Guide' },
@@ -137,7 +138,7 @@ export default defineConfig({
         },
       ],
     },
-    siteTitle: 'fate',
+    siteTitle: false,
     socialLinks: [
       {
         icon: {

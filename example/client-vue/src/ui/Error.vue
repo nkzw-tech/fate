@@ -3,7 +3,7 @@ defineProps<{ error?: unknown }>();
 </script>
 
 <template>
-  <div class="text-sm text-destructive">
+  <div role="alert">
     {{ error instanceof Error ? error.message : 'Something went wrong.' }}
   </div>
 </template>

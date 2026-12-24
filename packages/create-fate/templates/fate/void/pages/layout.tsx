@@ -1,4 +1,8 @@
-import Stack from '@nkzw/stack';
+// Import styles directly so Void can include them in the initial HTML.
+import '@nkzw/design/apollo.css';
+import '@nkzw/design/cards.css';
+import { Page } from '@nkzw/design';
+import Stack, { VStack } from '@nkzw/stack';
 import '../src/App.css';
 import { useShared } from '@void/react';
 import { ReactNode, Suspense } from 'react';
@@ -6,17 +10,15 @@ import { ErrorBoundary } from 'react-error-boundary';
 import { VoidFateClient } from 'void-fate/react';
 import LocaleContext from '../src/lib/LocaleContext.tsx';
 import type { SharedData } from '../src/lib/shared.ts';
-import Card from '../src/ui/Card.tsx';
 import Error from '../src/ui/Error.tsx';
 import Header from '../src/ui/Header.tsx';
-import Section from '../src/ui/Section.tsx';
 
 const Thinking = () => (
-  <Section>
-    <Stack center className="animate-pulse text-gray-500 italic" verticalPadding={48}>
+  <VStack as="main" gap={32}>
+    <Stack center className="muted" verticalPadding={48}>
       <fbt desc="Text for thinking/loading screen">Thinking...</fbt>
     </Stack>
-  </Section>
+  </VStack>
 );
 
 export default function Layout({ children }: { children: ReactNode }) {
@@ -27,21 +29,19 @@ export default function Layout({ children }: { children: ReactNode }) {
   return (
     <LocaleContext>
       <VoidFateClient origin={origin} userId={userId}>
-        <div className="min-h-screen bg-background text-foreground">
-          <div className="min-h-screen bg-[radial-gradient(circle_at_20%_20%,rgba(59,130,246,0.08),transparent_35%),radial-gradient(circle_at_80%_0,rgba(99,102,241,0.08),transparent_28%)]">
+        <div className="app" data-nkzw="auto">
+          <Page width="wide">
             <Header />
             <ErrorBoundary
               fallbackRender={({ error }) => (
-                <Section>
-                  <Card>
-                    <Error error={error} />
-                  </Card>
-                </Section>
+                <VStack as="main" gap={32}>
+                  <Error error={error} />
+                </VStack>
               )}
             >
               <Suspense fallback={<Thinking />}>{children}</Suspense>
             </ErrorBoundary>
-          </div>
+          </Page>
         </div>
       </VoidFateClient>
     </LocaleContext>

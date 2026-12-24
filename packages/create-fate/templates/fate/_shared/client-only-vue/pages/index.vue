@@ -41,25 +41,36 @@ const add = () => {
 </script>
 
 <template>
-  <h1>Tasks</h1>
-  <p>{{ state?.progress }}</p>
+  <div class="nkzw-row nkzw-between">
+    <h1>Tasks</h1>
+    <span class="nkzw-badge">{{ state?.progress }}</span>
+  </div>
   <form @submit.prevent="add">
-    <input v-model="title" aria-label="Task title" required />
-    <button :disabled="pending" type="submit">Add task</button>
+    <input
+      class="nkzw-input"
+      :disabled="pending"
+      placeholder="Add a task"
+      v-model="title"
+      aria-label="Task title"
+      required
+    />
+    <button class="nkzw-button" :disabled="pending || !title.trim()" type="submit">Add task</button>
   </form>
   <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
   <ul>
     <li v-for="task in state?.tasks" :key="task.id">
-      <label>
+      <label class="nkzw-checkbox">
         <input
           :checked="task.done"
           :disabled="pending"
           type="checkbox"
           @change="run(() => fate.mutations.task.toggle({ input: { id: task.id } }))"
         />
-        {{ task.title }}
+        <span>{{ task.title }}</span>
       </label>
       <button
+        class="nkzw-button"
+        data-variant="quiet"
         :aria-label="`Remove ${task.title}`"
         :disabled="pending"
         type="button"

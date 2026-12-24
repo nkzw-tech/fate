@@ -126,33 +126,8 @@ code,
   background: var(--bg);
 }
 
-.logo {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 12px;
-  corner-shape: squircle;
-  background: var(--accent);
-  color: white;
-  font:
-    italic 18px/1 Georgia,
-    serif;
-  padding-right: 3px;
-}
-
-.logo.large {
-  width: 56px;
-  height: 56px;
-  border-radius: 28px;
-  font-size: 44px;
-  padding-right: 6px;
-}
-
-.brand-name {
-  font:
-    italic 18px/1 Georgia,
-    serif;
+.brand img {
+  display: block;
 }
 
 .tabs {

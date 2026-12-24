@@ -3,11 +3,7 @@ import { defineComponent, h, ref, watch } from 'vue';
 import type { ViewRef } from 'vue-fate';
 import { useRequest, useView } from 'vue-fate';
 import { CommentPostView, CommentSearchView } from '../fateViews.ts';
-import cx from '../lib/cx.ts';
-import Card from '../ui/Card.vue';
 import CommentCard from '../ui/CommentCard.vue';
-import Input from '../ui/Input.vue';
-import Section from '../ui/Section.vue';
 
 const query = ref('');
 const deferredQuery = ref('');
@@ -77,7 +73,7 @@ const SearchResults = defineComponent({
 
       return h(
         'div',
-        { class: cx('flex flex-col gap-3', props.isStale && 'opacity-50') },
+        { 'aria-busy': props.isStale, class: 'nkzw-link' },
         results.map((comment) => h(CommentResult, { comment, key: comment.id })),
       );
     };
@@ -86,19 +82,17 @@ const SearchResults = defineComponent({
 </script>
 
 <template>
-  <Section>
-    <Card>
-      <div class="flex items-center justify-between gap-4">
-        <Input v-model="query" autofocus class="w-64" placeholder="Search comments..." />
-        <div v-if="isDevelopment" class="text-xs text-muted-foreground">
-          500ms artificial slowdown
-        </div>
+  <main class="nkzw-stack" data-nkzw-gap="16">
+    <article class="nkzw-card">
+      <div class="nkzw-row nkzw-between" data-nkzw-gap="16">
+        <input class="nkzw-input" v-model="query" autofocus placeholder="Search comments..." />
+        <div v-if="isDevelopment" class="muted">500ms artificial slowdown</div>
       </div>
       <SearchResults
         v-if="query.trim().length > 0"
         :is-stale="query !== deferredQuery"
         :query="deferredQuery"
       />
-    </Card>
-  </Section>
+    </article>
+  </main>
 </template>

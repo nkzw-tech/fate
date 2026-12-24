@@ -6,6 +6,8 @@ Create a new fate app:
 vp create fate
 ```
 
+Every template includes [Apollo](https://design.nakazawa.tech). React apps import components from `@nkzw/design`. Vue and Effect UI use `@nkzw/design/apollo.css` with native controls. Apps follow the system appearance and use Apollo’s default squircles. Set `data-nkzw-accent` or `data-nkzw-shape` on the element with `data-nkzw="auto"` to customize the whole app.
+
 Dependencies are installed during creation. Templates that use a server also generate the fate client.
 
 Pick a template and UI independently. Every template supports `--framework react` (the default), `--framework vue` and `--framework effect`.

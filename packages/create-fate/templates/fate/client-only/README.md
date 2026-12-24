@@ -1,6 +1,6 @@
 # Client-only fate
 
-A task list with Void Pages Routing, `react-fate`, and IndexedDB. Try adding, completing, or removing a task, then reload to see the saved state. The About page demonstrates navigation between static routes.
+A task list with Void Pages Routing, `react-fate`, IndexedDB, and [Apollo](https://design.nakazawa.tech). Try adding, completing, or removing a task, then reload to see the saved state. The About page demonstrates navigation between static routes.
 
 ## Development
 

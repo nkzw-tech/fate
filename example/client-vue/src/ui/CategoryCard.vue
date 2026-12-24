@@ -3,10 +3,7 @@ import { defineComponent, h, type PropType } from 'vue';
 import type { ViewRef } from 'vue-fate';
 import { useListView, useView } from 'vue-fate';
 import { CategoryPosts, CategoryPostView, CategoryView, UserView } from '../fateViews.ts';
-import Badge from './Badge.vue';
 import Button from './Button.vue';
-import Card from './Card.vue';
-import H3 from './H3.vue';
 import Link from './Link.vue';
 import TagBadge from './TagBadge.vue';
 
@@ -31,8 +28,8 @@ const CategoryPost = defineComponent({
 
     return () =>
       post.value
-        ? h('div', { class: 'flex flex-col gap-1', key: post.value.id }, [
-            h('div', { class: 'flex items-center justify-between gap-3' }, [
+        ? h('div', { class: 'nkzw-stack', key: post.value.id }, [
+            h('div', { class: 'nkzw-row nkzw-between' }, [
               h(
                 Link,
                 { to: `/post/${post.value.id}` },
@@ -41,19 +38,18 @@ const CategoryPost = defineComponent({
                     h(
                       'span',
                       {
-                        class:
-                          'font-medium text-blue-600 no-underline hover:underline dark:text-blue-200',
+                        class: 'nkzw-link',
                       },
                       post.value?.title,
                     ),
                 },
               ),
-              h('span', { class: 'text-xs text-muted-foreground' }, `${post.value.likes} likes`),
+              h('span', { class: 'muted' }, `${post.value.likes} likes`),
             ]),
-            h('div', { class: 'flex flex-wrap items-center gap-2' }, [
+            h('div', { class: 'nkzw-row' }, [
               h(
                 'span',
-                { class: 'text-xs text-muted-foreground' },
+                { class: 'muted' },
                 author.value?.name ? `by ${author.value.name}` : 'By an anonymous collaborator',
               ),
               ...(post.value.tags?.items ?? []).map(({ node }) =>
@@ -67,21 +63,21 @@ const CategoryPost = defineComponent({
 </script>
 
 <template>
-  <Card v-if="category" :key="category.id">
-    <div class="flex flex-col gap-3">
-      <div class="flex items-center justify-between gap-3">
+  <article class="nkzw-card" v-if="category" :key="category.id">
+    <div class="nkzw-stack" data-nkzw-gap="12">
+      <div class="nkzw-row nkzw-between" data-nkzw-gap="12">
         <div>
           <Link :to="`/category/${category.id}`">
-            <H3>{{ category.name }}</H3>
+            <h3>{{ category.name }}</h3>
           </Link>
-          <p class="text-sm text-muted-foreground">{{ category.description }}</p>
+          <p class="muted">{{ category.description }}</p>
         </div>
-        <Badge class="text-nowrap" variant="outline">{{ category.postCount }} posts</Badge>
+        <span class="nkzw-badge">{{ category.postCount }} posts</span>
       </div>
-      <div class="flex flex-col gap-3">
+      <div class="nkzw-stack" data-nkzw-gap="12">
         <CategoryPost v-for="{ node } in posts" :key="node.id" :post="node" />
       </div>
-      <Button v-if="loadNext" variant="ghost" :action="loadNext">Load more posts</Button>
+      <Button v-if="loadNext" data-variant="quiet" :action="loadNext">Load more posts</Button>
     </div>
-  </Card>
+  </article>
 </template>

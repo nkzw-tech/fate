@@ -3,7 +3,6 @@ import { useRequest } from 'vue-fate';
 import { PostView } from '../fateViews.ts';
 import { route } from '../router.ts';
 import PostCard from '../ui/PostCard.vue';
-import Section from '../ui/Section.vue';
 
 if (route.value.name !== 'post') {
   throw new Error('fate: Post ID is required.');
@@ -15,7 +14,7 @@ const { post } = await useRequest({
 </script>
 
 <template>
-  <Section>
+  <main class="nkzw-stack" data-nkzw-gap="16">
     <PostCard detail :post="post" />
-  </Section>
+  </main>
 </template>

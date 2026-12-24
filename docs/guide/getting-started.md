@@ -10,6 +10,8 @@ Create a new fate app with Vite+:
 vp create fate
 ```
 
+Every template includes [Apollo](https://design.nakazawa.tech). React apps import components from `@nkzw/design`. Vue and Effect UI use `@nkzw/design/apollo.css` with native controls. Apps follow the system appearance and use Apollo’s default squircles. Set `data-nkzw-accent` or `data-nkzw-shape` on the element with `data-nkzw="auto"` to customize the whole app.
+
 Explore the [fate stack](https://fate.technology/#stack) to see the tools included in your new project.
 
 Choose a template and a UI framework separately. React is the default. You can also pick Vue or [Effect UI](/integrations/effect) with any template.

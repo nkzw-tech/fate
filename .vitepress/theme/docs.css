@@ -1,3 +1,6 @@
+@import '@nkzw/design/apollo.css';
+@import '@nkzw/design/cards.css';
+
 @font-face {
   font-family: 'SalesforceSans';
   src: url('/fonts/salesforce/SalesforceSans-Book.woff2') format('woff2');
@@ -14,66 +17,29 @@
   font-weight: 500 800;
 }
 
-@font-face {
-  font-family: 'Fira Code';
-  src: url('/fonts/firacode/FiraCode-Regular.woff2') format('woff2');
-  font-display: swap;
-  font-style: normal;
-  font-weight: 400;
-}
-
 :root {
-  color-scheme: light;
-  --vp-font-family-base: 'SalesforceSans', system-ui, -apple-system, sans-serif;
-  --vp-font-family-mono: 'Fira Code', monospace;
-  --background-color: #fff;
-  --background-color-layer: #fff;
-  --card-background: #ffffff80;
-  --text-color: #111;
-  --text-muted: #62656c;
-  --border-color: #e5e7eb;
-  --subtle-border: #e9eaf0;
-  --link-color: #256bd3;
-  --shadow: #0000000d;
-  --blue: #256bd3;
-  --purple: #7842b8;
-  --pink: #b23985;
-  --vp-button-alt-hover-text: #111;
-  --vp-c-bg: var(--background-color);
-  --vp-c-bg-alt: #f6f6f7;
-  --vp-c-bg-elv: var(--background-color-layer);
-  --vp-c-bg-soft: #f6f6f7;
-  --vp-c-brand-1: var(--link-color);
-  --vp-c-brand-2: #3d87f5;
-  --vp-c-brand-3: #256bd3;
-  --vp-c-divider: var(--border-color);
-  --vp-c-text-1: var(--text-color);
-  --vp-c-text-2: var(--text-muted);
-  --vp-code-color: var(--text-color);
-  --vp-nav-bg-color: #ffffff99;
-  --vp-post-headline: var(--text-color);
+  --nkzw-font: 'SalesforceSans', system-ui, -apple-system, sans-serif;
+  --vp-font-family-base: var(--nkzw-font);
+  --vp-font-family-mono: var(--nkzw-mono);
 }
 
-html.dark {
-  color-scheme: dark;
-  --background-color: #141414;
-  --background-color-layer: #262626;
-  --card-background: #26262680;
-  --text-color: #e6e6e6;
-  --text-muted: #a6a6b0;
-  --border-color: #525252;
-  --subtle-border: #333;
-  --link-color: #5e9fff;
-  --shadow: #ffffff03;
-  --blue: #80b6ff;
-  --purple: #c8a3f2;
-  --pink: #efa0ce;
-  --vp-button-alt-hover-text: #fff;
-  --vp-c-bg-alt: #1c1c1c;
-  --vp-c-bg-soft: #262626;
-  --vp-c-brand-2: #80b6ff;
-  --vp-c-brand-3: #3d87f5;
-  --vp-nav-bg-color: #14141499;
+/* VitePress owns the appearance switch, including the saved choice on guide pages. */
+:root,
+:root.dark {
+  --vp-c-bg: var(--nkzw-canvas);
+  --vp-c-bg-alt: var(--nkzw-subtle);
+  --vp-c-bg-elv: var(--nkzw-surface);
+  --vp-c-bg-soft: var(--nkzw-subtle);
+  --vp-c-brand-1: var(--nkzw-accent);
+  --vp-c-brand-2: var(--nkzw-accent-fill);
+  --vp-c-brand-3: var(--nkzw-accent);
+  --vp-c-divider: var(--nkzw-border);
+  --vp-c-text-1: var(--nkzw-text);
+  --vp-c-text-2: var(--nkzw-muted);
+  --vp-button-alt-hover-text: var(--nkzw-text);
+  --vp-code-color: var(--nkzw-text);
+  --vp-nav-bg-color: color-mix(in srgb, var(--nkzw-canvas) 80%, transparent);
+  --vp-post-headline: var(--nkzw-text);
 }
 
 html {
@@ -83,7 +49,7 @@ html {
 }
 
 ::selection {
-  background: #3d87f540;
+  background: color-mix(in srgb, var(--nkzw-accent-fill) 24%, transparent);
 }
 
 .VPNavBar {
@@ -94,11 +60,8 @@ html {
   backdrop-filter: unset;
 }
 
-.VPNavBarTitle .title span {
-  font-family: Georgia, 'Times New Roman', serif;
-  font-size: 32px;
-  font-style: italic;
-  font-weight: 400;
+.VPNavBarTitle {
+  --vp-nav-logo-height: 34px;
 }
 
 .fate-home .VPNavBarAppearance,
@@ -127,11 +90,20 @@ pre {
   text-decoration: none;
 }
 
+.vp-doc div[class*='language-'] {
+  margin-inline: 0;
+}
+
+.vp-doc :not(pre) > code {
+  border-radius: calc(10px * var(--nkzw-radius-scale));
+  corner-shape: var(--nkzw-shape);
+}
+
 .vp-doc div[class*='language-'],
 .vp-doc .custom-block,
 .VPLocalSearchBox .shell {
-  border-radius: 32px;
-  corner-shape: squircle;
+  border-radius: var(--nkzw-panel-radius);
+  corner-shape: var(--nkzw-shape);
 }
 
 .VPSocialLink[href='https://nakazawa.tech'] svg {
@@ -139,21 +111,19 @@ pre {
 }
 
 .fate-highlights {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin: 24px 0 32px;
+  margin-block: var(--nkzw-space-24) var(--nkzw-space-32);
 }
 
 .fate-highlights article {
-  padding: 22px;
-  border: 1px solid var(--border-color);
-  border-radius: 32px;
-  corner-shape: squircle;
-  background: var(--card-background);
-  box-shadow:
-    0 4px 6px -1px var(--shadow),
-    0 2px 4px -2px var(--shadow);
+  color-scheme: inherit;
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: var(--nkzw-space-12);
+}
+
+.fate-highlights article p:last-child {
+  margin-top: auto;
 }
 
 .fate-highlights h3 {
@@ -162,7 +132,7 @@ pre {
 }
 
 .fate-highlights p {
-  margin: 12px 0 0;
+  margin: 0;
   font-size: 15px;
   line-height: 1.6;
 }
@@ -211,13 +181,7 @@ html.dark picture.fate-logo > img {
 footer.VPFooter.VPFooter {
   background-color: transparent;
   border-top: 0;
-  padding-top: 36px;
-}
-
-@media (max-width: 640px) {
-  .fate-highlights {
-    grid-template-columns: 1fr;
-  }
+  padding-top: var(--nkzw-space-32);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,6 @@
+import { Badge, Button, Card, Field, Textarea } from '@nkzw/design';
 import Stack, { VStack } from '@nkzw/stack';
-import { useShared } from '@void/react';
-import { cx } from 'class-variance-authority';
+import { Link, useShared } from '@void/react';
 import { KeyboardEvent, Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import {
@@ -17,13 +17,8 @@ import {
 } from 'react-fate';
 import type { Category, Comment as InlineComment, Post } from '../fate/server.ts';
 import type { SharedData } from '../lib/shared.ts';
-import { Button } from '../ui/Button.tsx';
-import Card from '../ui/Card.tsx';
 import TagBadge, { TagView } from '../ui/TagBadge.tsx';
-import { Badge } from './Badge.tsx';
 import CommentCard, { CommentView } from './CommentCard.tsx';
-import H3 from './H3.tsx';
-import Link from './Link.tsx';
 import { UserView } from './UserCard.tsx';
 
 const CategorySummaryView = view<Category>()({
@@ -72,7 +67,7 @@ const PostComments = ({
         <CommentCard comment={node} key={node.id} post={post} />
       ))}
       {loadNext ? (
-        <Button onClick={loadNext} variant="ghost">
+        <Button onClick={loadNext} variant="quiet">
           Load more comments
         </Button>
       ) : null}
@@ -137,24 +132,29 @@ const CommentInput = ({
 
   return (
     <VStack action={addComment} as="form" gap>
-      <span className="text-sm font-medium text-foreground">Add a comment</span>
-      <textarea
-        className="squircle min-h-20 w-full border border-gray-200/80 bg-gray-100/50 p-3 text-sm placeholder-gray-500 transition outline-none focus:border-gray-500 focus:ring-2 focus:ring-gray-200 disabled:opacity-50 dark:border-neutral-800 dark:bg-neutral-900/40 dark:placeholder-gray-400"
-        disabled={isPending}
-        onChange={(event) => setCommentText(event.target.value)}
-        onKeyDown={maybeSubmitComment}
-        placeholder={user?.name ? `Share your thoughts, ${user.name}!` : 'Share your thoughts...'}
-        value={commentText}
-      />
+      <Field label={'Add a comment'}>
+        {(control) => (
+          <Textarea
+            {...control}
+            disabled={isPending}
+            onChange={(event) => setCommentText(event.target.value)}
+            onKeyDown={maybeSubmitComment}
+            placeholder={
+              user?.name ? `Share your thoughts, ${user.name}!` : 'Share your thoughts...'
+            }
+            value={commentText}
+          />
+        )}
+      </Field>
       {anyServerError ? (
-        <p className="text-sm text-destructive">
+        <p role="alert">
           {anyServerError instanceof Error
             ? anyServerError.message
             : 'Something went wrong. Please try again.'}
         </p>
       ) : null}
       <Stack end gap>
-        <Button disabled={commentingIsDisabled} size="sm" type="submit" variant="secondary">
+        <Button disabled={commentingIsDisabled} size="small" type="submit">
           Post comment
         </Button>
       </Stack>
@@ -207,14 +207,12 @@ export function PostCard({ detail, post: postRef }: { detail?: boolean; post: Vi
         <Stack alignStart between gap={16} wrap>
           <VStack gap>
             <Link href={`/post/${post.id}`}>
-              <H3>{post.title}</H3>
+              <h3>{post.title}</h3>
             </Link>
             <Stack alignCenter gap wrap>
               {category ? (
                 <Link href={`/category/${category.id}`}>
-                  <Badge className="bg-blue-50 text-blue-600 transition hover:bg-blue-100 dark:bg-blue-950/50 dark:text-blue-200 dark:hover:bg-blue-900/60">
-                    {category.name}
-                  </Badge>
+                  <Badge>{category.name}</Badge>
                 </Link>
               ) : null}
               {tags.length ? (
@@ -227,25 +225,20 @@ export function PostCard({ detail, post: postRef }: { detail?: boolean; post: Vi
             </Stack>
           </VStack>
           <Stack alignCenter gap={12} wrap>
-            <Stack
-              alignCenter
-              className="squircle bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-800 dark:bg-neutral-800 dark:text-white"
-              gap
-            >
+            <Stack alignCenter gap>
               <span>👍</span>
               <span>
                 {post.likes} {post.likes === 1 ? 'like' : 'likes'}
               </span>
             </Stack>
-            <Button action={handleLike} disabled={likeIsPending} size="sm" variant="outline">
+            <Button action={() => handleLike()} disabled={likeIsPending} size="small">
               Like
             </Button>
             {detail && (
               <Button
                 action={() => handleLike({ slow: true })}
                 disabled={likeIsPending}
-                size="sm"
-                variant="outline"
+                size="small"
               >
                 Like (Slow)
               </Button>
@@ -253,13 +246,10 @@ export function PostCard({ detail, post: postRef }: { detail?: boolean; post: Vi
             {detail && (
               <Button
                 action={() => handleLike({ error: 'callSite' })}
-                className={cx(
-                  'w-32 transition-colors duration-150',
-                  likeResult?.error ? 'border-red-500 text-red-500 hover:text-red-500' : '',
-                )}
                 disabled={likeIsPending}
-                size="sm"
-                variant="outline"
+                fixedWidth={144}
+                size="small"
+                tone={likeResult?.error ? 'danger' : undefined}
               >
                 {likeResult?.error ? 'Oops, try again!' : `Like (Error)`}
               </Button>
@@ -268,8 +258,7 @@ export function PostCard({ detail, post: postRef }: { detail?: boolean; post: Vi
               <Button
                 action={() => handleLike({ error: 'boundary' })}
                 disabled={likeIsPending}
-                size="sm"
-                variant="outline"
+                size="small"
               >
                 Like (Network Error)
               </Button>
@@ -283,8 +272,7 @@ export function PostCard({ detail, post: postRef }: { detail?: boolean; post: Vi
                     view: PostView,
                   })
                 }
-                size="sm"
-                variant="outline"
+                size="small"
               >
                 Like (Many)
               </Button>
@@ -292,17 +280,16 @@ export function PostCard({ detail, post: postRef }: { detail?: boolean; post: Vi
             <Button
               action={handleUnlike}
               disabled={unlikeIsPending || post.likes === 0}
-              size="sm"
-              variant="outline"
+              size="small"
             >
               Unlike
             </Button>
           </Stack>
         </Stack>
-        <p className="text-sm leading-relaxed text-foreground/90 lg:text-base">{post.content}</p>
-        <p className="text-sm text-muted-foreground">- {author?.name ?? 'Unknown author'}</p>
+        <p className="post-body">{post.content}</p>
+        <p className="muted">- {author?.name ?? 'Unknown author'}</p>
         <VStack gap={16}>
-          <h4 className="text-base font-semibold text-foreground">
+          <h4>
             {post.commentCount} {post.commentCount === 1 ? 'Comment' : 'Comments'}
           </h4>
           <Suspense fallback={null}>

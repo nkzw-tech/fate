@@ -5,8 +5,9 @@ import { fateDevtools } from '../vite.ts';
 test(`'fateDevtools' serves the panel and rejects malformed paths`, async () => {
   const server = await createServer({
     configFile: false,
+    optimizeDeps: { noDiscovery: true },
     plugins: [fateDevtools()],
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: 0, watch: null },
   });
   try {
     await server.listen();

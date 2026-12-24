@@ -1,9 +1,9 @@
+import { Box, Button } from '@nkzw/design';
 import type { Comment } from '@nkzw/fate-server/src/trpc/views.ts';
 import Stack from '@nkzw/stack';
+import { Link } from '@void/react';
 import { X } from 'lucide-react';
 import { useFateClient, useView, view, ViewRef } from 'react-fate';
-import { Button } from './Button.tsx';
-import Link from './Link.tsx';
 
 export const CommentView = view<Comment>()({
   author: {
@@ -34,17 +34,11 @@ export default function CommentCard({
   const { author } = comment;
 
   return (
-    <div
-      className="group squircle border border-gray-200/80 bg-gray-100/50 p-3 text-sm dark:border-neutral-800 dark:bg-neutral-900/40"
-      key={comment.id}
-    >
+    <Box className="comment" key={comment.id}>
       <Stack between gap={16}>
-        <p className="font-medium text-gray-900 dark:text-gray-200">
-          {author?.name ?? 'Anonymous'}
-        </p>
+        <p>{author?.name ?? 'Anonymous'}</p>
         <Button
-          className="opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
-          onClick={async () => {
+          action={async () => {
             await fate.mutations.comment.delete({
               delete: true,
               input: { id: comment.id },
@@ -57,18 +51,15 @@ export default function CommentCard({
               }),
             });
           }}
-          size="sm"
-          variant="ghost"
-        >
-          <X size={14} />
-        </Button>
+          aria-label="Delete comment"
+          icon={<X />}
+          iconOnly
+          size="small"
+          variant="quiet"
+        />
       </Stack>
-      <p className="text-foreground/80">{comment.content}</p>
-      {link && (
-        <Link className="text-blue-500 underline hover:no-underline" to={`/post/${post.id}`}>
-          {post.title}
-        </Link>
-      )}
-    </div>
+      <p>{comment.content}</p>
+      {link && <Link href={`/post/${post.id}`}>{post.title}</Link>}
+    </Box>
   );
 }

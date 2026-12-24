@@ -1,5 +1,4 @@
 import { join } from 'node:path';
-import tailwindcss from '@tailwindcss/vite';
 import vue from '@vitejs/plugin-vue';
 import dotenv from 'dotenv';
 import { defineConfig } from 'vite-plus';
@@ -21,7 +20,6 @@ export default defineConfig({
   build: { outDir: join(root, '../dist/client-vue') },
   plugins: [
     vue(),
-    tailwindcss(),
     fate({
       module: '@nkzw/fate-server/src/trpc/router.ts',
     }),

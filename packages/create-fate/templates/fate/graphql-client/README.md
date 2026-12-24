@@ -1,10 +1,10 @@
 # _fate_
 
-**_fate_** is a modern data client for the web inspired by [Relay](https://relay.dev/) and [GraphQL](https://graphql.org/). It combines view composition, normalized caching, data masking, Async React features, and type-safe data fetching.
+A modern data client for the web.
 
 ## Existing GraphQL Template
 
-Use this template when you want to use _fate_ with an existing GraphQL server.
+This React client connects _fate_ to an existing GraphQL server and uses [Apollo](https://design.nakazawa.tech) for the interface.
 
 ```bash
 vp create fate -- --template graphql-client

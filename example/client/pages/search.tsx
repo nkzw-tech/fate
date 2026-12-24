@@ -1,16 +1,12 @@
+import { Button, Card, SearchField } from '@nkzw/design';
 import type { Comment, Post, User } from '@nkzw/fate-server/src/trpc/views.ts';
 import Stack, { VStack } from '@nkzw/stack';
 import { Suspense, useDeferredValue, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { useListView, useRequest, useView, view, viewFor, ViewRef } from 'react-fate';
 import type { GeneratedClientRoots } from '../.fate/client.generated.ts';
-import cx from '../src/lib/cx.tsx';
-import { Button } from '../src/ui/Button.tsx';
-import Card from '../src/ui/Card.tsx';
 import CommentCard, { CommentView } from '../src/ui/CommentCard.tsx';
 import Error from '../src/ui/Error.tsx';
-import Input from '../src/ui/Input.tsx';
-import Section from '../src/ui/Section.tsx';
 
 const CommentPostView = view<Post>()({
   commentCount: true,
@@ -43,7 +39,7 @@ const PostResult = ({ result }: { result: ViewRef<'Post'> }) => {
   const post = useView(PostResultView, result);
   return (
     <div>
-      <h3 className="font-semibold">{post.title}</h3>
+      <h3>{post.title}</h3>
       <p>{post.content}</p>
     </div>
   );
@@ -60,7 +56,7 @@ const MixedSearchResults = ({ isStale, query }: { isStale: boolean; query: strin
   const [items, loadNext] = useListView(MixedResultConnection, search);
 
   return (
-    <VStack className={cx(isStale && 'opacity-50')} gap={12}>
+    <VStack aria-busy={isStale} className="results" gap={12}>
       {items.length === 0 ? (
         <p>
           No matches for <i>&quot;{query}&quot;</i>
@@ -77,7 +73,7 @@ const MixedSearchResults = ({ isStale, query }: { isStale: boolean; query: strin
         return null;
       })}
       {loadNext ? (
-        <Button onClick={loadNext} variant="ghost">
+        <Button onClick={loadNext} variant="quiet">
           Load more results
         </Button>
       ) : null}
@@ -106,7 +102,7 @@ const SearchResults = ({ isStale, query }: { isStale: boolean; query: string }) 
   }
 
   return (
-    <VStack className={cx(isStale && 'opacity-50')} gap={12}>
+    <VStack aria-busy={isStale} className="results" gap={12}>
       {commentSearch.map((comment) => (
         <CommentResult comment={comment} key={comment.id} />
       ))}
@@ -122,23 +118,23 @@ export default function SearchPage() {
   const Results = comments ? SearchResults : MixedSearchResults;
 
   return (
-    <Section>
+    <VStack as="main" gap={32}>
       <Card>
-        <Stack alignCenter between gap={16}>
-          <Input
-            className="w-64"
-            onChange={(e) => setQuery(e.target.value)}
+        <Stack alignCenter gap={12} wrap>
+          <SearchField
+            autoFocus
+            label={comments ? 'Search comments...' : 'Search posts and users...'}
+            onChange={setQuery}
             placeholder={comments ? 'Search comments...' : 'Search posts and users...'}
-            ref={(ref) => ref?.focus()}
             value={query}
           />
           {supportsCommentSearch ? (
-            <Button onClick={() => setComments(!comments)} size="sm" variant="secondary">
+            <Button onClick={() => setComments(!comments)} size="small">
               {comments ? 'Search posts and users' : 'Search comments'}
             </Button>
           ) : null}
           {isDevelopment && comments ? (
-            <div className="text-xs text-muted-foreground">500ms artificial slowdown</div>
+            <div className="muted">500ms artificial slowdown</div>
           ) : null}
         </Stack>
 
@@ -148,6 +144,6 @@ export default function SearchPage() {
           </Suspense>
         </ErrorBoundary>
       </Card>
-    </Section>
+    </VStack>
   );
 }

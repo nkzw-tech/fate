@@ -1,5 +1,4 @@
 import { join } from 'node:path';
-import tailwindcss from '@tailwindcss/vite';
 import { voidReact } from '@void/react/plugin';
 import dotenv from 'dotenv';
 import { fate } from 'react-fate/vite';
@@ -22,7 +21,6 @@ if (!process.env.VITE_SERVER_URL) {
 process.env.VITE_FATE_TRANSPORT = 'graphql';
 
 const lazyClientPlugins = (): Array<PluginOption> => [
-  tailwindcss() as PluginOption,
   voidPlugin() as PluginOption,
   voidReact({ react: { compiler: true } }) as PluginOption,
 ];

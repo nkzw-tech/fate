@@ -4,9 +4,9 @@ import StackShaders from './StackShaders.vue';
 
 const commands = 'vp create fate\ncd my-app\nvp run dev:setup\nvp run dev';
 
-const agentPrompt = `Set up a new project using the fate stack: React, TypeScript, fate, Void, fbtee, and Vite+.
+const agentPrompt = `Set up a new project using the fate stack: React, TypeScript, fate, Apollo, Void, fbtee, and Vite+.
 
-Read https://fate.technology, https://void.cloud, https://fbtee.dev, and https://viteplus.dev/guide/ for current setup instructions. Use Node.js 24+ and Vite+.
+Read https://fate.technology, https://design.nakazawa.tech, https://void.cloud, https://fbtee.dev, and https://viteplus.dev/guide/ for current setup instructions. Use Node.js 24+ and Vite+.
 
 Install Vite+ if it's not already installed.
 
@@ -16,13 +16,17 @@ vp create fate -- --framework react
 cd my-app
 vp run dev:setup
 
-Keep the template's full-stack Void app with the React pages router, void-fate, D1, Drizzle, and void/live for live updates. Use native Cloudflare deployment through vp exec void deploy --platform cloudflare. Preserve fbtee, Better Auth, Tailwind, React Compiler, and @nkzw/oxlint-config. Follow the generated README and AGENTS.md.
+Keep the template's full-stack Void app with the React pages router, void-fate, D1, Drizzle, and void/live for live updates. Use native Cloudflare deployment through vp exec void deploy --platform cloudflare. Preserve fbtee, Better Auth, Apollo from @nkzw/design, React Compiler, and @nkzw/oxlint-config. Follow the generated README and AGENTS.md.
 
 Use the template's fbtee integration for translated React components, preserving its translation extraction and runtime initialization.
 
 Run the generated project's checks, tests, and production build, fix any setup issues, then start the app with vp run dev. Tell me the local URL, what is configured, and any remaining Cloudflare deployment setup steps.`;
 
-type CopyKind = 'commands' | 'prompt';
+const actions = [
+  { kind: 'commands', label: 'Copy commands' },
+  { kind: 'prompt', label: 'Copy prompt' },
+] as const;
+type CopyKind = (typeof actions)[number]['kind'];
 const status = ref<{ kind: CopyKind; state: 'copied' | 'error' } | null>(null);
 let copyRequest = 0;
 let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -54,23 +58,22 @@ const copy = async (kind: CopyKind) => {
 
 <template>
   <section aria-label="Create a project" class="create-project" id="create">
-    <div class="terminal">
-      <div class="terminal-bar shader-grid">
+    <div class="terminal nkzw-panel">
+      <div class="terminal-bar shader-grid nkzw-row nkzw-between">
         <span aria-hidden="true" class="terminal-dither shader-tile" />
         <StackShaders :animated="false" :count="1" />
-        <strong class="terminal-label">Quick Start</strong>
-        <div class="terminal-actions">
-          <button @click="copy('commands')" type="button">
-            {{
-              status?.kind === 'commands' && status.state === 'copied'
-                ? 'Copied ✓'
-                : 'Copy commands'
-            }}
-          </button>
-          <button @click="copy('prompt')" type="button">
-            {{
-              status?.kind === 'prompt' && status.state === 'copied' ? 'Copied ✓' : 'Copy prompt'
-            }}
+        <strong class="terminal-label">Quick start</strong>
+        <div class="terminal-actions nkzw-row">
+          <button
+            v-for="{ kind, label } in actions"
+            :key="kind"
+            class="nkzw-button"
+            :data-copied="status?.kind === kind && status.state === 'copied'"
+            type="button"
+            @click="copy(kind)"
+          >
+            <span>{{ label }}</span>
+            <span aria-hidden="true" class="copy-confirmation">Copied ✓</span>
           </button>
         </div>
       </div>
@@ -89,7 +92,7 @@ const copy = async (kind: CopyKind) => {
         class="prompt-fallback"
       ><code>{{ agentPrompt }}</code></pre>
     </div>
-    <div class="setup-details">
+    <div class="setup-details nkzw-row nkzw-between">
       <p class="setup-note">
         Requires Node.js 24+ and <a href="https://viteplus.dev/guide/">Vite+</a>.
       </p>

@@ -48,6 +48,44 @@ const readDependencies = (dir: string) =>
     }
   ).dependencies;
 
+function checkApollo(target: string, client: string, framework: string) {
+  const manifest = JSON.parse(readFileSync(join(client, 'package.json'), 'utf8'));
+  expect(manifest.dependencies['@nkzw/design']).toBe(
+    readDependencies(join(packageRoot, '../../example/void'))['@nkzw/design'],
+  );
+  expect(manifest.devDependencies).not.toHaveProperty('@tailwindcss/vite');
+  expect(readFileSync(join(target, 'AGENTS.md'), 'utf8')).toContain('@nkzw/design');
+  const layout =
+    framework === 'effect'
+      ? 'index.html'
+      : framework === 'vue'
+        ? 'pages/layout.vue'
+        : 'pages/layout.tsx';
+  const source = readFileSync(join(client, layout), 'utf8');
+  expect(source).toContain('data-nkzw="auto"');
+  expect(source).not.toContain('data-nkzw-shape');
+  const header = join(client, 'src/ui', framework === 'vue' ? 'Header.vue' : 'Header.tsx');
+  expect(source + (existsSync(header) ? readFileSync(header, 'utf8') : '')).toContain(
+    '/fate-logo.svg',
+  );
+  for (const asset of ['fate-logo.svg', 'icon.svg']) {
+    expect(existsSync(join(client, 'public', asset))).toBe(true);
+  }
+  if (framework === 'react') {
+    expect(source).toContain("from '@nkzw/design'");
+    expect(source).toContain('@nkzw/design/apollo.css');
+    if (source.includes('../src/App.css')) {
+      expect(existsSync(join(client, 'src/App.css'))).toBe(true);
+    }
+    expect(existsSync(join(client, 'src/ui/Button.tsx'))).toBe(false);
+  } else {
+    const css = join(client, 'src/App.css');
+    expect(source + (existsSync(css) ? readFileSync(css, 'utf8') : '')).toContain(
+      '@nkzw/design/apollo.css',
+    );
+  }
+}
+
 describe.concurrent('create-fate templates', () => {
   const registryVersions = new Map([
     ['@nkzw/fate', '1.2.3'],
@@ -164,6 +202,11 @@ describe.concurrent('create-fate templates', () => {
       if (template === 'void') {
         expect(readFileSync(join(target, 'env.ts'), 'utf8')).toContain('FATE_RECEIPT_KEY');
         expect(existsSync(join(target, '.env.example'))).toBe(false);
+        if (framework === 'react') {
+          expect(readFileSync(join(target, 'vite.config.ts'), 'utf8')).toContain(
+            "'@nkzw/fate/server/drizzle'",
+          );
+        }
       } else if (!existsSync(join(target, 'server'))) {
         expect(existsSync(join(target, '.env'))).toBe(false);
       }
@@ -200,6 +243,7 @@ describe.concurrent('create-fate templates', () => {
       const { dependencies, scripts } = JSON.parse(
         readFileSync(join(frontend, 'package.json'), 'utf8'),
       );
+      checkApollo(target, frontend, framework);
       expect(scripts['dev:setup']).toContain('prepare:void');
       expect(dependencies.void).toMatch(/^\d+\.\d+\.\d+$/);
       expect(dependencies.void).toBe(
@@ -453,6 +497,7 @@ describe.concurrent('create-fate templates', () => {
       );
       const client = existsSync(join(target, 'client')) ? join(target, 'client') : target;
       const deps = readDependencies(client);
+      checkApollo(target, client, framework);
       if (framework === 'effect') {
         expect(deps['effect-fate']).toBe('^5.6.7');
         expect(deps['@nkzw/fate']).toBe('^1.2.3');
@@ -547,10 +592,10 @@ describe.concurrent('create-fate templates', () => {
 
         expect
           .soft(packageJson.description, templateName)
-          .toBe('fate is a modern data client for the web.');
+          .toBe('A modern data client for the web.');
         expect
           .soft(rootPackageJson.description, templateName)
-          .toBe('fate is a modern data client for the web.');
+          .toBe('A modern data client for the web.');
         expect.soft(dependencies, templateName).toHaveProperty('vue');
         expect.soft(dependencies['vue-fate'], templateName).toBe('^4.5.6');
         expect.soft(dependencies, templateName).toHaveProperty('@void/vue');

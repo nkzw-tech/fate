@@ -7,8 +7,8 @@
     "dev": "vp dev"
   },
   "dependencies": {
+    "@nkzw/design": "1.0.1",
     "@nkzw/fate": "workspace:*",
-    "@nkzw/fate-client": "workspace:*",
     "@nkzw/fate-indexeddb": "workspace:*",
     "react": "catalog:",
     "react-dom": "catalog:",
@@ -16,7 +16,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",

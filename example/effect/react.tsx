@@ -1,3 +1,4 @@
+import { Box, Button } from '@nkzw/design';
 import { Suspense, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FateClient, useLiveView, useRequest, useViews, type ViewRef } from 'react-fate';
@@ -10,13 +11,13 @@ function Sleeve({
   pending,
 }: {
   album: ViewRef<'Album'>;
-  hold: (change: Change) => void;
+  hold: (change: Change) => Promise<void>;
   pending: boolean;
 }) {
   const { artist, copies, held, id, price, title } = useLiveView(AlbumView, album);
   const left = copies - held;
   return (
-    <article>
+    <Box as="article">
       <img alt="" src={'/' + id + '.svg'} />
       <div className="line">
         <h3>{title}</h3>
@@ -25,16 +26,16 @@ function Sleeve({
       <p>{artist}</p>
       <div className="line">
         <small>{left ? left + ' left' : 'All held'}</small>
-        <button
+        <Button
+          action={() => hold({ delta: 1, id })}
           aria-label={'Hold ' + title}
           disabled={!left || pending}
-          onClick={() => hold({ delta: 1, id })}
           type="button"
         >
           + Hold
-        </button>
+        </Button>
       </div>
-    </article>
+    </Box>
   );
 }
 
@@ -61,7 +62,7 @@ function Counter({ client }: { client: Client }) {
           <Sleeve album={album} hold={change} key={album.id} pending={pending} />
         ))}
       </section>
-      <aside>
+      <Box as="aside">
         <div className="line">
           <h2>Pickup crate</h2>
           <strong>{count}</strong>
@@ -74,23 +75,23 @@ function Counter({ client }: { client: Client }) {
             <div>
               <h3>{title}</h3>
               <div className="step">
-                <button
+                <Button
+                  action={() => change({ delta: -1, id })}
                   aria-label={'Release ' + title}
                   disabled={pending}
-                  onClick={() => change({ delta: -1, id })}
                   type="button"
                 >
                   −
-                </button>
+                </Button>
                 <span>{held}</span>
-                <button
+                <Button
+                  action={() => change({ delta: 1, id })}
                   aria-label={'Add another ' + title}
                   disabled={pending || held === copies}
-                  onClick={() => change({ delta: 1, id })}
                   type="button"
                 >
                   +
-                </button>
+                </Button>
               </div>
             </div>
             <b>${held * price}</b>
@@ -101,7 +102,7 @@ function Counter({ client }: { client: Client }) {
           <b>${total}</b>
         </div>
         {message && <p role="alert">{message}</p>}
-      </aside>
+      </Box>
     </>
   );
 }

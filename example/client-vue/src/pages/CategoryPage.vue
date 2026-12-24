@@ -3,7 +3,6 @@ import { useRequest } from 'vue-fate';
 import { CategoryView } from '../fateViews.ts';
 import { route } from '../router.ts';
 import CategoryCard from '../ui/CategoryCard.vue';
-import Section from '../ui/Section.vue';
 
 if (route.value.name !== 'category') {
   throw new Error('fate: Category ID is required.');
@@ -16,7 +15,7 @@ const { category } = await useRequest(
 </script>
 
 <template>
-  <Section>
+  <main class="nkzw-stack" data-nkzw-gap="16">
     <CategoryCard :category="category" />
-  </Section>
+  </main>
 </template>

@@ -1,15 +1,4 @@
-:root {
-  font-family: 'Helvetica Neue', Arial, sans-serif;
-  color: #17181b;
-  background: #f7f6f1;
-  --blue: #273dde;
-  --line: #deded7;
-  --mute: #686966;
-  -webkit-font-smoothing: antialiased;
-}
-* {
-  box-sizing: border-box;
-}
+@import '@nkzw/design/apollo.css';
 body,
 h1,
 h2,
@@ -18,15 +7,13 @@ p {
   margin: 0;
 }
 .wrap {
-  max-width: 1190px;
-  padding: 0 34px;
+  width: min(1192px, 100% - 32px);
   margin: auto;
 }
 header {
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--nkzw-border);
 }
 header .wrap,
-.brand,
 nav,
 label,
 .heading,
@@ -35,67 +22,41 @@ label,
 footer {
   display: flex;
   align-items: center;
+  gap: 8px;
 }
 header .wrap,
 .line,
 footer {
   justify-content: space-between;
 }
-header .wrap {
-  height: 78px;
-}
-.brand {
-  letter-spacing: -2px;
-  font-size: 34px;
-  font-weight: 800;
-  gap: 10px;
+header .wrap,
+footer {
+  flex-wrap: wrap;
+  padding-block: 16px;
+  gap: 16px;
 }
 nav {
-  gap: 26px;
+  gap: 16px;
+  flex-wrap: wrap;
 }
-label {
-  font-size: 14px;
-  color: var(--mute);
-  gap: 10px;
-}
-select,
-button {
-  font: inherit;
-  cursor: pointer;
-  font-weight: 600;
-}
-select {
-  background: white;
-  color: #17181b;
-  border: 1px solid #d8d8d1;
-  border-radius: 7px;
-  padding: 8px;
-}
-select:hover {
-  border-color: var(--blue);
+label,
+p,
+small,
+footer {
+  color: var(--nkzw-muted);
 }
 .heading {
-  margin: 38px 0 25px;
-  gap: 17px;
+  margin: 32px 0 24px;
+  gap: 16px;
 }
 h1 {
-  font-size: clamp(36px, 4vw, 54px);
-  letter-spacing: -0.062em;
-  line-height: 1;
-}
-.heading span {
-  margin-top: 7px;
-  font:
-    500 12px ui-monospace,
-    monospace;
-  border: 1px solid #bcbcb7;
-  border-radius: 20px;
-  padding: 5px 10px;
+  font-size: clamp(28px, 4vw, 42px);
+  letter-spacing: -0.04em;
 }
 #root {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 336px;
-  gap: 42px;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 28%);
+  gap: 24px;
   align-items: start;
 }
 .counter {
@@ -103,216 +64,75 @@ h1 {
 }
 .records {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 32px 22px;
+  grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr));
+  gap: 16px;
+}
+article {
+  --nkzw-panel-padding: 16px;
 }
 article img {
-  width: 100%;
-  border-radius: 5px;
-  box-shadow:
-    0 2px 4px #0001,
-    0 6px 12px #0001;
   display: block;
+  width: 100%;
   aspect-ratio: 1;
-  margin-bottom: 15px;
+  border-radius: var(--nkzw-radius);
+  margin-bottom: 12px;
 }
 h3 {
-  font-size: 19px;
-  letter-spacing: -0.045em;
-  line-height: 1.2;
+  font-size: 17px;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
 }
-b {
-  font-size: 15px;
+b,
+.step {
   font-variant-numeric: tabular-nums;
 }
-p {
-  color: var(--mute);
-  font-size: 14px;
-  line-height: 1.45;
-  margin-top: 4px;
-}
-article .line:last-child {
-  margin-top: 10px;
-}
-small {
-  font-size: 13px;
-  color: #50514c;
-}
-button {
-  border: 0;
-  border-radius: 30px;
-  font-size: 14px;
-  background: var(--blue);
-  color: white;
-  padding: 8px 17px;
-  transition: background 0.15s;
-}
-button:enabled:hover {
-  background: #111c92;
-}
-button:disabled {
-  opacity: 0.45;
-  cursor: default;
+article .line:last-child,
+.step {
+  margin-top: 12px;
 }
 aside {
-  background: #fff;
-  border-radius: 16px;
-  padding: 24px;
-  border: 1px solid var(--line);
   position: sticky;
-  top: 20px;
-  box-shadow: 0 3px 6px #00000004;
+  top: 16px;
 }
-aside > p {
-  margin-bottom: 23px;
-}
-h2 {
-  font-size: 26px;
-  letter-spacing: -0.045em;
-}
-strong {
-  background: #eceffd;
-  color: var(--blue);
-  border-radius: 20px;
-  padding: 4px 10px;
-  font-size: 15px;
+aside p {
+  margin-block: 8px;
 }
 .hold {
   display: grid;
-  grid-template-columns: 60px 1fr auto;
+  grid-template-columns: 48px 1fr auto;
+  gap: 12px;
   align-items: center;
-  gap: 14px;
-  border-top: 1px solid var(--line);
-  padding: 19px 0;
-}
-.hold h3 {
-  font-size: 16px;
 }
 .hold img {
-  width: 60px;
-  border-radius: 3px;
+  width: 48px;
+  border-radius: var(--nkzw-radius);
 }
-.step {
-  margin-top: 7px;
-  font-size: 14px;
-  gap: 10px;
-}
-.step button {
-  border-radius: 50%;
-  height: 25px;
-  width: 25px;
-  background: #f2f2f0;
-  color: #17181b;
-  font-size: 18px;
-  font-weight: 400;
-  padding: 0;
-}
-.step button:enabled:hover {
-  background: #e5eaff;
-  color: var(--blue);
-}
-.total {
-  border-top: 1px solid var(--line);
-  padding-top: 19px;
-  font-size: 15px;
-  font-weight: 550;
+.hold,
+.total,
+.empty,
+footer {
+  border-top: 1px solid var(--nkzw-border);
+  padding-top: 16px;
+  margin-top: 16px;
 }
 .total b {
-  font-size: 23px;
-  letter-spacing: -0.04em;
-}
-.empty {
-  padding: 28px 0;
-  border-top: 1px solid var(--line);
-  text-align: center;
-  margin: 0;
+  font-size: 22px;
 }
 [role='alert'] {
-  color: #9a3412;
-  margin: 14px 0 0;
-}
-footer {
-  margin: 42px 0 0;
-  border-top: 1px solid var(--line);
-  padding: 23px 0 35px;
-  color: var(--mute);
-  font-size: 14px;
-  gap: 15px;
-  flex-wrap: wrap;
+  color: var(--nkzw-danger);
 }
 a {
-  color: var(--blue);
-  text-underline-offset: 4px;
+  color: var(--nkzw-accent);
 }
-@media (max-width: 1030px) {
-  #root {
-    grid-template-columns: minmax(0, 1fr) 290px;
-    gap: 26px;
-  }
-  aside {
-    padding: 19px;
-  }
-  .records {
-    gap: 25px 15px;
-  }
-  h3 {
-    font-size: 17px;
-  }
-  .wrap {
-    padding: 0 22px;
-  }
-}
-@media (max-width: 920px) {
-  .records {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 715px) {
+@media (max-width: 720px) {
   #root {
     grid-template-columns: 1fr;
   }
   aside {
     position: static;
   }
-  .heading {
-    margin: 28px 0 19px;
-  }
-  .wrap {
-    padding: 0 16px;
-  }
-  .brand {
-    font-size: 27px;
-    gap: 6px;
-  }
-  .brand img {
-    width: 32px;
-  }
-  nav {
-    gap: 10px;
-  }
   label {
     display: grid;
-    font-size: 12px;
     gap: 4px;
-  }
-  select {
-    font-size: 13px;
-    padding: 5px;
-  }
-  article img {
-    margin-bottom: 12px;
-  }
-  article p {
-    font-size: 13px;
-  }
-  h3 {
-    font-size: 16px;
-  }
-  button {
-    font-size: 13px;
-    padding: 8px 13px;
-  }
-  b {
-    font-size: 14px;
   }
 }

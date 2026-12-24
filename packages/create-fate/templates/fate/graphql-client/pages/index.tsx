@@ -1,3 +1,4 @@
+import { Box, Card } from '@nkzw/design';
 import { ConnectionRef, useListView, useRequest, useView, view, ViewRef } from 'react-fate';
 import type { Post, User } from '../src/fate/graphql.ts';
 
@@ -32,27 +33,27 @@ const PostItem = ({ post: postRef }: { post: ViewRef<'Post'> }) => {
   const post = useView(PostView, postRef);
 
   return (
-    <article className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <h3 className="text-lg font-semibold">{post.title}</h3>
+    <Card>
+      <h3>{post.title}</h3>
       {post.author ? (
-        <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
+        <p>
           <UserName user={post.author} />
         </p>
       ) : null}
-    </article>
+    </Card>
   );
 };
 
 const Viewer = ({ viewer: viewerRef }: { viewer: ViewRef<'User'> }) => {
   return (
-    <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <h2 className="text-sm font-medium text-slate-500 dark:text-slate-400">
+    <Box as="section">
+      <h2>
         <fbt desc="index: Viewer">Viewer</fbt>
       </h2>
-      <p className="mt-2 text-lg font-semibold">
+      <p>
         <UserName user={viewerRef} />
       </p>
-    </section>
+    </Box>
   );
 };
 
@@ -60,8 +61,8 @@ const PostList = ({ posts: postsRef }: { posts: ConnectionRef<'Post'> }) => {
   const [posts] = useListView(PostConnectionView, postsRef);
 
   return (
-    <section className="space-y-4">
-      <h2 className="text-2xl font-semibold">
+    <section className="nkzw-stack" data-nkzw-gap="16">
+      <h2>
         <fbt desc="index: Posts">Posts</fbt>
       </h2>
       {posts.map(({ node }) => (
@@ -78,17 +79,14 @@ export default function HomePage() {
   });
 
   return (
-    <main className="mx-auto min-h-screen max-w-4xl space-y-8 px-6 py-16">
-      <header className="space-y-3">
-        <p className="text-sm font-semibold tracking-wide text-blue-600 uppercase dark:text-blue-400">
-          fate + GraphQL
-        </p>
-        <h1 className="text-4xl font-semibold tracking-tight text-slate-950 dark:text-white">
+    <main className="nkzw-stack" data-nkzw-gap="32">
+      <header className="nkzw-stack">
+        <h1>
           <fbt desc="index: Use fate with an existing GraphQL server">
             Use fate with an existing GraphQL server
           </fbt>{' '}
         </h1>
-        <p className="max-w-2xl text-slate-600 dark:text-slate-300">
+        <p>
           <fbt desc="GraphQL client setup instructions">
             Replace <code>src/fate/schema.graphql</code> with your server schema and point{' '}
             <code>VITE_GRAPHQL_URL</code> at your API.

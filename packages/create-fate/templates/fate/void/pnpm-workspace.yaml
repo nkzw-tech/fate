@@ -23,7 +23,6 @@ minimumReleaseAgeExclude:
   - '@vitejs/plugin-react@6.4.0'
 
 onlyBuiltDependencies:
-  - '@tailwindcss/oxide'
   - esbuild
   - msgpackr-extract
   - sharp

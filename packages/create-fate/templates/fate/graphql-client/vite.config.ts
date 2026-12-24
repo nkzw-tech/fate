@@ -1,6 +1,5 @@
 import nkzw from '@nkzw/oxlint-config/vite-plus/with-sorting';
 import fbtee from '@nkzw/vite-plugin-fbtee';
-import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { voidReact } from '@void/react/plugin';
 import { fate } from 'react-fate/vite';
@@ -23,9 +22,6 @@ export default defineConfig({
     },
     experimentalSortPackageJson: {
       sortScripts: true,
-    },
-    experimentalTailwindcss: {
-      stylesheet: 'src/App.css',
     },
     ignorePatterns: [
       '**/.cloudflare/**',
@@ -66,7 +62,6 @@ export default defineConfig({
   plugins: [
     ...(lazyPlugins(() => [
       fbtee(),
-      tailwindcss(),
       ...(isTest
         ? [react({ compiler: true })]
         : [voidPlugin(), voidReact({ react: { compiler: true } })]),

@@ -70,37 +70,50 @@ export const App = Html.component({
       return h.p(state === 'loading' ? 'Restoring tasks…' : 'Could not load tasks.');
     }
     const pending = h.isRunning(save);
-    return h.div(
-      h.h1('Tasks'),
-      h.p(state.data.progress),
-      h.form.on('submit', Message.Add()).children(
-        h.input
-          .attr('aria-label', 'Task title')
-          .value(title)
-          .disabled(pending)
-          .on('input', ({ value }) => Message.Changed({ title: value })),
-        h.button.disabled(pending || !title.trim()).children('Add task'),
-      ),
-      error && h.p.attr('role', 'alert').children(error),
-      h.ul(
-        state.data.tasks.map(({ done, id, title }) =>
-          h.li.key(id).children(
-            h.label(
-              h.input
-                .attr('type', 'checkbox')
-                .checked(done)
+    return h.div
+      .class('nkzw-panel nkzw-stack')
+      .attr('data-nkzw-gap', '16')
+      .children(
+        h.div
+          .class('nkzw-row nkzw-between')
+          .children(h.h1('Tasks'), h.span.class('nkzw-badge').children(state.data.progress)),
+        h.form.on('submit', Message.Add()).children(
+          h.input
+            .class('nkzw-input')
+            .attr('aria-label', 'Task title')
+            .attr('placeholder', 'Add a task')
+            .value(title)
+            .disabled(pending)
+            .on('input', ({ value }) => Message.Changed({ title: value })),
+          h.button
+            .class('nkzw-button')
+            .disabled(pending || !title.trim())
+            .children('Add task'),
+        ),
+        error && h.p.attr('role', 'alert').children(error),
+        h.ul(
+          state.data.tasks.map(({ done, id, title }) =>
+            h.li.key(id).children(
+              h.label
+                .class('nkzw-checkbox')
+                .children(
+                  h.input
+                    .attr('type', 'checkbox')
+                    .checked(done)
+                    .disabled(pending)
+                    .on('change', Message.Toggle({ id })),
+                  h.span(title),
+                ),
+              h.button
+                .class('nkzw-button')
+                .attr('aria-label', 'Remove ' + title)
+                .attr('data-variant', 'quiet')
                 .disabled(pending)
-                .on('change', Message.Toggle({ id })),
-              title,
+                .on('click', Message.Remove({ id }))
+                .children('Remove'),
             ),
-            h.button
-              .attr('aria-label', 'Remove ' + title)
-              .disabled(pending)
-              .on('click', Message.Remove({ id }))
-              .children('Remove'),
           ),
         ),
-      ),
-    );
+      );
   },
 });

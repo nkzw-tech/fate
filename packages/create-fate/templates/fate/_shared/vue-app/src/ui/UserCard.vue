@@ -2,7 +2,6 @@
 import type { ViewRef } from 'vue-fate';
 import { useView } from 'vue-fate';
 import { UserView } from '../fateViews.ts';
-import Card from './Card.vue';
 
 const props = defineProps<{
   viewer: ViewRef<'User'>;
@@ -12,12 +11,12 @@ const viewer = useView(UserView, () => props.viewer);
 </script>
 
 <template>
-  <Card v-if="viewer">
-    <div class="space-y-2">
-      <h2 class="text-sm font-medium text-muted-foreground">Viewer</h2>
-      <p class="text-lg font-semibold">
+  <article class="nkzw-card" v-if="viewer">
+    <div class="nkzw-stack" data-nkzw-gap="8">
+      <h2 class="muted">Viewer</h2>
+      <p>
         {{ viewer.name ?? viewer.username ?? viewer.id }}
       </p>
     </div>
-  </Card>
+  </article>
 </template>

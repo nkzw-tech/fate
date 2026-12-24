@@ -21,9 +21,6 @@ export default defineConfig({
     experimentalSortPackageJson: {
       sortScripts: true,
     },
-    experimentalTailwindcss: {
-      stylesheet: 'example/client/src/App.css',
-    },
     ignorePatterns: [
       '.vitepress/cache',
       '.vitepress/dist',
@@ -157,30 +154,27 @@ export default defineConfig({
           input: [{ auto: true }, '!docs/api', '!docs/api/**'],
           output: ['docs/api/**'],
         },
-        command:
-          "pnpm --filter '@nkzw/fate-docs-toolchain' exec typedoc --options ../../typedoc.json",
+        command: './node_modules/.bin/typedoc --options ../../typedoc.json',
+        cwd: 'packages/docs-toolchain',
       },
       'build:docs': {
         command: ['vp run build:api-docs', 'vp run copy-package-docs', 'vitepress build'],
       },
+      'dev:generate': {
+        command: [],
+        dependsOn: [
+          'build:api-docs',
+          'generate:client',
+          'generate:void',
+          '@nkzw/fate-graphs-example#fate:generate',
+          '@nkzw/fate-server-graphql#dev:setup',
+        ],
+      },
       'dev:setup': {
         command: [
           'node packages/create-fate/bin/create-server-env.mjs example/server-drizzle example/server-prisma',
-          "vp run --filter '@nkzw/fate' build",
-          'vp run --filter react-fate build',
-          'vp run --filter vue-fate build',
-          'vp run --filter effect-fate build',
-          "vp run --filter '@nkzw/fate-indexeddb' build",
-          'vp run --filter void-fate build',
-          "vp run --filter '@nkzw/fate-devtools' build",
-          "vp run --filter '@nkzw/fate-server' dev:setup",
-          "vp run --filter '@nkzw/fate-server-graphql' dev:setup",
-          'vp run fate:generate',
-          'vp run --filter @nkzw/fate-graphs-example fate:generate',
-          "vp run --filter '@nkzw/fate-client' prepare:void",
-          "vp run --filter '@nkzw/fate-void-example' prepare:void",
-          "vp run --filter '@nkzw/fate-void-example' fate:generate",
-          'vp run build:api-docs',
+          "vp run --filter './packages/*' build",
+          'vp run dev:generate',
         ],
       },
       'fate:generate': {
@@ -193,14 +187,44 @@ export default defineConfig({
             '!example/client/.void',
             '!example/client/.void/**',
           ],
-          output: ['example/client/.fate/**', 'example/client/.void/**'],
+          output: ['example/client/.fate/**'],
         },
         command:
           'OXC_TSCONFIG_PATH=../../tsconfig.json node --conditions=development --no-warnings --import @oxc-node/core/register ../../packages/fate/src/cli.ts generate',
         cwd: 'example/client',
       },
+      'generate:client': {
+        command: [
+          'vp run --filter @nkzw/fate-server dev:setup',
+          'vp run fate:generate',
+          'vp run --filter @nkzw/fate-client prepare:void',
+        ],
+      },
+      'generate:void': {
+        command: [
+          'vp run --filter @nkzw/fate-void-example prepare:void',
+          'vp run --filter @nkzw/fate-void-example fate:generate',
+        ],
+      },
       'test:all': {
-        command: ['vp run dev:setup', 'vp check', 'vp test'],
+        command: [],
+        dependsOn: ['test:check', 'test:unit'],
+      },
+      'test:check': {
+        cache: {
+          input: [{ auto: true }, '!example/*/dist', '!example/*/dist/**'],
+        },
+        command: 'vp check',
+        dependsOn: ['dev:setup'],
+      },
+      'test:unit': {
+        cache: {
+          // Vite integration tests start temporary dependency optimizers.
+          input: [{ auto: true }, '!**/node_modules/.vite', '!**/node_modules/.vite/**'],
+          output: [],
+        },
+        command: 'vp test',
+        dependsOn: ['dev:setup'],
       },
     },
   },
@@ -212,9 +236,11 @@ export default defineConfig({
     exclude: [
       ...configDefaults.exclude,
       '.template-tests/**',
+      '.vitepress/cache/**',
+      '**/dist/**',
+      'packages/*/lib/**',
       'packages/create-fate/templates/fate/{drizzle,graphql,graphql-client,http,prisma,void}/**',
     ],
-    maxConcurrency: 2,
     pool: fastForks(),
   },
 });

@@ -1,4 +1,28 @@
-@import '@nkzw/fate-client/style.css';
-
-@source './';
-@source '../client/src/ui';
+body,
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+[data-nkzw] {
+  min-height: 100dvh;
+}
+header p,
+[role='status'] {
+  color: var(--nkzw-muted);
+}
+[role='alert'] {
+  color: var(--nkzw-danger);
+}
+header p,
+h3 {
+  margin-bottom: 12px;
+}
+header p {
+  margin-top: 8px;
+}
+.note-title {
+  min-width: 0;
+  flex: 1 1 224px;
+}
