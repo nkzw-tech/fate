@@ -19,8 +19,8 @@ catalog:
   react-dom: 19.3.1
   '@types/react': 19.3.4
   '@types/react-dom': 19.3.0
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
-  vite-plus: 1.11.1
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vite-plus: 1.12.0
   vitest: 5.1.2
   '@vitest/coverage-v8': 5.1.2
 
@@ -70,7 +70,7 @@ minimumReleaseAgeExclude:
   - '@tsrs/win32-x64@7.1.0'
   - better-auth@1.7.31
   - glob@15.0.10
-  - minimatch@11.0.19 || 11.0.22
+  - minimatch@11.0.22
   - tsrs@7.1.0
   - '@electric-sql/pglite@0.6.4'
   - '@lucide/vue@1.96.0'

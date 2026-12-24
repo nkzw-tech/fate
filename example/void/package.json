@@ -20,7 +20,7 @@
     "@nkzw/design": "1.0.1",
     "@nkzw/fate": "workspace:*",
     "@nkzw/stack": "^2.3.2",
-    "@void/react": "1.19.1",
+    "@void/react": "1.20.0",
     "better-auth": "^1.7.31",
     "drizzle-orm": "^0.45.4",
     "lucide-react": "^1.96.0",
@@ -28,7 +28,7 @@
     "react-dom": "catalog:",
     "react-error-boundary": "^6.1.7",
     "react-fate": "workspace:*",
-    "void": "1.19.1",
+    "void": "1.20.0",
     "void-fate": "workspace:*",
     "zod": "^4.6.7"
   },

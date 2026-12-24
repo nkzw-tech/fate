@@ -19,7 +19,7 @@
     "@nkzw/fate-server": "workspace:*",
     "@nkzw/stack": "^2.3.2",
     "@trpc/client": "^11.37.2",
-    "@void/react": "1.19.1",
+    "@void/react": "1.20.0",
     "better-auth": "^1.7.31",
     "graphql-sse": "^2.6.4",
     "lucide-react": "^1.96.0",
@@ -27,7 +27,7 @@
     "react-dom": "catalog:",
     "react-error-boundary": "^6.1.7",
     "react-fate": "workspace:*",
-    "void": "1.19.1"
+    "void": "1.20.0"
   },
   "devDependencies": {
     "@nkzw/fate": "workspace:*",

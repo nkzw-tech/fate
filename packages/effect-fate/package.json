@@ -34,7 +34,7 @@
     "@nkzw/fate": "workspace:*"
   },
   "devDependencies": {
-    "effect": "^4.2.1",
+    "effect": "^4.2.2",
     "vite-plus": "catalog:"
   },
   "peerDependencies": {

@@ -944,7 +944,7 @@ dotenv.config({
   });
 };
 
-const effectDependencies = { effect: '^4.2.1', 'effect-fate': 'latest' };
+const effectDependencies = { effect: '^4.2.2', 'effect-fate': 'latest' };
 
 const configureEffectUI = (target, variant) => {
   const root = frontendRootForVariant(target, variant);

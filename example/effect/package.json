@@ -10,7 +10,7 @@
     "@hono/node-server": "^2.1.13",
     "@nkzw/design": "1.0.1",
     "@nkzw/fate": "workspace:*",
-    "effect": "^4.2.1",
+    "effect": "^4.2.2",
     "effect-fate": "workspace:*",
     "react": "catalog:",
     "react-dom": "catalog:",

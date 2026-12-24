@@ -29,7 +29,7 @@
     "@nkzw/design": "1.0.1",
     "@nkzw/fate": "latest",
     "@nkzw/stack": "^2.3.2",
-    "@void/react": "1.19.1",
+    "@void/react": "1.20.0",
     "better-auth": "^1.7.31",
     "drizzle-orm": "^0.45.4",
     "fbtee": "^7.0.0",
@@ -38,7 +38,7 @@
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",
     "react-fate": "latest",
-    "void": "1.19.1",
+    "void": "1.20.0",
     "void-fate": "latest",
     "zod": "^4.6.7"
   },

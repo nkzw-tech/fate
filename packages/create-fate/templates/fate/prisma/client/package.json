@@ -28,7 +28,7 @@
     "@nkzw/design": "1.0.1",
     "@nkzw/stack": "^2.3.2",
     "@trpc/client": "^11.37.2",
-    "@void/react": "1.19.1",
+    "@void/react": "1.20.0",
     "better-auth": "^1.7.31",
     "fbtee": "^7.0.0",
     "lucide-react": "^1.96.0",
@@ -36,7 +36,7 @@
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",
     "react-fate": "latest",
-    "void": "1.19.1"
+    "void": "1.20.0"
   },
   "devDependencies": {
     "@nkzw/fbtee-compiler": "^7.0.0",
