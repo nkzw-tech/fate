@@ -201,6 +201,11 @@ html.dark picture.fate-tree > img {
 
 picture.fate-logo > img {
   content: url('/fate-logo.svg');
+  display: inline;
+  height: 1.25em;
+  margin: 0;
+  /* The wordmark's baseline sits 18 units above the bottom of its 110-unit viewBox. */
+  vertical-align: -0.2em;
 }
 
 html.dark picture.fate-logo > img {
