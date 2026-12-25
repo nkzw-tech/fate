@@ -2,7 +2,6 @@
 layout: home
 pageClass: fate-home
 markdownStyles: false
-footer: false
 ---
 
 <script setup lang="ts">

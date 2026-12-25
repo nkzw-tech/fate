@@ -22,7 +22,7 @@
     "test:all": "vp check && vp test"
   },
   "dependencies": {
-    "@nkzw/design": "1.0.1",
+    "@nkzw/design": "1.1.0",
     "@nkzw/fate": "latest",
     "@void/react": "1.20.0",
     "fbtee": "^7.0.0",

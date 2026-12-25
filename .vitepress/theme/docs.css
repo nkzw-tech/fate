@@ -1,5 +1,7 @@
 @import '@nkzw/design/apollo.css';
 @import '@nkzw/design/cards.css';
+@import '@nkzw/design/site.css';
+@import '@nkzw/design/nakazawa.css';
 
 @font-face {
   font-family: 'SalesforceSans';
@@ -52,24 +54,63 @@ html {
   background: color-mix(in srgb, var(--nkzw-accent-fill) 24%, transparent);
 }
 
-.VPNavBar {
+:root {
+  --vp-nav-height: 72px;
+}
+.nkzw-header {
+  position: relative;
+  z-index: var(--vp-z-index-nav);
+  background: var(--vp-nav-bg-color);
   backdrop-filter: blur(12px);
 }
-
-.VPNavBar.top {
-  backdrop-filter: unset;
+.nkzw-header .nkzw-site-brand img {
+  width: 72px;
 }
-
-.VPNavBarTitle {
-  --vp-nav-logo-height: 34px;
+.nkzw-header .VPNavBarSearch {
+  padding: 0;
 }
-
-.fate-home .VPNavBarAppearance,
-.fate-home .VPNavScreenAppearance,
-.fate-home .VPNavBarExtra {
+.nkzw-header .VPNavBarSearchButton {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  justify-content: center;
+  background: transparent;
+}
+.nkzw-header .VPNavBarSearchButton :is(.keys, .text) {
   display: none;
 }
-
+.nkzw-header .VPNavBarMenuGroup .button {
+  padding-inline: var(--nkzw-space-8);
+  height: 40px;
+}
+.nkzw-header .VPNavBarMenuGroup .menu {
+  top: 40px;
+}
+@media (width < 640px) {
+  :root {
+    --vp-nav-height: 60px;
+  }
+}
+@media (width >= 400px) {
+  .nkzw-header .version-link {
+    display: none;
+  }
+}
+@media (width < 400px) {
+  .Layout:not(.fate-home) .VPNavBarMenuGroup {
+    display: none;
+  }
+}
+@media (min-width: 60rem) {
+  .nkzw-header {
+    position: fixed;
+    inset: var(--vp-layout-top-height, 0px) 0 auto;
+  }
+  .nkzw-footer.has-sidebar {
+    box-sizing: border-box;
+    padding-inline-start: var(--vp-sidebar-width);
+  }
+}
 .fate-home .VPContent {
   overflow-x: clip;
 }
@@ -176,12 +217,6 @@ html.dark picture.fate-logo > img {
 .vp-doc[class^='_posts_'] h2 a.header-anchor,
 .vp-doc[class*=' _posts_'] h2 a.header-anchor {
   top: 0;
-}
-
-footer.VPFooter.VPFooter {
-  background-color: transparent;
-  border-top: 0;
-  padding-top: var(--nkzw-space-32);
 }
 
 @media (prefers-reduced-motion: reduce) {

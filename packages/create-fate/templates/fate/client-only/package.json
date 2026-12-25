@@ -17,7 +17,7 @@
     "test:all": "vp check"
   },
   "dependencies": {
-    "@nkzw/design": "1.0.1",
+    "@nkzw/design": "1.1.0",
     "@nkzw/fate": "latest",
     "@nkzw/fate-indexeddb": "latest",
     "@void/react": "1.20.0",

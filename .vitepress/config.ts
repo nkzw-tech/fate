@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { defineConfig, type HeadConfig } from 'vitepress';
 import apiItems from '../docs/api/typedoc-sidebar.json';
@@ -9,7 +8,6 @@ import licht from './theme/licht.json';
 const origin = 'https://fate.technology';
 const description = 'A modern data client for the web.';
 const ogImage = `${origin}/og-image.png`;
-const nkzwLogo = readFileSync(join(import.meta.dirname, './nkzw-logo.svg'), 'utf8');
 
 const meta = (attribute: 'name' | 'property', value: string, content: string): HeadConfig => {
   const attributes: Record<string, string> = {};
@@ -93,8 +91,8 @@ export default defineConfig({
   srcExclude: ['*.md', '!(docs)/**', 'docs/parts/**'],
   themeConfig: {
     footer: {
-      copyright: `Copyright © 2025-present Nakazawa Tech`,
-      message: `Released under the MIT License`,
+      copyright: '© 2025–present Nakazawa Tech',
+      message: 'MIT License',
     },
     logo: { alt: 'fate', dark: '/fate-logo-dark.svg', light: '/fate-logo.svg' },
     nav: [
@@ -139,24 +137,18 @@ export default defineConfig({
       ],
     },
     siteTitle: false,
-    socialLinks: [
-      {
-        icon: {
-          svg: nkzwLogo,
-        },
-        link: 'https://nakazawa.tech',
-      },
-      { icon: 'x', link: 'https://twitter.com/cnakazawa' },
-      { icon: 'github', link: 'https://github.com/nkzw-tech/fate' },
-    ],
   },
   title: 'fate',
   vite: {
     resolve: {
       alias: [
         {
-          find: /^\.\/VPNavBarSearch\.vue$/,
-          replacement: join(import.meta.dirname, 'theme/NavBarSearch.vue'),
+          find: /^\.\/components\/VPNav\.vue$/,
+          replacement: join(import.meta.dirname, 'theme/SiteHeader.vue'),
+        },
+        {
+          find: /^\.\/components\/VPFooter\.vue$/,
+          replacement: join(import.meta.dirname, 'theme/SiteFooter.vue'),
         },
       ],
     },
