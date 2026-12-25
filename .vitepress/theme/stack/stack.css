@@ -99,7 +99,6 @@
   .card-surface {
     position: absolute;
     inset: 0;
-    color: inherit;
     --nkzw-card-padding: 0;
   }
   .project-card:hover {
@@ -194,6 +193,9 @@
       padding: var(--nkzw-space-16);
     }
   }
+  .shader-tile {
+    color: var(--nkzw-accent-fill);
+  }
   .shader-layer {
     position: absolute;
     z-index: 1;
@@ -229,7 +231,6 @@
   .terminal-dither {
     position: absolute;
     inset: 0;
-    color: var(--nkzw-accent);
     pointer-events: none;
   }
   .terminal-bar .shader-layer {

@@ -18,6 +18,11 @@ const app = await mkdtemp(join(tmpdir(), 'fate-client-only-'));
 
 try {
   await cp(template, app, { recursive: true });
+  const shared = join(template, '../_shared');
+  await cp(join(shared, 'public'), join(app, 'public'), { recursive: true });
+  for (const asset of ['theme.css', 'ribbon.svg']) {
+    await cp(join(shared, asset), join(app, 'src', asset));
+  }
   // Use the workspace build and the Void example's installed runtime dependencies.
   for (const name of [...Object.keys(dependencies), 'vite', 'vite-plus']) {
     const workspacePackage = workspacePackages[name];

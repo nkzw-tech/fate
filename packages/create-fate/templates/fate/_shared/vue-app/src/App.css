@@ -1,80 +1,10 @@
 @import '@nkzw/design/apollo.css';
 @import '@nkzw/design/cards.css';
-body,
-h1,
-h2,
-h3,
-h4,
-p {
-  margin: 0;
-}
-.app {
-  min-height: 100dvh;
-  overflow-wrap: anywhere;
-}
-.app h1 {
-  max-width: 34ch;
-  font-size: clamp(24px, 4vw, 36px);
-  line-height: 1.25;
-  letter-spacing: -0.025em;
-}
-.app header {
-  margin-bottom: 32px;
-}
-.app a:not(.nkzw-button) {
-  color: var(--nkzw-accent);
-  text-decoration: none;
-}
-.app a:hover {
-  text-decoration: underline;
-}
-.muted {
-  color: var(--nkzw-muted);
-  font-size: 13px;
-}
-.post-body {
-  font-size: 16px;
-  max-width: 62ch;
-}
-.intro {
-  padding-block: 16px;
-}
-.nkzw-badge {
-  flex-shrink: 0;
-  max-width: 100%;
-}
-.feed {
-  display: grid;
-  gap: 32px;
-  align-items: start;
-}
-.comment {
-  --nkzw-panel-padding: 12px;
-}
-.login {
-  width: min(336px, 100%);
-}
+@import './feed.css';
+
 .center {
   justify-content: center;
 }
 .end {
   justify-content: end;
-}
-[role='alert'] {
-  color: var(--nkzw-danger);
-}
-.results[aria-busy='true'] {
-  opacity: 0.6;
-}
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-@media (min-width: 880px) {
-  .app .feed:has(> :nth-child(2)) {
-    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-  }
 }

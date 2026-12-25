@@ -1,9 +1,5 @@
-body {
-  margin: 0;
-}
-[data-nkzw] {
-  min-height: 100dvh;
-}
+@import './theme.css';
+
 .language {
   margin-bottom: 16px;
 }
@@ -14,8 +10,8 @@ body {
   overflow: hidden;
   clip-path: inset(50%);
 }
-:is(h1, h2, h3, p) {
-  margin: 0;
+.nkzw-card h3 {
+  margin-bottom: 4px;
 }
 p {
   color: var(--nkzw-muted);

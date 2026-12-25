@@ -6,6 +6,7 @@ import { useFateClient, useView, view } from 'vue-fate';
 import { CommentView } from '../fateViews.ts';
 import Button from './Button.vue';
 import Link from './Link.vue';
+import Markdown from './Markdown.vue';
 
 const props = defineProps<{
   comment: ViewRef<'Comment'>;
@@ -50,7 +51,7 @@ const deleteComment = async () => {
         <X :size="14" />
       </Button>
     </div>
-    <p>{{ comment.content }}</p>
+    <Markdown :content="comment.content" />
     <Link v-if="link" :to="`/post/${post.id}`">
       {{ post.title }}
     </Link>

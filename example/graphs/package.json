@@ -7,8 +7,8 @@
     "dev": "vp run fate:generate && vp dev"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.13",
-    "@nkzw/design": "1.1.0",
+    "@hono/node-server": "^2.2.0",
+    "@nkzw/design": "1.2.2",
     "@nkzw/fate": "workspace:*",
     "hono": "^5.0.5",
     "react": "catalog:",

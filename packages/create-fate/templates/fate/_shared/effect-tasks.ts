@@ -1,3 +1,4 @@
+import './style.css';
 import type { ViewRef } from '@nkzw/fate';
 import { Effect, Schema } from 'effect';
 import { mutate, toAtom } from 'effect-fate';
@@ -75,7 +76,7 @@ export const App = Html.component({
       .attr('data-nkzw-gap', '16')
       .children(
         h.div
-          .class('nkzw-row nkzw-between')
+          .class('intro task-heading')
           .children(h.h1('Tasks'), h.span.class('nkzw-badge').children(state.data.progress)),
         h.form.on('submit', Message.Add()).children(
           h.input

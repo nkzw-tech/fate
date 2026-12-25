@@ -37,12 +37,9 @@ const EventAttendeeChip = defineComponent({
     return () =>
       attendee.value
         ? h(
-            Badge,
-            { class: 'nkzw-link', variant: 'outline' },
-            {
-              default: () =>
-                `${user.value?.name ?? 'Guest'} · ${formatLabel(attendee.value?.status ?? '')}`,
-            },
+            'span',
+            { class: 'nkzw-badge', 'data-variant': 'outline' },
+            `${user.value?.name ?? 'Guest'} · ${formatLabel(attendee.value.status ?? '')}`,
           )
         : null;
   },
@@ -61,7 +58,7 @@ const EventAttendeeChip = defineComponent({
       </div>
       <div class="nkzw-row" data-nkzw-gap="8">
         <CalendarDays class="muted" :size="14" />
-        <span> {{ formatDateTime(event.startAt) }} -> {{ formatDateTime(event.endAt) }} </span>
+        <span> {{ formatDateTime(event.startAt) }} → {{ formatDateTime(event.endAt) }} </span>
       </div>
       <div class="nkzw-row" data-nkzw-gap="8">
         <MapPin class="muted" :size="14" />

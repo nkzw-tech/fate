@@ -13,11 +13,9 @@ export default function Header() {
 
   return (
     <Stack alignCenter as="header" between gap={12}>
-      <Link href="/">
-        <Stack alignCenter gap={4}>
-          {pathname !== '/' && <ChevronLeft aria-hidden size={18} />}
-          <img alt="fate" height={36} src="/fate-logo.svg" width={67} />
-        </Stack>
+      <Link className="home-link" href="/">
+        {pathname !== '/' && <ChevronLeft aria-hidden size={18} />}
+        <img alt="fate" height={36} src="/fate-logo.svg" width={67} />
       </Link>
       <Stack alignCenter gap={8}>
         <Link className="nkzw-button" href="/search">

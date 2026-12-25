@@ -1,4 +1,5 @@
-import { Button, Card, Checkbox, Field, Fieldset, TextField, Textarea } from '@nkzw/design';
+import { Button, Card, Checkbox, Field, Fieldset, TextField } from '@nkzw/design';
+import { MarkdownEditor } from '@nkzw/design-editor';
 import Stack, { VStack } from '@nkzw/stack';
 import { KeyboardEvent, useState } from 'react';
 import { temporaryId, useFateAction, useFateClient, useView, ViewRef } from 'react-fate';
@@ -51,12 +52,18 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
     return result.error?.message;
   }, null);
 
-  const maybeSubmitPost = (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+  const maybeSubmitPost = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (
+      !event.nativeEvent.isComposing &&
+      event.key === 'Enter' &&
+      (event.ctrlKey || event.metaKey)
+    ) {
+      event.preventDefault();
       createPost();
     }
   };
 
+  const contentLabel = 'Content';
   const postingIsDisabled =
     isPending || titleValue.trim().length === 0 || contentValue.trim().length === 0;
 
@@ -76,19 +83,19 @@ export default function CreatePost({ user: userRef }: { user: ViewRef<'User'> | 
             />
           )}
         </Field>
-        <Field label="Content">
-          {(control) => (
-            <Textarea
-              {...control}
-              disabled={isPending}
-              maxLength={50_000}
-              onChange={(event) => setContentValue(event.target.value)}
-              onKeyDown={maybeSubmitPost}
-              placeholder={'Share your thoughts about fate...'}
-              value={contentValue}
-            />
-          )}
-        </Field>
+        <div className="nkzw-form-field">
+          <span className="nkzw-label">{contentLabel}</span>
+          <MarkdownEditor
+            action={createPost}
+            aria-label={contentLabel}
+            className="post-editor"
+            onChange={setContentValue}
+            placeholder={'Share your thoughts about fate...'}
+            readOnly={isPending}
+            toolbar={false}
+            value={contentValue}
+          />
+        </div>
         <Fieldset legend={'Mutation debug options'}>
           <VStack gap={8}>
             <Checkbox

@@ -1,21 +1,40 @@
-body {
-  margin: 0;
-}
-[data-nkzw] {
-  min-height: 100dvh;
-}
+@import './theme.css';
+
 nav {
   margin-bottom: 24px;
 }
-h1,
+
+nav img {
+  margin-right: auto;
+}
+
+main {
+  display: grid;
+  gap: 24px;
+}
+
+.task-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.task-heading h1 {
+  padding-right: 0;
+  font-size: clamp(28px, 6cqi, 40px);
+}
+
+.task-heading .nkzw-badge {
+  position: relative;
+  background: var(--nkzw-surface);
+}
+
 ul {
   margin: 0;
   padding: 0;
 }
-main {
-  display: grid;
-  gap: 16px;
-}
+
 form,
 li {
   display: flex;
@@ -23,15 +42,20 @@ li {
   gap: 12px;
   justify-content: space-between;
 }
+
 form input {
   flex: 1;
   min-width: 0;
 }
+
 li {
-  border-top: 1px solid var(--nkzw-border);
   padding-block: 12px;
-  overflow-wrap: anywhere;
 }
+
+li + li {
+  border-top: 1px solid var(--nkzw-border);
+}
+
 li:has(:checked) label {
   text-decoration: line-through;
   color: var(--nkzw-muted);

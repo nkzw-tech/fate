@@ -1,4 +1,5 @@
 import { Box, Button } from '@nkzw/design';
+import { Markdown } from '@nkzw/design/markdown';
 import Stack from '@nkzw/stack';
 import { Link, useShared } from '@void/react';
 import { X } from 'lucide-react';
@@ -63,7 +64,7 @@ export default function CommentCard({
           />
         ) : null}
       </Stack>
-      <p>{comment.content}</p>
+      <Markdown headingOffset={4}>{comment.content}</Markdown>
       {link && <Link href={`/post/${post.id}`}>{post.title}</Link>}
     </Box>
   );

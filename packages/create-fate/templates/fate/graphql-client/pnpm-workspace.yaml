@@ -30,7 +30,7 @@ onlyBuiltDependencies:
   - workerd
 
 overrides:
-  better-auth: 1.7.31
+  better-auth: 1.7.32
   vite: 'catalog:'
   vitest: 'catalog:'
   'vite:peer': '*'

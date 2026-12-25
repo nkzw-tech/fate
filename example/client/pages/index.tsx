@@ -1,6 +1,5 @@
 import { Button } from '@nkzw/design';
 import Stack, { VStack } from '@nkzw/stack';
-import { Link } from '@void/react';
 import { CircleMinus, CirclePlus } from 'lucide-react';
 import { Activity, useState } from 'react';
 import { ConnectionRef, useListView, useRequest, ViewRef } from 'react-fate';
@@ -9,7 +8,6 @@ import CreatePost from '../src/ui/CreatePost.tsx';
 import EventCard, { EventView } from '../src/ui/EventCard.tsx';
 import { PostCard, PostView } from '../src/ui/PostCard.tsx';
 import UserCard, { UserCardView } from '../src/ui/UserCard.tsx';
-import AuthClient from '../src/user/AuthClient.tsx';
 
 const PostConnectionView = {
   args: { first: 3 },
@@ -89,8 +87,6 @@ const EventFeed = ({ events }: { events: Array<ViewRef<'Event'>> }) =>
   ) : null;
 
 export default function HomePage() {
-  const { data: session } = AuthClient.useSession();
-  const user = session?.user;
   const { categories, events, posts, viewer } = useRequest({
     categories: { list: CategoryView },
     events: { list: EventView },
@@ -100,19 +96,9 @@ export default function HomePage() {
 
   return (
     <VStack as="main" gap={32}>
-      <div className="feed">
+      <div className="feed welcome">
         <div className="intro">
           <h1>A modern data client for the web.</h1>
-          <Stack alignCenter gap={12} wrap>
-            {!user && (
-              <>
-                <Link className="nkzw-button" href="/login">
-                  Login
-                </Link>
-                <span className="muted">Sign in to post comments.</span>
-              </>
-            )}
-          </Stack>
         </div>
         {viewer && <UserCard viewer={viewer} />}
       </div>

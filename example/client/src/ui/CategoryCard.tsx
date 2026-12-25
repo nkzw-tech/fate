@@ -24,7 +24,7 @@ const CategoryPost = ({ post: postRef }: { post: ViewRef<'Post'> }) => {
   const tags = post.tags?.items ?? [];
 
   return (
-    <VStack gap key={post.id}>
+    <VStack className="related" gap={4} key={post.id}>
       <Stack alignCenter between gap={12}>
         <Link href={`/post/${post.id}`}>
           <span>{post.title}</span>
@@ -60,18 +60,28 @@ export const CategoryView = view<Category>()({
   posts: CategoryPosts,
 });
 
-export default function CategoryCard({ category: categoryRef }: { category: ViewRef<'Category'> }) {
+export default function CategoryCard({
+  category: categoryRef,
+  detail,
+}: {
+  category: ViewRef<'Category'>;
+  detail?: boolean;
+}) {
   const category = useView(CategoryView, categoryRef);
   const [posts, loadNext] = useListView(CategoryPosts, category.posts);
 
   return (
-    <Card key={category.id}>
+    <Card className="category" key={category.id}>
       <VStack gap={12}>
         <Stack alignCenter between gap={12}>
           <div>
-            <Link href={`/category/${category.id}`}>
-              <h3>{category.name}</h3>
-            </Link>
+            {detail ? (
+              <h1>{category.name}</h1>
+            ) : (
+              <Link href={`/category/${category.id}`}>
+                <h3>{category.name}</h3>
+              </Link>
+            )}
             <p className="muted">{category.description}</p>
           </div>
           <Badge variant="outline">{category.postCount} posts</Badge>

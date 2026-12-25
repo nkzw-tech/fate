@@ -73,7 +73,7 @@ const SearchResults = defineComponent({
 
       return h(
         'div',
-        { 'aria-busy': props.isStale, class: 'nkzw-link' },
+        { 'aria-busy': props.isStale, class: 'nkzw-stack results', 'data-nkzw-gap': '12' },
         results.map((comment) => h(CommentResult, { comment, key: comment.id })),
       );
     };
@@ -82,10 +82,18 @@ const SearchResults = defineComponent({
 </script>
 
 <template>
-  <main class="nkzw-stack" data-nkzw-gap="16">
+  <main class="nkzw-stack search" data-nkzw-gap="16">
+    <h1>Search comments</h1>
     <article class="nkzw-card">
       <div class="nkzw-row nkzw-between" data-nkzw-gap="16">
-        <input class="nkzw-input" v-model="query" autofocus placeholder="Search comments..." />
+        <input
+          class="nkzw-input"
+          type="search"
+          aria-label="Search comments"
+          v-model="query"
+          autofocus
+          placeholder="Search comments..."
+        />
         <div v-if="isDevelopment" class="muted">500ms artificial slowdown</div>
       </div>
       <SearchResults

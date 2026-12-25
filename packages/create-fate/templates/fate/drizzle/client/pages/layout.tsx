@@ -4,7 +4,7 @@ import '@nkzw/design/apollo.css';
 import '@nkzw/design/cards.css';
 import { Page } from '@nkzw/design';
 import Stack, { VStack } from '@nkzw/stack';
-import '../src/App.css';
+import '../src/feed.css';
 import { httpBatchLink } from '@trpc/client';
 import { ReactNode, Suspense, useMemo } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
@@ -59,7 +59,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   return (
     <LocaleContext>
       <div className="app" data-nkzw="auto">
-        <Page width="wide">
+        <Page width="standard">
           <Header />
           {isPending ? (
             <Thinking />

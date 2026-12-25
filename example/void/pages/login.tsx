@@ -1,5 +1,5 @@
 import { Button, Card, Field, TextField } from '@nkzw/design';
-import Stack, { VStack } from '@nkzw/stack';
+import { VStack } from '@nkzw/stack';
 import { useRouter, useShared } from '@void/react';
 import { ExternalLinkIcon } from 'lucide-react';
 import { useActionState, useEffect, useState } from 'react';
@@ -44,7 +44,7 @@ export default function LoginPage() {
 
   return (
     <VStack as="main" gap={32}>
-      <VStack center gap={16}>
+      <VStack className="sign-in" gap={16}>
         <h1>Sign in</h1>
         <Card className="login">
           <VStack action={signInAction} as="form" gap={12}>
@@ -81,19 +81,16 @@ export default function LoginPage() {
         </Card>
         {import.meta.env.DEV && (
           <p className="muted">
-            Try one of the
-            <Stack
-              alignCenter
-              as="a"
+            Try one of the{' '}
+            <a
               className="inline-link"
-              gap={4}
               href="https://github.com/nkzw-tech/fate/blob/main/example/seedData.ts#L1"
               rel="noreferrer"
               target="_blank"
             >
               example accounts
               <ExternalLinkIcon size={16} />
-            </Stack>{' '}
+            </a>{' '}
             in the seed data.
           </p>
         )}

@@ -35,7 +35,7 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
-  better-auth: 1.7.31
+  better-auth: 1.7.32
   kysely: 0.29.10
   vite: 'catalog:'
   vitest: 'catalog:'

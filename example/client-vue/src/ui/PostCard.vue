@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Heart } from '@lucide/vue';
 import type { Comment as InlineComment } from '@nkzw/fate-server/src/trpc/router.ts';
 import { computed, ref } from 'vue';
 import type { ViewRef } from 'vue-fate';
@@ -14,6 +15,8 @@ import AuthClient from '../user/AuthClient.ts';
 import Button from './Button.vue';
 import CommentCard from './CommentCard.vue';
 import Link from './Link.vue';
+import Markdown from './Markdown.vue';
+import MarkdownEditor from './MarkdownEditor.vue';
 import TagBadge from './TagBadge.vue';
 
 const props = defineProps<{
@@ -128,87 +131,85 @@ const addComment = async () => {
     commenting.value = false;
   }
 };
-
-const maybeSubmitComment = (event: KeyboardEvent) => {
-  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-    void addComment();
-  }
-};
 </script>
 
 <template>
-  <article class="nkzw-card" v-if="post">
+  <article class="nkzw-card post" v-if="post">
     <div class="nkzw-stack" data-nkzw-gap="16">
-      <div class="nkzw-row nkzw-between" data-nkzw-gap="16">
-        <div class="nkzw-stack" data-nkzw-gap="8">
-          <Link :to="`/post/${post.id}`">
-            <h3>{{ post.title }}</h3>
+      <div class="author nkzw-row">
+        <span aria-hidden="true" class="nkzw-avatar" data-size="small">{{
+          author?.name?.slice(0, 1) ?? '?'
+        }}</span>
+        {{ author?.name ?? 'Unknown author' }}
+      </div>
+      <div class="nkzw-stack" data-nkzw-gap="8">
+        <h1 v-if="detail">{{ post.title }}</h1>
+        <Link v-else :to="`/post/${post.id}`">
+          <h3>{{ post.title }}</h3>
+        </Link>
+        <div class="nkzw-row" data-nkzw-gap="8">
+          <Link v-if="category" :to="`/category/${category.id}`">
+            <span class="nkzw-badge">
+              {{ category.name }}
+            </span>
           </Link>
-          <div class="nkzw-row" data-nkzw-gap="8">
-            <Link v-if="category" :to="`/category/${category.id}`">
-              <span class="nkzw-badge">
-                {{ category.name }}
-              </span>
-            </Link>
-            <div v-if="tags.length" class="nkzw-row" data-nkzw-gap="8">
-              <TagBadge v-for="{ node } in tags" :key="node.id" :tag="node" />
-            </div>
+          <div v-if="tags.length" class="nkzw-row" data-nkzw-gap="8">
+            <TagBadge v-for="{ node } in tags" :key="node.id" :tag="node" />
           </div>
-        </div>
-        <div class="nkzw-row" data-nkzw-gap="12">
-          <div class="nkzw-row" data-nkzw-gap="8">
-            <span>👍</span>
-            <span>{{ post.likes }} {{ post.likes === 1 ? 'like' : 'likes' }}</span>
-          </div>
-          <Button :disabled="liking" data-size="small" :action="() => like()">Like</Button>
-          <Button
-            v-if="detail"
-            :disabled="liking"
-            data-size="small"
-            :action="() => like({ slow: true })"
-          >
-            Like (Slow)
-          </Button>
-          <Button
-            v-if="detail"
-            :data-tone="likeError ? 'danger' : undefined"
-            style="width: 144px"
-            :disabled="liking"
-            data-size="small"
-            :action="() => like({ error: 'callSite' })"
-          >
-            {{ likeError ? 'Oops, try again!' : 'Like (Error)' }}
-          </Button>
-          <Button
-            v-if="detail"
-            :disabled="liking"
-            data-size="small"
-            :action="() => like({ error: 'boundary' })"
-          >
-            Like (Network Error)
-          </Button>
-          <Button
-            v-if="detail"
-            data-size="small"
-            :action="
-              () =>
-                fate.mutations.post.like({
-                  input: { id: post.id },
-                  optimistic: optimisticLikes(1),
-                  view: PostView,
-                })
-            "
-          >
-            Like (Many)
-          </Button>
-          <Button :disabled="unliking || post.likes === 0" data-size="small" :action="unlike">
-            Unlike
-          </Button>
         </div>
       </div>
-      <p class="post-body">{{ post.content }}</p>
-      <p class="muted">- {{ author?.name ?? 'Unknown author' }}</p>
-      <div class="nkzw-stack" data-nkzw-gap="16">
+      <Markdown class="post-body" :content="post.content" />
+      <div class="nkzw-row" data-nkzw-gap="12">
+        <div class="nkzw-row likes" data-nkzw-gap="4">
+          <Heart aria-hidden="true" :size="16" />
+          <span>{{ post.likes }} {{ post.likes === 1 ? 'like' : 'likes' }}</span>
+        </div>
+        <Button :disabled="liking" data-size="small" :action="() => like()">Like</Button>
+        <Button
+          v-if="detail"
+          :disabled="liking"
+          data-size="small"
+          :action="() => like({ slow: true })"
+        >
+          Like (Slow)
+        </Button>
+        <Button
+          v-if="detail"
+          :data-tone="likeError ? 'danger' : undefined"
+          style="width: 144px"
+          :disabled="liking"
+          data-size="small"
+          :action="() => like({ error: 'callSite' })"
+        >
+          {{ likeError ? 'Oops, try again!' : 'Like (Error)' }}
+        </Button>
+        <Button
+          v-if="detail"
+          :disabled="liking"
+          data-size="small"
+          :action="() => like({ error: 'boundary' })"
+        >
+          Like (Network Error)
+        </Button>
+        <Button
+          v-if="detail"
+          data-size="small"
+          :action="
+            () =>
+              fate.mutations.post.like({
+                input: { id: post.id },
+                optimistic: optimisticLikes(1),
+                view: PostView,
+              })
+          "
+        >
+          Like (Many)
+        </Button>
+        <Button :disabled="unliking || post.likes === 0" data-size="small" :action="unlike">
+          Unlike
+        </Button>
+      </div>
+      <div class="nkzw-stack discussion" data-nkzw-gap="16">
         <h4>{{ post.commentCount }} {{ post.commentCount === 1 ? 'Comment' : 'Comments' }}</h4>
         <div v-if="comments.length" class="nkzw-stack" data-nkzw-gap="12">
           <CommentCard
@@ -222,17 +223,16 @@ const maybeSubmitComment = (event: KeyboardEvent) => {
           </Button>
         </div>
         <form class="nkzw-stack" data-nkzw-gap="16" @submit.prevent="addComment">
-          <span>Add a comment</span>
-          <textarea
+          <MarkdownEditor
             v-model="commentText"
-            class="nkzw-input nkzw-textarea"
+            label="Add a comment"
             :disabled="commenting"
             :placeholder="
               session.data?.user.name
                 ? `Share your thoughts, ${session.data.user.name}!`
                 : 'Share your thoughts...'
             "
-            @keydown="maybeSubmitComment"
+            @submit="addComment"
           />
           <p v-if="commentError" role="alert">
             {{

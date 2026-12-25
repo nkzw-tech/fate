@@ -1,0 +1,76 @@
+body {
+  margin: 0;
+}
+
+[data-nkzw] {
+  min-height: 100dvh;
+  overflow-wrap: anywhere;
+}
+
+:where(h1, h2, h3, h4, p) {
+  margin: 0;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  line-height: 1.2;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+h1 {
+  font-size: clamp(28px, 4vw, 36px);
+}
+
+h2 {
+  font-size: 23px;
+}
+
+h3 {
+  font-size: 18px;
+}
+
+h4 {
+  font-size: 15px;
+}
+
+.intro {
+  container-type: inline-size;
+  border-radius: var(--nkzw-panel-radius);
+  position: relative;
+  background: linear-gradient(110deg, var(--nkzw-selected), light-dark(#e2e6ff, #201d54));
+  overflow: clip;
+}
+
+.intro::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 30%;
+  background: url('./ribbon.svg') center / 100% 100% no-repeat;
+  mask-image: linear-gradient(90deg, transparent 24%, black 58%);
+}
+
+.intro h1 {
+  position: relative;
+  text-wrap: pretty;
+  padding: clamp(24px, 4.5cqi, 48px);
+  font-size: clamp(24px, 4.6cqi, 52px);
+  line-height: 1.04;
+  letter-spacing: -0.055em;
+  max-width: 9.5em;
+  box-sizing: content-box;
+  color: light-dark(#101e49, #eef5ff);
+}
+
+@container (width < 560px) {
+  .intro::before {
+    left: 45%;
+  }
+
+  .intro h1 {
+    max-width: 7.5em;
+    font-size: clamp(19px, 6.8cqi, 34px);
+  }
+}

@@ -34,11 +34,11 @@
     "test:selective-hydration": "node node_modules/@playwright/test/cli.js test --config example/client/__tests__/selective-hydration/playwright.config.ts"
   },
   "devDependencies": {
-    "@nkzw/design": "1.1.0",
+    "@nkzw/design": "1.2.2",
     "@nkzw/eslint-plugin": "^3.0.0",
     "@nkzw/fate-server": "workspace:*",
     "@nkzw/oxlint-config": "^4.2.1",
-    "@oxc-node/core": "^1.1.0",
+    "@oxc-node/core": "^1.2.1",
     "@paper-design/shaders": "^0.0.84",
     "@playwright/test": "^1.66.1",
     "@swc/core": "^1.16.32",

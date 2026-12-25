@@ -1,6 +1,5 @@
 import { Button } from '@nkzw/design';
 import Stack, { VStack } from '@nkzw/stack';
-import { Link } from '@void/react';
 import { ConnectionRef, useListView, useRequest } from 'react-fate';
 import { PostCard, PostView } from '../src/ui/PostCard.tsx';
 import UserCard, { UserView } from '../src/ui/UserCard.tsx';
@@ -47,23 +46,11 @@ export default function HomePage() {
 
   return (
     <VStack as="main" gap={32}>
-      <div className="feed">
+      <div className="feed welcome">
         <div className="intro">
           <h1>
             <fbt desc="Description of fate">A modern data client for the web.</fbt>
           </h1>
-          <Stack alignCenter gap={12} wrap>
-            {!viewer?.id && (
-              <>
-                <Link className="nkzw-button" href="/login">
-                  <fbt desc="Login button">Login</fbt>
-                </Link>
-                <span className="muted">
-                  <fbt desc="Login button label">Sign in to post comments.</fbt>
-                </span>
-              </>
-            )}
-          </Stack>
         </div>
         {viewer?.id && <UserCard user={viewer} />}
       </div>

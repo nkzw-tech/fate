@@ -1,8 +1,11 @@
-import { Button, Card, Field, Textarea } from '@nkzw/design';
+import { Avatar, Button, Card } from '@nkzw/design';
+import { MarkdownEditor } from '@nkzw/design-editor';
+import { Markdown } from '@nkzw/design/markdown';
 import Stack, { VStack } from '@nkzw/stack';
 import { Link } from '@void/react';
 import { fbs } from 'fbtee';
-import { KeyboardEvent, Suspense, useEffect, useState } from 'react';
+import { Heart } from 'lucide-react';
+import { Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import {
   defer,
@@ -110,30 +113,25 @@ const CommentInput = ({
     return result;
   }, null);
 
-  const maybeSubmitComment = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-      handleAddComment();
-    }
-  };
-
+  const label = fbs('Add a comment', 'Comment add label');
   const commentingIsDisabled = addCommentIsPending || commentText.trim().length === 0;
 
   const anyServerError = error || addCommentResult?.error;
 
   return (
     <VStack action={handleAddComment} as="form" gap>
-      <Field label={<fbt desc="Comment add label">Add a comment</fbt>}>
-        {(control) => (
-          <Textarea
-            {...control}
-            disabled={addCommentIsPending}
-            onChange={(event) => setCommentText(event.target.value)}
-            onKeyDown={maybeSubmitComment}
-            placeholder={fbs('Share your thoughts...', 'Placeholder text for comment input')}
-            value={commentText}
-          />
-        )}
-      </Field>
+      <div className="nkzw-form-field">
+        <span className="nkzw-label">{label}</span>
+        <MarkdownEditor
+          action={handleAddComment}
+          aria-label={label}
+          onChange={setCommentText}
+          placeholder={fbs('Share your thoughts...', 'Placeholder text for comment input')}
+          readOnly={addCommentIsPending}
+          toolbar={false}
+          value={commentText}
+        />
+      </div>
       {anyServerError ? (
         <p role="alert">
           {anyServerError instanceof Error ? (
@@ -188,87 +186,86 @@ export function PostCard({ detail, post: postRef }: { detail?: boolean; post: Vi
   };
 
   return (
-    <Card>
+    <Card className="post">
       <VStack gap={16}>
-        <Stack alignStart between gap={16} wrap>
-          <VStack gap>
+        <Stack alignCenter className="author" gap={8}>
+          <Avatar decorative name={author?.name ?? '?'} size="small" />
+          {author?.name ?? 'Unknown author'}
+        </Stack>
+        <VStack gap={12}>
+          {detail ? (
+            <h1>{post.title}</h1>
+          ) : (
             <Link href={`/post/${post.id}`}>
               <h3>{post.title}</h3>
             </Link>
-          </VStack>
-          <Stack alignCenter gap={12} wrap>
-            <Stack alignCenter gap>
-              <span>👍</span>
-              <span>
-                <fbt desc="Like count">
-                  <fbt:plural count={post.likes} many="Likes" showCount="yes">
-                    Like
-                  </fbt:plural>
-                </fbt>
-              </span>
-            </Stack>
-            <Button action={() => handleLike()} disabled={likeIsPending} size="small">
-              <fbt desc="Like button">Like</fbt>
+          )}
+        </VStack>
+        <Markdown className="post-body" headingOffset={detail ? 1 : 3}>
+          {post.content ?? ''}
+        </Markdown>
+        <Stack alignCenter gap={12} wrap>
+          <Stack alignCenter className="likes" gap={4}>
+            <Heart aria-hidden size={16} />
+            <span>
+              <fbt desc="Like count">
+                <fbt:plural count={post.likes} many="Likes" showCount="yes">
+                  Like
+                </fbt:plural>
+              </fbt>
+            </span>
+          </Stack>
+          <Button action={() => handleLike()} disabled={likeIsPending} size="small">
+            <fbt desc="Like button">Like</fbt>
+          </Button>
+          {detail && (
+            <Button action={() => handleLike({ slow: true })} disabled={likeIsPending} size="small">
+              <fbt desc="Like button with a slow request">Like (Slow)</fbt>
             </Button>
-            {detail && (
-              <Button
-                action={() => handleLike({ slow: true })}
-                disabled={likeIsPending}
-                size="small"
-              >
-                <fbt desc="Like button with a slow request">Like (Slow)</fbt>
-              </Button>
-            )}
-            {detail && (
-              <Button
-                action={() => handleLike({ error: 'callSite' })}
-                disabled={likeIsPending}
-                fixedWidth={144}
-                size="small"
-                tone={likeResult?.error ? 'danger' : undefined}
-              >
-                {likeResult?.error ? (
-                  <fbt desc="Very short error messages">Oops, try again!</fbt>
-                ) : (
-                  <fbt desc="Like button that triggers an error">Like (Error)</fbt>
-                )}
-              </Button>
-            )}
-            {detail && (
-              <Button
-                action={() => handleLike({ error: 'boundary' })}
-                disabled={likeIsPending}
-                size="small"
-              >
-                <fbt desc="Like button that triggers a network error">Like (Network Error)</fbt>
-              </Button>
-            )}
-            {detail && (
-              <Button
-                onClick={() =>
-                  fate.mutations.post.like({
-                    input: { id: post.id },
-                    optimistic: incrementLikes,
-                    view: PostView,
-                  })
-                }
-                size="small"
-              >
-                <fbt desc="Like button that can be pressed many times">Like (Many)</fbt>
-              </Button>
-            )}
+          )}
+          {detail && (
             <Button
-              action={handleUnlike}
-              disabled={unlikeIsPending || post.likes === 0}
+              action={() => handleLike({ error: 'callSite' })}
+              disabled={likeIsPending}
+              fixedWidth={144}
+              size="small"
+              tone={likeResult?.error ? 'danger' : undefined}
+            >
+              {likeResult?.error ? (
+                <fbt desc="Very short error messages">Oops, try again!</fbt>
+              ) : (
+                <fbt desc="Like button that triggers an error">Like (Error)</fbt>
+              )}
+            </Button>
+          )}
+          {detail && (
+            <Button
+              action={() => handleLike({ error: 'boundary' })}
+              disabled={likeIsPending}
               size="small"
             >
-              <fbt desc="Unlike button">Unlike</fbt>
+              <fbt desc="Like button that triggers a network error">Like (Network Error)</fbt>
             </Button>
-          </Stack>
+          )}
+          {detail && (
+            <Button
+              onClick={() =>
+                fate.mutations.post.like({
+                  input: { id: post.id },
+                  optimistic: incrementLikes,
+                  view: PostView,
+                })
+              }
+              size="small"
+            >
+              <fbt desc="Like button that can be pressed many times">Like (Many)</fbt>
+            </Button>
+          )}
+          <Button action={handleUnlike} disabled={unlikeIsPending || post.likes === 0} size="small">
+            <fbt desc="Unlike button">Unlike</fbt>
+          </Button>
         </Stack>
-        <p className="post-body">{post.content}</p>
-        <p className="muted">- {author?.name ?? 'Unknown author'}</p>
-        <VStack gap={16}>
+        <VStack className="discussion" gap={16}>
           <h4>
             <fbt desc="Comment headline">
               <fbt:plural count={post.commentCount} many="Comments" showCount="ifMany">

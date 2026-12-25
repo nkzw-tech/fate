@@ -9,6 +9,7 @@ import TagBadge from './TagBadge.vue';
 
 const props = defineProps<{
   category: ViewRef<'Category'>;
+  detail?: boolean;
 }>();
 
 const category = useView(CategoryView, () => props.category);
@@ -28,20 +29,13 @@ const CategoryPost = defineComponent({
 
     return () =>
       post.value
-        ? h('div', { class: 'nkzw-stack', key: post.value.id }, [
+        ? h('div', { class: 'nkzw-stack related', key: post.value.id }, [
             h('div', { class: 'nkzw-row nkzw-between' }, [
               h(
                 Link,
                 { to: `/post/${post.value.id}` },
                 {
-                  default: () =>
-                    h(
-                      'span',
-                      {
-                        class: 'nkzw-link',
-                      },
-                      post.value?.title,
-                    ),
+                  default: () => post.value?.title,
                 },
               ),
               h('span', { class: 'muted' }, `${post.value.likes} likes`),
@@ -63,16 +57,17 @@ const CategoryPost = defineComponent({
 </script>
 
 <template>
-  <article class="nkzw-card" v-if="category" :key="category.id">
+  <article class="nkzw-card category" v-if="category" :key="category.id">
     <div class="nkzw-stack" data-nkzw-gap="12">
-      <div class="nkzw-row nkzw-between" data-nkzw-gap="12">
+      <div class="nkzw-row nkzw-between category-header" data-nkzw-gap="12">
         <div>
-          <Link :to="`/category/${category.id}`">
+          <h1 v-if="detail">{{ category.name }}</h1>
+          <Link v-else :to="`/category/${category.id}`">
             <h3>{{ category.name }}</h3>
           </Link>
           <p class="muted">{{ category.description }}</p>
         </div>
-        <span class="nkzw-badge">{{ category.postCount }} posts</span>
+        <span class="nkzw-badge" data-variant="outline">{{ category.postCount }} posts</span>
       </div>
       <div class="nkzw-stack" data-nkzw-gap="12">
         <CategoryPost v-for="{ node } in posts" :key="node.id" :post="node" />

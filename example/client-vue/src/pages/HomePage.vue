@@ -7,10 +7,8 @@ import Button from '../ui/Button.vue';
 import CategoryCard from '../ui/CategoryCard.vue';
 import CreatePost from '../ui/CreatePost.vue';
 import EventCard from '../ui/EventCard.vue';
-import Link from '../ui/Link.vue';
 import PostCard from '../ui/PostCard.vue';
 import UserCard from '../ui/UserCard.vue';
-import AuthClient from '../user/AuthClient.ts';
 
 const PostConnectionView = {
   args: { first: 3 },
@@ -22,8 +20,6 @@ const PostConnectionView = {
   },
 };
 
-const session = AuthClient.useSession();
-const user = session.value.data?.user;
 const showPostEditor = ref(false);
 const request = useRequest({
   categories: { list: CategoryView },
@@ -37,15 +33,9 @@ const [posts, loadNext] = useListView(PostConnectionView, postsRef);
 
 <template>
   <main class="nkzw-stack" data-nkzw-gap="32">
-    <div class="feed">
-      <div class="intro nkzw-stack">
+    <div class="feed welcome">
+      <div class="intro">
         <h1>A modern data client for the web.</h1>
-        <div class="nkzw-row" data-nkzw-gap="12">
-          <template v-if="!user">
-            <Link class="nkzw-button" to="/login">Login</Link>
-            <span class="muted">Sign in to post comments.</span>
-          </template>
-        </div>
       </div>
       <UserCard v-if="viewer" :viewer="viewer" />
     </div>

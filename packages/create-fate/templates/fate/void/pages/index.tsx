@@ -1,10 +1,8 @@
 import { Button } from '@nkzw/design';
 import Stack, { VStack } from '@nkzw/stack';
-import { Link, useShared } from '@void/react';
 import { CircleMinus, CirclePlus } from 'lucide-react';
 import { Activity, useState } from 'react';
 import { ConnectionRef, useListView, useRequest, ViewRef } from 'react-fate';
-import type { SharedData } from '../src/lib/shared.ts';
 import CategoryCard, { CategoryView } from '../src/ui/CategoryCard.tsx';
 import CreatePost from '../src/ui/CreatePost.tsx';
 import EventCard, { EventView } from '../src/ui/EventCard.tsx';
@@ -95,8 +93,6 @@ const EventFeed = ({ events }: { events: Array<ViewRef<'Event'>> }) =>
   ) : null;
 
 export default function HomePage() {
-  const { auth } = useShared<SharedData>();
-  const user = auth.user;
   const { categories, events, posts, viewer } = useRequest({
     categories: { list: CategoryView },
     events: { list: EventView },
@@ -106,23 +102,11 @@ export default function HomePage() {
 
   return (
     <VStack as="main" gap={32}>
-      <div className="feed">
+      <div className="feed welcome">
         <div className="intro">
           <h1>
             <fbt desc="Description of fate">A modern data client for the web.</fbt>
           </h1>
-          <Stack alignCenter gap={12} wrap>
-            {!user && (
-              <>
-                <Link className="nkzw-button" href="/login">
-                  <fbt desc="Login button">Login</fbt>{' '}
-                </Link>
-                <span className="muted">
-                  <fbt desc="Login button label">Sign in to post comments.</fbt>
-                </span>
-              </>
-            )}
-          </Stack>
         </div>
         {viewer && <UserCard viewer={viewer} />}
       </div>

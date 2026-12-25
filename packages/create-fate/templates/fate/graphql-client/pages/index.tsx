@@ -81,11 +81,13 @@ export default function HomePage() {
   return (
     <main className="nkzw-stack" data-nkzw-gap="32">
       <header className="nkzw-stack">
-        <h1>
-          <fbt desc="index: Use fate with an existing GraphQL server">
-            Use fate with an existing GraphQL server
-          </fbt>{' '}
-        </h1>
+        <div className="intro">
+          <h1>
+            <fbt desc="index: Use fate with an existing GraphQL server">
+              Use fate with an existing GraphQL server
+            </fbt>{' '}
+          </h1>
+        </div>
         <p>
           <fbt desc="GraphQL client setup instructions">
             Replace <code>src/fate/schema.graphql</code> with your server schema and point{' '}

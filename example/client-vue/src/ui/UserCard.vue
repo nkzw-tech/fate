@@ -83,8 +83,7 @@ const submit = async () => {
         </div>
       </div>
       <form class="nkzw-stack" data-nkzw-gap="12" @submit.prevent="submit">
-        <h3>Update Name</h3>
-        <label class="visually-hidden" for="header-username">Username</label>
+        <label class="nkzw-label" for="header-username">Update name</label>
         <input
           class="nkzw-input"
           id="header-username"

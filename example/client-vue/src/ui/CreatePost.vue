@@ -4,6 +4,7 @@ import type { ViewRef } from 'vue-fate';
 import { temporaryId, useFateClient, useView } from 'vue-fate';
 import { PostView, UserCardView } from '../fateViews.ts';
 import Button from './Button.vue';
+import MarkdownEditor from './MarkdownEditor.vue';
 
 const props = defineProps<{
   user: ViewRef<'User'> | null;
@@ -70,7 +71,8 @@ const submit = async () => {
 };
 
 const maybeSubmitPost = (event: KeyboardEvent) => {
-  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+  if (!event.isComposing && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
     void submit();
   }
 };
@@ -88,13 +90,13 @@ const maybeSubmitPost = (event: KeyboardEvent) => {
         placeholder="Post Title"
         @keydown="maybeSubmitPost"
       />
-      <textarea
+      <MarkdownEditor
         v-model="contentValue"
-        class="nkzw-input nkzw-textarea"
+        class="post-editor"
         :disabled="isPending"
-        maxlength="50000"
+        label="Content"
         placeholder="Share your thoughts about fate..."
-        @keydown="maybeSubmitPost"
+        @submit="submit"
       />
       <div class="nkzw-row nkzw-between" data-nkzw-gap="16">
         <span>Mutation debug options</span>

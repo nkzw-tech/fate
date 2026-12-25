@@ -53,6 +53,13 @@ function checkApollo(target: string, client: string, framework: string) {
   expect(manifest.dependencies['@nkzw/design']).toBe(
     readDependencies(join(packageRoot, '../../example/void'))['@nkzw/design'],
   );
+  if (framework === 'react' && existsSync(join(client, 'src/ui/CommentCard.tsx'))) {
+    expect(manifest.dependencies['@nkzw/design-editor']).toBe(
+      manifest.dependencies['@nkzw/design'],
+    );
+  } else {
+    expect(manifest.dependencies).not.toHaveProperty('@nkzw/design-editor');
+  }
   expect(manifest.devDependencies).not.toHaveProperty('@tailwindcss/vite');
   expect(readFileSync(join(target, 'AGENTS.md'), 'utf8')).toContain('@nkzw/design');
   const layout =
@@ -71,12 +78,19 @@ function checkApollo(target: string, client: string, framework: string) {
   for (const asset of ['fate-logo.svg', 'icon.svg']) {
     expect(existsSync(join(client, 'public', asset))).toBe(true);
   }
+  const src = join(client, 'src');
+  const styles = readdirSync(src).filter((file) => file.endsWith('.css'));
+  for (const file of [layout, ...styles.map((name) => join('src', name))]) {
+    const contents = readFileSync(join(client, file), 'utf8');
+    for (const [, asset] of contents.matchAll(/['"](\.\.?\/[^'"]+\.(?:css|svg))['"]/g)) {
+      expect(existsSync(join(client, dirname(file), asset!)), `${file} references ${asset}`).toBe(
+        true,
+      );
+    }
+  }
   if (framework === 'react') {
     expect(source).toContain("from '@nkzw/design'");
     expect(source).toContain('@nkzw/design/apollo.css');
-    if (source.includes('../src/App.css')) {
-      expect(existsSync(join(client, 'src/App.css'))).toBe(true);
-    }
     expect(existsSync(join(client, 'src/ui/Button.tsx'))).toBe(false);
   } else {
     const css = join(client, 'src/App.css');

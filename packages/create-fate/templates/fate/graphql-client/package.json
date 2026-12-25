@@ -22,9 +22,9 @@
     "test:all": "vp check && vp test"
   },
   "dependencies": {
-    "@nkzw/design": "1.1.0",
+    "@nkzw/design": "1.2.2",
     "@nkzw/fate": "latest",
-    "@void/react": "1.20.0",
+    "@void/react": "1.20.1",
     "fbtee": "^7.0.0",
     "graphql-sse": "^2.6.4",
     "lucide-react": "^1.96.0",
@@ -32,14 +32,14 @@
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",
     "react-fate": "latest",
-    "void": "1.20.0"
+    "void": "1.20.1"
   },
   "devDependencies": {
     "@nkzw/eslint-plugin": "^3.0.0",
     "@nkzw/fbtee-compiler": "^7.0.0",
     "@nkzw/oxlint-config": "^4.2.1",
     "@nkzw/vite-plugin-fbtee": "^7.0.0",
-    "@oxc-node/core": "^1.1.0",
+    "@oxc-node/core": "^1.2.1",
     "@swc/core": "^1.16.32",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",

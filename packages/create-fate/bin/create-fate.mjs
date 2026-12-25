@@ -373,6 +373,7 @@ const removePackageEntries = (record, names) => {
 
 const reactPackageEntries = [
   '@nkzw/babel-preset-fbtee',
+  '@nkzw/design-editor',
   '@nkzw/fbtee-compiler',
   '@nkzw/stack',
   '@nkzw/vite-plugin-fbtee',
@@ -966,7 +967,6 @@ const configureEffectUI = (target, variant) => {
       'src/ui',
       'src/lib',
       'src/user',
-      'src/style.css',
       'translations',
       'start.mjs',
       'void.config.ts',
@@ -1277,8 +1277,13 @@ const main = async () => {
   const frontendRoot = frontendRootForVariant(targetPath, base);
   const shared = path.join(packageRoot, 'templates/fate/_shared');
   fs.cpSync(path.join(shared, 'public'), path.join(frontendRoot, 'public'), { recursive: true });
-  if (selectedFramework === 'react' && base !== 'client-only' && base !== 'graphql-client') {
-    fs.copyFileSync(path.join(shared, 'feed.css'), path.join(frontendRoot, 'src/App.css'));
+  for (const asset of ['theme.css', 'ribbon.svg']) {
+    fs.copyFileSync(path.join(shared, asset), path.join(frontendRoot, 'src', asset));
+  }
+  const usesFeed =
+    selectedFramework === 'vue' || (selectedFramework === 'react' && base !== 'graphql-client');
+  if (base !== 'client-only' && usesFeed) {
+    fs.copyFileSync(path.join(shared, 'feed.css'), path.join(frontendRoot, 'src/feed.css'));
   }
   addDesignGuide(targetPath, selectedFramework);
   restoreTemplateFileNames(targetPath);

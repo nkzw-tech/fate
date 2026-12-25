@@ -210,7 +210,11 @@ try {
         }
       });
     }
-    await page.getByRole('link', { exact: true, name: 'Login' }).first().click();
+    const logo = page.getByRole('img', { exact: true, name: 'fate' });
+    const logoX = await logo.evaluate((element) => element.getBoundingClientRect().x);
+    await page.getByRole('link', { exact: true, name: 'Login' }).click();
+    await page.getByRole('button', { exact: true, name: 'Sign in' }).waitFor();
+    expect(await logo.evaluate((element) => element.getBoundingClientRect().x)).toBe(logoX);
     await page.locator('input[name=email]').fill('alex@example.com');
     await page.locator('input[name=password]').fill('password-alex');
     await page.getByRole('button', { exact: true, name: 'Sign in' }).click();
@@ -234,8 +238,11 @@ try {
       .first();
     const input = form.getByRole('textbox', { name: 'Add a comment' });
     await input.fill(comment);
+    await input.selectText();
+    await input.press('ControlOrMeta+b');
+    await expect(input.locator('strong')).toHaveText(comment);
     await form.getByRole('button', { exact: true, name: 'Post comment' }).click();
-    await expect(input).toHaveValue('', { timeout: 30_000 });
+    await expect(input).toHaveText('', { timeout: 30_000 });
     const searchComments = async () => {
       await observer.goto(`${url}search`);
       const search = observer.getByPlaceholder('Search comments...', { exact: true });
@@ -250,13 +257,15 @@ try {
       await expect(page.getByText(comment, { exact: true })).toHaveCount(1, { timeout: 30_000 });
       await expect(page.getByText(comment, { exact: true })).toBeVisible({ timeout: 30_000 });
     }
-    await expect(observer.getByText(comment, { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(observer.locator('.comment strong').filter({ hasText: comment })).toBeVisible({
+      timeout: 30_000,
+    });
 
     if (hasBackend) {
       const deleteButton = (tab) =>
         tab
-          .getByText(comment, { exact: true })
-          .locator('..')
+          .locator('.comment')
+          .filter({ hasText: comment })
           .getByRole('button', { name: 'Delete comment' });
       await expect(deleteButton(observer)).toHaveCount(0);
       const deleted = page.waitForResponse((response) => {
@@ -271,6 +280,17 @@ try {
       await searchComments();
       await expect(observer.getByText('No matches for', { exact: false })).toBeVisible();
     } else {
+      await page.getByRole('button', { exact: true, name: 'Create post' }).click();
+      const title = `Post ${Date.now()}`;
+      await page.getByRole('textbox', { exact: true, name: 'Title' }).fill(title);
+      const content = page.getByRole('textbox', { exact: true, name: 'Content' });
+      await content.pressSequentially('A **formatted** post');
+      await content.press('ControlOrMeta+Enter');
+      await expect(content).toHaveText('');
+      const createdPost = page.getByRole('link', { exact: true, name: title });
+      const href = await createdPost.getAttribute('href');
+      await observer.goto(new URL(href, url).href);
+      await expect(observer.locator('.post-body strong')).toHaveText('formatted');
       await page.getByText('Logout', { exact: true }).click();
       await expect(page.getByRole('link', { exact: true, name: 'Login' }).first()).toBeVisible();
       await waitForPosts(page);

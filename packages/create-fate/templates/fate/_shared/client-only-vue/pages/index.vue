@@ -41,7 +41,7 @@ const add = () => {
 </script>
 
 <template>
-  <div class="nkzw-row nkzw-between">
+  <div class="intro task-heading">
     <h1>Tasks</h1>
     <span class="nkzw-badge">{{ state?.progress }}</span>
   </div>

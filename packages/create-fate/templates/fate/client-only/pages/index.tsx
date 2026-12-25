@@ -40,7 +40,7 @@ export default function Tasks() {
 
   return (
     <>
-      <div className="nkzw-row nkzw-between">
+      <div className="intro task-heading">
         <h1>Tasks</h1>
         <Badge>{progress}</Badge>
       </div>

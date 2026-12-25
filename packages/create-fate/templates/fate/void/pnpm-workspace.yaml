@@ -29,8 +29,8 @@ onlyBuiltDependencies:
   - workerd
 
 overrides:
-  '@cloudflare/workers-types': 5.20261217.1
-  better-auth: 1.7.31
+  '@cloudflare/workers-types': 5.20261223.1
+  better-auth: 1.7.32
   drizzle-orm: 0.45.4
   kysely: 0.29.10
   vite: 'catalog:'

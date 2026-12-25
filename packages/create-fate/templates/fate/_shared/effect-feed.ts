@@ -89,7 +89,7 @@ export const App = Html.component({
       .class('nkzw-stack')
       .attr('data-nkzw-gap', '16')
       .children(
-        h.h1('A modern data client for the web.'),
+        h.div.class('intro').children(h.h1('A modern data client for the web.')),
         h.h2('Latest posts'),
         error && h.p.attr('role', 'alert').children(error),
         !page.posts.length && h.p('No posts yet.'),

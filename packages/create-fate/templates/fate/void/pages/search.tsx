@@ -62,7 +62,10 @@ export default function SearchPage() {
   const isStale = query !== deferredQuery;
 
   return (
-    <VStack as="main" gap={32}>
+    <VStack as="main" className="search" gap={16}>
+      <h1>
+        <fbt desc="Search page title">Search comments</fbt>
+      </h1>
       <Card>
         <Stack alignCenter gap={12} wrap>
           <SearchField

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none" viewBox="0 0 760 300" fill="none">
+  <defs>
+    <linearGradient id="fold" x1=".22" y1=".6" x2=".78" y2=".3">
+      <stop stop-color="#c9ebff"/>
+      <stop offset=".35" stop-color="#97a9ff"/>
+      <stop offset=".62" stop-color="#5248ef"/>
+      <stop offset="1" stop-color="#241584"/>
+    </linearGradient>
+    <linearGradient id="silk" x1=".15" y1=".66" x2=".88" y2=".34">
+      <stop stop-color="#8274ff"/>
+      <stop offset=".28" stop-color="#4338ff"/>
+      <stop offset=".48" stop-color="#176aff"/>
+      <stop offset=".7" stop-color="#5edcff"/>
+      <stop offset=".8" stop-color="#aff5ff"/>
+      <stop offset="1" stop-color="#608aff"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2=".65" y2=".9">
+      <stop stop-color="#bcfaff"/>
+      <stop offset=".5" stop-color="#4877ff"/>
+      <stop offset=".84" stop-color="#6744ff"/>
+      <stop offset="1" stop-color="#b495ff"/>
+    </linearGradient>
+    <path id="strand" d="M-20 338C329 417 294 -77 790 12"/>
+  </defs>
+  <path fill="url(#fold)" d="M-20 233C290 -80 442 451 809 42V250C472 472 271 16 -20 337Z"/>
+  <path fill="url(#edge)" d="M-20 233C290 -80 442 451 809 42C490 366 290 -121 -20 233Z"/>
+  <path fill="url(#silk)" d="M-20 338C329 417 294 -77 790 12V-80C227 -101 340 367 -20 269Z"/>
+  <path fill="url(#edge)" d="M-20 338C329 417 294 -77 790 12C376 5 327 451 -20 406Z"/>
+  <g stroke="#fff">
+    <use href="#strand" stroke-width="2" opacity=".65"/>
+    <use href="#strand" y="-4" opacity=".5"/>
+    <use href="#strand" y="-10" opacity=".4"/>
+    <use href="#strand" y="-18" opacity=".32"/>
+    <use href="#strand" y="-28" opacity=".22"/>
+    <use href="#strand" y="-40" opacity=".16"/>
+    <use href="#strand" y="-54" opacity=".1"/>
+  </g>
+</svg>

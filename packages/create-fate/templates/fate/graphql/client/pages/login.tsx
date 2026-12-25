@@ -1,5 +1,5 @@
 import { Button, Card, Field, TextField } from '@nkzw/design';
-import Stack, { VStack } from '@nkzw/stack';
+import { VStack } from '@nkzw/stack';
 import { useRouter } from '@void/react';
 import { fbs } from 'fbtee';
 import { ExternalLinkIcon } from 'lucide-react';
@@ -44,7 +44,7 @@ export default function LoginPage() {
 
   return (
     <VStack as="main" gap={32}>
-      <VStack center gap={16}>
+      <VStack className="sign-in" gap={16}>
         <h1>
           <fbt desc="Sign In headline">Sign in</fbt>
         </h1>
@@ -87,17 +87,14 @@ export default function LoginPage() {
           <p className="muted">
             <fbt desc="Login details">
               Try one of the{' '}
-              <Stack
-                alignCenter
-                as="a"
+              <a
                 className="inline-link"
-                gap={4}
                 href="https://github.com/nkzw-tech/fate/blob/main/packages/create-fate/templates/fate/void/seedData.ts#L1"
                 rel="noreferrer"
                 target="_blank"
               >
                 example accounts <ExternalLinkIcon size={16} />
-              </Stack>{' '}
+              </a>{' '}
               in the seed data.
             </fbt>
           </p>

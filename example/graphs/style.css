@@ -1,34 +1,95 @@
-body {
-  margin: 0;
-}
-[data-nkzw] {
-  min-height: 100dvh;
-}
+body,
 h1,
 h2,
 p {
   margin: 0;
 }
-h2 {
-  font-size: 18px;
+
+[data-nkzw] {
+  min-height: 100dvh;
+  background: linear-gradient(light-dark(#f6efdf, #22251f), transparent 70%);
 }
+
+h1,
+.caption h2 {
+  font-family: 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  letter-spacing: -0.045em;
+  line-height: 1.1;
+}
+
+h1 {
+  font-size: clamp(44px, 6vw, 72px);
+}
+
+h2 {
+  font-size: 20px;
+  letter-spacing: -0.035em;
+}
+
 small,
 p {
   color: var(--nkzw-muted);
 }
+
+.nkzw-card {
+  --nkzw-card-padding: 8px;
+}
+
 .nkzw-card img {
   display: block;
   width: 100%;
+  aspect-ratio: 360 / 224;
   border-radius: var(--nkzw-radius);
-  margin-bottom: 12px;
 }
-form {
-  display: grid;
-  gap: 16px;
+
+.nkzw-card,
+.caption {
+  display: flex;
+  flex-direction: column;
 }
+
+.caption {
+  flex: 1;
+
+  padding: 16px 16px 20px;
+}
+
+.caption small {
+  font-weight: 550;
+  font-size: 14px;
+}
+
+.caption h2 {
+  font-size: clamp(24px, 2.25vw, 30px);
+  margin-block: 4px 16px;
+}
+
+.caption p {
+  margin-top: auto;
+}
+
+form,
 form div:last-child {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
   align-items: center;
+  gap: 8px;
+}
+
+form {
+  gap: 16px;
+  justify-content: space-between;
+}
+
+form h2 {
+  margin-bottom: 4px;
+}
+
+form input {
+  flex: 1 1 144px;
+  min-width: 0;
+}
+
+form output:empty {
+  display: none;
 }

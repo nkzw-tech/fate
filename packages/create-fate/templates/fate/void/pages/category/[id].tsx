@@ -17,7 +17,7 @@ export default function CategoryPage() {
 
   return (
     <VStack as="main" gap={32}>
-      <CategoryCard category={category} />
+      <CategoryCard category={category} detail />
     </VStack>
   );
 }

@@ -32,8 +32,8 @@ const [posts, loadNext] = useListView(PostConnectionView, postsRef);
 
 <template>
   <main class="nkzw-stack" data-nkzw-gap="32">
-    <div class="feed">
-      <div class="intro nkzw-stack">
+    <div class="feed welcome">
+      <div class="intro">
         <h1>A modern data client for the web.</h1>
       </div>
       <UserCard v-if="viewer" :viewer="viewer" />

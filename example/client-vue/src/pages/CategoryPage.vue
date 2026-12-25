@@ -16,6 +16,6 @@ const { category } = await useRequest(
 
 <template>
   <main class="nkzw-stack" data-nkzw-gap="16">
-    <CategoryCard :category="category" />
+    <CategoryCard detail :category="category" />
   </main>
 </template>

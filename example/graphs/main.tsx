@@ -27,13 +27,15 @@ function PostCard({ post }: { post: ViewRef<'Post'> }) {
   return (
     <Card>
       <img alt="" src={`/${location}.svg`} />
-      <small>{location}</small>
-      <h2>{title}</h2>
-      {author && (
-        <p>
-          By <strong>{author.name}</strong>
-        </p>
-      )}
+      <div className="caption">
+        <small>{location}</small>
+        <h2>{title}</h2>
+        {author && (
+          <p>
+            By <strong>{author.name}</strong>
+          </p>
+        )}
+      </div>
     </Card>
   );
 }
@@ -55,7 +57,7 @@ function Profile({ user }: { user: ViewRef<'User'> }) {
           <h2>
             <label htmlFor="name">Your byline</label>
           </h2>
-          <p>Blog stores the posts. Rename yourself in Directory to update both of your bylines.</p>
+          <p>Change your name in Directory to update both bylines in Blog.</p>
         </div>
         <div>
           <TextField
@@ -84,7 +86,7 @@ function Journal() {
   return (
     <>
       <h1>Field notes</h1>
-      <Grid columns={2}>
+      <Grid columns={3} gap={24}>
         {items.map(({ node }) => node && <PostCard key={node.id} post={node} />)}
       </Grid>
       {user && <Profile user={user} />}
@@ -94,7 +96,7 @@ function Journal() {
 
 createRoot(document.getElementById('root')!).render(
   <div data-nkzw="auto">
-    <Page className="nkzw-stack" data-nkzw-gap="24" width="standard">
+    <Page className="nkzw-stack" data-nkzw-gap="24" width="wide">
       <img alt="fate" height={36} src="/fate-logo.svg" width={67} />
       <FateClient client={client}>
         <Suspense fallback="Loading posts…">

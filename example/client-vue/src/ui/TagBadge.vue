@@ -11,5 +11,5 @@ const tag = useView(TagView, () => props.tag);
 </script>
 
 <template>
-  <span class="nkzw-badge">{{ tag?.name }}</span>
+  <span class="nkzw-badge">#{{ tag?.name }}</span>
 </template>

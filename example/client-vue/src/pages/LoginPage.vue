@@ -36,53 +36,49 @@ onMounted(() => {
 
 <template>
   <main class="nkzw-stack" data-nkzw-gap="16" v-if="!session.data">
-    <div class="nkzw-stack" data-nkzw-gap="16">
-      <h2>Sign in</h2>
-      <div class="nkzw-row" data-nkzw-gap="32">
-        <article class="nkzw-card login">
-          <form class="nkzw-stack" data-nkzw-gap="12" @submit.prevent="signIn">
-            <label class="nkzw-form-field"
-              ><span class="nkzw-label">Email</span
-              ><input
-                class="nkzw-input"
-                v-model="email"
-                name="email"
-                required
-                autocomplete="email"
-                type="email"
-            /></label>
-            <label class="nkzw-form-field"
-              ><span class="nkzw-label">Password</span
-              ><input
-                class="nkzw-input"
-                v-model="password"
-                name="password"
-                required
-                autocomplete="current-password"
-                type="password"
-            /></label>
-            <div>
-              <Button type="submit">Sign in</Button>
-            </div>
-          </form>
-        </article>
-        <article v-if="isDevelopment" class="nkzw-card login">
-          <p>
-            Try one of the
-            <a
-              class="nkzw-row"
-              data-nkzw-gap="4"
-              href="https://github.com/nkzw-tech/fate/blob/main/example/seedData.ts#L1"
-              rel="noreferrer"
-              target="_blank"
-            >
-              example accounts
-              <ExternalLinkIcon :size="16" />
-            </a>
-            in the seed data.
-          </p>
-        </article>
-      </div>
+    <div class="nkzw-stack sign-in" data-nkzw-gap="16">
+      <h1>Sign in</h1>
+
+      <article class="nkzw-card login">
+        <form class="nkzw-stack" data-nkzw-gap="12" @submit.prevent="signIn">
+          <label class="nkzw-form-field"
+            ><span class="nkzw-label">Email</span
+            ><input
+              class="nkzw-input"
+              v-model="email"
+              name="email"
+              required
+              autocomplete="email"
+              type="email"
+          /></label>
+          <label class="nkzw-form-field"
+            ><span class="nkzw-label">Password</span
+            ><input
+              class="nkzw-input"
+              v-model="password"
+              name="password"
+              required
+              autocomplete="current-password"
+              type="password"
+          /></label>
+          <div>
+            <Button type="submit">Sign in</Button>
+          </div>
+        </form>
+      </article>
+      <p v-if="isDevelopment" class="muted">
+        Try one of the
+        <a
+          class="inline-link"
+          href="https://github.com/nkzw-tech/fate/blob/main/example/seedData.ts#L1"
+          rel="noreferrer"
+          target="_blank"
+        >
+          example accounts
+          <ExternalLinkIcon :size="16" />
+        </a>
+        in the seed data.
+      </p>
     </div>
   </main>
 </template>

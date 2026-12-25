@@ -23,7 +23,7 @@
     "@app/server": "workspace:*",
     "@nkzw/eslint-plugin": "^3.0.0",
     "@nkzw/oxlint-config": "^4.2.1",
-    "@oxc-node/core": "^1.1.0",
+    "@oxc-node/core": "^1.2.1",
     "@swc/core": "^1.16.32",
     "@types/node": "^26.6.12",
     "dotenv": "^18.0.10",

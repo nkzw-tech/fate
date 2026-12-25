@@ -3,7 +3,7 @@ import '@nkzw/design/apollo.css';
 import '@nkzw/design/cards.css';
 import { Page } from '@nkzw/design';
 import Stack, { VStack } from '@nkzw/stack';
-import '../src/App.css';
+import '../src/feed.css';
 import { useShared } from '@void/react';
 import { ReactNode, Suspense } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';

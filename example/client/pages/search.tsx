@@ -1,4 +1,5 @@
 import { Button, Card, SearchField } from '@nkzw/design';
+import { Markdown } from '@nkzw/design/markdown';
 import type { Comment, Post, User } from '@nkzw/fate-server/src/trpc/views.ts';
 import Stack, { VStack } from '@nkzw/stack';
 import { Suspense, useDeferredValue, useState } from 'react';
@@ -40,7 +41,7 @@ const PostResult = ({ result }: { result: ViewRef<'Post'> }) => {
   return (
     <div>
       <h3>{post.title}</h3>
-      <p>{post.content}</p>
+      <Markdown headingOffset={3}>{post.content}</Markdown>
     </div>
   );
 };
@@ -118,7 +119,8 @@ export default function SearchPage() {
   const Results = comments ? SearchResults : MixedSearchResults;
 
   return (
-    <VStack as="main" gap={32}>
+    <VStack as="main" className="search" gap={16}>
+      <h1>Search</h1>
       <Card>
         <Stack alignCenter gap={12} wrap>
           <SearchField

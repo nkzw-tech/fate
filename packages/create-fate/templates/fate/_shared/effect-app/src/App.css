@@ -1,39 +1,17 @@
 @import '@nkzw/design/apollo.css';
-body {
-  margin: 0;
-}
-h1,
-h2,
-p,
-ul {
-  margin: 0;
-  padding: 0;
-}
-h2 {
-  font-size: 18px;
-}
-p,
+@import './theme.css';
+
 small {
   color: var(--nkzw-muted);
 }
-form,
-li,
 article {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
-form input {
-  flex: 1;
-  min-width: 0;
-}
-li {
-  overflow-wrap: anywhere;
-  border-top: 1px solid var(--nkzw-border);
-  padding-block: 12px;
-}
-li:has(:checked) label {
-  text-decoration: line-through;
-  color: var(--nkzw-muted);
+article h2 {
+  font-size: 18px;
+  margin-bottom: 4px;
 }

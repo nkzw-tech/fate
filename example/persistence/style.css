@@ -5,24 +5,127 @@ h3,
 p {
   margin: 0;
 }
+
 [data-nkzw] {
   min-height: 100dvh;
 }
-header p,
-[role='status'] {
-  color: var(--nkzw-muted);
+
+header {
+  position: relative;
+  overflow: clip;
+  display: grid;
+  gap: 8px;
+  padding: clamp(24px, 4vw, 40px);
+  background:
+    radial-gradient(var(--nkzw-border) 1px, transparent 1px) 0 0 / 16px 16px,
+    var(--nkzw-surface);
+  border-radius: var(--nkzw-panel-radius);
+  border: 1px solid var(--nkzw-border);
 }
+
+@media (min-width: 660px) {
+  header {
+    padding-right: 224px;
+  }
+
+  header::before,
+  header::after {
+    content: '';
+    position: absolute;
+    right: 9%;
+    top: 23%;
+    width: 124px;
+    height: 148px;
+    border-radius: var(--nkzw-radius);
+    box-shadow: 0 5px 16px #1915221f;
+    background: light-dark(#a6ceff, #41699f);
+    rotate: -12deg;
+  }
+
+  header::after {
+    right: 5%;
+    top: 32%;
+    background:
+      linear-gradient(#96701a55 0 0) 16px 24px / 68px 5px no-repeat,
+      linear-gradient(#96701a44 0 0) 16px 40px / 92px 5px no-repeat,
+      linear-gradient(#96701a44 0 0) 16px 56px / 48px 5px no-repeat,
+      light-dark(#ffda74, #d2a549);
+    rotate: 10deg;
+  }
+}
+
+h1 {
+  font-size: clamp(32px, 5vw, 48px);
+  letter-spacing: -0.05em;
+  line-height: 1.1;
+}
+
+header p {
+  max-width: 45ch;
+  font-size: 16px;
+  text-wrap: pretty;
+}
+
+h2 {
+  font-size: 20px;
+  letter-spacing: -0.03em;
+}
+
+.nkzw-panel h2 {
+  margin-bottom: 16px;
+}
+
+.workspace {
+  display: grid;
+  gap: 24px;
+  align-items: start;
+}
+
+@media (min-width: 800px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) 284px;
+  }
+}
+
+.note {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 32px;
+  overflow-wrap: anywhere;
+  background: light-dark(#fff4be, #39311f);
+  border-color: light-dark(#eadba1, #544827);
+}
+
+.note:nth-child(3n + 2) {
+  background: light-dark(#dceeff, #1b324d);
+  border-color: light-dark(#c8def9, #294865);
+}
+
+.note:nth-child(3n) {
+  background: light-dark(#e3f6da, #1c392d);
+  border-color: light-dark(#cbe9be, #305840);
+}
+
+.note h3 {
+  line-height: 1.35;
+  letter-spacing: -0.02em;
+  font-size: 18px;
+}
+
+[role='status'] {
+  margin-top: 16px;
+  border-top: 1px solid var(--nkzw-border);
+  padding-top: 16px;
+  color: var(--nkzw-muted);
+  font-size: 13px;
+}
+
 [role='alert'] {
   color: var(--nkzw-danger);
 }
-header p,
-h3 {
-  margin-bottom: 12px;
-}
-header p {
-  margin-top: 8px;
-}
+
 .note-title {
   min-width: 0;
-  flex: 1 1 224px;
+  flex: 1 1 144px;
 }

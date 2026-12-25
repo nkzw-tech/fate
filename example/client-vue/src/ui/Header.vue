@@ -15,18 +15,22 @@ const signOut = async () => {
 
 <template>
   <header class="nkzw-row nkzw-between">
-    <a href="/" class="nkzw-row" @click.prevent="goHomeOrBack"
-      ><ChevronLeft v-if="path !== '/'" :size="16" /><img
+    <a href="/" class="home-link" @click.prevent="goHomeOrBack"
+      ><ChevronLeft v-if="path !== '/'" aria-hidden="true" :size="18" /><img
         alt="fate"
         height="36"
         src="/fate-logo.svg"
         width="67"
     /></a>
     <nav class="nkzw-row">
-      <Button @click="visit('/search')"><Search :size="16" />Search</Button>
-      <Button v-if="session.data" :action="signOut"><LogOut :size="16" />Logout</Button>
+      <Button @click="visit('/search')"
+        ><Search :size="16" /><span class="compact-label">Search</span></Button
+      >
+      <Button v-if="session.data" :action="signOut"
+        ><LogOut :size="16" /><span class="compact-label">Logout</span></Button
+      >
       <Button v-else-if="!session.isPending" @click="visit('/login')"
-        ><LogIn :size="16" />Login</Button
+        ><LogIn :size="16" /><span class="compact-label">Login</span></Button
       >
     </nav>
   </header>
