@@ -7229,9 +7229,28 @@ export class FateClient<
           throwIfAborted(sharedSignal);
           // Check the normalized base only for short responses. An optimistic
           // deletion must not turn a partially loaded record into a miss.
+          const received = new Set(entityIds);
           for (const raw of ids) {
             const id = toEntityId(type, raw);
-            if (!this.store.confirmedRecord(id) && this.order.acceptRecord(id, generation)) {
+            if (received.has(id)) {
+              continue;
+            }
+            if (!this.store.confirmedRecord(id)) {
+              if (this.order.acceptRecord(id, generation)) {
+                this.markMissingById(id, raw);
+              }
+              continue;
+            }
+            if (
+              this.store.missingForSelection(id, select).size === 0 &&
+              this.order.allowsFields(id, generation) &&
+              this.order.acceptRecord(id, generation)
+            ) {
+              // The server no longer returns this fully cached ID, so remove
+              // the record before recording the miss. Otherwise the confirmed
+              // cache entry masks the server's answer. Keep partially cached
+              // records so their missing fields can still be retried.
+              this.deleteRecord(type, raw);
               this.markMissingById(id, raw);
             }
           }
