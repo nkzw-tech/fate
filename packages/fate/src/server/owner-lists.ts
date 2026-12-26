@@ -1,3 +1,4 @@
+import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 import { isConnectionResult } from './connection.ts';
@@ -86,6 +87,9 @@ export async function resolveOwnerLists<Context>(
       const ownerIds = [...ids.keys()];
       const args = getScopedArgs(input.selectionArgs, path);
       const { fieldFailure } = input;
+      // Only the owner query is a field resolver. Member validation and authorization
+      // still fail the entire read, even when field errors are enabled.
+      let queryingOwners = false;
       let pages;
       try {
         pages = await resolveListPages(
@@ -104,12 +108,18 @@ export async function resolveOwnerLists<Context>(
             sources,
           },
           async (window) => {
+            queryingOwners = true;
             const pages = await list.queryByOwner({ ctx, ownerIds, ...window });
+            queryingOwners = false;
             return ownerIds.map((id) => pages.get(id) ?? []);
           },
         );
       } catch (error) {
-        if (!fieldFailure || !input[referenceScope]?.writeResult) {
+        if (
+          !fieldFailure ||
+          (!input[referenceScope]?.writeResult &&
+            (!queryingOwners || error instanceof FateRequestError))
+        ) {
           throw error;
         }
         const failure = fieldFailure(error, path);
