@@ -11,7 +11,7 @@ export type ReadSchema =
   | { parse: NonNullable<SchemaLike['parse']> }
   | { '~standard': NonNullable<SchemaLike['~standard']> };
 
-export type SchemaArgs<S, Side extends 'input' | 'output'> = S extends {
+export type SchemaArgs<S, Side extends 'input' | 'output', Fallback = AnyRecord> = S extends {
   '~standard': { types?: { input: infer I; output: infer O } | undefined };
 }
   ? Side extends 'input'
@@ -21,7 +21,7 @@ export type SchemaArgs<S, Side extends 'input' | 'output'> = S extends {
     ? S extends { parse: (value: unknown) => infer R }
       ? Awaited<R>
       : AnyRecord
-    : AnyRecord;
+    : Fallback;
 
 export type FieldArgs<S> = undefined extends S ? AnyRecord | undefined : SchemaArgs<S, 'output'>;
 

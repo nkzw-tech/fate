@@ -535,14 +535,22 @@ type ListAPI<Lists extends Record<string, ListDefinition<any, any, any>>> = {
     : never;
 };
 
+type ResolverInput<Args> = Args extends [options?: (infer Options) | undefined, ...Array<unknown>]
+  ? 'input' extends keyof Options
+    ? Options['input']
+    : unknown
+  : unknown;
+
 type MutationAPI<Mutations extends Record<string, MutationDefinition<any, any, any>>> = {
-  [K in keyof Mutations]: Mutations[K] extends MutationDefinition<any, infer Input, infer Output>
-    ? {
-        entity: Mutations[K]['type'];
-        input: Input;
-        output: Resolved<Awaited<Output>>;
-      }
-    : never;
+  [K in keyof Mutations]: {
+    entity: Mutations[K]['type'];
+    input: SchemaArgs<
+      Mutations[K]['input'],
+      'input',
+      ResolverInput<Parameters<Mutations[K]['resolve']>>
+    >;
+    output: Resolved<Awaited<ReturnType<Mutations[K]['resolve']>>>;
+  };
 };
 
 export type NativeFateAPI<
