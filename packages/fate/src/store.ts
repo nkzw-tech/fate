@@ -1671,7 +1671,12 @@ export class Store {
     const change = this.mergeInternal(id, partial, paths, replacedPaths);
     if (stale && refreshed) {
       const mask = fromPaths(refreshed);
-      const remaining = stale.filter((path) => !isCovered(mask, path));
+      const remaining = stale.filter((path) => {
+        // A child selection refreshes its link, list or field error as a unit.
+        // Embedded objects can still have stale siblings.
+        const value = path.includes('.') ? readRecordPath(partial, path) : partial[path];
+        return !isCovered(mask, path, value !== undefined && !isPlainRecord(value));
+      });
       if (remaining.length !== stale.length) {
         if (remaining.length) {
           this.stalePaths.set(id, remaining);

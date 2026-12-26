@@ -1,5 +1,7 @@
 import { expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
+import { errorBoundary } from '../error-boundary.ts';
+import { partialError } from '../field-errors.ts';
 import { mutation } from '../mutation.ts';
 import { isNodeRef } from '../node-ref.ts';
 import { createPersistence } from '../persistence.ts';
@@ -262,6 +264,72 @@ test('an older nullable query cannot hide a record invalidated while the query w
   await client.request(query);
   expect(fetchQuery).toHaveBeenCalledTimes(3);
 });
+
+test.each(['record', 'null', 'field error'])(
+  'one refresh settles invalidated relations and lists after a mutation (author: %s)',
+  async (author) => {
+    type Author = { __typename: 'User'; id: string; name: string };
+    type Article = {
+      __typename: 'Post';
+      author: Author | null;
+      comments: Array<Comment>;
+      id: string;
+    };
+    const byline = view<Author>()({ id: true, name: true });
+    const comments = view<Comment>()({ id: true });
+    const selection = view<Article>()({ author: byline, comments });
+    const article = {
+      __typename: 'Post',
+      author: { __typename: 'User', id: 'a', name: 'Ann' },
+      comments: [{ __typename: 'Comment', id: 'b' }],
+      id: '1',
+    } as const;
+    const fetchById = vi.fn().mockResolvedValue([article]);
+    const actions = { update: mutation<Article, { id: string }, Article>('Post') };
+    const client = createClient<[typeof roots, typeof actions]>({
+      mutations: actions,
+      roots,
+      transport: {
+        fetchById,
+        mutate: vi.fn().mockResolvedValue(article),
+        supportsFieldErrors: true,
+      },
+      types: [
+        { fields: { author: { type: 'User' }, comments: { listOf: 'Comment' } }, type: 'Post' },
+        { type: 'User' },
+        { type: 'Comment' },
+      ],
+    });
+    const request = { post: { id: article.id, view: selection } };
+    const { post: ref } = await client.request(request);
+    await client.mutations.update({ input: { id: article.id }, view: selection });
+    client.invalidate([ref]);
+    fetchById.mockClear();
+    const refresh =
+      author === 'field error'
+        ? {
+            post: {
+              id: article.id,
+              view: view<Article>()({ author: errorBoundary(byline), comments }),
+            },
+          }
+        : request;
+    if (author === 'field error') {
+      fetchById.mockRejectedValue(
+        partialError(new Error('offline'), {
+          data: [{ ...article, author: null }],
+          errors: [{ message: 'offline', path: [0, 'author'] }],
+        }),
+      );
+    } else if (author === 'null') {
+      fetchById.mockResolvedValue([{ ...article, author: null }]);
+    }
+
+    await client.request(refresh);
+    await client.request(refresh);
+    expect(fetchById).toHaveBeenCalledTimes(1);
+  },
+);
 
 test('a partial refresh clears its part of an invalidated embedded object', async () => {
   type PostWithDetails = Post & { details: { count: number; summary: string } };
