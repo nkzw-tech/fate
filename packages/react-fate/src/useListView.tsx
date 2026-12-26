@@ -7,6 +7,7 @@ import {
   createConnectionReader,
   getListEntries,
   getConnectionReaderKey,
+  hasInlineNode,
   hasRowBoundary,
 } from '@nkzw/fate/list';
 import { useCallback, useDeferredValue, useMemo, useSyncExternalStore } from 'react';
@@ -66,9 +67,10 @@ export function useListView<C extends ListInput>(
   const hasNext = reader?.canLoad(pagination, 'forward');
   const hasPrevious = reader?.canLoad(pagination, 'backward');
 
+  const inlineNode = hasInlineNode(selection);
   const items = useMemo(() => {
     const current =
-      metadata && listState
+      metadata && listState && !inlineNode
         ? (listState.rows ??
           getListEntries(listState).map(({ cursor, id }) => ({
             cursor,
@@ -76,7 +78,7 @@ export function useListView<C extends ListInput>(
           })))
         : resolvedConnection?.items;
     return connectionItems(input, current);
-  }, [client, input, resolvedConnection?.items, listState, metadata, nodeView]);
+  }, [client, inlineNode, input, resolvedConnection?.items, listState, metadata, nodeView]);
 
   const loadNext = useMemo(
     () => (reader && hasNext ? () => reader.load(nodeView, 'forward') : null),

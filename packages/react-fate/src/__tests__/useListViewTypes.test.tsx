@@ -3,6 +3,7 @@
 import {
   createClient,
   defer,
+  getSelectionPlan,
   view,
   type ConnectionRef,
   type Transport,
@@ -146,6 +147,81 @@ test('nullable deferred connections are accepted and retain absence in list and 
       ),
     );
     expect(container.textContent).toBe('absent');
+    expect(fetchById).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('inline connection node selections return their selected fields from useListView', async () => {
+  type Post = { __typename: 'Post'; comments: Array<Comment>; id: string };
+  const comments = {
+    args: { first: 1 },
+    items: { cursor: true, node: { content: true, id: true } },
+    pagination: { hasNext: true, hasPrevious: true, nextCursor: true },
+  } as const;
+  const PostView = view<Post>()({ comments });
+  const { client, fetchById } = setup();
+  const plan = getSelectionPlan(PostView, null);
+  client.write(
+    'Post',
+    {
+      __typename: 'Post',
+      comments: {
+        items: [
+          {
+            cursor: 'cursor-1',
+            node: { __typename: 'Comment', content: 'Hi', id: 'comment-1' },
+          },
+        ],
+        pagination: { hasNext: true, hasPrevious: false, nextCursor: 'cursor-1' },
+      },
+      id: 'post-1',
+    },
+    plan.paths,
+    plan,
+  );
+  fetchById.mockResolvedValue([
+    {
+      __typename: 'Post',
+      comments: {
+        items: [
+          {
+            cursor: 'cursor-2',
+            node: { __typename: 'Comment', content: 'Bye', id: 'comment-2' },
+          },
+        ],
+        pagination: { hasNext: false, hasPrevious: false },
+      },
+      id: 'post-1',
+    },
+  ]);
+  const postRef = client.ref<Post>('Post', 'post-1', PostView);
+  const renders: Array<Array<string>> = [];
+  let loadNextRef: (() => Promise<void>) | null = null;
+  const Component = () => {
+    const post = useView(PostView, postRef);
+    const [items, loadNext] = useListView(comments, post.comments);
+    expectTypeOf(items[0].node.content).toEqualTypeOf<string>();
+    renders.push(items.map(({ node }) => node.content));
+    loadNextRef = loadNext;
+    return null;
+  };
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <FateClient client={client}>
+          <Component />
+        </FateClient>,
+      ),
+    );
+    expect(renders.at(-1)).toEqual(['Hi']);
+    await act(async () => {
+      await loadNextRef?.();
+    });
+    expect(renders.at(-1)).toEqual(['Hi', 'Bye']);
     expect(fetchById).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());

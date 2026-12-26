@@ -12,6 +12,16 @@ export type ConnectionSelection = { items?: { node?: unknown } };
 
 export const hasRowBoundary = (selection: ConnectionSelection) => isBoundary(selection.items?.node);
 
+export const hasInlineNode = (selection: ConnectionSelection) => {
+  const node = selection.items?.node;
+  return (
+    !hasRowBoundary(selection) &&
+    node != null &&
+    typeof node === 'object' &&
+    !Object.keys(node).some(isViewTag)
+  );
+};
+
 const rowViews = {
   null: new WeakMap<object, View<any, any>>(),
   result: new WeakMap<object, View<any, any>>(),
