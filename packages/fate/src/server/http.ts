@@ -409,6 +409,10 @@ type ClientArgs<D, Fallback, Page = unknown> = D extends { args: infer S extends
   ? SchemaArgs<S, 'input'> & Page
   : Fallback;
 
+type ClientInput<D, Fallback> = D extends { input: infer S extends SchemaLike }
+  ? SchemaArgs<S, 'input'>
+  : Fallback;
+
 type WithMetadata<D> = D | (D & AnyRecord);
 
 type ParsedArgs<S, Page> = undefined extends S ? any : SchemaArgs<S, 'output'> & Page;
@@ -535,14 +539,22 @@ type ListAPI<Lists extends Record<string, ListDefinition<any, any, any>>> = {
     : never;
 };
 
+type MutationInput<M extends MutationDefinition<any, any, any>> = Parameters<
+  M['resolve']
+>[0] extends { input: infer Input }
+  ? Input
+  : never;
+
+type MutationOutput<M extends MutationDefinition<any, any, any>> = Resolved<
+  Awaited<ReturnType<M['resolve']>>
+>;
+
 type MutationAPI<Mutations extends Record<string, MutationDefinition<any, any, any>>> = {
-  [K in keyof Mutations]: Mutations[K] extends MutationDefinition<any, infer Input, infer Output>
-    ? {
-        entity: Mutations[K]['type'];
-        input: Input;
-        output: Resolved<Awaited<Output>>;
-      }
-    : never;
+  [K in keyof Mutations]: {
+    entity: Mutations[K]['type'];
+    input: ClientInput<Mutations[K], MutationInput<Mutations[K]>>;
+    output: MutationOutput<Mutations[K]>;
+  };
 };
 
 export type NativeFateAPI<
