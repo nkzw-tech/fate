@@ -7,7 +7,6 @@ import {
   createConnectionReader,
   getListEntries,
   getConnectionReaderKey,
-  hasRowBoundary,
 } from '@nkzw/fate/list';
 import { useCallback, useDeferredValue, useMemo, useSyncExternalStore } from 'react';
 import { useFateClient, useHydrationReader } from './context.tsx';
@@ -29,11 +28,10 @@ export function useListView<C extends ListInput>(
   const { metadata, nodeView } = useListViewInfo(selection, resolvedConnection);
 
   const identity = getConnectionReaderKey(metadata);
-  const rowView = hasRowBoundary(selection) ? nodeView : undefined;
   const reader = useMemo(
-    () => (metadata ? createConnectionReader(client, metadata, rowView) : null),
+    () => (metadata ? createConnectionReader(client, metadata, nodeView) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [client, identity, rowView],
+    [client, identity, nodeView],
   );
   const subscribe = useCallback(
     (listener: () => void) => reader?.subscribe(listener) ?? (() => {}),
@@ -43,10 +41,10 @@ export function useListView<C extends ListInput>(
   const getServerSnapshot = useMemo(
     () =>
       hydrationReader && metadata
-        ? createConnectionReader(hydrationReader, metadata, rowView).getSnapshot
+        ? createConnectionReader(hydrationReader, metadata, nodeView).getSnapshot
         : getSnapshot,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getSnapshot, hydrationReader, identity, rowView],
+    [getSnapshot, hydrationReader, identity, nodeView],
   );
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const snapshot = useMemo(() => ({ reader, state: current }), [reader, current]);
@@ -75,7 +73,7 @@ export function useListView<C extends ListInput>(
             node: client.rootListRef(id, nodeView),
           })))
         : resolvedConnection?.items;
-    return connectionItems(input, current);
+    return connectionItems(input, current, listState?.rowErrors);
   }, [client, input, resolvedConnection?.items, listState, metadata, nodeView]);
 
   const loadNext = useMemo(

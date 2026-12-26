@@ -16,7 +16,10 @@ const getConnectionMetadata = (
 export const useListViewInfo = (
   selection: ConnectionSelection,
   connection: { items?: ReadonlyArray<any>; pagination?: Pagination } | null | undefined,
-) => ({
-  metadata: getConnectionMetadata(connection),
-  nodeView: useMemo(() => getNodeView(selection), [selection]),
-});
+) => {
+  const metadata = getConnectionMetadata(connection);
+  return {
+    metadata,
+    nodeView: useMemo(() => getNodeView(selection, metadata), [selection, metadata]),
+  };
+};

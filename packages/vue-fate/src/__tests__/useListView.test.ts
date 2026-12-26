@@ -6,6 +6,7 @@ import {
   clientRoot,
   defer,
   errorBoundary,
+  getSelectionPlan,
   view,
   type ConnectionRef,
   type FateMutations,
@@ -35,11 +36,11 @@ const page = (ids: Array<string>, hasNext: boolean) => ({
 type Item = ConnectionRef<'Comment'>['items'][number];
 const ids = (items: ReadonlyArray<{ node: { id: string | number } }> | undefined) =>
   items?.map(({ node }) => node.id);
-const setup = () => {
+const setup = (subscribeById?: Transport['subscribeById']) => {
   const fetchById = vi.fn<Transport['fetchById']>(async () => []);
   const client = createClient({
     roots: {},
-    transport: { fetchById, supportsFieldErrors: true },
+    transport: { fetchById, subscribeById, supportsFieldErrors: true },
     types: [{ fields: { comments: { listOf: 'Comment' } }, type: 'Post' }, { type: 'Comment' }],
   });
   return { client, fetchById };
@@ -398,5 +399,77 @@ test('updates the live policy when the connection keeps the same cache key', asy
     expect(ids(resource[0].value)).toEqual(['first', 'new']);
   } finally {
     app.unmount();
+  }
+});
+
+type Post = { __typename: 'Post'; comments: Array<Comment>; id: string };
+const comments = { args: { first: 10 }, items: { node: { content: true, id: true } } } as const;
+const PostView = view<Post>()({ comments });
+const inlineList = async () => {
+  const subscribeById = vi.fn<NonNullable<Transport['subscribeById']>>(() => () => {});
+  const { client } = setup(subscribeById);
+  const plan = getSelectionPlan(PostView, null);
+  client.write('Post', { comments: page(['1'], true), id: 'post' }, plan.paths, plan);
+  const post = client.ref<Post>('Post', 'post', PostView);
+  const { data } = await client.readView(PostView, post);
+  return { client, data, post, subscribeById };
+};
+
+test.each(['snapshot', 'parent'])(
+  'inline rows update without resubscribing (%s)',
+  async (source) => {
+    const { client, data, post } = await inlineList();
+    const subscribe = vi.spyOn(client.store, 'subscribeList');
+    const { app, resource } = mount(client, () => {
+      if (source === 'snapshot') {
+        return useListView(comments, data.comments);
+      }
+      const parent = useView(PostView, post);
+      return useListView(comments, () => parent.value.comments);
+    });
+    try {
+      const items = await resource.ready();
+      expect(items[0].node.content).toBe('1');
+      client.write('Comment', { content: 'Edited', id: '1' }, new Set(['content']));
+      await nextTick();
+      expect(resource[0].value[0].node.content).toBe('Edited');
+      expect(await resource.ready()).toBe(resource[0].value);
+      expect(subscribe).toHaveBeenCalledOnce();
+    } finally {
+      app.unmount();
+    }
+  },
+);
+
+test.each(['before', 'after'])('inline rows recover from errors %s mount', async (timing) => {
+  const { client, data, subscribeById } = await inlineList();
+  const Card = view<Comment>()({ content: errorBoundary(true) });
+  const stop = client.subscribeLiveView(Card, client.ref('Comment', '1', Card));
+  const fail = () =>
+    subscribeById.mock.calls[0][4].onData(
+      { content: null, id: '1' },
+      ['content'],
+      [{ message: 'Unavailable', path: ['content'] }],
+    );
+  if (timing === 'before') {
+    fail();
+  }
+  const { app, resource } = mount(client, () => useListView(comments, data.comments));
+  try {
+    if (timing === 'after') {
+      await resource.ready();
+      fail();
+    }
+    await expect(resource.ready()).rejects.toThrow('Unavailable');
+    expect(resource.error.value).toMatchObject({ message: 'Unavailable' });
+    expect(resource.pending.value).toBe(false);
+    expect(resource[1].value).toBeNull();
+    client.write('Comment', { content: 'Back', id: '1' }, new Set(['content']));
+    expect((await resource.ready())[0].node.content).toBe('Back');
+    expect(resource.error.value).toBeNull();
+    expect(resource[1].value).toBeTypeOf('function');
+  } finally {
+    app.unmount();
+    stop();
   }
 });

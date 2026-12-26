@@ -54,6 +54,7 @@ import {
   boundaryMode,
   isBoundary,
   type FieldError,
+  type FieldResult,
   type ErrorBoundary,
   type BoundaryMode,
   type BoundaryValue,
@@ -80,6 +81,7 @@ import {
   type HydrationLimits,
   type HydrateOptions,
 } from './hydration.ts';
+import { inlineRows, isMaskedNode, type RowConnection } from './inline-rows.ts';
 import { keyPart, keyParts } from './key.ts';
 import {
   extendListWindow,
@@ -351,11 +353,37 @@ export type DeferredSnapshot<T> = Readonly<{
   data: T;
 }>;
 
-type ListNode = BoundaryValue<ViewRef<string>, BoundaryMode>;
-type BoundedRows = {
+type ListNode = BoundaryValue<ViewResult | null, BoundaryMode>;
+
+const rowResult = (
+  mode: BoundaryMode,
+  value: ViewResult | null,
+  errors?: ReadonlyArray<FieldError>,
+  before?: ListNode,
+) => {
+  const result =
+    mode === 'result' ? (before as FieldResult<ViewResult | null> | undefined) : undefined;
+  if (
+    result &&
+    (result.ok
+      ? !errors && value === result.value
+      : recycleViewResult(errors, result.errors) === result.errors)
+  ) {
+    return result;
+  }
+  return fieldResult(mode, value, errors);
+};
+
+type ConnectionRows = {
   coverage: ViewCoverage;
   dependencies?: ViewDependencies;
-  snapshot: List & { rows: ReadonlyArray<{ cursor?: string; node: ListNode }> };
+  list: List;
+  snapshot:
+    | (List & {
+        rowErrors?: ReadonlyArray<FieldError>;
+        rows: ReadonlyArray<{ cursor?: string; node: ListNode }>;
+      })
+    | Error;
 };
 
 type EntityFetchResult = Readonly<{ generation: number; record: unknown }>;
@@ -3098,7 +3126,8 @@ export class FateClient<
         getViewSignature(rootView),
       );
     }
-    return this.stableRefWithViewNames(type, id, getRootViewNames(rootView));
+    const selection = isRecord(node) ? (node as View<any, any>) : rootView;
+    return this.stableRefWithViewNames(type, id, getRootViewNames(selection));
   }
 
   /** @internal Distinguish a known null connection from a cache miss. */
@@ -3109,42 +3138,117 @@ export class FateClient<
           null;
   }
 
-  /** @internal Track the fields that decide whether each visible row succeeds. */
-  readBoundedRows(list: List, view: View<any, any>, type: string, previous?: BoundedRows) {
+  /** @internal Project list rows with the same field and window semantics as their parent view. */
+  readConnectionRows(
+    list: List,
+    metadata: RowConnection,
+    view: View<any, any>,
+    previous?: ConnectionRows,
+  ) {
     const coverage = new ViewCoverageBuilder();
-    const plan = this.clientState.fieldErrorPlan(type, getSelectionPlan(view, null));
-    const scope = getViewSignature(view);
-    const { items } = view as { items: { node: ErrorBoundary<View<any, any>> } };
-    const names = getRootViewNames(items.node.selection);
-    // Only flat selections can be validated from the row's own revision.
-    const local =
-      previous && ![...plan.paths].some((path) => path.includes('.'))
-        ? previous.dependencies
-        : undefined;
-    const rows = getListEntries(list).map(({ cursor, id }, index) => {
-      const before = previous?.snapshot.rows[index];
-      if (local && before && this.viewDataCache.unchangedEntity(id, local)) {
-        const fields = previous.coverage.get(id);
-        if (fields) {
-          coverage.merge(id, fields);
-          return before;
+    const context = metadata[inlineRows];
+    let readNode: (id: EntityId, before?: ListNode) => ListNode;
+    const finish = (snapshot: ConnectionRows['snapshot']) => {
+      const dependencies = this.viewDataCache.capture(coverage, previous?.dependencies);
+      return {
+        coverage,
+        dependencies,
+        isCurrent: () => this.viewDataCache.isCurrent(dependencies),
+        list,
+        snapshot,
+      };
+    };
+    const failed = (errors: ReadonlyArray<FieldError>) =>
+      finish({
+        ids: [],
+        pagination: { hasNext: false, hasPrevious: false },
+        rowErrors: context?.plan.boundaries?.has(context.path) ? errors : undefined,
+        rows: [],
+      });
+    let local: ViewDependencies | undefined;
+    if (context) {
+      const { entityId, localPath, node, partial, path, plan, ref, scope, tag } = context;
+      const reader = this.createViewReader(context.view, ref, entityId, plan, partial, scope, {
+        coverage,
+        previous,
+      });
+      // A boundary around the whole connection also owns failures in masked children.
+      if (reader.boundaryPlan?.boundaries?.has(path)) {
+        const owner = this.store.read(metadata.owner);
+        if (owner) {
+          const errors = selectedErrors(
+            owner,
+            reader.boundaryPlan,
+            this.store,
+            metadata.owner,
+            scope,
+            path,
+            coverage,
+            context.prefix,
+          );
+          if (errors) {
+            return failed(errors);
+          }
         }
       }
-      const entity = parseEntityId(id);
-      const ref = this.stableRefWithViewNames(entity.type, entity.id, names);
-      const node = this.listNodeResult(id, ref, plan, scope, coverage, before?.node);
-      return before && node === before.node ? before : { cursor, node };
-    });
-    const dependencies = this.viewDataCache.capture(coverage, previous?.dependencies);
-    return {
-      coverage,
-      dependencies,
-      isCurrent: () => this.viewDataCache.isCurrent(dependencies),
-      snapshot:
-        previous && recycleViewResult(rows, previous.snapshot.rows) === previous.snapshot.rows
-          ? previous.snapshot
+      readNode = (id, before) => reader.readRow(id, node, path, before, tag, localPath);
+    } else {
+      const plan = this.clientState.fieldErrorPlan(metadata.type, getSelectionPlan(view, null));
+      const scope = getViewSignature(view);
+      const { items } = view as { items: { node: ErrorBoundary<View<any, any>> } };
+      const names = getRootViewNames(items.node.selection);
+      readNode = (id, before) => {
+        const entity = parseEntityId(id);
+        const ref = this.stableRefWithViewNames(entity.type, entity.id, names);
+        return this.listNodeResult(id, ref, plan, scope, coverage, before);
+      };
+      if (previous && ![...plan.paths].some((path) => path.includes('.'))) {
+        local = previous.dependencies;
+      }
+    }
+    const prior =
+      previous?.snapshot instanceof Error || previous?.snapshot.rowErrors
+        ? undefined
+        : previous?.snapshot;
+    const sameList = list === previous?.list;
+    try {
+      const rows = getListEntries(list).map(({ cursor, id }, index) => {
+        // Appending a page preserves existing rows. Pending insertions can offset the ids.
+        const before =
+          sameList ||
+          (prior &&
+            !prior.pendingBeforeIds?.length &&
+            prior.ids[index] === id &&
+            prior.rows[index]?.cursor === cursor)
+            ? prior?.rows[index]
+            : undefined;
+        if (local && before && this.viewDataCache.unchangedEntity(id, local)) {
+          const fields = previous?.coverage.get(id);
+          if (fields) {
+            coverage.merge(id, fields);
+            return before;
+          }
+        }
+        const node = readNode(id, before?.node);
+        if (context?.cacheOnly) {
+          this.markCacheOnly(node);
+        }
+        return before && node === before.node ? before : { cursor, node };
+      });
+      return finish(
+        sameList && prior && recycleViewResult(rows, prior.rows) === prior.rows
+          ? prior
           : { ...list, rows },
-    };
+      );
+    } catch (error) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      // Keep the fields visited before a failure subscribed so a later write can recover.
+      return context && metadata.boundary && isFieldFailure(error)
+        ? failed(error.errors)
+        : finish(error);
+    }
   }
 
   private listNodeResult(
@@ -3161,16 +3265,7 @@ export class FateClient<
     }
     const record = this.store.read(id);
     const errors = record && selectedErrors(record, plan, this.store, id, scope, '*', coverage);
-    if (
-      previous &&
-      'ok' in previous &&
-      (previous.ok
-        ? !errors && ref === previous.value
-        : recycleViewResult(errors, previous.errors) === previous.errors)
-    ) {
-      return previous;
-    }
-    return fieldResult(mode, ref, errors);
+    return rowResult(mode, ref, errors, previous);
   }
 
   /** @internal A retained reader can still hold a ref to a deleted record. */
@@ -8573,6 +8668,46 @@ export class FateClient<
     const previous = this.viewDataCache.previous(entityId, viewComposition, ref) as
       | AnyRecord
       | undefined;
+    const { coverageById, finishChildren, walk } = this.createViewReader(
+      viewComposition,
+      ref,
+      entityId,
+      plan,
+      partial,
+      windowScope,
+    );
+    const data: ViewResult = {
+      __typename: parseEntityId(entityId).type,
+    };
+
+    let matched = false;
+    for (const [tag, payload] of getViewPayloadEntries(resolveView(viewComposition, ref))) {
+      if (ref[ViewsTag]?.has(tag)) {
+        matched = true;
+        walk(payload.select, record, data, entityId, null, previous, tag);
+      }
+    }
+    if (!matched && isRecord(viewComposition)) {
+      walk(viewComposition, record, data, entityId, null, previous);
+    }
+    finishChildren(data);
+
+    return {
+      coverage: [...coverageById.entries()],
+      data: recycleViewResult(data, previous) as ViewData<T, S>,
+    };
+  }
+
+  private createViewReader(
+    viewComposition: View<any, any>,
+    ref: ViewRef<string>,
+    entityId: EntityId,
+    plan: SelectionPlan,
+    partial: boolean,
+    windowScope?: string,
+    rows?: { coverage: ViewCoverageBuilder; previous?: ConnectionRows },
+  ) {
+    let coverageById = rows?.coverage ?? new ViewCoverageBuilder();
     const finishNode = (node: ViewResult, before: unknown): ViewResult => {
       const names = node[ViewsTag];
       if (names && Object.keys(node).every((key) => key === 'id' || key === '__typename')) {
@@ -8604,7 +8739,6 @@ export class FateClient<
         }
       }
     };
-    let coverageById = new ViewCoverageBuilder();
     const getWindowScope = () => (windowScope ??= getViewSignature(viewComposition));
     const boundaryPlan =
       plan.boundaries &&
@@ -8623,8 +8757,9 @@ export class FateClient<
     };
 
     let argsKey: string | undefined;
-    const previousState = this.viewDataCache.previousState(entityId, viewComposition, ref);
-    const previousCoverage = previousState && new Map(previousState.coverage);
+    const parent = !rows && this.viewDataCache.previousState(entityId, viewComposition, ref);
+    const previousState = parent || rows?.previous?.dependencies;
+    const previousCoverage = parent ? new Map(parent.coverage) : rows?.previous?.coverage;
     const flatSelections = new WeakMap<object, Map<string, boolean>>();
     const isFlat = (selection: object, type: string) => {
       let types = flatSelections.get(selection);
@@ -8737,11 +8872,53 @@ export class FateClient<
             tag,
           });
         }
-        mergeViewCoverage(parentCoverage, coverageById);
         return result;
       } finally {
+        mergeViewCoverage(parentCoverage, coverageById);
         coverageById = parentCoverage;
       }
+    };
+
+    const readRow = (
+      id: EntityId,
+      node: unknown,
+      path: string,
+      before: ListNode | undefined,
+      tag: string | undefined,
+      localPath: string,
+    ) => {
+      const boundary = boundaryPlan && isBoundary(node) ? node : undefined;
+      if (!boundary) {
+        return readChild(id, node as object, path, before ?? undefined, tag, localPath);
+      }
+      const child = this.store.read(id);
+      const errors =
+        child &&
+        boundaryPlan &&
+        selectedErrors(
+          child,
+          boundaryPlan,
+          this.store,
+          id,
+          getWindowScope(),
+          path + '.*',
+          coverageById,
+          path,
+        );
+      const mode = boundaryMode(boundary);
+      const previous =
+        mode === 'result' ? (before as FieldResult<ViewResult | null> | undefined) : undefined;
+      const value = errors
+        ? null
+        : readChild(
+            id,
+            boundary.selection as object,
+            path,
+            (previous ? (previous.ok ? previous.value : undefined) : before) ?? undefined,
+            tag,
+            localPath,
+          );
+      return rowResult(mode, value, errors, before);
     };
 
     const walk = (
@@ -8938,7 +9115,8 @@ export class FateClient<
               const listState = getListWindow(
                 embedded ? undefined : this.store.getListState(listKey),
                 fieldArgs?.value,
-                nestedWindowKey(fieldArgs?.value, getWindowScope(), fieldPath),
+                metadata?.windowKey ??
+                  nestedWindowKey(fieldArgs?.value, getWindowScope(), fieldPath),
               );
               const entries = listState
                 ? getListEntries(listState)
@@ -8946,6 +9124,23 @@ export class FateClient<
                     cursor: undefined,
                     id: isNodeRef(item) ? getNodeRefId(item) : (null as EntityId | null),
                   }));
+              const node = isBoundary(selection.node) ? selection.node.selection : selection.node;
+              if (metadata && node && typeof node === 'object' && !isMaskedNode(node)) {
+                (metadata as RowConnection)[inlineRows] = {
+                  cacheOnly: this.cacheOnlyRefs.has(ref),
+                  entityId,
+                  localPath,
+                  node: selection.node as AnyRecord,
+                  partial,
+                  path: fieldPath,
+                  plan,
+                  prefix: prefix ?? '',
+                  ref,
+                  scope: getWindowScope(),
+                  tag: viewTag,
+                  view: viewComposition,
+                };
+              }
               const items = entries.map((entry, index) => {
                 const entityId = entry.id;
 
@@ -8957,36 +9152,16 @@ export class FateClient<
                   return itemResult;
                 }
 
-                const boundary =
-                  boundaryPlan && isBoundary(selection.node) ? selection.node : undefined;
-                const child = boundary && this.store.read(entityId);
-                const errors =
-                  child &&
-                  boundaryPlan &&
-                  selectedErrors(
-                    child,
-                    boundaryPlan,
-                    this.store,
-                    entityId,
-                    getWindowScope(),
-                    fieldPath + '.*',
-                    coverageById,
-                    fieldPath,
-                  );
-                const node = errors
-                  ? undefined
-                  : readChild(
-                      entityId,
-                      (boundary ? boundary.selection : selection.node) as object,
-                      fieldPath,
-                      (previousValue?.items as Array<AnyRecord> | undefined)?.[index]?.node as
-                        | AnyRecord
-                        | undefined,
-                      viewTag,
-                      localPath,
-                    );
+                const before = (previousValue?.items as Array<AnyRecord> | undefined)?.[index];
                 const itemResult: AnyRecord = {
-                  node: boundary ? fieldResult(boundaryMode(boundary), node, errors) : node,
+                  node: readRow(
+                    entityId,
+                    selection.node,
+                    fieldPath,
+                    before?.node as ListNode,
+                    viewTag,
+                    localPath,
+                  ),
                 };
 
                 if (selection.cursor === true) {
@@ -9109,26 +9284,7 @@ export class FateClient<
       }
     };
 
-    const data: ViewResult = {
-      __typename: parseEntityId(entityId).type,
-    };
-
-    let matched = false;
-    for (const [tag, payload] of getViewPayloadEntries(resolveView(viewComposition, ref))) {
-      if (ref[ViewsTag]?.has(tag)) {
-        matched = true;
-        walk(payload.select, record, data, entityId, null, previous, tag);
-      }
-    }
-    if (!matched && isRecord(viewComposition)) {
-      walk(viewComposition, record, data, entityId, null, previous);
-    }
-    finishChildren(data);
-
-    return {
-      coverage: [...coverageById.entries()],
-      data: recycleViewResult(data, previous) as ViewData<T, S>,
-    };
+    return { boundaryPlan, coverageById, finishChildren, readRow, walk };
   }
 
   private clearStalledRequestsForEntity(entityId: EntityId) {

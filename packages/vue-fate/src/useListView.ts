@@ -9,7 +9,6 @@ import {
   createConnectionReader,
   getListEntries,
   getConnectionReaderKey,
-  hasRowBoundary,
   pendingConnectionItems,
 } from '@nkzw/fate/list';
 import {
@@ -70,7 +69,7 @@ export function useListViewResource<C extends ListInput>(
   const loadPrevious = shallowRef<LoadMoreFn | null>(null);
   const errorState = shallowRef<unknown>(null);
   const pending = shallowRef(false);
-  const nodeView = getNodeView(selection);
+  let nodeView = getNodeView(selection);
   let activeClient = clientSource.value;
   const resolvedConnection = shallowRef<ConnectionValue | null | undefined>();
   let disposed = false;
@@ -88,14 +87,14 @@ export function useListViewResource<C extends ListInput>(
     }
   };
 
-  const setLoadMore = () => {
-    const pagination = reader?.getSnapshot()?.pagination ?? resolvedConnection.value?.pagination;
+  const setLoadMore = (pagination?: ConnectionValue['pagination']) => {
     const currentReader = reader;
+    const view = nodeView;
     loadNext.value = currentReader?.canLoad(pagination, 'forward')
-      ? () => currentReader.load(nodeView, 'forward')
+      ? () => currentReader.load(view, 'forward')
       : null;
     loadPrevious.value = currentReader?.canLoad(pagination, 'backward')
-      ? () => currentReader.load(nodeView, 'backward')
+      ? () => currentReader.load(view, 'backward')
       : null;
   };
 
@@ -114,26 +113,40 @@ export function useListViewResource<C extends ListInput>(
     items.value = connectionItems(
       input,
       current ? markRaw(current) : undefined,
+      listState?.rowErrors,
     ) as ConnectionItems<C>;
 
-    setLoadMore();
+    setLoadMore(listState?.pagination ?? resolvedConnection.value?.pagination);
+  };
+
+  const onListChange = () => {
+    if (pending.value) {
+      return;
+    }
+    try {
+      updateItemsFromStore();
+      errorState.value = null;
+      currentPromise = null;
+    } catch (error) {
+      errorState.value = error;
+      setLoadMore();
+      currentPromise = Promise.reject(error);
+      void currentPromise.catch(() => {});
+    }
   };
 
   const updateListSubscription = () => {
-    cleanupListSubscription();
     const metadata = getConnectionMetadata(resolvedConnection.value);
     const identity = getConnectionReaderKey(metadata);
-    if (identity !== readerIdentity || !reader) {
-      reader = metadata
-        ? createConnectionReader(
-            activeClient,
-            metadata,
-            hasRowBoundary(selection) ? nodeView : undefined,
-          )
-        : null;
-      readerIdentity = identity;
+    const view = getNodeView(selection, metadata);
+    if (identity === readerIdentity && nodeView === view && listUnsubscribe) {
+      return;
     }
-    listUnsubscribe = reader?.subscribe(updateItemsFromStore) ?? null;
+    cleanupListSubscription();
+    nodeView = view;
+    reader = metadata ? createConnectionReader(activeClient, metadata, nodeView) : null;
+    readerIdentity = identity;
+    listUnsubscribe = reader?.subscribe(onListChange) ?? null;
   };
 
   const cleanupDeferredSubscriptions = () => {
@@ -173,18 +186,22 @@ export function useListViewResource<C extends ListInput>(
         );
         input = value;
         resolvedConnection.value = connectionValue(value);
-        pending.value = false;
         updateListSubscription();
+        pending.value = false;
         updateItemsFromStore();
       }
       return items.value;
     };
     const fail = (error: unknown) => {
       if (!disposed && currentToken === token) {
-        resolvedConnection.value = null;
+        // Keep observing a failed row so a later field write can recover the list.
+        if (pending.value) {
+          resolvedConnection.value = null;
+          cleanupListSubscription();
+        }
         errorState.value = error;
         pending.value = false;
-        cleanupListSubscription();
+        setLoadMore();
       }
       throw error;
     };
@@ -236,7 +253,7 @@ export function useListViewResource<C extends ListInput>(
     dispose,
     error: errorState,
     pending,
-    ready: () => nextTick(() => currentPromise ?? refresh()),
+    ready: () => nextTick(() => currentPromise ?? items.value),
     refresh,
   }) as ListViewState<C>;
   return { resolvedConnection, resource };

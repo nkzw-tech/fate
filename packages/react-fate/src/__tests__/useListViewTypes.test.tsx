@@ -3,6 +3,8 @@
 import {
   createClient,
   defer,
+  errorBoundary,
+  getSelectionPlan,
   view,
   type ConnectionRef,
   type Transport,
@@ -151,3 +153,149 @@ test('nullable deferred connections are accepted and retain absence in list and 
     await act(async () => root.unmount());
   }
 });
+
+const page = (index: number, content: string, hasNext: boolean) => ({
+  comments: {
+    items: [{ cursor: `cursor-${index}`, node: { content, id: `comment-${index}` } }],
+    pagination: { hasNext, hasPrevious: false, nextCursor: `cursor-${index}` },
+  },
+  id: 'post-1',
+});
+
+test.each([
+  ['parent', 'page'],
+  ['snapshot', 'page'],
+  ['parent', 'delete'],
+  ['snapshot', 'delete'],
+  ['parent', 'edit'],
+  ['snapshot', 'edit'],
+] as const)('inline nodes from a %s connection follow %s changes', async (source, mode) => {
+  type Post = { __typename: 'Post'; comments: Array<Comment>; id: string };
+  const comments = {
+    args: { first: 1 },
+    items: { cursor: true, node: { content: true, id: true } },
+    pagination: { hasNext: true, hasPrevious: true, nextCursor: true },
+  } as const;
+  const PostView = view<Post>()({ comments });
+  const { client, fetchById } = setup();
+  const plan = getSelectionPlan(PostView, null);
+  client.write('Post', page(1, 'Hi', true), plan.paths, plan);
+  fetchById.mockResolvedValue([page(2, 'Bye', false)]);
+  const postRef = client.ref<Post>('Post', 'post-1', PostView);
+  const renders: Array<Array<string>> = [];
+  let loadNextRef: (() => Promise<void>) | null = null;
+  const initial = (await client.readView(PostView, postRef)).data;
+  const subscribe = vi.spyOn(client.store, 'subscribeList');
+  const ids: Array<Array<string>> = [];
+  const List = ({ post }: { post: typeof initial }) => {
+    const [items, loadNext] = useListView(
+      { items: { node: { ...comments.items.node } } },
+      post.comments,
+    );
+    expectTypeOf<(typeof items)[number]['node']['content']>().toEqualTypeOf<string>();
+    ids.push(items.map(({ node }) => node.id));
+    renders.push(items.map(({ node }) => node.content));
+    loadNextRef = loadNext;
+    return null;
+  };
+  const Parent = () => <List post={useView(PostView, postRef)} />;
+  const Component = source === 'parent' ? Parent : () => <List post={initial} />;
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <FateClient client={client}>
+          <Component />
+        </FateClient>,
+      ),
+    );
+    expect(renders.at(-1)).toEqual(['Hi']);
+    await act(async () => {
+      if (mode === 'delete') {
+        client.deleteRecord('Comment', 'comment-1');
+      } else if (mode === 'edit') {
+        client.write('Comment', { content: 'Edited', id: 'comment-1' }, new Set(['id', 'content']));
+      } else {
+        await loadNextRef?.();
+      }
+    });
+    if (mode === 'delete') {
+      expect(ids.at(-1)).not.toContain('comment-1');
+      if (source === 'parent') {
+        expect(renders.at(-1)).toEqual(['Bye']);
+      } else {
+        expect(ids.at(-1)).toEqual([]);
+      }
+    } else if (mode === 'edit') {
+      expect(renders.at(-1)).toEqual(['Edited']);
+      expect(subscribe).toHaveBeenCalledOnce();
+    } else {
+      expect(fetchById).toHaveBeenCalledTimes(1);
+      expect(loadNextRef).toBeNull();
+      expect(ids.at(-1)).toEqual(['comment-1', 'comment-2']);
+      expect(renders.at(-1)).toEqual(['Hi', 'Bye']);
+    }
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test.each(['parent', 'snapshot'])(
+  'a %s list delivers connection errors and recovery',
+  async (source) => {
+    type Post = { __typename: 'Post'; comments: Array<Comment>; id: string };
+    const comments = { items: { node: { content: true, id: true } } } as const;
+    const PostView = view<Post>()({ comments: errorBoundary(comments) });
+    const subscribeById = vi.fn<NonNullable<Transport['subscribeById']>>(() => () => {});
+    const client = createClient({
+      roots: {},
+      transport: { fetchById: async () => [], subscribeById, supportsFieldErrors: true },
+      types: [{ fields: { comments: { listOf: 'Comment' } }, type: 'Post' }, { type: 'Comment' }],
+    });
+    client.write(
+      'Post',
+      { comments: [{ content: 'Hello', id: '1' }], id: 'post' },
+      new Set(['comments.content', 'comments.id']),
+    );
+    const post = client.ref<Post>('Post', 'post', PostView);
+    const { data } = await client.readView(PostView, post);
+    const Card = view<Comment>()({ content: errorBoundary(true) });
+    const stop = client.subscribeLiveView(Card, client.ref('Comment', '1', Card));
+    const List = ({ value }: { value: typeof data }) => {
+      const [items] = useListView(comments, value.comments);
+      return items.ok ? items.value[0].node.content : items.errors[0].message;
+    };
+    const App =
+      source === 'parent'
+        ? () => <List value={useView(PostView, post)} />
+        : () => <List value={data} />;
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      await act(async () =>
+        root.render(
+          <FateClient client={client}>
+            <App />
+          </FateClient>,
+        ),
+      );
+      expect(host.textContent).toBe('Hello');
+      await act(async () => {
+        subscribeById.mock.calls[0][4].onData(
+          { content: null, id: '1' },
+          ['content'],
+          [{ message: 'Unavailable', path: ['content'] }],
+        );
+      });
+      expect(host.textContent).toBe('Unavailable');
+      await act(async () => {
+        client.write('Comment', { content: 'Back', id: '1' }, new Set(['content']));
+      });
+      expect(host.textContent).toBe('Back');
+    } finally {
+      stop();
+      await act(async () => root.unmount());
+    }
+  },
+);

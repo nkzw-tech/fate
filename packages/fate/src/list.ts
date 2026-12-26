@@ -1,39 +1,44 @@
 import { getAbsentCursorKeys, hashArgs, isBackwardPage } from './args.ts';
 import type { FateClient } from './client.ts';
 import { getDeferredMetadata } from './defer.ts';
-import { boundaryMode, isBoundary, type FieldResult } from './error-boundary.ts';
+import { boundaryMode, isBoundary, type FieldError, type FieldResult } from './error-boundary.ts';
+import { inlineRows, isMaskedNode, type RowConnection } from './inline-rows.ts';
 import { keyPart } from './key.ts';
 import { countPageRows, getInsertedIds, initialWindowSize } from './list-page.ts';
 import type { List } from './store.ts';
-import { isViewTag } from './types.ts';
-import type { Deferred, Pagination, ConnectionMetadata, EntityId, View } from './types.ts';
+import type { Deferred, Pagination, EntityId, View } from './types.ts';
 
 export type ConnectionSelection = { items?: { node?: unknown } };
 
 export const hasRowBoundary = (selection: ConnectionSelection) => isBoundary(selection.items?.node);
 
 const rowViews = {
+  inline: new WeakMap<object, View<any, any>>(),
   null: new WeakMap<object, View<any, any>>(),
   result: new WeakMap<object, View<any, any>>(),
 };
 
-export function getNodeView(view: ConnectionSelection): View<any, any> {
-  const node = view.items?.node;
-  // Inline wrappers around the same view must not restart every row subscription.
-  if (isBoundary(node) && node.selection && typeof node.selection === 'object') {
-    const cache = rowViews[boundaryMode(node)];
-    let wrapped = cache.get(node.selection);
-    if (!wrapped) {
-      wrapped = { items: { node } } as View<any, any>;
-      cache.set(node.selection, wrapped);
-    }
-    return wrapped;
+export function getNodeView(
+  view: ConnectionSelection,
+  metadata?: RowConnection | null,
+): View<any, any> {
+  const node = metadata?.[inlineRows]?.node ?? view.items?.node;
+  const boundary = isBoundary(node) ? node : undefined;
+  const selection = boundary ? boundary.selection : node;
+  if (!selection || typeof selection !== 'object') {
+    return (view.items && 'args' in view ? { items: view.items } : view) as View<any, any>;
   }
-  if (node && typeof node === 'object' && Object.keys(node).some(isViewTag)) {
-    return node as View<any, any>;
+  if (!boundary && isMaskedNode(selection)) {
+    return selection as View<any, any>;
   }
   // Keep inline selections wrapped, but let the page supply its cursor.
-  return (view.items && 'args' in view ? { items: view.items } : view) as View<any, any>;
+  const cache = rowViews[boundary ? boundaryMode(boundary) : 'inline'];
+  let wrapped = cache.get(selection);
+  if (!wrapped) {
+    wrapped = { items: { node } } as View<any, any>;
+    cache.set(selection, wrapped);
+  }
+  return wrapped;
 }
 
 export type ConnectionValue = { items?: ReadonlyArray<unknown>; pagination?: Pagination };
@@ -63,7 +68,13 @@ export const connectionValue = (input: ConnectionInput) =>
 export const connectionItems = (
   input: ConnectionInput,
   items: ReadonlyArray<unknown> | undefined,
-) => (input && 'ok' in input ? (input.ok ? { ok: true, value: items } : input) : items);
+  errors?: ReadonlyArray<FieldError>,
+) => {
+  if (errors) {
+    return input && 'ok' in input ? { errors, ok: false } : undefined;
+  }
+  return input && 'ok' in input ? (input.ok ? { ok: true, value: items } : input) : items;
+};
 
 export type ListEntry = Readonly<{ cursor?: string; id: EntityId }>;
 
@@ -264,14 +275,23 @@ export const extendListWindow = (
   };
 };
 
-export const getConnectionReaderKey = (metadata: ConnectionMetadata | undefined | null) =>
-  metadata
-    ? `${metadata.boundary ?? ''}|${metadata.key}|${metadata.windowKey ?? getListWindowKey(metadata.args)}`
+export const getConnectionReaderKey = (metadata: RowConnection | undefined | null) => {
+  if (!metadata) {
+    return '';
+  }
+  const context = metadata[inlineRows];
+  const mode = context
+    ? (context.cacheOnly ? 'cache:' : '') + (context.partial ? 'partial:' : '')
     : '';
+  const window = metadata.windowKey ?? getListWindowKey(metadata.args);
+  return `${mode}${metadata.boundary ?? ''}|${metadata.key}|${window}`;
+};
 
 type ConnectionReader = {
   canLoad: (pagination: Pagination | undefined, direction: 'forward' | 'backward') => boolean;
-  getSnapshot: () => (List & { rows?: ReadonlyArray<unknown> }) | undefined;
+  getSnapshot: () =>
+    | (List & { rowErrors?: ReadonlyArray<FieldError>; rows?: ReadonlyArray<unknown> })
+    | undefined;
   load: (view: View<any, any>, direction: 'forward' | 'backward') => Promise<void>;
   subscribe: (listener: () => void) => () => void;
 };
@@ -283,27 +303,34 @@ const clearedList: List = { ids: [], pagination: { hasNext: false, hasPrevious: 
 /** @internal */
 export function createConnectionReader(
   client: FateClient<any, any>,
-  metadata: ConnectionMetadata,
-  rowView?: View<any, any>,
+  metadata: RowConnection,
+  nodeView?: View<any, any>,
 ): ConnectionReader {
+  const rowView =
+    metadata[inlineRows]?.view ??
+    (nodeView && hasRowBoundary(nodeView as ConnectionSelection) ? nodeView : undefined);
   const pending = new Map<'forward' | 'backward', Promise<void>>();
-  let previous: List | undefined;
-  let projection: ReturnType<typeof client.readBoundedRows> | undefined;
-  const getSnapshot = () => {
+  let projection: ReturnType<typeof client.readConnectionRows> | undefined;
+  const read = () => {
     const list =
       getListWindow(client.store.getListState(metadata.key), metadata.args, metadata.windowKey) ??
       (client.isNullConnection(metadata) ? clearedList : undefined);
     if (!rowView) {
       return list;
     }
-    if (previous !== list) {
-      previous = list;
+    if (!list) {
       projection = undefined;
-    }
-    if (list && !projection?.isCurrent()) {
-      projection = client.readBoundedRows(list, rowView, metadata.type, projection);
+    } else if (list !== projection?.list || !projection.isCurrent()) {
+      projection = client.readConnectionRows(list, metadata, rowView, projection);
     }
     return projection?.snapshot;
+  };
+  const getSnapshot = () => {
+    const snapshot = read();
+    if (snapshot instanceof Error) {
+      throw snapshot;
+    }
+    return snapshot;
   };
   const canLoad: ConnectionReader['canLoad'] = (pagination, direction) => {
     const forward = direction === 'forward';
@@ -355,9 +382,9 @@ export function createConnectionReader(
       if (!rowView) {
         return client.store.subscribeList(metadata.key, listener);
       }
-      let current = getSnapshot();
+      let current = read();
       const fields = client.store.observeFields(() => {
-        const next = getSnapshot();
+        const next = read();
         // A link can change the fields we observe without changing the row result.
         fields.update(projection?.coverage ?? []);
         if (current !== next) {

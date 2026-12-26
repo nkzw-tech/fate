@@ -153,6 +153,44 @@ describe('relationships and lists', () => {
     return <Panel post={result.post} />;
   }
 
+  test('inline rows hydrate from the server snapshot before reading newer fields', async () => {
+    const comments = { items: { node: { id: true, text: true } } } as const;
+    const Inline = view<Post>()({ comments });
+    const query = { post: { id: 'post', view: Inline } };
+    const server = createClient({ roots, types });
+    server.write(
+      'Post',
+      { comments: [{ id: 'comment', text: 'Server' }], id: 'post' },
+      new Set(['comments.id', 'comments.text', 'id']),
+    );
+    await server.request(query);
+    const snapshot = server.dehydrate();
+    const fetchById = vi.fn(async () => []);
+    const browser = createClient({ roots, transport: { fetchById }, types });
+    browser.hydrate(snapshot);
+    browser.write('Comment', { id: 'comment', text: 'Current' }, new Set(['text']));
+
+    function List() {
+      const { post } = useRequest(query);
+      const data = useView(Inline, post);
+      const [items] = useListView(comments, data.comments);
+      return <p>{items[0].node.text}</p>;
+    }
+
+    const { container, expectServerNodes, serverText } = await renderHydrated(
+      <FateClient client={server}>
+        <List />
+      </FateClient>,
+      <FateClient client={browser} hydrationState={snapshot}>
+        <List />
+      </FateClient>,
+    );
+    expect(serverText).toEqual(['Server']);
+    expectServerNodes();
+    expect(container.textContent).toBe('Current');
+    expect(fetchById).not.toHaveBeenCalled();
+  });
+
   test.each([
     ...diskCases(['empty', 'records', 'lists', 'both']).map((item) => ({
       ...item,

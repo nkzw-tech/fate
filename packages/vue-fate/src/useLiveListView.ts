@@ -15,7 +15,7 @@ export function useLiveListView<C extends ListInput>(
   const { resolvedConnection, resource: listResource } = useListViewResource(selection, connection);
   const metadata = computed(() => getConnectionMetadata(resolvedConnection.value));
   const disposeResource = listResource.dispose;
-  const nodeView = getNodeView(selection);
+  const nodeView = computed(() => getNodeView(selection, metadata.value));
   let liveUnsubscribe: (() => void) | undefined;
   let disposed = false;
 
@@ -27,6 +27,7 @@ export function useLiveListView<C extends ListInput>(
     stop = watch(
       [
         clientSource,
+        nodeView,
         () => metadata.value?.key,
         () => metadata.value?.windowKey,
         () => metadata.value?.live?.append,
@@ -37,7 +38,7 @@ export function useLiveListView<C extends ListInput>(
         liveUnsubscribe = undefined;
         if (metadata.value) {
           try {
-            liveUnsubscribe = client.subscribeLiveListView(nodeView, metadata.value);
+            liveUnsubscribe = client.subscribeLiveListView(nodeView.value, metadata.value);
           } catch (error) {
             listResource.error.value = error;
             listResource.pending.value = false;
