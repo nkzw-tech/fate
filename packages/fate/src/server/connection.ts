@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { FateRequestError } from '../protocol.ts';
 import { isRecord } from '../record.ts';
 import type { Pagination } from '../types.ts';
+import { rowFailures } from './partial-row.ts';
 
 export type ConnectionInput = z.infer<typeof connectionInput>;
 
@@ -98,6 +99,7 @@ type MapFn<TContext, TItem, TNode, TInput extends ConnectionInput> = (options: {
 
 export const isConnectionResult = <TNode>(value: unknown): value is ConnectionResult<TNode> =>
   isRecord(value) &&
+  !rowFailures(value) &&
   Array.isArray(value.items) &&
   isRecord(value.pagination) &&
   typeof value.pagination.hasNext === 'boolean' &&

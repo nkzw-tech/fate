@@ -3746,6 +3746,30 @@ Even a request for just `author.id` goes through the handler. Adding the referen
 
 A [memo](#data-view-resolvers) can follow several references. To show the author's team name, select `{ author: { team: { name: true } } }`. Select `id` if you only need the ID. You can't mix references with embedded relationships or lists along the same path in a memo.
 
+#### Returning a row with a failed field
+
+Suppose the post API returns the title but couldn't look up the author's ID. With [field errors](/docs/guide/views.md#handling-field-errors) enabled on the native server, return a `partialRow` from your source. The post can still render and the boundary on `author` can show a fallback.
+
+```ts
+import { FateFieldError, partialRow } from '@nkzw/fate/server';
+
+registry.set(posts, {
+  byIds: async ({ ctx, ids }) =>
+    (await ctx.api.posts(ids)).map(({ id, title, authorId, authorLookupFailed }) =>
+      authorLookupFailed
+        ? partialRow(
+            { id, title },
+            { authorId: new FateFieldError('UNAVAILABLE', 'Author unavailable') },
+          )
+        : { id, title, authorId },
+    ),
+});
+```
+
+Put successful fields and the row's `id` in the first argument. Use the second for failed source fields. Here, fate skips the lookup for that row and reports the error at `author`. A post with no author still returns `authorId: null`. You can also return a partial row inside an embedded list.
+
+Use `partialRow` whenever a loader reports a failure. Putting an error object directly in the data can give a resolver the wrong value. Reading a failed field on a partial row throws. A dependent resolver or memo gets a generic field error, so a hidden input's message stays private. A failed authorization input aborts the read. Use [declared authorization inputs](#authorizing-a-field) so unrelated failures can stay local to their fields.
+
 #### Batching reads by ID
 
 If two components request different users with the same `UserView`, the native client can send both requests together. Prisma and Drizzle can then look up both IDs in one query. This works when the source, selection and arguments match and the request contains no mutations. Each operation still checks field permissions and gets the rows in the order it requested. Drizzle splits large SQLite queries to stay within D1's [parameter limit](https://developers.cloudflare.com/d1/platform/limits/).
@@ -4541,7 +4565,7 @@ For custom sources, read `plan.root.selectedFields` and the corresponding select
 
 ##### Migrating existing checks
 
-The callback form `authorize: (row, ctx) => …` is deprecated and still receives the existing source record, which can vary with the selection and include earlier field results. Upgrading alone leaves those checks unchanged. Development builds warn when a view declares a legacy callback.
+The callback form `authorize: (row, ctx) => …` is deprecated and still receives the existing source record, which can vary with the selection and include earlier field results. Because the callback can read any field, fate checks the whole row, including nested records, for failures before calling it. An incomplete row aborts the operation. Declaring the inputs avoids this scan. Development builds warn when a view declares a legacy callback.
 
 Review each server `memo` and `resolver` with a callback. Move the function into `authorize.check` and list every stored column it reads except `id` in `authorize.select`. For a check that only needs the ID, use the email example above. If the decision needs related data, load the permissions in your server context.
 

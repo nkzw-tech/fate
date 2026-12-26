@@ -16,6 +16,7 @@ import { FateFieldError } from './field-error.ts';
 import { readGraph, projectGraphRow, graphSelection } from './graph-read.ts';
 import { getBinding } from './graph.ts';
 import { appendOwners, sourceForView } from './owner-lists.ts';
+import { rowFailures } from './partial-row.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, readReferences, type ReferenceScope } from './reference-reads.ts';
 import { aliasBudget } from './selection-limits.ts';
@@ -130,6 +131,9 @@ export async function resolveReferences<Context>(
       const next: Array<AnyRecord> = [];
       let pending: Array<unknown> | undefined;
       for (const owner of owners) {
+        if (rowFailures(owner)?.[part]) {
+          continue;
+        }
         const raw = owner[part];
         let value = raw;
         if (node.window && Array.isArray(raw) && raw.length) {
@@ -166,6 +170,15 @@ export async function resolveReferences<Context>(
       ? (previous.prior?.visible ?? previous)
       : parentProjection?.prior?.children?.get(path);
     for (const owner of owners) {
+      const error = rowFailures(owner)?.[field.from ?? selection.name];
+      if (error) {
+        if (!input.fieldFailure) {
+          throw error;
+        }
+        const failure = input.fieldFailure(error, path);
+        links.set(owner, { record: failure, value: failure });
+        continue;
+      }
       const id = referenceId(owner, selection);
       if (id === undefined) {
         links.set(owner, null);

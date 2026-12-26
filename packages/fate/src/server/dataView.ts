@@ -35,6 +35,7 @@ import {
 } from './connection.ts';
 import { fieldBatches, type FieldBatch, type MemoInput } from './fieldBatches.ts';
 import { isGraphTarget } from './graph.ts';
+import { assertCompleteRow, copySource, rowFailures } from './partial-row.ts';
 import { toPrismaSelect, type CountGroups } from './prismaSelect.ts';
 import { getScopedArgs, fieldArgs } from './queryArgs.ts';
 import type { CursorProjection, ReferenceSelection, ReferenceValues } from './references.ts';
@@ -98,7 +99,7 @@ const readPath = (
   resolved = false,
   index = 0,
 ): unknown => {
-  if (resolved && typeof value === 'symbol') {
+  if ((resolved && typeof value === 'symbol') || value instanceof Error) {
     throw new Error('fate: A memo dependency failed.');
   }
   const name = segments[index];
@@ -131,7 +132,7 @@ function projectMemo(value: unknown, fields: Record<string, FieldSelection>): Me
   for (const name in fields) {
     const { children, path } = fields[name];
     const child = value[path];
-    if (typeof child === 'symbol') {
+    if (typeof child === 'symbol' || child instanceof Error) {
       throw new Error('fate: A memo dependency failed.');
     }
     setRecordValue(result, name, children ? projectMemo(child, children) : child);
@@ -216,6 +217,7 @@ export function createProjection(
   selectedPaths: ReadonlySet<string>,
   maskReferences = false,
   prefix = '',
+  fieldFailure?: FieldFailureHandler,
 ): Project {
   const fields: Array<{ field: string; project?: Project }> = [];
   for (const field of Object.keys(view.fields)) {
@@ -248,7 +250,8 @@ export function createProjection(
         : undefined;
     fields.push({
       field,
-      project: child && createProjection(child, selectedPaths, maskReferences, path + '.'),
+      project:
+        child && createProjection(child, selectedPaths, maskReferences, path + '.', fieldFailure),
     });
   }
 
@@ -260,12 +263,18 @@ export function createProjection(
     if (Object.hasOwn(item, optimisticSnapshotKey)) {
       filtered[optimisticSnapshotKey] = item[optimisticSnapshotKey];
     }
+    const errors = rowFailures(item);
     for (const { field, project } of fields) {
-      if (!(field in item)) {
+      const value = errors?.[field] ?? item[field];
+      if (value === undefined && !(field in item)) {
         continue;
       }
-      const value = item[field];
-      if (!project) {
+      if (value instanceof Error) {
+        if (!fieldFailure || field === 'id' || value instanceof FateRequestError) {
+          throw value;
+        }
+        filtered[field] = fieldFailure(value, prefix + field);
+      } else if (!project) {
         filtered[field] = value;
       } else if (maskReferences) {
         filtered[field] = project(value);
@@ -700,13 +709,16 @@ function planPolicies<Context>(node: SelectedViewNode<Context>) {
 }
 
 function callbackSource<Context>(item: AnyRecord, node: SelectedViewNode<Context>): AnyRecord {
-  const source = { ...item };
+  const source = copySource(item);
   for (const key of node.policyOnly!) {
     delete source[key];
   }
   for (const [name, child] of node.relations) {
+    if (!child.policyOnly || rowFailures(item)?.[name]) {
+      continue;
+    }
     const value = item[name];
-    if (!child.policyOnly || value == null) {
+    if (value == null) {
       continue;
     }
     const mask = (record: unknown) => (isRecord(record) ? callbackSource(record, child) : record);
@@ -737,29 +749,45 @@ const policyInput = (item: AnyRecord, keys: ReadonlyArray<string>, type: string,
 
 // A nullable relation can be absent, but a source must supply every requested
 // key before the resolver or its access check sees the record.
-const checkResolverInputs = (item: unknown, select: AnyRecord, type: string, field: string) => {
+const checkResolverInputs = (
+  item: unknown,
+  select: AnyRecord,
+  type: string,
+  field: string,
+): boolean => {
+  let valid = true;
   if (Array.isArray(item)) {
     for (const row of item) {
-      checkResolverInputs(row, select, type, field);
+      if (!checkResolverInputs(row, select, type, field)) {
+        valid = false;
+      }
     }
-    return;
+    return valid;
   }
   for (const key in select) {
     const requirement = select[key];
     if (!requirement) {
       continue;
     }
-    const value = isRecord(item) && Object.hasOwn(item, key) ? item[key] : undefined;
+    const value =
+      isRecord(item) && Object.hasOwn(item, key)
+        ? (rowFailures(item)?.[key] ?? item[key])
+        : undefined;
+    if (value instanceof Error) {
+      valid = false;
+      continue;
+    }
     if (value === undefined) {
       throw new Error(`fate: Resolver '${type}.${field}' requires source field '${key}'.`);
     }
     if (value !== null && isRecord(requirement)) {
       const nested = requirement.select ?? requirement.include;
-      if (isRecord(nested)) {
-        checkResolverInputs(value, nested, type, field);
+      if (isRecord(nested) && !checkResolverInputs(value, nested, type, field)) {
+        valid = false;
       }
     }
   }
+  return valid;
 };
 
 // Cursor inputs are captured before planPolicies adds policy-only columns.
@@ -799,14 +827,19 @@ const resolveNode = async <Item extends AnyRecord, Context>(
 
   // Only stored fields can enter the resolved record directly. In particular,
   // fetching a memo's own column never makes that column a field result.
+  const errors = rowFailures(item);
   const result: AnyRecord = options.prepared ? { ...options.prepared } : {};
   if (Object.hasOwn(item, optimisticSnapshotKey)) {
     result[optimisticSnapshotKey] = item[optimisticSnapshotKey];
   }
   for (const key of cursor?.storedColumns ??
     (node.storedColumns ??= storedColumns(node, node.policyOnly))) {
-    if (key in item && (!options.prepared || !Object.hasOwn(options.prepared, key))) {
-      result[key] = item[key];
+    if (options.prepared && Object.hasOwn(options.prepared, key)) {
+      continue;
+    }
+    const value = errors?.[key] ?? item[key];
+    if (value !== undefined || key in item) {
+      result[key] = value;
     }
   }
 
@@ -814,7 +847,11 @@ const resolveNode = async <Item extends AnyRecord, Context>(
     if (!(field in item) || (cursor && !cursor.relations.has(field))) {
       continue;
     }
-    const raw = item[field];
+    const raw = errors?.[field] ?? item[field];
+    if (raw instanceof Error) {
+      result[field] = raw;
+      continue;
+    }
     const list = relationNode.view.kind === 'list';
     const window = relationNode.window;
     const resolveFields = needsResolution(relationNode);
@@ -898,6 +935,7 @@ const resolveNode = async <Item extends AnyRecord, Context>(
     const batches = cursor?.batches ?? (node.batches ??= fieldBatches(node));
     // Callbacks in later batches have always seen earlier sibling results on
     // their source record. Keep that input separate from the returned fields.
+    let checkedLegacy = false;
     let source: AnyRecord = node.policyOnly ? callbackSource(item, node) : item;
     const resolveField = async ([field, definition, inputs]: FieldBatch<Context>[number]) => {
       if (
@@ -910,11 +948,16 @@ const resolveNode = async <Item extends AnyRecord, Context>(
         return { field, value: prepared[field] };
       }
       const args = node.fieldArgs?.[field];
-      if (definition.kind === 'resolver' && isRecord(definition.select)) {
+      const valid =
+        definition.kind !== 'resolver' ||
+        !isRecord(definition.select) ||
         checkResolverInputs(item, definition.select, node.view.typeName, field);
-      }
       if (definition.authorize) {
         const keys = definition[policyKeys];
+        if (!keys && !checkedLegacy) {
+          assertCompleteRow(item);
+          checkedLegacy = true;
+        }
         const input = keys ? policyInput(item, keys, node.view.typeName, field) : source;
         const allowed = await definition.authorize(input, context, args);
         if (keys ? allowed !== true : !allowed) {
@@ -922,6 +965,9 @@ const resolveNode = async <Item extends AnyRecord, Context>(
         }
       }
       try {
+        if (!valid) {
+          throw new Error('fate: A resolver dependency failed.');
+        }
         const value =
           definition.kind === 'resolver'
             ? await definition.resolve(source, context, args)
@@ -955,7 +1001,10 @@ const resolveNode = async <Item extends AnyRecord, Context>(
           result[entry.field] = entry.value;
           if (hasDependents) {
             if (source === item) {
-              source = { ...item };
+              source = copySource(item);
+            }
+            if (errors?.[entry.field]) {
+              delete source[entry.field];
             }
             source[entry.field] = entry.value;
           }
@@ -1100,7 +1149,13 @@ export function createViewPlan<Item extends AnyRecord, Context = unknown>({
       prepared: projection?.prior?.targets.get(String(item.id))?.prepared,
       prior,
     });
-    const record = (project ??= createProjection(root.view, selectedPaths))(result);
+    const record = (project ??= createProjection(
+      root.view,
+      selectedPaths,
+      false,
+      '',
+      fieldFailure,
+    ))(result);
     if (projection) {
       const target = projection.targets.get(String(item.id))!;
       // A source may return more columns than requested. Only reuse resolved

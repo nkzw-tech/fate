@@ -45,8 +45,12 @@ function schedule(group: Group, fetch: FetchRows): Batch {
     try {
       const rows = new Map<string, AnyRecord>();
       for (const row of await fetch(ids)) {
-        if (typeof row.id === 'string' || typeof row.id === 'number') {
-          rows.set(String(row.id), row);
+        const { id } = row;
+        if (id instanceof Error) {
+          throw id;
+        }
+        if (typeof id === 'string' || typeof id === 'number') {
+          rows.set(String(id), row);
         }
       }
       return rows;
