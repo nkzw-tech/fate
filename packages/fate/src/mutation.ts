@@ -779,15 +779,13 @@ export function prepareMutation(
               resultEntityId === undefined || resultEntityId === inputEntityId
                 ? receiptRevision
                 : undefined;
-            if (deleted && snapshot && resultEntityId === optimisticEntityId) {
-              // Only comparable revisions can prove that the result is newer than
-              // the deletion. Normalization will compare them before writing.
-              const floor =
-                client.store.deletionRevision(resultEntityId) ??
-                client.store.incarnationFloor(resultEntityId);
-              if (floor === undefined || !readOptimisticSnapshot(snapshot)) {
-                snapshot = undefined;
-              }
+            if (
+              deleted &&
+              snapshot &&
+              resultEntityId === optimisticEntityId &&
+              (!client.hasVersionedDeletion(resultEntityId) || !readOptimisticSnapshot(snapshot))
+            ) {
+              snapshot = undefined;
             }
             if (snapshot && !local) {
               client.writeMutationResult(

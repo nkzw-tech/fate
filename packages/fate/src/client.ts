@@ -2951,6 +2951,15 @@ export class FateClient<
     this.deleteRecords(new Set([toEntityId(type, id)]), revision);
   }
 
+  /** @internal Only a versioned deletion can be compared to a pending mutation receipt.
+   * A by-ID miss has no revision, even if an earlier incarnation was deleted. */
+  hasVersionedDeletion(id: EntityId) {
+    return (
+      !this.missingIds?.has(id) &&
+      (this.store.deletionRevision(id) ?? this.store.incarnationFloor(id)) !== undefined
+    );
+  }
+
   /** @internal Tell a mutation settlement whether a versioned deletion was accepted. */
   commitVersionedMutationDeletion(type: string, id: string | number, revision: number) {
     const entityId = toEntityId(type, id);
@@ -2976,7 +2985,10 @@ export class FateClient<
     return snapshot === undefined || snapshot.revision > floor;
   }
 
-  private deleteRecords(ids: ReadonlySet<EntityId>, revision?: number) {
+  private deleteRecords(ids: Iterable<EntityId>, revision?: number | 'missing') {
+    // An omitted ID isn't a deletion event. A later read may see the same
+    // revision again, and newer list responses must be able to include it.
+    const missing = revision === 'missing';
     const versionedDeletion = isSnapshotRevision(revision) ? revision : undefined;
     this.hasOptimisticSnapshots ||= versionedDeletion !== undefined;
     return this.store.update(() => {
@@ -2984,10 +2996,12 @@ export class FateClient<
       for (const entityId of ids) {
         const previousDeletion = this.store.deletionRevision(entityId);
         const current =
-          !this.hasOptimisticSnapshots || this.store.isRecordingOptimistic
+          missing || !this.hasOptimisticSnapshots || this.store.isRecordingOptimistic
             ? undefined
             : latestOptimisticRevision(this.store.read(entityId));
-        const next = versionedDeletion ?? current;
+        const next = missing
+          ? this.store.incarnationFloor(entityId)
+          : (versionedDeletion ?? current);
         if (
           (previousDeletion !== undefined && (next === undefined || next <= previousDeletion)) ||
           (current !== undefined && next !== undefined && next < current)
@@ -3004,7 +3018,7 @@ export class FateClient<
         this.store.deleteRecord(entityId, next);
         deleted.add(entityId);
       }
-      if (this.order.networkPending && !this.store.isRecordingOptimistic) {
+      if (!missing && this.order.networkPending && !this.store.isRecordingOptimistic) {
         for (const id of deleted) {
           for (const key of this.store.getListKeysForEntity(id)) {
             this.recordListEdit(key, id, 'delete');
@@ -6624,7 +6638,7 @@ export class FateClient<
               group.ids,
               group.fields,
               group.plan,
-              null,
+              'root',
               signal,
               group.plan.args.size ? batch : undefined,
               fetchAll,
@@ -7131,7 +7145,7 @@ export class FateClient<
                     [id],
                     childPlan.paths,
                     childPlan,
-                    null,
+                    'fields',
                     signal,
                     undefined,
                     true,
@@ -7170,7 +7184,7 @@ export class FateClient<
         return;
       }
     }
-    await this.fetchByIdAndNormalize(type, [id], select, plan, null, signal);
+    await this.fetchByIdAndNormalize(type, [id], select, plan, 'fields', signal);
   }
 
   private async fetchByIdAndNormalize(
@@ -7178,7 +7192,7 @@ export class FateClient<
     ids: Array<string | number>,
     select: ReadonlySet<string>,
     plan?: SelectionPlan,
-    prefix: string | null = null,
+    purpose: 'fields' | 'root' = 'fields',
     signal?: AbortSignal,
     batch?: { generation: number; normalization: NormalizationContext },
     fetchAll = false,
@@ -7217,7 +7231,7 @@ export class FateClient<
                 record as AnyRecord,
                 select,
                 plan,
-                prefix,
+                null,
                 undefined,
                 normalization,
               ),
@@ -7227,19 +7241,47 @@ export class FateClient<
         await this.loadClientEdges(entityIds, select, plan, sharedSignal, fetchAll);
         if (entityIds.length < ids.length) {
           throwIfAborted(sharedSignal);
-          // Check the normalized base only for short responses. An optimistic
-          // deletion must not turn a partially loaded record into a miss.
+          const received = new Set(entityIds);
+          let omitted: Map<EntityId, string | number> | undefined;
           for (const raw of ids) {
             const id = toEntityId(type, raw);
-            if (!this.store.confirmedRecord(id) && this.order.acceptRecord(id, generation)) {
+            if (received.has(id)) {
+              continue;
+            }
+            // An explicit root lookup answers whether the record exists. A
+            // missing-field read may leave a partially loaded record intact.
+            const record = this.store.confirmedRecord(id);
+            if (
+              record &&
+              (purpose !== 'root' ||
+                this.getTypeConfig(type).getId(record) !== raw ||
+                !this.order.allowsFields(id, generation))
+            ) {
+              continue;
+            }
+            if (!this.order.acceptRecord(id, generation)) {
+              continue;
+            }
+            if (record) {
+              (omitted ??= new Map()).set(id, raw);
+            } else {
               this.markMissingById(id, raw);
+            }
+          }
+          if (omitted) {
+            // Deleting records clears prior misses and removes references in one pass.
+            const deleted = this.withResponseWrite(generation, () =>
+              this.deleteRecords(omitted.keys(), 'missing'),
+            );
+            for (const id of deleted) {
+              this.markMissingById(id, omitted.get(id)!);
             }
           }
           this.requestRevision++;
         }
       });
     };
-    const read = plan && !prefix ? this.getScalarRead(type, ids, select, plan) : undefined;
+    const read = plan ? this.getScalarRead(type, ids, select, plan) : undefined;
     if (!plan || !read) {
       return fetch(signal);
     }
@@ -7338,7 +7380,7 @@ export class FateClient<
         [localRoot.id],
         item.plan.paths,
         item.plan,
-        null,
+        'root',
         signal,
         undefined,
         fetchAll,
@@ -7828,7 +7870,7 @@ export class FateClient<
       });
     const generation = this.order.local();
     if (
-      deletion === undefined &&
+      (deletion === undefined || this.missingIds?.has(entityId)) &&
       !this.store.isRecordingOptimistic &&
       !this.order.allowsRecord(entityId, generation)
     ) {

@@ -713,6 +713,20 @@ test('a versioned deletion survives reload before the queued mutation receives i
   }
 });
 
+test('a by-ID miss after recreation supersedes a pending optimistic edit', async () => {
+  const response = Promise.withResolvers<Post>();
+  const client = makeClient({ fetchById: async () => [], mutate: () => response.promise });
+  client.deleteRecord('Post', id, 3);
+  client.write('Post', snapshot(4, 5), new Set(['id', 'likes', 'pinned']));
+  const pending = client.mutations.edit({ input: { by: 1, id }, optimistic: true });
+  expect(client.store.read('Post:1')?.likes).toBe(5);
+  await client.request(request, { mode: 'network-only' });
+  expect(client.store.read('Post:1')).toBeUndefined();
+  response.resolve(snapshot(5, 6));
+  await pending;
+  expect(client.store.read('Post:1')).toBeUndefined();
+});
+
 test('a recreated entity rejects omitted fields from its deleted incarnation', () => {
   const transport = { fetchById: async () => [] };
   const client = makeClient(transport);
