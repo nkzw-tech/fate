@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vite-plus/test';
+import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import { defer } from '../defer.ts';
 import { mutation, valueMutation } from '../mutation.ts';
@@ -11,7 +11,7 @@ import { memoryStorage } from './persistenceStorage.ts';
 
 type Post = { __typename: 'Post'; archived: boolean; id: string; title: string };
 type Folder = { __typename: 'Folder'; id: string; posts: Array<Post> };
-const PostView = view<Post>()({ archived: true, title: true });
+const PostView = view<Post>()({ archived: true, id: true, title: true });
 const FolderView = view<Folder>()({ posts: PostView });
 const DeferredFolderView = view<Folder>()({ posts: defer({ items: { node: PostView } }) });
 const roots = { folder: clientRoot('Folder'), posts: clientRoot('Post') };
@@ -55,9 +55,11 @@ test('an action can remove several memberships and insert into another list atom
   const response = Promise.withResolvers<unknown>();
   mutate.mockReturnValueOnce(response.promise);
   const node = posts[0];
+  const { data } = await client.readView(PostView, node);
+  expectTypeOf(data.id).toEqualTypeOf<string>();
   const first = { from: posts, node };
   const pending = client.actions.archive(null, {
-    input: { id: '1' },
+    input: { id: data.id },
     insert: { into: archived, position: 'before' },
     optimistic: { archived: true },
     remove: [first, { from: other, node }, { from: posts, node: posts[1] }, first],

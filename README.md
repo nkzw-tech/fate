@@ -1908,22 +1908,27 @@ Earlier versions appended mutation results automatically. Add an `insert` option
 
 ### Removing Items from Lists
 
-Let's say we want to move a post from the inbox to an archive. Pass the inbox list as `remove.from` and the post's view ref as `remove.node`. Use `insert` in the same call to add the post to the archive.
+Let's move a post from the inbox to an archive. Our mutation expects a string ID. On a `ViewRef<'Post'>`, `postRef.id` has the type `string | number`. Since [`PostView`](/docs/guide/views.md#defining-views) selects `id: true`, `useView` gives us the string ID declared by `Post`.
+
+In `PostCard`, pass `post.id` to the mutation and keep the original ref for `remove.node`. If you're using [`useListView`](/docs/guide/list-views.md#pagination-with-uselistview), pass each item's `node` to `PostCard` as the ref.
 
 ```tsx
-await fate.mutations.post.archive({
-  input: { id: postRef.id },
-  optimistic: { archived: true },
-  remove: { from: inbox, node: postRef },
-  insert: { into: archivedPosts, position: 'before' },
-});
+const post = useView(PostView, postRef);
+
+const archivePost = () =>
+  fate.mutations.post.archive({
+    input: { id: post.id },
+    optimistic: { archived: true },
+    remove: { from: inbox, node: postRef },
+    insert: { into: archivedPosts, position: 'before' },
+  });
 ```
 
-The post disappears from the inbox immediately. If the mutation fails, fate rolls back both list changes. The post itself stays in the cache. Pass an array of removal objects to remove more than one item or update several lists.
+The post disappears from the inbox immediately and `insert` puts it at the top of the archive. If the mutation fails, fate rolls back both list changes. The post itself stays in the cache. Pass an array of removal objects to remove more than one item or update several lists.
 
 ```tsx
 await fate.mutations.post.archive({
-  input: { id: postRef.id },
+  input: { id: post.id },
   remove: [
     { from: inbox, node: postRef },
     { from: starredPosts, node: postRef },
@@ -1941,7 +1946,7 @@ Archiving a post might bring the next post into the first page of the inbox. Pas
 
 ```tsx
 await fate.mutations.post.archive({
-  input: { id: postRef.id },
+  input: { id: post.id },
   invalidate: [inbox],
 });
 ```
@@ -1956,7 +1961,7 @@ Let's add a comment to a post. If the mutation doesn't return the post's updated
 
 ```tsx
 await fate.mutations.comment.add({
-  input: { content, postId: postRef.id },
+  input: { content, postId: post.id },
   invalidate: [postRef],
 });
 ```
