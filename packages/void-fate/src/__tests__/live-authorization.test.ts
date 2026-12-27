@@ -124,6 +124,70 @@ test('installing the Void guard without a policy fails closed', async () => {
   expect(registered).toEqual([]);
 });
 
+type Viewer = { viewer: string | null };
+
+// Answers a subscription to Alice's record, where `failing` can't reach its service.
+const answerSubscription = async (viewer: string, failing?: 'context' | 'policy' | 'source') => {
+  const callService = (part: typeof failing) => {
+    if (part === failing) {
+      throw new Error('private detail');
+    }
+  };
+  const source = { id: 'id', view: user } as const;
+  const server = createFateServer({
+    context: ({ request }: { request: Request }): Viewer => {
+      callService('context');
+      return { viewer: request.headers.get('viewer') };
+    },
+    live: {
+      authorize({ canRead }) {
+        callService('policy');
+        return canRead();
+      },
+      bus: createVoidFateLive().live,
+    },
+    roots: { users: list(user) },
+    sources: {
+      getSource: () => source,
+      registry: new Map([
+        [
+          source,
+          {
+            byIds: async ({ ctx, ids }: { ctx: Viewer; ids: Array<string | number> }) => {
+              callService('source');
+              return ids.filter((id) => id === ctx.viewer).map((id) => ({ id: String(id) }));
+            },
+          },
+        ],
+      ]),
+    },
+  });
+  const answer = createVoidFateSubscriptionHandler(server);
+  return answer({
+    connection: { id: 'test-live-connection' },
+    env: {} as Parameters<typeof answer>[0]['env'],
+    owner: null,
+    request: new Request('https://example.com/fate-live', { headers: { viewer }, method: 'POST' }),
+    subscription: { id: '0' },
+    topic: liveEntityTopic('User', 'alice'),
+    user: null,
+  });
+};
+
+test('the Void guard answers 403 only when the reader has no access', async () => {
+  expect(await answerSubscription('alice')).toBeUndefined();
+  expect((await answerSubscription('bob'))?.status).toBe(403);
+});
+
+test.fails.each(['context', 'policy', 'source'] as const)(
+  'the Void guard answers a server error when the %s fails',
+  async (failing) => {
+    const response = await answerSubscription('alice', failing);
+    expect(await response?.text()).not.toContain('private detail');
+    expect(response?.status).toBeGreaterThanOrEqual(500);
+  },
+);
+
 test('denied readers can retry and a scoped list needs no broadcast permission', async () => {
   const { control, registered } = setup(true, 'test-retry');
   const UserView = view<{ __typename: 'User'; id: string; name: string }>()({ name: true });
