@@ -166,9 +166,6 @@ export const collectDataViewConfigs = (input: DataViewModule): Array<SourceConfi
         return;
       }
       const { orderBy, view } = getDataViewSourceConfig(value);
-      if (!configsByFields.has(view.fields)) {
-        configsByFields.set(view.fields, { view });
-      }
       if (value.kind === 'list') {
         const order = orderBy ?? [];
         const previous = listOrders.get(view.fields);
@@ -187,6 +184,11 @@ export const collectDataViewConfigs = (input: DataViewModule): Array<SourceConfi
         }
       }
 
+      // A recursive getter can return a new list around the same fields on each visit.
+      if (configsByFields.has(view.fields)) {
+        return;
+      }
+      configsByFields.set(view.fields, { view });
       for (const field of Object.values(view.fields)) {
         visit(field);
       }

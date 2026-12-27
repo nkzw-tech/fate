@@ -58,9 +58,11 @@ export const createSchema = (
     }
   > = {};
   const fateTypes = new Map<string, FateTypeConfig>();
-  const visited = new Set<AnyDataView>();
   const ownerLists = new Map<string, string | undefined>();
-  const concrete = new Map<string, Record<string, RelationDescriptor>>();
+  const concrete = new Map<
+    string,
+    { fields: Record<string, RelationDescriptor>; visited: Set<DataView<AnyRecord>['fields']> }
+  >();
 
   const ensureMixedType = (type: string, views: ListViews): ReadonlyArray<string> => {
     if (concrete.has(type)) {
@@ -89,14 +91,17 @@ export const createSchema = (
       throw conflictingType(typeName);
     }
 
-    if (visited.has(view)) {
+    let definition = concrete.get(typeName);
+    if (!definition) {
+      definition = { fields: {}, visited: new Set() };
+      concrete.set(typeName, definition);
+    }
+    // A getter can wrap the same fields in a fresh list on each visit.
+    const { fields, visited } = definition;
+    if (visited.has(view.fields)) {
       return typeName;
     }
-
-    visited.add(view);
-
-    const fields = concrete.get(typeName) ?? {};
-    concrete.set(typeName, fields);
+    visited.add(view.fields);
 
     for (const [field, child] of Object.entries(view.fields)) {
       const key = `${typeName}.${field}`;
