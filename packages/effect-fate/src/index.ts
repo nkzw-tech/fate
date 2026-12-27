@@ -1,5 +1,7 @@
-import { Data, Effect, Queue, Stream } from 'effect';
+import { Data, Effect, type Layer, Queue, type Scope, Stream, type Types } from 'effect';
 import { Atom } from 'effect/reactivity';
+import { String as StringSchema, TaggedUnion, type Top, Void } from 'effect/Schema';
+import { type ArgsInput, type ArgsOf, Service as CommandService } from 'effect/ui/Command';
 
 /** The client threw or rejected the call, for example when the network failed. */
 export class CallFailed extends Data.TaggedError('CallFailed')<{ cause: unknown }> {}
@@ -21,6 +23,79 @@ export function mutate<A>(run: () => Promise<Outcome<A>>) {
     }
     return outcome.result;
   });
+}
+
+const commandError = /* @__PURE__ */ TaggedUnion({
+  CallFailed: {},
+  Rejected: { message: StringSchema },
+});
+
+// The key identifies the service. Only a single literal requires exactly one named property.
+type CommandKey<Key extends string> =
+  Types.IsUnion<Key> extends true
+    ? never
+    : Record<never, never> extends Record<Key, never>
+      ? never
+      : Key;
+
+type CommandId<Key> = { readonly 'effect-fate/Command': Key };
+type MutationCommand<
+  Key extends string,
+  Args extends ArgsInput,
+  Success extends Top,
+  R,
+> = CommandService<CommandId<Key>, Key, ArgsOf<Args>, Success, false, typeof commandError> & {
+  readonly layer: Layer.Layer<CommandId<Key>, never, Exclude<R, Scope.Scope>>;
+};
+
+type CommandOptions<Client, Args extends ArgsInput, Result> = {
+  args: Args;
+  run: (client: Client, input: ArgsOf<Args>) => Promise<Outcome<Result>>;
+};
+
+/**
+ * Create an Effect UI command with a unique literal key. The Layer acquires its client once.
+ * Omit success to acknowledge the write without returning its data.
+ */
+export function command<const Key extends string, Client, R, const Args extends ArgsInput>(
+  key: CommandKey<Key>,
+  client: Effect.Effect<Client, never, R>,
+  options: CommandOptions<Client, Args, unknown> & { success?: undefined },
+): MutationCommand<Key, Args, Void, R>;
+export function command<
+  const Key extends string,
+  Client,
+  R,
+  const Args extends ArgsInput,
+  Success extends Top,
+>(
+  key: CommandKey<Key>,
+  client: Effect.Effect<Client, never, R>,
+  options: CommandOptions<Client, Args, NoInfer<Success['Type']>> & { success: Success },
+): MutationCommand<Key, Args, Success, R>;
+export function command<const Key extends string, Client, R, const Args extends ArgsInput>(
+  key: Key,
+  client: Effect.Effect<Client, never, R>,
+  { args, run, success }: CommandOptions<Client, Args, unknown> & { success?: Top },
+) {
+  const service = CommandService<CommandId<Key>>()(key, {
+    args,
+    error: commandError,
+    success: success ?? Void,
+  });
+  const layer = service.toLayer(
+    Effect.map(client, (value) => (input) => {
+      const result = mutate(() => run(value, input)).pipe(
+        Effect.mapError((error): typeof commandError.Type =>
+          error._tag === 'Rejected'
+            ? { _tag: 'Rejected', message: error.error.message }
+            : { _tag: 'CallFailed' },
+        ),
+      );
+      return success ? result : Effect.asVoid(result);
+    }),
+  );
+  return Object.assign(service, { layer });
 }
 
 type Observer<T> = Readonly<{
