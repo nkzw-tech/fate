@@ -6,7 +6,7 @@ import { Link } from '@void/react';
 import { Suspense, type PropsWithChildren } from 'react';
 import { ErrorBoundary } from 'react-error-boundary';
 import { FateClient } from 'react-fate';
-import { getTaskClient } from '../src/state.ts';
+import { getTaskClient } from '../src/lib/taskClient.ts';
 
 export default function Layout({ children }: PropsWithChildren) {
   return (

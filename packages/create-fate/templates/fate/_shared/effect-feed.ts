@@ -2,23 +2,28 @@
 import { view, type ViewRef } from '@nkzw/fate';
 import { createFateClient } from '@nkzw/fate/client';
 /* __TRPC_IMPORT__ */
-import { Effect, Schema } from 'effect';
-import { mutate, toAtom } from 'effect-fate';
+import { Schema } from 'effect';
+import { command, toAtom } from 'effect-fate';
 import { Atom } from 'effect/reactivity';
 import { Command, UiAtom, UiSchema } from 'effect/ui';
 import { Html } from 'effect/ui/html';
 /* __ENV_IMPORT__ */
 /* __LOCAL_TYPE__ */
 
-const client = createFateClient(__CREATE_FATE_OPTIONS__);
+function createFeedClient() {
+  return createFateClient(__CREATE_FATE_OPTIONS__);
+}
+
+const feed = Atom.make(createFeedClient).pipe(Atom.keepAlive);
 const PostView = view<Post>()({ author: { name: true }, id: true, likes: true, title: true });
+const live = __LIVE__;
 const post = Atom.family((ref: ViewRef<'Post'>) =>
-  toAtom(client.observeView(PostView, ref, { live: __LIVE__ })),
+  toAtom((get) => get(feed).observeView(PostView, ref, { live })),
 );
 
 const pages = Atom.family((after: string) => {
-  const request = toAtom(
-    client.observeRequest({
+  const request = toAtom((get) =>
+    get(feed).observeRequest({
       posts: {
         list: {
           args: { ...(after && { after }), first: 10 },
@@ -53,17 +58,12 @@ const Message = UiSchema.TaggedEnum({
   Liked: Like,
   Page: { after: Schema.String },
 });
-const like = Command.make('Like', { args: Like }, (input) =>
-  mutate(() => client.mutations.post.like({ input, view: PostView })).pipe(
-    Effect.match({
-      onFailure: (error) =>
-        Message.Finished({
-          error: error._tag === 'Rejected' ? error.error.message : 'Could not like this post.',
-        }),
-      onSuccess: () => Message.Finished({ error: '' }),
-    }),
-  ),
-);
+
+const LikePost = command('feed/LikePost', Atom.get(feed), {
+  args: Like,
+  run: (client, input) => client.mutations.post.like({ input, view: PostView }),
+});
+export const commands = LikePost.layer;
 
 export const App = Html.component({
   message: Message,
@@ -76,7 +76,18 @@ export const App = Html.component({
   init: () => ({ after: '', error: '' }),
   update: {
     Finished: ($, { error }) => ({ ...$.model, error }),
-    Liked: ($, { id }) => $.run(like.make({ id })),
+    Liked: ($, { id }) =>
+      $.run(
+        LikePost.make({ id }).pipe(
+          Command.match({
+            onFailure: (error) =>
+              Message.Finished({
+                error: error._tag === 'Rejected' ? error.message : 'Could not like this post.',
+              }),
+            onSuccess: () => Message.Finished({ error: '' }),
+          }),
+        ),
+      ),
     Page: (_, { after }) => ({ after, error: '' }),
   },
   view: (h, { after, error }) => {
@@ -84,7 +95,7 @@ export const App = Html.component({
     if (typeof page === 'string') {
       return h.p(page === 'loading' ? 'Loading posts…' : 'Could not load posts. Reload to retry.');
     }
-    const pending = h.isRunning(like);
+    const pending = h.isRunning(LikePost);
     return h.div
       .class('nkzw-stack')
       .attr('data-nkzw-gap', '16')

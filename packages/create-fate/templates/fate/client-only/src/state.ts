@@ -29,7 +29,7 @@ const schema = clientSchema({
   },
 });
 
-const createTaskClient = () =>
+export const createTaskClient = () =>
   createClient({
     persistence: createPersistence({ key: 'tasks', storage: createIndexedDBStorage() }),
   }).registerClientSchema(schema, (builder) => ({
@@ -58,8 +58,6 @@ const createTaskClient = () =>
   }));
 
 type TaskClient = ReturnType<typeof createTaskClient>;
-let client: TaskClient | undefined;
-export const getTaskClient = () => (client ??= createTaskClient());
 
 export const WorkspaceView = view<EntityOf<TaskClient, 'Workspace'>>()({
   progress: true,

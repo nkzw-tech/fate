@@ -4,7 +4,7 @@ import '../src/style.css';
 import { Link } from '@void/vue';
 import { onErrorCaptured, ref } from 'vue';
 import { FateClient } from 'vue-fate';
-import { getTaskClient } from '../src/state.ts';
+import { getTaskClient } from '../src/lib/taskClient.ts';
 
 const client = getTaskClient();
 const error = ref('');

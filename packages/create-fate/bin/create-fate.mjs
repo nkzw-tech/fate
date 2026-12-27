@@ -1034,7 +1034,8 @@ const configureEffectUI = (target, variant) => {
   const typeImport = config ? `import type { Post } from '${config.typeModule}';\n` : '';
   const localType = config?.typeModule.startsWith('.');
   const replacements = {
-    __CREATE_FATE_OPTIONS__: variant === 'void' ? '' : (config?.createOptions ?? ''),
+    __CREATE_FATE_OPTIONS__:
+      variant === 'void' ? '' : (config?.createOptions.replaceAll('\n', '\n  ') ?? ''),
     __LIVE__:
       variant === 'graphql-client'
         ? '!!import.meta.env.VITE_GRAPHQL_LIVE_URL'
@@ -1065,7 +1066,7 @@ const configureEffectGuide = (target, variant) => {
   const guide = `# Using fate with Effect UI
 
 Start with \`${entry}\` and the [Effect guide](https://fate.technology/integrations/effect).
-Keep records in fate. Use \`toAtom\` with \`observeRequest\` and \`observeView\` to render the current selection. Run writes through \`mutate\` in an Effect UI command.
+Keep records in fate. Use \`toAtom\` with \`observeRequest\` and \`observeView\` to render the current selection. Use \`command\` for mutations and map the result to component messages with \`Command.match\`.
 
 Run \`vp check --fix\`, \`vp run test:all\` and \`vp run build\` to verify changes.`;
   writeAgentsGuide(target, guide);

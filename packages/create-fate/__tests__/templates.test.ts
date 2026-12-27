@@ -522,11 +522,16 @@ describe.concurrent('create-fate templates', () => {
         const app = readFileSync(join(client, 'src/App.ts'), 'utf8');
         expect(app).toContain('Html.component(');
         expect(app).toContain('toAtom(');
+        expect(app).toContain('command(');
+        expect(app).toContain('Atom.get(');
+        expect(app).toContain('Command.match(');
+        const command = template === 'client-only' ? 'SaveTask' : 'LikePost';
+        expect(app).toContain(`export const commands = ${command}.layer;`);
         expect(app).not.toMatch(/__[A-Z_]+__/);
         expect(readFileSync(join(client, 'vite.config.ts'), 'utf8')).not.toMatch(/__[A-Z_]+__/);
         expect(app.includes('createFateClient(')).toBe(template !== 'client-only');
         expect(app.includes('httpBatchLink(')).toBe(['prisma', 'drizzle'].includes(template));
-        expect(readFileSync(join(target, 'AGENTS.md'), 'utf8')).toContain('Effect UI');
+        expect(readFileSync(join(target, 'AGENTS.md'), 'utf8')).toContain('`command`');
         expect(readFileSync(join(target, 'README.md'), 'utf8')).not.toMatch(/React|fbtee/);
       } else {
         expect(deps[`${framework}-fate`]).toBeDefined();

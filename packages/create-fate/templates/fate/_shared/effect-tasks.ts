@@ -1,16 +1,22 @@
 import './style.css';
 import type { ViewRef } from '@nkzw/fate';
-import { Effect, Schema } from 'effect';
-import { mutate, toAtom } from 'effect-fate';
+import { Schema } from 'effect';
+import { command, toAtom } from 'effect-fate';
 import { Atom } from 'effect/reactivity';
 import { Command, UiAtom, UiSchema } from 'effect/ui';
 import { Html } from 'effect/ui/html';
-import { getTaskClient, WorkspaceView } from './state.ts';
+import { createTaskClient, WorkspaceView } from './state.ts';
 
-const client = getTaskClient();
-const request = toAtom(client.observeRequest({ workspace: { view: WorkspaceView } }));
+const taskClient = Atom.readable((get) => {
+  const client = createTaskClient();
+  get.addFinalizer(() => client.persistence?.dispose());
+  return client;
+}).pipe(Atom.keepAlive);
+const request = toAtom((get) =>
+  get(taskClient).observeRequest({ workspace: { view: WorkspaceView } }),
+);
 const workspace = Atom.family((ref: ViewRef<'Workspace'>) =>
-  toAtom(client.observeView(WorkspaceView, ref)),
+  toAtom((get) => get(taskClient).observeView(WorkspaceView, ref)),
 );
 const tasks = UiAtom.share(
   Atom.readable((get) => {
@@ -31,25 +37,30 @@ const Message = UiSchema.TaggedEnum({
   Remove: Task,
   Toggle: Task,
 });
-const save = Command.make(
-  'SaveTask',
-  { args: { action: Schema.Literals(['add', 'remove', 'toggle']), value: Schema.String } },
-  ({ action, value }) => {
+
+const Action = Schema.Literals(['add', 'remove', 'toggle']);
+const SaveTask = command('tasks/SaveTask', Atom.get(taskClient), {
+  args: { action: Action, value: Schema.String },
+  run: (client, { action, value }) => {
     const task = client.mutations.task;
-    const change =
-      action === 'add'
-        ? mutate(() => task.add({ input: { title: value } }))
-        : mutate<unknown>(() => task[action]({ input: { id: value } }));
-    return Effect.match(change, {
+    return action === 'add'
+      ? task.add({ input: { title: value } })
+      : task[action]({ input: { id: value } });
+  },
+});
+export const commands = SaveTask.layer;
+
+const save = (action: typeof Action.Type, value: string) =>
+  SaveTask.make({ action, value }).pipe(
+    Command.match({
       onFailure: (error) =>
         Message.Finished({
           clear: false,
-          error: error._tag === 'Rejected' ? error.error.message : 'Could not save task.',
+          error: error._tag === 'Rejected' ? error.message : 'Could not save task.',
         }),
       onSuccess: () => Message.Finished({ clear: action === 'add', error: '' }),
-    });
-  },
-);
+    }),
+  );
 
 export const App = Html.component({
   message: Message,
@@ -59,18 +70,18 @@ export const App = Html.component({
 }).make({
   init: () => ({ error: '', title: '' }),
   update: {
-    Add: ($) => $.run(save.make({ action: 'add', value: $.model.title })),
+    Add: ($) => $.run(save('add', $.model.title)),
     Changed: ($, { title }) => ({ ...$.model, title }),
     Finished: ($, { clear, error }) => ({ error, title: clear ? '' : $.model.title }),
-    Remove: ($, { id }) => $.run(save.make({ action: 'remove', value: id })),
-    Toggle: ($, { id }) => $.run(save.make({ action: 'toggle', value: id })),
+    Remove: ($, { id }) => $.run(save('remove', id)),
+    Toggle: ($, { id }) => $.run(save('toggle', id)),
   },
   view: (h, { error, title }) => {
     const state = h.reads.tasks;
     if (typeof state === 'string' || state.status !== 'ready') {
       return h.p(state === 'loading' ? 'Restoring tasks…' : 'Could not load tasks.');
     }
-    const pending = h.isRunning(save);
+    const pending = h.isRunning(SaveTask);
     return h.div
       .class('nkzw-panel nkzw-stack')
       .attr('data-nkzw-gap', '16')
