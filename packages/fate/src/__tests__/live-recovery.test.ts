@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
+import { toEntityId } from '../ref.ts';
 import { dataView, list } from '../server/dataView.ts';
 import { createSourceRegistry } from '../server/executor.ts';
 import { createFateServer } from '../server/http.ts';
@@ -27,18 +28,40 @@ afterEach(() => {
  * it reconnects by itself after a stream ends, and closes for good when a request
  * is answered with anything but an event stream.
  */
-const mountPost = ({ authorized = true, failedSubscribes = 0 } = {}) => {
+const mountPost = ({ authorized = true, down = false, failedSubscribes = 0 } = {}) => {
   const postView = dataView<{ id: string; title: string }>('Post')({ id: true, title: true });
   const source = { id: 'id', view: postView };
   const bus = createLiveEventBus();
+  const listen = vi.spyOn(bus, 'listen');
   let title = 'First';
+  const callService = () => {
+    if (down) {
+      throw new Error('private detail');
+    }
+  };
   const server = createFateServer({
-    live: { authorize: () => authorized, bus },
+    live: {
+      authorize({ canRead, topic }) {
+        if (topic.kind === 'global') {
+          callService();
+        }
+        return authorized && (topic.kind !== 'entity' || canRead());
+      },
+      bus,
+    },
     roots: { posts: list(postView) },
     sources: {
       getSource: singleSource(source),
       registry: createSourceRegistry([
-        [source, { byIds: async ({ ids }) => ids.map((id) => ({ id, title })) }],
+        [
+          source,
+          {
+            byIds: async ({ ids }) => {
+              callService();
+              return ids.map((id) => ({ id, title }));
+            },
+          },
+        ],
       ]),
     },
   });
@@ -126,10 +149,16 @@ const mountPost = ({ authorized = true, failedSubscribes = 0 } = {}) => {
   const dispose = client.subscribeLiveView(PostView, client.ref<Post>('Post', '1', PostView));
 
   return {
+    bus,
+    client,
     dispose,
     dropStream: () => endStream(),
+    listen,
     onLiveError,
     requests,
+    setDown(next: boolean) {
+      down = next;
+    },
     title: () => client.store.read('Post:1')?.title,
     update(next: string) {
       title = next;
@@ -202,4 +231,71 @@ test('a refused live view is not retried', async () => {
     expect.objectContaining({ code: 'FORBIDDEN' }),
   );
   expect(post.requests).toMatchObject({ streams: 1, subscribes: 1 });
+});
+
+test('a live view gets no access while its access check fails', async () => {
+  const post = mountPost({ down: true });
+  await vi.advanceTimersByTimeAsync(5000);
+
+  expect(post.requests.subscribes).toBeGreaterThan(0);
+  expect(post.listen).not.toHaveBeenCalled();
+  expect(post.onLiveError).toHaveBeenCalled();
+  for (const [error] of post.onLiveError.mock.calls) {
+    expect(String(error)).not.toContain('private detail');
+  }
+});
+
+test.fails('a live view starts once its access check works again', async () => {
+  const post = mountPost({ down: true });
+  await vi.advanceTimersByTimeAsync(500);
+  post.setDown(false);
+  await vi.advanceTimersByTimeAsync(30_000);
+
+  await expectLiveUpdate(post, 'Live');
+});
+
+test.fails('a live view recovers when its access check fails during a reconnect', async () => {
+  const post = mountPost();
+  await vi.advanceTimersByTimeAsync(100);
+  await expectLiveUpdate(post, 'Live');
+
+  post.setDown(true);
+  post.dropStream();
+  await vi.advanceTimersByTimeAsync(4000);
+  post.setDown(false);
+  await vi.advanceTimersByTimeAsync(30_000);
+
+  await expectLiveUpdate(post, 'Live again');
+});
+
+test.fails('a live list gets broadcasts once their access check works again', async () => {
+  const { bus, client, setDown } = mountPost();
+  const ids = ['1', '2'].map((id) => toEntityId('Post', id));
+  client.store.setList('posts', {
+    cursors: ids,
+    ids,
+    pagination: { hasNext: false, hasPrevious: false },
+  });
+  setDown(true);
+  client.subscribeLiveListView(PostView, {
+    args: { category: 'fruit' },
+    field: 'posts',
+    key: 'posts',
+    owner: 'posts',
+    procedure: 'posts',
+    root: true,
+    type: 'Post',
+  });
+  await vi.advanceTimersByTimeAsync(500);
+  setDown(false);
+  await vi.advanceTimersByTimeAsync(30_000);
+
+  // The list itself is live, whichever way its broadcast check went.
+  bus.connection('posts', { category: 'fruit' }).deleteEdge('Post', '2');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(client.store.getListState('posts')?.ids).toEqual([ids[0]]);
+
+  bus.connection('posts').deleteEdge('Post', '1');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(client.store.getListState('posts')?.ids).toEqual([]);
 });
