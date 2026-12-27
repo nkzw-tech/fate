@@ -1,6 +1,6 @@
 import { createClient, clientRoot, view, FateRequestError } from '@nkzw/fate';
 import { Effect, Fiber, Stream } from 'effect';
-import { AtomRegistry } from 'effect/reactivity';
+import { Atom, AtomRegistry } from 'effect/reactivity';
 import { expect, test, vi, expectTypeOf } from 'vite-plus/test';
 import { mutate, read, toAtom, toStream } from '../index.ts';
 
@@ -88,6 +88,48 @@ test('a request Atom loads once, then a selected field updates the Atom and Stre
   registry.dispose();
   expect(unsubscribe).toHaveBeenCalledTimes(2);
   expect(fetchById).toHaveBeenCalledTimes(1);
+});
+
+function observe<T>(value: T) {
+  const stop = vi.fn();
+  return { getSnapshot: () => value, stop, subscribe: vi.fn(() => stop) };
+}
+
+test('an Atom factory follows its dependencies independently in each registry', () => {
+  const first = observe('first');
+  const second = observe('second');
+  const source = Atom.make(first);
+  const selected = toAtom((get) => get(source));
+  expectTypeOf(selected).toEqualTypeOf<Atom.Atom<string>>();
+  expect(first.subscribe).not.toHaveBeenCalled();
+  const a = AtomRegistry.make();
+  const b = AtomRegistry.make({ initialValues: [Atom.initialValue(source, second)] });
+  a.mount(selected);
+  b.mount(selected);
+  expect(a.get(selected)).toBe('first');
+  expect(b.get(selected)).toBe('second');
+  a.set(source, second);
+  expect(first.stop).toHaveBeenCalledTimes(1);
+  expect(a.get(selected)).toBe('second');
+  expect(second.subscribe).toHaveBeenCalledTimes(2);
+  a.dispose();
+  expect(second.stop).toHaveBeenCalledTimes(1);
+  b.dispose();
+  expect(second.stop).toHaveBeenCalledTimes(2);
+});
+
+test('a callable observer is still read directly', () => {
+  const observer = Object.assign(
+    vi.fn(() => observe('other')),
+    observe(1),
+  );
+  const registry = AtomRegistry.make();
+  const selected = toAtom(observer);
+  expectTypeOf<Parameters<typeof toAtom<number>>[0]['getSnapshot']>().returns.toBeNumber();
+  expectTypeOf(selected).toEqualTypeOf<Atom.Atom<number>>();
+  expect(registry.get(selected)).toBe(1);
+  expect(observer).not.toHaveBeenCalled();
+  registry.dispose();
 });
 
 test('interrupting a read aborts its signal even with a default parameter', async () => {

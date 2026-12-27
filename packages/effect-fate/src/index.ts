@@ -28,9 +28,16 @@ type Observer<T> = Readonly<{
   subscribe: (changed: () => void) => () => void;
 }>;
 
-/** Read an observeRequest or observeView snapshot for the lifetime of an Atom. */
-export function toAtom<T>(observer: Observer<T>): Atom.Atom<T> {
+/** Read a fate observer or create one from the Atom's current dependencies. */
+export function toAtom<T>(
+  create: ((get: Atom.AtomContext) => Observer<T>) & { getSnapshot?: never },
+): Atom.Atom<T>;
+export function toAtom<T>(observer: Observer<T>): Atom.Atom<T>;
+export function toAtom<T>(
+  source: Observer<T> | ((get: Atom.AtomContext) => Observer<T>),
+): Atom.Atom<T> {
   return Atom.readable((get) => {
+    const observer = 'getSnapshot' in source ? source : source(get);
     get.addFinalizer(observer.subscribe(() => get.setSelf(observer.getSnapshot())));
     return observer.getSnapshot();
   });
