@@ -136,6 +136,46 @@ const { posts, categories, viewer } = useRequest({
 });
 ```
 
+### Views that Refer to Each Other
+
+A category can have a parent and children that are categories, too. Use getters for these fields so that fate reads them after the view exists:
+
+```tsx
+import { dataView, list, type DefinedDataView, type Entity } from '@nkzw/fate/server';
+
+type CategoryItem = {
+  children?: Array<CategoryItem>;
+  id: string;
+  name: string;
+  parent?: CategoryItem | null;
+};
+
+export const categoryDataView = dataView<CategoryItem>('Category')({
+  get children(): DefinedDataView<CategoryItem, { id: true }> {
+    return childCategories;
+  },
+  id: true,
+  name: true,
+  get parent(): DefinedDataView<CategoryItem, { id: true }> {
+    return categoryDataView;
+  },
+});
+
+const childCategories = list(categoryDataView, { orderBy: { name: 'asc' } });
+
+export type Category = Entity<
+  typeof categoryDataView,
+  'Category',
+  { children: Array<Category>; parent: Category | null }
+>;
+```
+
+Create the list outside the getter, like `childCategories` above. A getter that calls `list` returns a new list every time fate reads the field, and generating the client fails with a stack overflow.
+
+TypeScript can't infer the type of a view that refers to itself, so each getter needs a return type. On its own, that type only gives the client the `id` of a parent or child. The last argument to `Entity` adds the other fields, so you can select `parent.parent.name` in a client view.
+
+If two views refer to each other, only the one you define first needs a getter.
+
 ### Lists with Several Types
 
 Let's add a `search` list that returns both posts and users. Pass a data view for each type to `list`, along with a query that finds the results for each page. The data view keys match the type names, and each view selects `id`. The `typeName` gives the combined type its own name in the generated client.
