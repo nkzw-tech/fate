@@ -23,8 +23,7 @@ const request = { person: { id: 'ada', view: PersonView } };
 
 // Persistence whose disk reads stay pending until the test resolves them, so
 // the client stays in its `restoring` state for as long as the test needs.
-const setup = () => {
-  const disk = slowStorage();
+const setup = (disk = slowStorage()) => {
   disk.hold();
   const client = createClient({
     persistence: createPersistence({ key: 'viewer', storage: disk.storage }),
@@ -159,3 +158,41 @@ test('a shell outside the page hydration boundary does not suspend on a full pag
   expect(fallbacks).toEqual([]);
   expect(container.textContent).toBe('tealteal');
 });
+
+test.each(['signal', 'timeout'])(
+  'cache-only restore follows a changed %s without suspending',
+  async (control) => {
+    const disk = slowStorage();
+    const seed = createClient<[typeof roots, Record<never, never>]>({
+      persistence: createPersistence({ key: 'viewer', storage: disk.storage }),
+      roots,
+      transport: { fetchById: async () => [{ __typename: 'Person', color: 'blue', id: 'ada' }] },
+      types,
+    });
+    await seed.request(request);
+    await seed.persistence!.flush();
+    seed.persistence!.dispose();
+    const { client, container, finishRestore, root } = setup(disk);
+    function Color(options: { signal?: AbortSignal; timeout?: number }) {
+      const result = useRequest<typeof request, typeof roots>(request, {
+        ...options,
+        mode: 'cache-only',
+      });
+      return useView(PersonView, result?.person)?.color ?? 'none';
+    }
+    const render = (options: { signal?: AbortSignal; timeout?: number }) =>
+      act(async () =>
+        root.render(
+          <FateClient client={client}>
+            <Color {...options} />
+          </FateClient>,
+        ),
+      );
+    await render(control === 'signal' ? { signal: AbortSignal.abort() } : { timeout: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await finishRestore();
+    expect(container.textContent).toBe('none');
+    await render({});
+    expect(container.textContent).toBe('blue');
+  },
+);

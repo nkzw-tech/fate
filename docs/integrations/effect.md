@@ -81,7 +81,33 @@ const hold = (id: string) =>
 
 `albums` contains view references. Pass the signal through so interrupting a read cancels that caller's wait. Another caller sharing the request can still finish.
 
-`mutate` returns the mutation result on success. If the last copy is already held, the mutation can return an error. Handle it as `Rejected` and read `error.error`. If the call throws or its promise rejects, handle `CallFailed` and inspect `error.cause`. Interrupting a write won't undo a change the server already received.
+`mutate` returns the mutation result on success. If the last copy is already held, the mutation can return an error. Handle it as `Rejected` and read `error.error`. If the call throws or its promise rejects, handle `CallFailed` and inspect `error.cause`. A permission error can also reach `CallFailed`, so check the cause before offering to retry.
+
+### Following an offline edit
+
+The sample shop runs in memory. To save holds offline, first configure [client persistence and server deduplication](https://fate.technology/guide/persistence). We want to show “Saved on this device” after a local save and confirm the hold only when the server accepts it.
+
+Start the mutation once. In the signed-in session's scope, fork the delivery observer before waiting for the local save. Here `showStatus` updates the counter's status message.
+
+```ts
+const saveHold = (id: string, showStatus: (message: string) => void) =>
+  Effect.gen(function* () {
+    const pending = client.mutations.changeHold({ input: { delta: 1, id }, view: AlbumView });
+    const delivery = mutate(() => pending);
+    yield* Effect.forkScoped(
+      Effect.match(delivery, {
+        onFailure: () => showStatus('Could not confirm the hold.'),
+        onSuccess: () => showStatus('Hold confirmed.'),
+      }),
+      { startImmediately: true },
+    );
+    yield* read(() => pending.locallyPersisted);
+  });
+```
+
+When `saveHold` finishes successfully, we can show the local save indicator. Keep the session scope open until sign-out. Wrapping just `saveHold` in `Effect.scoped` would stop the delivery observer as soon as the local save finishes. If the save fails, keep the draft. Running `saveHold` again submits another hold. After a reload, read pending changes from `client.persistence`.
+
+Interrupting `mutate` stops waiting for the result. Once the callback has submitted the hold, it can still reach the server, even if fate is waiting for storage when you interrupt. With `persist: false`, observe only the delivery result. The local save promise rejects because you asked fate to skip saving.
 
 ## Showing live stock in Effect UI
 

@@ -76,7 +76,7 @@ export function useRequest<const R extends Request, O extends FateRoots = Roots>
     () => client.observeRequestForRender(request, hydrationReader, cacheOnly, options),
     // Equivalent inline selections share the same request identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cacheOnly, cacheRetention, client, hydrationReader, key, mode],
+    [cacheOnly, cacheRetention, client, hydrationReader, key, mode, signal, timeout],
   );
   const preparation = useMemo(() => {
     const prepare = (

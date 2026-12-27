@@ -118,6 +118,10 @@ const { posts } = useRequest(
 
 Use `cache-first` to fetch only missing data, or `network-only` to require a fresh response. Expiration affects saved data, not data already displayed by a mounted view. See [Request Modes](/guide/requests#request-modes) and [Live Views](/guide/live-views).
 
+Imagine you liked a post offline and then reloaded the page. Even a `network-only` request for that post waits for fate to restore pending edits before it fetches. It skips loading the saved response. Setting `persist.maxAge` to zero changes what gets saved and leaves this startup order in place.
+
+If another tab holds the storage lock, the request can still be waiting when the server is available. Check the [persistence state](#persistence-state) before showing a connection error. A request's `timeout` includes the wait for storage. Timing out or aborting that read leaves the shared restore running.
+
 ## Cache Size
 
 When you reach `maxBytes`, fate removes expired data and then the saved requests you used least recently. If a post also appears in another saved request, fate keeps it. The limit includes account information. Even with a tiny limit, fate remembers when you erased the account so an old tab can't bring it back.
@@ -223,7 +227,7 @@ await fate.mutations.analytics.record({
 });
 ```
 
-The same option works with `fate.actions`.
+The same option works with `fate.actions`. The call still waits for startup. If you stop waiting for the result during startup, fate can still send the mutation once storage is ready.
 
 ### Creating Objects Offline
 
@@ -245,9 +249,9 @@ const client = createFateClient({
 });
 ```
 
-With this setup, posting a comment sends it immediately, even through `fate.actions`. If you leave out `durableMutations`, fate queues all server mutations when persistence is enabled. Pass `[]` to save just the read cache and client state.
+With this setup, posting a comment skips the queue, even through `fate.actions`. If you leave out `durableMutations`, fate queues all server mutations when persistence is enabled. Pass `[]` to save just the read cache and client state.
 
-You can always send a single mutation immediately with `persist: false`. Asking fate to save a mutation outside the list with `persist: true` fails before sending it. Only queued mutations need the server setup below.
+You can always skip the queue for a single mutation with `persist: false`. Asking fate to save a mutation outside the list with `persist: true` fails before sending it. Only queued mutations need the server setup below.
 
 ## Server Deduplication
 
@@ -409,9 +413,9 @@ We can also send saved mutations through an existing GraphQL route. Set `durable
 
 Set up the server before enabling this option. Declare `directive @fateDurable on MUTATION`, then wrap the single mutation with `createMutationIdempotency` in your execution middleware. For requests with `identity.replayOnly`, return the saved GraphQL result or a GraphQL error with `extensions.code: 'NOT_FOUND'` without running the mutation. A server without the directive rejects the operation during GraphQL validation.
 
-For a custom GraphQL adapter that supports only some mutations, pass `durableMutations: ['setLocale', 'updateSettings']` alongside `mutateDurably`. Other mutations send immediately. Explicit `persist: true` fails for an unsupported mutation, and previously queued calls remain saved if the adapter stops supporting them. Omitting the list means the adapter supports every mutation.
+For a custom GraphQL adapter that supports only some mutations, pass `durableMutations: ['setLocale', 'updateSettings']` alongside `mutateDurably`. Other mutations skip the queue. Explicit `persist: true` fails for an unsupported mutation, and previously queued calls remain saved if the adapter stops supporting them. Omitting the list means the adapter supports every mutation.
 
-You can use persistence for cached reads and client state before adding a durable mutation adapter. Server mutations send immediately by default in that setup. Pass `persist: true` when a call must be saved before delivery. It fails before sending if persistence or the adapter is missing.
+You can use persistence for cached reads and client state before adding a durable mutation adapter. Server mutations skip the queue by default in that setup. Pass `persist: true` when a call must be saved before delivery. It fails before sending if persistence or the adapter is missing.
 
 Keep the same `durableMutations` list in every tab sharing a key. If the adapter is temporarily unavailable, your pending changes stay saved.
 
@@ -423,16 +427,16 @@ To refuse a saved GraphQL mutation permanently, return HTTP 200 with a null muta
 
 ## Persistence State
 
-Use `fate.persistence` to observe pending changes and storage errors:
+To show “Restoring changes…” during startup, read the current state and subscribe before waiting for `session.ready`.
 
 ```tsx
 const session = fate.persistence!;
-await session.ready;
-
-const unsubscribe = session.subscribe(() => {
+const update = () => {
   const { status, error, mutations } = session.getSnapshot();
-  // Show pending changes or report a storage error.
-});
+  // Show progress while status === 'restoring', then show pending edits or an error.
+};
+const unsubscribe = session.subscribe(update);
+update();
 ```
 
 Each mutation exposes its ID, name, input, status (`queued`, `sending`, or `failed`), and last error. `getSnapshot()` also works with React's `useSyncExternalStore`.

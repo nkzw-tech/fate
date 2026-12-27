@@ -2284,6 +2284,69 @@ test('concurrent readers of one cached root share a single restore', async () =>
   expect(await countNodeReads(true)).toBe(single);
 });
 
+test('a pre-aborted cache-only reader skips the selection restore', async () => {
+  vi.useFakeTimers();
+  const { client, session, storage } = setup();
+  await session.ready;
+  const read = vi.spyOn(storage, 'read');
+  const observer = client.observeRequest(
+    { note: { id: '1', view: NoteView } },
+    { mode: 'cache-only', signal: AbortSignal.abort() },
+  );
+  const stop = observer.subscribe(() => {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observer.getSnapshot().error).toMatchObject({ name: 'AbortError' });
+  expect(read).not.toHaveBeenCalled();
+  stop();
+});
+
+test.each(['startup', 'selection'])(
+  'cache-only readers can stop waiting independently during %s restore',
+  async (phase) => {
+    const original = setup();
+    const request = { note: { id: '1', view: NoteView } };
+    await original.client.request(request);
+    await original.session.flush();
+    original.session.dispose();
+
+    vi.useFakeTimers();
+    const { storage } = original;
+    const gate = Promise.withResolvers<void>();
+    const { client, fetchById, session } = setup({ storage });
+    if (phase === 'selection') {
+      await session.ready;
+    }
+    const { read } = storage;
+    storage.read = (key) => gate.promise.then(() => read(key));
+    const controller = new AbortController();
+    const options = { mode: 'cache-only' } as const;
+    const timed = client.observeRequest(request, { ...options, timeout: 10 });
+    const cancelled = client.observeRequest(request, { ...options, signal: controller.signal });
+    const other = client.observeRequest(request, options);
+    const stop = [timed, cancelled, other].map((reader) => reader.subscribe(() => {}));
+    await vi.advanceTimersByTimeAsync(5);
+    expect(session.getSnapshot().status).toBe(phase === 'startup' ? 'restoring' : 'ready');
+    const reason = new Error('Left the page');
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(timed.getSnapshot()).toMatchObject({
+      error: { name: 'TimeoutError' },
+      isFetching: false,
+      status: 'error',
+    });
+    expect(cancelled.getSnapshot().error).toBe(reason);
+    expect(other.getSnapshot().status).toBe('pending');
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(other.getSnapshot()).toMatchObject({ isFetching: false, status: 'ready' });
+    expect(timed.getSnapshot().data?.note.id).toBe('1');
+    expect(fetchById).not.toHaveBeenCalled();
+    for (const unsubscribe of stop) {
+      unsubscribe();
+    }
+  },
+);
+
 test('cache-only observers restore saved requests without fetching on a miss', async () => {
   const original = setup();
   const request = { note: { id: '1', view: NoteView } };
@@ -2593,4 +2656,36 @@ test('other tabs retire on erase and a missed notification cannot resurrect save
   await expect(stale.session.clearCache()).rejects.toThrow('erased');
   expect(stale.session.getSnapshot().status).toBe('disposed');
   expect(await storage.scan('')).toEqual([]);
+});
+
+test('a cache-only observer can retry a timed-out restore on the next subscription', async () => {
+  const original = setup();
+  const request = { note: { id: '1', view: NoteView } };
+  await original.client.request(request);
+  await original.session.flush();
+  original.session.dispose();
+
+  vi.useFakeTimers();
+  const { storage } = original;
+  const gate = Promise.withResolvers<void>();
+  const { read } = storage;
+  storage.read = (key) => gate.promise.then(() => read(key));
+  const { client, fetchById, session } = setup({ storage });
+  const observer = client.observeRequest(request, { mode: 'cache-only', timeout: 10 });
+  const stop = observer.subscribe(() => {});
+  await vi.advanceTimersByTimeAsync(10);
+  expect(observer.getSnapshot().error).toMatchObject({ name: 'TimeoutError' });
+  stop();
+  gate.resolve();
+  await session.ready;
+  const unsubscribe = observer.subscribe(() => {});
+  expect(observer.getSnapshot()).toMatchObject({ error: undefined, status: 'pending' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(observer.getSnapshot()).toMatchObject({
+    data: { note: { id: '1' } },
+    error: undefined,
+    status: 'ready',
+  });
+  expect(fetchById).not.toHaveBeenCalled();
+  unsubscribe();
 });

@@ -5077,6 +5077,7 @@ export class FateClient<
   ): RequestObserver<RequestResult<Roots, R>> {
     const mode = options.mode ?? this.requestMode;
     const descriptor = this.createRequestDescriptor(request, options);
+    const persistence = this.persistenceRuntime;
     return createRequestObserver({
       enabled: options.enabled !== false,
       mode,
@@ -5087,12 +5088,19 @@ export class FateClient<
         const data = this.requestValue(descriptor) as RequestResult<Roots, R>;
         return mode === 'cache-only' ? this.cacheOnlyRequestResult(descriptor, data) : data;
       },
-      restore: this.persistenceRuntime
+      restore: persistence
         ? async () => {
-            await this.withPersistenceLifecycle(async () => {
-              await waitForRestore(this.persistenceRuntime!);
-              await this.persistenceRuntime!.restoreRequest(descriptor);
-            });
+            validateTimeout(options.timeout);
+            const control = readControl(options);
+            try {
+              await this.withPersistenceLifecycle(async () => {
+                await abortable(waitForRestore(persistence), control?.signal);
+                throwIfAborted(control?.signal);
+                await abortable(persistence.restoreRequest(descriptor), control?.signal);
+              });
+            } finally {
+              control?.dispose();
+            }
           }
         : undefined,
       retain: () => this.operationLifetime.retain(descriptor, options.retention),
@@ -5165,7 +5173,7 @@ export class FateClient<
     request: R,
     reader: FateClient<Roots, Mutations> | null,
     cacheOnly: boolean,
-    options?: RetainOptions,
+    options?: RetainOptions & Pick<RequestOptions, 'signal' | 'timeout'>,
   ) {
     const descriptor = this.createRequestDescriptor(request, options);
     const read = (source: FateClient<Roots, Mutations>) => {
@@ -5198,6 +5206,8 @@ export class FateClient<
             deferred: options?.deferred,
             mode: 'cache-only',
             retention: options?.retention,
+            signal: options?.signal,
+            timeout: options?.timeout,
           }).subscribe
         : (listener: () => void) => this.subscribeRequestDescriptor(descriptor, listener),
     };

@@ -185,7 +185,9 @@ You can limit how long a request waits by passing a `timeout` in milliseconds:
 const { posts } = useRequest({ posts: { list: PostView } }, { timeout: 10_000 });
 ```
 
-Requests have no timeout by default. A timeout raises a `TimeoutError`, which `useRequest` sends to your error boundary. Retrying starts a new timeout.
+Requests have no timeout by default. When a network request times out, `useRequest` sends a `TimeoutError` to your error boundary. Retrying starts a new timeout.
+
+In React, a `cache-only` read that times out while restoring saved data continues to return the cached result or `undefined`. It stays subscribed, so the result can still appear if another reader loads it. With `client.observeRequest`, you can inspect the timeout in `getSnapshot().error`.
 
 To cancel a request, pass an `AbortSignal` and call `abort()` when the result is no longer needed:
 

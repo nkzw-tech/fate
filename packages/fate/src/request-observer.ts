@@ -137,6 +137,10 @@ export const createRequestObserver = <T>({
       if (listeners.size === 1 && enabled) {
         retained = retain();
         unsubscribe = subscribe(notify);
+        // Cache-only readers cannot refetch. A new subscription can retry a failed restore.
+        if (cacheOnly) {
+          requestError = undefined;
+        }
         // The last release may have allowed GC to collect a completed read.
         const needsRead = !started || (!fetching && getSnapshot().status === 'missing');
         if (needsRead && cacheOnly && restore) {
