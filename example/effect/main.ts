@@ -20,6 +20,10 @@ compare.textContent =
 
 const root = document.getElementById('root')!;
 const client = createShopClient('/' + server.value + '/fate');
-const { mount } =
-  ui.value === 'react' ? await import('./react.tsx') : await import('./effect-ui.ts');
-mount(root, client);
+if (ui.value === 'react') {
+  const { mount } = await import('./react.tsx');
+  mount(root, client);
+} else {
+  const { launch } = await import('./effect-entry.ts');
+  launch(root, client);
+}

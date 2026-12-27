@@ -50,7 +50,7 @@ function Counter({ client }: { client: Client }) {
       const { error } = await client.mutations.changeHold({ input, view: AlbumView });
       setMessage(error?.message ?? '');
     } catch {
-      setMessage('Could not save. Check the connection.');
+      setMessage('Could not save.');
     } finally {
       setPending(false);
     }

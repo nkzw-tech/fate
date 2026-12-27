@@ -28,7 +28,7 @@ vp create fate -- my-feed --template effect --framework effect
 
 Follow the generated README to start Postgres and seed the feed. In `server/src/fate/handler.ts`, `fateRoutes` serves `/fate` and `/fate/live` with Effect HTTP. Hono handles CORS and Better Auth. The starter uses an in-memory event bus for likes, so run one server process while trying live updates.
 
-Open `client/src/App.ts` and find `PostView`. When you like a post, the mutation returns that view. The Atom observing the post picks up the new count from fate. The same view receives updates when someone likes the post in another tab.
+Open `client/src/App.ts` and find `PostView`. The feed creates one client per Atom registry. The `LikePost` command gets the same client with `Atom.get(feed)`. When you like a post, the mutation returns that view. The Atom observing the post picks up the new count from fate. The same view receives updates when someone likes the post in another tab.
 
 To try Effect UI without a database, run `vp create fate -- tasks --template client-only --framework effect`. The app stores tasks in IndexedDB. Open `src/state.ts` for the schema and `src/App.ts` for the commands that add, complete and remove tasks.
 
@@ -111,7 +111,7 @@ Interrupting `mutate` stops waiting for the result. Once the callback has submit
 
 ## Showing live stock in Effect UI
 
-An Atom is a value that Effect UI can subscribe to. In [effect-ui.ts](https://github.com/nkzw-tech/fate/blob/main/example/effect/effect-ui.ts) we make one Atom for the request and one per album.
+An Atom is a value that Effect UI can subscribe to. If you already have the client, pass an observer directly to `toAtom`.
 
 ```ts
 import type { ViewRef } from '@nkzw/fate';
@@ -141,6 +141,103 @@ Declare `reads: { firstTitle }` on an HTML component and render `h.reads.firstTi
 
 - `observeRequest` loads and retains the catalog. The album references can stay the same when the number of holds changes.
 - `observeView` watches the selected fields in fate's cache. Its snapshot is `ready`, `missing` or `error`. Keep the parent request subscribed while displaying its rows. The view observer doesn't fetch missing records. With `live: true` it also subscribes to server updates while observed.
-- `toAtom` removes the subscription when the Atom is released. Create the Atoms once per client and scope the registry to the app or session.
+- `toAtom` removes its subscription when the Atom is released. An ongoing request can still finish, for example if another component needs the result.
 
 For background work, `toStream(client.observeRequest(catalog))` gives you the current snapshot and subsequent changes. Ending the Stream releases its subscription. A slow consumer can skip intermediate snapshots, so use it when you care about the latest state.
+
+## Sharing a client with Effect UI commands
+
+We want to try the same counter against two servers. Each counter needs its own client, and the Hold button must write through the same client that displays the stock. We can define the component once and supply the client when we mount it.
+
+In [effect-ui.ts](https://github.com/nkzw-tech/fate/blob/main/example/effect/effect-ui.ts), `Shop` is the service our command uses. Atom reads have their own registry, so we also give the registry that same client. The Atom definition lives at module scope. Its value belongs to the registry.
+
+```ts
+import { Context, Layer } from 'effect';
+import { AtomRegistry } from 'effect/reactivity';
+import type { Client } from './client.ts';
+
+class Shop extends Context.Service<Shop, Client>()('shop/Client') {}
+const shopClient = Atom.make<Client | null>(null).pipe(Atom.keepAlive);
+
+function shop(get: Atom.AtomContext) {
+  const client = get(shopClient);
+  if (!client) {
+    throw new Error('Mount the counter with the shop Layer.');
+  }
+  return client;
+}
+```
+
+Replace the two Atoms above with factories. `toAtom` calls each factory when the registry evaluates the Atom. If a dependency changes, it releases the previous subscription before observing the new value.
+
+```ts
+const request = toAtom((get) => shop(get).observeRequest(catalog));
+const row = Atom.family((ref: ViewRef<'Album'>) =>
+  toAtom((get) => shop(get).observeView(AlbumView, ref, { live: true })),
+);
+```
+
+### Running a mutation from a button
+
+The Hold button needs to know whether the write succeeded. The Atom already shows the updated stock. Use `command` to create an Effect UI `Command.Service`. Give each command a unique string literal so TypeScript can tell its Layer apart from other command Layers. Its Layer gets the client from `Shop` once. Each time the counter runs the command, `run` submits the mutation.
+
+```ts
+import { Schema } from 'effect';
+import { command } from 'effect-fate';
+import { Command, UiSchema } from 'effect/ui';
+
+const Change = { delta: Schema.Literals([-1, 1]), id: Schema.String };
+const Message = UiSchema.TaggedEnum({ Clicked: Change, Finished: { message: Schema.String } });
+
+const ChangeHold = command('shop/ChangeHold', Shop, {
+  args: Change,
+  run: (client, input) => client.mutations.changeHold({ input, view: AlbumView }),
+});
+```
+
+In the counter's `update` handler, map the outcome to a message. Use `h.isRunning(ChangeHold)` in the view to disable the button while the write is pending.
+
+```ts
+Clicked: ($, { delta, id }) =>
+  $.run(
+    ChangeHold.make({ delta, id }).pipe(
+      Command.match({
+        onFailure: (error) =>
+          Message.Finished({
+            message: error._tag === 'Rejected' ? error.message : 'Could not save.',
+          }),
+        onSuccess: () => Message.Finished({ message: '' }),
+      }),
+    ),
+  ),
+```
+
+By default, `onSuccess` receives `undefined`. If the component needs the new count, add `success: Schema.Struct({ held: Schema.Number })` to the command and read `held` in `onSuccess`. The schema describes the result for Effect UI. The fate view still determines which fields the mutation returns.
+
+`Rejected` carries the message from the mutation. `CallFailed` carries only the tag. Use `mutate` directly if you need the original error or cause.
+
+Supply the same client to the registry and the command. When you mount two counters in one `Layer.merge`, Effect normally shares the command Layer. Use `Layer.fresh` so each counter sends holds to its own shop.
+
+```ts
+export function shopLayer(client: Client) {
+  return Layer.merge(
+    AtomRegistry.layerOptions({ initialValues: [Atom.initialValue(shopClient, client)] }),
+    Layer.fresh(ChangeHold.layer).pipe(Layer.provide(Layer.succeed(Shop, client))),
+  );
+}
+```
+
+If you already provide a registry, add the initial value to that registry. Keep the client stable for the lifetime of the Layer. Even with `Atom.get(feed)`, the command gets its client once. Replacing the Atom value would switch the reads while writes still go to the old client. When switching accounts, close the old Layer and mount a new one with its own registry.
+
+In [effect-entry.ts](https://github.com/nkzw-tech/fate/blob/main/example/effect/effect-entry.ts) we launch the Layer returned by `mount`. When replacing a counter in the same document, wait for its scope to close first. Removing the HTML alone leaves the old counter listening for stock changes.
+
+```ts
+import { Fiber } from 'effect';
+import { mount } from './effect-ui.ts';
+
+const root = document.getElementById('root')!;
+const fiber = Effect.runFork(Layer.launch(mount(root, client)));
+
+// When leaving the counter
+await Effect.runPromise(Fiber.interrupt(fiber));
+```
