@@ -173,8 +173,26 @@ const readerSignature = (item: RequestItemDescriptor) => {
 const sortedItems = (items: ReadonlyArray<RequestItemDescriptor>) =>
   items.length === 1 ? items : [...items].sort((a, b) => a.name.localeCompare(b.name));
 
+// Keys that stay in memory name a long selection instead of repeating its paths.
+// Equal selections get the same name, so equivalent inline views still match.
+const selectionNames = new Map<string, string>();
+const namesByPaths = new WeakMap<ReadonlySet<string>, string>();
+function selectionName(plan: SelectionPlan) {
+  if (plan.paths.size < 32) {
+    return;
+  }
+  let name = namesByPaths.get(plan.paths);
+  if (name === undefined) {
+    const content = keyParts(orderedPaths(plan).sorted);
+    name = selectionNames.get(content) ?? `selection:${selectionNames.size}`;
+    selectionNames.set(content, name);
+    namesByPaths.set(plan.paths, name);
+  }
+  return name;
+}
+
 // Reader keys also identify persisted roots. Preserve their on-disk format.
-const descriptorKey = (items: ReadonlyArray<RequestItemDescriptor>) =>
+const descriptorKey = (items: ReadonlyArray<RequestItemDescriptor>, compact: boolean) =>
   JSON.stringify(
     sortedItems(items).map((item) => [
       item.kind,
@@ -183,13 +201,13 @@ const descriptorKey = (items: ReadonlyArray<RequestItemDescriptor>) =>
       readerSignature(item),
       'ids' in item ? serializeIds(item.ids) : item.kind === 'list' ? item.hasItems : null,
       item.argsKey ?? null,
-      orderedPaths(item.plan).sorted,
+      (compact ? selectionName(item.plan) : undefined) ?? orderedPaths(item.plan).sorted,
     ]),
   );
 
 export function selectionKey(item: RequestItemDescriptor) {
   const paths = orderedPaths(item.plan);
-  const fields = (paths.key ??= keyPart(keyParts(paths.sorted)));
+  const fields = (paths.key ??= keyPart(selectionName(item.plan) ?? keyParts(paths.sorted)));
   return keyPart('ids' in item ? item.type : item.procedure) + keyPart(item.argsKey) + fields;
 }
 
@@ -224,6 +242,7 @@ export const createRequestDescriptor = (
   request: Request,
   getRootType: (name: string) => string,
   options?: { deferred?: 'include' },
+  compact = false,
 ): RequestDescriptor => {
   const items: Array<RequestItemDescriptor> = [];
 
@@ -318,7 +337,7 @@ export const createRequestDescriptor = (
 
   return {
     items,
-    key: descriptorKey(items),
+    key: descriptorKey(items, compact),
   };
 };
 

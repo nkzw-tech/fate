@@ -1235,6 +1235,8 @@ export class FateClient<
   >();
   private liveConnectionInvalidationToken = 0;
 
+  // Persisted roots are found again by their full key.
+  private compactRequestKeys = false;
   readonly persistence?: PersistenceSession;
   readonly requestMode: RequestMode;
   readonly actions: MutationActionsFor<Mutations>;
@@ -1314,6 +1316,7 @@ export class FateClient<
       }
     }
 
+    this.compactRequestKeys = !options.persistence;
     this.initializeParentLists();
     this.persistenceRuntime = options.persistence?.attach(this);
     this.persistence = this.persistenceRuntime;
@@ -6344,7 +6347,12 @@ export class FateClient<
   }
 
   private createRequestDescriptor(request: Request, options?: RequestSelection): RequestDescriptor {
-    const descriptor = createRequestDescriptor(request, (name) => this.getRootType(name), options);
+    const descriptor = createRequestDescriptor(
+      request,
+      (name) => this.getRootType(name),
+      options,
+      this.compactRequestKeys,
+    );
     if (!this.transport.supportsFieldErrors) {
       for (const item of descriptor.items) {
         this.assertBoundaries(item.plan);
