@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import { alias } from '../alias.ts';
 import { clientSchema, type EntityOf } from '../client-schema.ts';
@@ -292,6 +293,39 @@ test.each(['scope', 'mutation'] as const)(
       title: 'Offline',
     });
     expect(deliver).not.toHaveBeenCalled();
+  },
+);
+
+const legacyScope = (moduleName: string) => JSON.stringify({ moduleName, roots: {}, types: [] });
+
+test.each([true, false])(
+  'a generated scope digest accepts mutations saved with its own metadata only (same=%s)',
+  async (same) => {
+    const first = setup({ hydrationScope: legacyScope('@org/notes') });
+    const pending = first.client.mutations.edit({ input: { id: '1', title: 'Offline' } });
+    const completion = pending.catch(() => {});
+    await pending.locallyPersisted;
+    first.session.dispose();
+    await completion;
+
+    const digest = createHash('sha256')
+      .update(legacyScope(same ? '@org/notes' : '@org/other'))
+      .digest('hex');
+    const reopened = setup({
+      hydrationScope: `sha256:${digest}`,
+      online: () => true,
+      storage: first.storage,
+    });
+    await reopened.session.ready;
+    if (same) {
+      await waitFor(() => expect(reopened.mutate).toHaveBeenCalledOnce());
+      expect(reopened.mutate.mock.calls[0][1]).toEqual({ id: '1', title: 'Offline' });
+    } else {
+      await waitFor(() =>
+        expect(reopened.session.getSnapshot().mutations[0]?.status).toBe('failed'),
+      );
+      expect(reopened.mutate).not.toHaveBeenCalled();
+    }
   },
 );
 

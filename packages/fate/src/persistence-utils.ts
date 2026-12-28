@@ -22,6 +22,11 @@ export async function readPersistenceBatch(
 
 const encoder = new TextEncoder();
 
+export const sha256 = async (value: string) => {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(value));
+  return `sha256:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+};
+
 export const persistenceEntrySize = (key: string, value: unknown): number =>
   encoder.encode(JSON.stringify([key, value])).byteLength;
 

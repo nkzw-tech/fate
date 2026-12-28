@@ -90,7 +90,7 @@ export class PersistenceJournal {
   constructor(
     private readonly storage: PersistenceStorage,
     private readonly key: string,
-    private readonly validate?: (entry: JournalEntry) => void,
+    private readonly validate?: (entry: JournalEntry) => void | Promise<void>,
   ) {
     this.prefix = `${JSON.stringify([key, 'journal'])}:`;
   }
@@ -137,7 +137,7 @@ export class PersistenceJournal {
           ) {
             throw invalid();
           }
-          this.validate?.(stored.entry);
+          await this.validate?.(stored.entry);
           entries.set(stored.entry.id, { ...stored, key });
         }
         if (page.length < persistencePageSize) {

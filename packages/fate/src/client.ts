@@ -144,6 +144,7 @@ import type {
   PersistenceSession,
   RequestPersistenceOptions,
 } from './persistence-types.ts';
+import { sha256 } from './persistence-utils.ts';
 import {
   FateEntityError,
   FateLiveListError,
@@ -1203,6 +1204,7 @@ export class FateClient<
   // The live client owns ref identity, optimistic resolutions and GC tracking.
   private refSource?: FateClient<Roots, Mutations, HydrationScope>;
   private readonly persistenceScope: string;
+  private legacyPersistenceScope?: string;
   private readonly types: Map<string, TypeConfig>;
   private readonly order = new WriteOrder(this.store, this.pendingReads);
   private readonly viewDataCache = new ViewDataCache(() => !this.store.isRebasing);
@@ -1773,7 +1775,24 @@ export class FateClient<
 
   /** @internal Remote recovery data never includes client-owned fields. */
   isPersistenceScopeCompatible(scope: string) {
-    return scope === this.persistenceScope || scope.startsWith(`${this.persistenceScope}|client:`);
+    return (
+      scope === this.persistenceScope ||
+      scope === this.legacyPersistenceScope ||
+      scope.startsWith(`${this.persistenceScope}|client:`)
+    );
+  }
+
+  /** @internal Earlier generated clients used their schema metadata as the scope. */
+  async recognizeLegacyPersistenceScope(scope: string) {
+    if (
+      this.persistenceScope.startsWith('sha256:') &&
+      scope.startsWith('{"moduleName":') &&
+      scope !== this.legacyPersistenceScope &&
+      globalThis.crypto?.subtle &&
+      (await sha256(scope)) === this.persistenceScope
+    ) {
+      this.legacyPersistenceScope = scope;
+    }
   }
 
   /** @internal */

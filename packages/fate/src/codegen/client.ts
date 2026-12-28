@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { GraphQLSchema } from 'graphql';
 import type { DataView } from '../data-view.ts';
 import {
@@ -152,18 +153,22 @@ const formatMixedLists = ({ roots, types }: ReturnType<typeof createSchema>) => 
 
 const compareStrings = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 
+// Every snapshot repeats the scope, so ship a digest of the schema metadata.
+// Persistence recognizes saved mutations that still carry the metadata itself.
 const getHydrationScope = (
   moduleName: string,
   roots: Record<string, unknown>,
   types: ReadonlyArray<{ type: string }>,
-) =>
-  JSON.stringify(
+) => {
+  const metadata = JSON.stringify(
     sortObjectKeys({
       moduleName,
       roots,
       types: [...types].sort((left, right) => compareStrings(left.type, right.type)),
     }),
   );
+  return `sha256:${createHash('sha256').update(metadata).digest('hex')}`;
+};
 
 export type ClientSourceOptions = {
   /** Package providing the client runtime. Defaults to `@nkzw/fate`. */

@@ -366,6 +366,7 @@ class Session implements PersistenceRuntime {
     this.connection = autoConnect ? 'connected' : 'initial';
     this.journal = new PersistenceJournal(storage, key, (entry) => {
       decodeCommand(entry.command);
+      return client.recognizeLegacyPersistenceScope(entry.scope);
     });
     this.account = new PersistenceAccount(
       storage,

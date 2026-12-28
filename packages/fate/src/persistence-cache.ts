@@ -32,6 +32,7 @@ import {
   persistencePageSize,
   withPersistenceSize,
   readPersistenceBatch,
+  sha256,
   yieldPersistenceTask,
 } from './persistence-utils.ts';
 import type { PersistenceOptions, PersistenceStorage } from './persistence.ts';
@@ -566,12 +567,7 @@ export class PersistenceCache {
     }
     let pending = this.compactRequests.get(request);
     if (!pending) {
-      pending = crypto.subtle
-        .digest('SHA-256', new TextEncoder().encode(request.key))
-        .then((digest) => ({
-          ...request,
-          key: `sha256:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`,
-        }));
+      pending = sha256(request.key).then((key) => ({ ...request, key }));
       this.compactRequests.set(request, pending);
       void pending.catch(() => this.compactRequests.delete(request));
     }

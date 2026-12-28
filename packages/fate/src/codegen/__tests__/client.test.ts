@@ -19,6 +19,26 @@ const setExampleEnv = () => {
   process.env.VITE_SERVER_URL ??= 'http://localhost:9020';
 };
 
+const generatedScope = (field: string) =>
+  /const hydrationScope = "(.+)" as const;/.exec(
+    createClientSource({
+      moduleExports: {
+        fateGraphQL: {
+          roots: { post: {} },
+          schema: `type Post { id: ID! ${field}: String } type Query { post: Post }`,
+        },
+      },
+      moduleName: '@org/blog',
+      transport: 'graphql',
+    }),
+  )?.[1];
+
+test('generates a compact hydration scope that changes with the schema', () => {
+  expect(generatedScope('title')).toMatch(/^sha256:[0-9a-f]{64}$/);
+  expect(generatedScope('title')).toBe(generatedScope('title'));
+  expect(generatedScope('body')).not.toBe(generatedScope('title'));
+});
+
 test('generates value mutations without importing an entity type', () => {
   const source = createClientSource({
     moduleExports: {
