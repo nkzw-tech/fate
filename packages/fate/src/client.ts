@@ -442,6 +442,8 @@ type FateClientOptions<
   onFieldError?: ((error: FieldError) => void) | undefined;
   onLiveError?: ((error: unknown) => void) | undefined;
   persistence?: Persistence | undefined;
+  /** @internal Generated clients keep the storage format independent of hydration. */
+  persistenceScope?: string | undefined;
   /** Default mode for reads without an explicit mode. Defaults to cache-first. */
   requestMode?: RequestMode | undefined;
   roots?: Roots | undefined;
@@ -1268,7 +1270,7 @@ export class FateClient<
       throw new Error(`fate: Hydration scope must be a non-empty string.`);
     }
     this.hydrationScope = hydrationScope as HydrationScope;
-    this.persistenceScope = hydrationScope;
+    this.persistenceScope = options.persistenceScope ?? hydrationScope;
     this.roots = { ...options.roots } as Roots;
     this.types = new Map(
       (options.types ?? []).map((entity) => [entity.type, { getId, ...entity }]),

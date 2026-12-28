@@ -1,10 +1,15 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { build, createServer, resolveConfig, type Plugin, type RunnableDevEnvironment } from 'vite';
 import { expect, test, vi } from 'vite-plus/test';
+import { createGraphQLArgumentSchema } from '../codegen/graphql.ts';
+import { createPersistence } from '../persistence.ts';
+import { sortObjectKeys } from '../sortObjectKeys.ts';
 import { fate } from '../vite.ts';
+import { memoryStorage } from './persistenceStorage.ts';
 
 const virtualEnvModule = 'virtual:app-env';
 const resolvedVirtualEnvModule = `\0${virtualEnvModule}`;
@@ -21,7 +26,7 @@ const createVirtualImportApp = async (root: string, plugins: Array<Plugin>) => {
     `import { env } from '${virtualEnvModule}';
     export const getDatabase = () => env.DB;
     export const fateGraphQL = {
-      schema: 'type Query { prices: Price! } type Price { amount: Int! }',
+      schema: 'type Query { prices: Price! } type Price { tax(rate: Int): Int amount: Int! toString: String }',
       roots: { prices: { embedded: true, type: 'Price' } },
     };`,
   );
@@ -49,6 +54,36 @@ test('loads a server module with plugin-resolved imports in the app environments
     expect((await worker.import('/graphql.ts')).getDatabase()).toBe('db');
   } finally {
     await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test('generated clients share hydration snapshots and keep the 3.8 persistence scope', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-scope-')));
+  const moduleName = './graphql.ts';
+  const server = await createVirtualImportApp(root, [
+    fate({ module: moduleName, transport: 'graphql' }),
+  ]);
+  try {
+    const worker = (server.environments.worker as RunnableDevEnvironment).runner;
+    const { createFateClient } = await worker.import('@nkzw/fate/client');
+    const { fateGraphQL } = await worker.import('/graphql.ts');
+    const argumentSchema = createGraphQLArgumentSchema(fateGraphQL.schema);
+    const legacy = JSON.stringify(
+      sortObjectKeys({ moduleName, roots: { argumentSchema, roots: {} }, types: [] }),
+    );
+    const snapshot = createFateClient({ url: '/graphql' }).dehydrate();
+    expect(snapshot.scope).toBe('sha256:' + createHash('sha256').update(legacy).digest('hex'));
+    const client = createFateClient({
+      persistence: createPersistence({ key: 'shop', storage: memoryStorage() }),
+      url: '/graphql',
+    });
+    await client.persistence.ready;
+    client.hydrate(snapshot);
+    expect(client.getPersistenceScope()).toBe(legacy);
+    client.persistence.dispose();
+  } finally {
+    await server.close();
     await rm(root, { force: true, recursive: true });
   }
 });
