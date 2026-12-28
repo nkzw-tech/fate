@@ -82,6 +82,9 @@ export const isGraphQLEntity = (schema: GraphQLArgumentSchema | undefined, type:
   return Boolean(possible?.length && possible.every((name) => schema?.outputs?.[name]?.id));
 };
 
+// Only these built-in output types guarantee a usable identity for every row.
+export const isMixedMemberId = (type?: string) => /^(ID|String|Int|Float)!$/.test(type ?? '');
+
 const baseGraphQLType = (type: string) => type.replaceAll(/[![\]]/g, '');
 
 /** Only connections with identifiable nodes can use fate's normalized lists. */

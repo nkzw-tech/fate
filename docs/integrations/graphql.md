@@ -164,7 +164,26 @@ export function Search({ query }: { query: string }) {
 }
 ```
 
-fate fetches the fields from `PostView` for posts and from `UserView` for users. Checking `__typename` gives each card a ref of the right type to resolve with `useView`. The same composition works for interfaces. Each concrete type needs an `id` so fate can identify its objects in the cache.
+fate fetches the fields from `PostView` for posts and from `UserView` for users. Checking `__typename` gives each card a ref of the right type to resolve with `useView`. The same composition works for interfaces. For a root query or a connection, each concrete type needs an `id` so fate can identify its objects in the cache.
+
+### Unions with members that have no ID
+
+What if a comment's `parent` field returns either a `Post` or an `Unavailable` object with a `reason` and no `id`? Compose both views the same way.
+
+```tsx
+const UnavailableView = view<GraphQLEntities['Unavailable']>()({ reason: true });
+
+const CommentView = view<GraphQLEntities['Comment']>()({
+  parent: {
+    ...viewFor('Post', PostView),
+    ...viewFor('Unavailable', UnavailableView),
+  },
+});
+```
+
+For mixed unions and interfaces, fate shares members with a required `ID!`, `String!`, `Int!` or `Float!` identifier. Members with a nullable ID or a custom ID scalar stay inline, even when the server returns a value.
+
+When `comment.parent.__typename` is `'Post'`, `comment.parent` is a ref for `PostCard`. fate shares that post with every other view, so editing its title updates the comment too. An `Unavailable` parent has no ref. Read `comment.parent.reason` directly. Select these fields up front because `defer()` needs an entity ID to fetch them later.
 
 ## Creating a Client
 
@@ -479,7 +498,7 @@ const { result } = await fate.mutations.post.like({
 });
 ```
 
-We can read the new count from `result?.post?.likes`. fate also updates any open `PostView` that displays the count for this post. The payload itself doesn't need an ID.
+We can read the new count from `result?.post?.likes`. fate also updates any open `PostView` that displays the count for this post. The payload itself doesn't need an ID. The same applies when the mutation returns a union such as `Post | PostLockedError`.
 
 ## Live Views
 

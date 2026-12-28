@@ -213,7 +213,19 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
     try {
       const source = createClientSource({
         clientModule,
-        moduleExports,
+        moduleExports: {
+          ...moduleExports,
+          fateGraphQL: {
+            ...moduleExports.fateGraphQL,
+            scalars: { UUID: 'string' },
+            schema: `${schema}
+              scalar UUID
+              type External { id: UUID! label: String! }
+              union Source = External | Image | Map
+              extend type Map { source: Source! }
+            `,
+          },
+        },
         moduleName: './contract.ts',
         transport: 'graphql',
       });
@@ -248,7 +260,7 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       type Map = GraphQLEntities['Map'];
       import { createFateClient, type GraphQLFieldArguments } from './client.ts';
       import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
-      const serverTypes = { Map: true, Node: true, Replay: false, SearchResult: true } satisfies Record<ServerTypeName, boolean>;
+      const serverTypes = { External: false, Map: true, Node: true, Replay: false, SearchResult: true } satisfies Record<ServerTypeName, boolean>;
       // @ts-expect-error Embedded values are not registered server types.
       const embedded: ServerTypeName = 'Image';
       void embedded;
@@ -287,6 +299,17 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       const ImageView = view<Map>()({ image: { url: true } });
       const ReplayView = view<GraphQLEntities['Replay']>()({ content: true });
       client.request({ replay: { id: 'Replay-1', view: ReplayView } });
+      const SourceView = view<Map>()({
+        source: {
+          ...viewFor('External', view<GraphQLEntities['External']>()({ label: true })),
+          ...viewFor('Map', MapView),
+        },
+      });
+      const { source: origin } = (await client.readView(SourceView, client.ref<Map>('Map', '1', SourceView))).data;
+      if (origin.__typename === 'External') {
+        const label: string = origin.label;
+        void label;
+      }
       const SearchView = view<GraphQLEntities['SearchResult']>()({
         ...viewFor('Map', MapView),
         ...viewFor('Replay', ReplayView),

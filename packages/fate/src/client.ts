@@ -2,10 +2,12 @@ import { hasAliases, withAliasSupport } from './alias-transport.ts';
 import { alias } from './alias.ts';
 import {
   aliasedField,
+  fragmentField,
   fieldAppliesTo,
   isAliasedSelection,
   isAliasedView,
   schemaField,
+  typeBranchField,
 } from './alias.ts';
 import { filterConnectionArgs, hashArgs, resolvedArgsFromPlan, scopeArgsPayload } from './args.ts';
 import ViewDataCache, { type ViewDependencies } from './cache.ts';
@@ -47,7 +49,9 @@ import {
   embeddedEntity,
   embeddedOwner,
   embeddedRelation,
+  hasMixedEntities,
   mapEmbeddedEntities,
+  mixedEntity,
   type EmbeddedSchema,
 } from './embedded.ts';
 import {
@@ -2952,7 +2956,7 @@ export class FateClient<
     const context = createNormalizationContext();
     const commit = (entity: string, child: unknown, path: string) => {
       let select: ReadonlySet<string> = plan.paths;
-      for (const field of path.split('.')) {
+      for (const field of path ? path.split('.') : []) {
         select = embeddedSelection(context, select).get(field) ?? emptySet;
       }
       const write = (value: unknown) => {
@@ -6504,18 +6508,25 @@ export class FateClient<
       ) {
         // Resolve the relationship once per path, before iterating any arrays.
         let owner = relation.embedded;
-        for (let i = index + 1; i < parts.length; i++) {
+        let mixed = hasMixedEntities(schema, owner);
+        let nested: Record<number, string> | undefined;
+        let i = index + 1;
+        for (; i < parts.length; i++) {
           const descriptor = embeddedRelation(schema, owner, parts[i]);
-          if (!descriptor) {
-            break;
-          }
-          if ('embedded' in descriptor) {
+          if (descriptor && 'embedded' in descriptor) {
             owner = descriptor.embedded;
+            if (hasMixedEntities(schema, owner)) {
+              mixed = true;
+              (nested ??= {})[i + 1] = owner;
+            }
             continue;
           }
           if (!embeddedEntity(descriptor)) {
-            break;
+            i = parts.length;
           }
+          break;
+        }
+        if (mixed || i < parts.length) {
           const follow = (current: unknown, j: number, at: string): boolean => {
             if (Array.isArray(current)) {
               let ok = true;
@@ -6532,11 +6543,18 @@ export class FateClient<
             if (current === null || isFieldFailure(current)) {
               return true;
             }
-            if (j > i) {
+            if (isNodeRef(current)) {
+              return j === parts.length || covered(getNodeRefId(current), parts, j, at);
+            }
+            const target = j === index + 1 ? relation.embedded : nested?.[j];
+            if (j > i || (mixed && target && mixedEntity(schema, target, current))) {
               // Old snapshots with inline children must refetch this selection.
-              return (
-                isNodeRef(current) &&
-                (j === parts.length || covered(getNodeRefId(current), parts, j, at))
+              return false;
+            }
+            if (j === parts.length) {
+              return this.store.hasCoverage(
+                id,
+                getStoragePath(parts.slice(index).join('.'), plan, prefix),
               );
             }
             if (!isRecord(current)) {
@@ -7748,7 +7766,12 @@ export class FateClient<
     if (isFieldFailure(value)) {
       this.hasFieldFailures = true;
     }
-    const entity = embeddedEntity(relation);
+    const schema = this.embedded;
+    const entity =
+      embeddedEntity(relation) ??
+      (schema && relation && relation !== 'scalar' && 'embedded' in relation
+        ? mixedEntity(schema, relation.embedded, value)
+        : undefined);
     const leaf = select.size === 0 || isFieldFailure(value);
     if (entity && value && typeof value === 'object' && !isFieldFailure(value)) {
       const write = (record: unknown, old: unknown) => {
@@ -7778,6 +7801,9 @@ export class FateClient<
         : write(value, previous);
       // The link and the child fields have independent write ordering.
       const accepted = acceptPath?.(storagePrefix, 'replace', previous) ?? true;
+      if (accepted === true && isRecord(previous) && !isNodeRef(previous)) {
+        replacedPaths.add(storagePrefix);
+      }
       return accepted === true ? related : accepted || previous;
     }
     if (acceptPath && (leaf || !isRecord(value))) {
@@ -7822,7 +7848,6 @@ export class FateClient<
     if (acceptPath && !acceptPath(storagePrefix, 'partial')) {
       return previous;
     }
-    const schema = this.embedded;
     const owner =
       schema && relation && relation !== 'scalar' && 'embedded' in relation
         ? embeddedOwner(schema, relation.embedded, value)
@@ -7830,6 +7855,7 @@ export class FateClient<
     const existing =
       isRecord(previous) &&
       !isFieldFailure(previous) &&
+      !isNodeRef(previous) &&
       (!owner ||
         previous.__typename === undefined ||
         value.__typename === undefined ||
@@ -9037,6 +9063,8 @@ export class FateClient<
       viewTag?: string,
       viewPath = '',
       embedded = false,
+      branch?: string,
+      namespace?: ReadonlyArray<string>,
     ) => {
       let entries = selectionEntries.get(viewPayload);
       if (!entries) {
@@ -9055,6 +9083,25 @@ export class FateClient<
           continue;
         }
         if (isTypeBranch(rawSelection)) {
+          if (embedded) {
+            // Members without an ID can't be refs, so expose their fields inline.
+            target.__typename = record.__typename;
+            if (rawSelection.type === record.__typename) {
+              walk(
+                rawSelection.view,
+                record,
+                target,
+                parentId,
+                prefix,
+                before,
+                viewTag,
+                viewPath,
+                true,
+                rawSelection.type,
+              );
+            }
+            continue;
+          }
           const { id, type } = parseEntityId(parentId);
           target.id = parentId === entityId ? ref.id : id;
           const names = getViewTags(target, parentId);
@@ -9069,6 +9116,25 @@ export class FateClient<
         }
         if (isAliasedView(rawSelection)) {
           aliasedField(key, key);
+          if (branch) {
+            const child: ViewResult = { __typename: branch };
+            walk(
+              rawSelection.view,
+              record,
+              child,
+              parentId,
+              prefix,
+              previousValue,
+              viewTag,
+              viewPath,
+              true,
+              branch,
+              namespace ? [...namespace, key] : [key],
+            );
+            finishChildren(child);
+            setRecordValue(target, key, recycleViewResult(child, previousValue));
+            continue;
+          }
           const { id, type } = parseEntityId(parentId);
           const namedRef = this.stableRefWithViewNames(
             type,
@@ -9086,15 +9152,41 @@ export class FateClient<
           ? rawSelection.selection
           : rawSelection;
         const field = isAliasedSelection(rawSelection) ? rawSelection.field : key;
-        const pathField = isAliasedSelection(rawSelection) ? aliasedField(key, field) : key;
         if (isViewTag(key)) {
+          if (branch) {
+            walk(
+              (rawSelection as ViewPayload<any, any>).select,
+              record,
+              target,
+              parentId,
+              prefix,
+              before,
+              key,
+              viewPath,
+              true,
+              branch,
+              namespace,
+            );
+            continue;
+          }
           addViewName(getViewTags(target, parentId), key, rawSelection as ViewPayload<any, any>);
           continue;
         }
 
+        const resultField = namespace
+          ? fragmentField(namespace, key, field)
+          : isAliasedSelection(rawSelection)
+            ? aliasedField(key, field)
+            : key;
+        const pathField = branch ? typeBranchField(branch, resultField) : resultField;
         const fieldPath = prefix ? `${prefix}.${pathField}` : pathField;
         const storageKey = getFieldKey(fieldPath, plan);
         if (isDeferredSelection(selectionKind)) {
+          if (branch) {
+            throw new Error(
+              `fate: Cannot defer '${branch}.${field}' because an inline member has no entity ID to refetch.`,
+            );
+          }
           const { id, type } = parseEntityId(parentId);
           const localPath = viewPath ? `${viewPath}.${key}` : key;
           cover(storageKey);
@@ -9159,6 +9251,8 @@ export class FateClient<
                 viewTag,
                 viewPath,
                 embedded,
+                branch,
+                namespace,
               );
               finishChildren(inner);
               value = inner[key];

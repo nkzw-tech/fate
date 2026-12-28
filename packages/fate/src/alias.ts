@@ -69,6 +69,9 @@ export const fieldAppliesTo = (field: string, type: string): boolean => {
   return condition === undefined || condition === type;
 };
 
+export const fragmentField = (namespace: ReadonlyArray<string>, key: string, sourceField: string) =>
+  `fate_fragment_${[...namespace, key].map((part) => `${part.length}_${part}`).join('_')}:${sourceField}`;
+
 const branchPrefix = (type: string) => `fate_type_${type.length}_${type}_`;
 export const typeBranchField = (type: string, field: string): string =>
   `${branchPrefix(type)}${responseField(field)}:${schemaField(field)}:${type}`;

@@ -1,5 +1,6 @@
 import {
   aliasedField,
+  fragmentField,
   isAliasedSelection,
   isAliasedView,
   responseField,
@@ -200,7 +201,7 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
       // usual normalized schema-field/argument keys when the response is written.
       let field =
         namespace.length && !isViewTag(key)
-          ? `fate_fragment_${[...namespace, key].map((part) => `${part.length}_${part}`).join('_')}:${sourceField}`
+          ? fragmentField(namespace, key, sourceField)
           : resultField;
       if (type && !isViewTag(key)) {
         field = typeBranchField(type, field);

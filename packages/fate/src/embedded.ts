@@ -1,6 +1,8 @@
 import { schemaField, typeCondition } from './alias.ts';
 import { isFieldFailure } from './field-errors.ts';
+import { getNodeRefId, isNodeRef } from './node-ref.ts';
 import { isRecord, setRecordValue } from './record.ts';
+import { parseEntityId } from './ref.ts';
 import type { AnyRecord, RelationDescriptor, TypeConfig } from './types.ts';
 
 export const relationType = (field?: RelationDescriptor) =>
@@ -35,6 +37,8 @@ export function outputRelation(
 export type EmbeddedSchema = {
   aliases?: Readonly<Record<string, Readonly<Record<string, string>>>> | undefined;
   entities: ReadonlyMap<string, TypeConfig>;
+  /** Entity members of each union or interface whose other members have no identity. */
+  members?: ReadonlyMap<string, ReadonlyArray<string>> | undefined;
   mutationType(key: string): string | undefined;
   types: ReadonlyMap<string, TypeConfig>;
 };
@@ -75,6 +79,22 @@ export function embeddedEntity(relation: RelationDescriptor | undefined) {
   }
 }
 
+export function mixedEntity(schema: EmbeddedSchema, type: string, value: unknown) {
+  const members = schema.members?.get(type);
+  if (!members || !value || typeof value !== 'object') {
+    return;
+  }
+  const name = isNodeRef(value)
+    ? parseEntityId(getNodeRefId(value)).type
+    : (value as AnyRecord).__typename;
+  return typeof name === 'string' && members.includes(name) && schema.entities.has(name)
+    ? name
+    : undefined;
+}
+
+export const hasMixedEntities = (schema: EmbeddedSchema, type: string) =>
+  schema.members?.get(type)?.some((name) => schema.entities.has(name)) ?? false;
+
 // Visit only declared relationships. The store supplies storage keys, while
 // mutation results still contain selection aliases and need the full path.
 export function mapEmbeddedEntities(
@@ -83,19 +103,25 @@ export function mapEmbeddedEntities(
   value: unknown,
   visit: (type: string, value: unknown, path: string) => unknown,
   prefix?: string,
+  members?: (value: Array<unknown>) => Array<unknown>,
 ): unknown {
   if (Array.isArray(value)) {
+    const items = members && hasMixedEntities(schema, type) ? members(value) : value;
     let copy: Array<unknown> | undefined;
-    for (let i = 0; i < value.length; i++) {
-      const next = mapEmbeddedEntities(schema, type, value[i], visit, prefix);
-      if (next !== value[i]) {
-        (copy ??= value.slice())[i] = next;
+    for (let i = 0; i < items.length; i++) {
+      const next = mapEmbeddedEntities(schema, type, items[i], visit, prefix, members);
+      if (next !== items[i]) {
+        (copy ??= items.slice())[i] = next;
       }
     }
-    return copy ?? value;
+    return copy ?? items;
   }
   if (!isRecord(value) || isFieldFailure(value)) {
     return value;
+  }
+  const member = mixedEntity(schema, type, value);
+  if (member) {
+    return visit(member, value, prefix ?? '');
   }
   const owner = embeddedOwner(schema, type, value);
   let copy: AnyRecord | undefined;
@@ -117,7 +143,7 @@ export function mapEmbeddedEntities(
     const next = entity
       ? visit(entity, child, path ?? '')
       : 'embedded' in relation
-        ? mapEmbeddedEntities(schema, relation.embedded, child, visit, path)
+        ? mapEmbeddedEntities(schema, relation.embedded, child, visit, path, members)
         : child;
     if (next !== child) {
       setRecordValue((copy ??= { ...value }), key, next);

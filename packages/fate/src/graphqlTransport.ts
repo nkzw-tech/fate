@@ -14,6 +14,8 @@ import { readGraphQLIncremental } from './graphqlIncremental.ts';
 import {
   graphQLFieldArguments,
   graphQLOutputRelations,
+  isGraphQLEntity,
+  isMixedMemberId,
   validateGraphQLArguments,
   validateGraphQLRefetchMappings,
   validateGraphQLQueryRefetch,
@@ -460,6 +462,7 @@ const buildRecordSelection = ({
   args,
   argumentsForField,
   embedded,
+  members,
   path,
   schema,
   tree,
@@ -469,6 +472,7 @@ const buildRecordSelection = ({
   args?: SelectionArgs;
   argumentsForField: ArgumentsForField;
   embedded?: boolean;
+  members?: ReadonlyMap<string, ReadonlyArray<string>>;
   path: string;
   schema?: GraphQLArgumentSchema;
   tree: SelectionTree;
@@ -491,6 +495,8 @@ const buildRecordSelection = ({
   ): string => {
     const config = getTypeConfig(types, currentType);
     const possibleTypes = config.possibleTypes ?? [];
+    // Ask for the IDs of entity members when other members have none.
+    const mixedIds = embedded && possibleTypes.length ? members?.get(currentType) : undefined;
     const needsConcreteIds =
       !embedded &&
       possibleTypes.length > 0 &&
@@ -498,7 +504,7 @@ const buildRecordSelection = ({
       !schema.outputs[currentType]?.id;
     const fields = new Set([
       ...currentTree.fields.keys(),
-      ...(embedded && (currentTree === tree || !possibleTypes.length)
+      ...(embedded && !mixedIds && (currentTree === tree || !possibleTypes.length)
         ? []
         : embedded || needsConcreteIds
           ? ['__typename']
@@ -607,11 +613,18 @@ const buildRecordSelection = ({
       }
     }
 
-    const aliasIds = needsConcreteIds && hasConflictingTypes('id', possibleTypes);
-    for (const concrete of possibleTypes) {
-      if (needsConcreteIds) {
+    const implicitIds = needsConcreteIds
+      ? possibleTypes
+      : mixedIds && !currentTree.fields.has('id')
+        ? mixedIds
+        : undefined;
+    if (implicitIds) {
+      const aliasIds = hasConflictingTypes('id', implicitIds);
+      for (const concrete of implicitIds) {
         fragment(concrete).push(aliasIds ? concreteFieldName(currentTree, 'id', concrete) : 'id');
       }
+    }
+    for (const concrete of possibleTypes) {
       for (const field of getRefetchFields(types.get(concrete)?.refetch)) {
         if (!currentTree.fields.has(field) && (embedded || field !== 'id')) {
           const fieldName = hasConflictingTypes(field, possibleTypes)
@@ -928,7 +941,16 @@ export function createGraphQLTransport<
     } as TypeConfig);
   }
   const isPolymorphic = (type: string) => Boolean(types.get(type)?.possibleTypes?.length);
+  let members: Map<string, ReadonlyArray<string>> | undefined;
   for (const config of types.values()) {
+    if (schema && config.possibleTypes?.length && !isGraphQLEntity(schema, config.type)) {
+      const entities = config.possibleTypes.filter((name) =>
+        isMixedMemberId(schema.outputs?.[name]?.id),
+      );
+      if (entities.length) {
+        (members ??= new Map()).set(config.type, entities);
+      }
+    }
     if (config.refetch) {
       validateGraphQLQueryRefetch(config.type, config.refetch, roots, schema);
     }
@@ -1187,6 +1209,7 @@ export function createGraphQLTransport<
             args: selectionArgs,
             argumentsForField,
             embedded: mutation.entity === '__value__',
+            members,
             path: '',
             schema,
             tree,
@@ -1232,6 +1255,7 @@ export function createGraphQLTransport<
           const selection = buildRecordSelection({
             args,
             argumentsForField,
+            members,
             path: '',
             schema,
             tree,
@@ -1263,6 +1287,7 @@ export function createGraphQLTransport<
       const selection = buildRecordSelection({
         args,
         argumentsForField,
+        members,
         path: '',
         schema,
         tree,
@@ -1294,6 +1319,7 @@ export function createGraphQLTransport<
       const selection = buildRecordSelection({
         args: context?.selectionArgs,
         argumentsForField,
+        members,
         path: '',
         schema,
         tree,
@@ -1348,6 +1374,7 @@ export function createGraphQLTransport<
               args: context?.selectionArgs,
               argumentsForField,
               embedded: root.embedded,
+              members,
               path: '',
               schema,
               tree,
@@ -1678,6 +1705,7 @@ export function createGraphQLTransport<
     },
     schema && {
       aliases: schema.fieldAliases,
+      members,
       mutationType: (key) => mutations?.[key as Extract<keyof Mutations, string>]?.type,
       types,
     },

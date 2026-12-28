@@ -8,7 +8,7 @@ import type {
 } from './graphql-types.ts';
 import { FateMutations } from './mutation.ts';
 import type { RefetchConfig } from './refetch.ts';
-import type { WithBoundaries } from './selection-result.ts';
+import type { Intersect, WithBoundaries } from './selection-result.ts';
 import type { TypeBranchKey, TypeBranchSelection } from './viewFor.ts';
 import type { ConditionalSelection } from './when.ts';
 
@@ -454,7 +454,34 @@ type MaskSelectionEntry<T, K, S> = [S] extends [never]
             ? Deferred<MaskField<NonNullish<T>[Extract<K, keyof T>], Value>>
             : MaskField<NonNullish<T>[Extract<K, keyof T>], Extract<S, object>>;
 
-type MaskNonNullish<T, S> =
+// Inline branches have no ref to carry composed views. Expose their selected fields.
+type InlineSelection<S> = typeof __FateSelectionBrand extends keyof S
+  ? Omit<S, SelectionMetadata> & InlineSelection<Intersect<SelectionOf<S>>>
+  : S;
+type InlineMask<T extends Entity, S, Fields = InlineSelection<S>> = Pick<T, '__typename'> & {
+  [K in keyof Fields as K extends SelectionMetadata ? never : K]: Fields[K] extends AliasedView<
+    infer V
+  >
+    ? InlineMask<T, SelectionOf<V>>
+    : MaskSelectionEntry<T, K, Fields[K]>;
+};
+type BranchMask<T extends Entity, S, B = S[Extract<keyof S, TypeBranchKey>]> = T extends {
+  id: string | number;
+}
+  ? [Extract<T[keyof T & symbol], 'fate.graphql.inline'>] extends [never]
+    ? ViewRef<T['__typename']>
+    : InlineBranch<T, B>
+  : InlineBranch<T, B>;
+type InlineBranch<T extends Entity, B> = Pick<T, '__typename'> &
+  (Extract<B, TypeBranchSelection<T['__typename']>> extends infer Branch
+    ? [Branch] extends [never]
+      ? unknown
+      : Branch extends TypeBranchSelection<string, infer V>
+        ? InlineMask<T, SelectionOf<V>>
+        : never
+    : never);
+
+type MaskNonNullish<T, S, Members = T> =
   T extends Array<infer U>
     ? S extends true
       ? Array<U>
@@ -486,7 +513,9 @@ type MaskNonNullish<T, S> =
                 ? ViewRef<T['__typename']>
                 : Extract<keyof S, TypeBranchKey> extends never
                   ? Pick<T, '__typename'>
-                  : ViewRef<T['__typename']>
+                  : [Members] extends [{ id: unknown }]
+                    ? ViewRef<T['__typename']>
+                    : BranchMask<T, S>
               : Record<never, never>)
         : T;
 
