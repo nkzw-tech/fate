@@ -3119,7 +3119,24 @@ export function Search({ query }: { query: string }) {
 }
 ```
 
-fate fetches the fields from `PostView` for posts and from `UserView` for users. Checking `__typename` gives each card a ref of the right type to resolve with `useView`. The same composition works for interfaces. Each concrete type needs an `id` so fate can identify its objects in the cache.
+fate fetches the fields from `PostView` for posts and from `UserView` for users. Checking `__typename` gives each card a ref of the right type to resolve with `useView`. The same composition works for interfaces. For a root query or a connection, each concrete type needs an `id` so fate can identify its objects in the cache.
+
+#### Unions With Members That Have No ID
+
+What if a comment's `parent` field returns either a `Post` or an `Unavailable` object with a `reason` and no `id`? Compose both views the same way.
+
+```tsx
+const UnavailableView = view<GraphQLEntities['Unavailable']>()({ reason: true });
+
+const CommentView = view<GraphQLEntities['Comment']>()({
+  parent: {
+    ...viewFor('Post', PostView),
+    ...viewFor('Unavailable', UnavailableView),
+  },
+});
+```
+
+When `comment.parent.__typename` is `'Post'`, `comment.parent` is a ref for `PostCard`. fate shares that post with every other view, so editing its title updates the comment too. An `Unavailable` parent has no ref. Read `comment.parent.reason` directly.
 
 ### Creating a Client
 
@@ -3434,7 +3451,7 @@ const { result } = await fate.mutations.post.like({
 });
 ```
 
-We can read the new count from `result?.post?.likes`. fate also updates any open `PostView` that displays the count for this post. The payload itself doesn't need an ID.
+We can read the new count from `result?.post?.likes`. fate also updates any open `PostView` that displays the count for this post. The payload itself doesn't need an ID. The same applies when the mutation returns a union such as `Post | PostLockedError`.
 
 ### Live Views
 
@@ -4047,6 +4064,30 @@ For a list, only include the filters in your schema. If you request ten search r
 fate also validates filters before checking access to a live list. Void picks the channel before validation, so trim the search term on the client before subscribing. If applying a default or transforming a value changes the channel, Void refuses the subscription.
 
 Without a schema, your resolver gets the original arguments. You can also [validate arguments on a field](#validating-field-arguments).
+
+#### Timing server operations
+
+If the `viewer` query and the posts take 300 ms together, which one should we speed up? Pass `onOperation` to `createFateServer` to time each read and mutation separately, even when they share a request.
+
+```ts
+const fate = createFateServer({
+  ...serverOptions,
+  onOperation({ ctx, kind, name }) {
+    const start = performance.now();
+    return ({ committed, error }) => {
+      const duration = performance.now() - start;
+      ctx.timings.push(duration);
+      logger.info({ committed, duration, error: error?.code, kind, name });
+    };
+  },
+});
+```
+
+Create a fresh `timings` array in your request context. For a buffered response, the callbacks run before `handleRequest` resolves, so you can use the durations in a `Server-Timing` header. With streaming, each callback runs as its result becomes ready. The headers have already been sent.
+
+For a by-ID read, `name` is the entity type. You also get the selected paths in `select`. Treat names and paths as user input and keep them out of response headers. The observer receives no arguments, record IDs or mutation inputs.
+
+A successful operation has no `error`. If the write succeeded but its result failed, you get both `error.code` and `committed: true`. A saved mutation can replay a receipt, so a success doesn't imply a new write. fate ignores listener errors and doesn't wait for asynchronous logging.
 
 #### Reporting unexpected errors
 

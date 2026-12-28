@@ -454,6 +454,20 @@ type MaskSelectionEntry<T, K, S> = [S] extends [never]
             ? Deferred<MaskField<NonNullish<T>[Extract<K, keyof T>], Value>>
             : MaskField<NonNullish<T>[Extract<K, keyof T>], Extract<S, object>>;
 
+type WithoutIdentity<T> = T extends { id: unknown } ? never : T;
+type BranchMask<T extends Entity, S, B = S[Extract<keyof S, TypeBranchKey>]> = T extends {
+  id: unknown;
+}
+  ? ViewRef<T['__typename']>
+  : Pick<T, '__typename'> &
+      (Extract<B, TypeBranchSelection<T['__typename']>> extends infer Branch
+        ? [Branch] extends [never]
+          ? unknown
+          : Branch extends TypeBranchSelection<string, infer V>
+            ? Mask<T, SelectionOf<V>>
+            : never
+        : never);
+
 type MaskNonNullish<T, S> =
   T extends Array<infer U>
     ? S extends true
@@ -486,7 +500,9 @@ type MaskNonNullish<T, S> =
                 ? ViewRef<T['__typename']>
                 : Extract<keyof S, TypeBranchKey> extends never
                   ? Pick<T, '__typename'>
-                  : ViewRef<T['__typename']>
+                  : [WithoutIdentity<T>] extends [never]
+                    ? ViewRef<T['__typename']>
+                    : BranchMask<T, S>
               : Record<never, never>)
         : T;
 

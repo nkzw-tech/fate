@@ -2511,7 +2511,13 @@ export class Store {
 
         for (const key of fields) {
           const value = withoutReferences(
-            this.mapNested(id, key, record[key], (_, child) => withoutReferences(child, targetIds)),
+            this.mapNested(
+              id,
+              key,
+              record[key],
+              (_, child) => withoutReferences(child, targetIds),
+              (members) => withoutReferences(members, targetIds) as Array<unknown>,
+            ),
             targetIds,
           );
           if (!Object.is(value, record[key])) {
@@ -2623,6 +2629,7 @@ export class Store {
     field: string,
     value: unknown,
     visit: (type: string, value: unknown) => unknown,
+    members?: (value: Array<unknown>) => Array<unknown>,
   ) {
     const schema = this.embedded?.();
     if (!schema) {
@@ -2630,7 +2637,7 @@ export class Store {
     }
     const relation = embeddedRelation(schema, parseEntityId(id).type, field.split('(', 1)[0]);
     return relation && 'embedded' in relation
-      ? mapEmbeddedEntities(schema, relation.embedded, value, visit)
+      ? mapEmbeddedEntities(schema, relation.embedded, value, visit, undefined, members)
       : value;
   }
 
@@ -2643,7 +2650,7 @@ export class Store {
       return;
     }
     let ids = collectReferences(undefined, value);
-    if (ids === undefined && this.embedded?.()) {
+    if ((ids === undefined || Array.isArray(value)) && this.embedded?.()) {
       this.mapNested(id, field, value, (_, child) => {
         ids = collectReferences(ids, child);
         return child;

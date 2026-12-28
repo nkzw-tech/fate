@@ -13,6 +13,7 @@ import {
 import { readGraphQLIncremental } from './graphqlIncremental.ts';
 import {
   graphQLOutputRelations,
+  isGraphQLEntity,
   validateGraphQLArguments,
   validateGraphQLRefetchMappings,
   validateGraphQLQueryRefetch,
@@ -264,6 +265,17 @@ type LiveConnectionPayload =
       type: 'invalidate';
     };
 
+function mixedMembers(schema: GraphQLArgumentSchema) {
+  const members = new Map<string, ReadonlyArray<string>>();
+  for (const [type, variants] of Object.entries({ ...schema.possibleTypes, ...schema.unions })) {
+    const entities = variants.filter((name) => schema.outputs?.[name]?.id);
+    if (entities.length && !isGraphQLEntity(schema, type)) {
+      members.set(type, entities);
+    }
+  }
+  return members.size ? members : undefined;
+}
+
 const defaultFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
 
 const importGraphQLSSE = async (): Promise<GraphQLSSEModule> => {
@@ -490,6 +502,11 @@ const buildRecordSelection = ({
   ): string => {
     const config = getTypeConfig(types, currentType);
     const possibleTypes = config.possibleTypes ?? [];
+    // Ask for the IDs of entity members when other members have none.
+    const mixedIds =
+      embedded && possibleTypes.length && !isGraphQLEntity(schema, currentType)
+        ? possibleTypes.filter((name) => schema?.outputs?.[name]?.id)
+        : [];
     const needsConcreteIds =
       !embedded &&
       possibleTypes.length > 0 &&
@@ -497,7 +514,7 @@ const buildRecordSelection = ({
       !schema.outputs[currentType]?.id;
     const fields = new Set([
       ...currentTree.fields.keys(),
-      ...(embedded && (currentTree === tree || !possibleTypes.length)
+      ...(embedded && !mixedIds.length && (currentTree === tree || !possibleTypes.length)
         ? []
         : embedded || needsConcreteIds
           ? ['__typename']
@@ -606,9 +623,14 @@ const buildRecordSelection = ({
       }
     }
 
-    const aliasIds = needsConcreteIds && hasConflictingTypes('id', possibleTypes);
+    const implicitIds = needsConcreteIds
+      ? possibleTypes
+      : currentTree.fields.has('id')
+        ? []
+        : mixedIds;
+    const aliasIds = implicitIds.length > 0 && hasConflictingTypes('id', implicitIds);
     for (const concrete of possibleTypes) {
-      if (needsConcreteIds) {
+      if (implicitIds.includes(concrete)) {
         fragment(concrete).push(aliasIds ? concreteFieldName(currentTree, 'id', concrete) : 'id');
       }
       for (const field of getRefetchFields(types.get(concrete)?.refetch)) {
@@ -1677,6 +1699,7 @@ export function createGraphQLTransport<
     },
     schema && {
       aliases: schema.fieldAliases,
+      members: mixedMembers(schema),
       mutationType: (key) => mutations?.[key as Extract<keyof Mutations, string>]?.type,
       types,
     },
