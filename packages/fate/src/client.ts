@@ -8510,9 +8510,20 @@ export class FateClient<
     if (!storagePaths) {
       storagePaths = [];
       const links = new Map<string, Array<string>>();
+      // Paths below one field are usually adjacent, so resolve that field once.
+      let below: string | undefined;
+      let siblings: Array<string> | undefined;
       for (const path of expandedSelection) {
-        const recordKey = path.split('.')[0];
+        if (below !== undefined && path.startsWith(below)) {
+          siblings?.push(path);
+          continue;
+        }
+        below = undefined;
+        const end = path.indexOf('.');
+        const recordKey = end === -1 ? path : path.slice(0, end);
         if (!fieldAppliesTo(recordKey, type)) {
+          below = `${recordKey}.`;
+          siblings = undefined;
           continue;
         }
         const { descriptor, storageKey } = normalizationField(
@@ -8542,6 +8553,8 @@ export class FateClient<
             });
           }
           children.push(path);
+          below = `${recordKey}.`;
+          siblings = children;
           continue;
         }
         storagePaths.push({
