@@ -616,7 +616,7 @@ const isList = (value: unknown): value is List => {
 };
 
 const isFieldPath = (value: string): boolean =>
-  value.length > 0 && value.split('.').every((segment) => segment.length > 0);
+  value.length > 0 && !value.startsWith('.') && !value.endsWith('.') && !value.includes('..');
 
 const isFieldPathArray = (value: unknown): value is Array<string> =>
   isUniqueStringArray(value) && value.every(isFieldPath);
