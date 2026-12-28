@@ -788,16 +788,20 @@ const normalizationField = (
   return field;
 };
 
+type NormalizationPath = {
+  children?: Array<string>;
+  path: string;
+  recordKey: string;
+  storageKey: string;
+  storagePath: string;
+};
 type NormalizationSelection = {
   children: ReadonlyMap<string, Set<string>>;
   coverage: Map<string, CoverageSelection>;
   fields: Map<string, Record<string, NormalizationField>>;
   paths: ReadonlySet<string>;
   refetchPaths: ReadonlyArray<string>;
-  storagePaths: Map<
-    string,
-    Array<{ path: string; recordKey: string; storageKey: string; storagePath: string }>
-  >;
+  storagePaths: Map<string, Array<NormalizationPath>>;
 };
 type NormalizationSelections = Map<ReadonlySet<string>, Map<string, NormalizationSelection>>;
 type NormalizationContext = {
@@ -8505,22 +8509,64 @@ export class FateClient<
     let storagePaths = normalized.storagePaths.get(prefix);
     if (!storagePaths) {
       storagePaths = [];
+      const links = new Map<string, Array<string>>();
+      // Paths below one field are usually adjacent, so resolve that field once.
+      let below: string | undefined;
+      let siblings: Array<string> | undefined;
       for (const path of expandedSelection) {
-        const recordKey = path.split('.')[0];
-        if (!fieldAppliesTo(recordKey, type)) {
+        if (below !== undefined && path.startsWith(below)) {
+          siblings?.push(path);
           continue;
         }
-        const storagePath = getStoragePath(path, plan, prefix);
+        below = undefined;
+        const end = path.indexOf('.');
+        const recordKey = end === -1 ? path : path.slice(0, end);
+        if (!fieldAppliesTo(recordKey, type)) {
+          below = `${recordKey}.`;
+          siblings = undefined;
+          continue;
+        }
+        const { descriptor, storageKey } = normalizationField(
+          fields,
+          recordKey,
+          pathPrefix,
+          config,
+          plan,
+        );
+        // Linked records keep their own coverage, so the owner records only the link.
+        if (
+          recordKey !== path &&
+          descriptor &&
+          descriptor !== 'scalar' &&
+          !('embedded' in descriptor)
+        ) {
+          let children = links.get(recordKey);
+          if (!children) {
+            children = [];
+            links.set(recordKey, children);
+            storagePaths.push({
+              children,
+              path,
+              recordKey,
+              storageKey,
+              storagePath: storageKey,
+            });
+          }
+          children.push(path);
+          below = `${recordKey}.`;
+          siblings = children;
+          continue;
+        }
         storagePaths.push({
           path,
           recordKey,
-          storageKey: storagePath.split('.')[0],
-          storagePath,
+          storageKey,
+          storagePath: getStoragePath(path, plan, prefix),
         });
       }
       normalized.storagePaths.set(prefix, storagePaths);
     }
-    for (const { path, recordKey, storageKey, storagePath } of storagePaths) {
+    for (const { children, path, recordKey, storageKey, storagePath } of storagePaths) {
       if (!select.has(path) || (rejectedPaths && coversPath(rejectedPaths, storagePath))) {
         continue;
       }
@@ -8565,7 +8611,14 @@ export class FateClient<
           setRecordValue(result, storageKey, undefined);
           (replacedPaths ??= new Set()).add(storageKey);
         }
-        selectedPaths.push(storagePath);
+        if (children) {
+          // An omitted link has no record to follow, so keep the exact paths.
+          for (const child of children) {
+            selectedPaths.push(getStoragePath(child, plan, prefix));
+          }
+        } else {
+          selectedPaths.push(storagePath);
+        }
       }
     }
 
