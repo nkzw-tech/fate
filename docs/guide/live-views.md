@@ -274,7 +274,9 @@ After saving the comment, call `live.invalidateOwner('Post.comments', postId)`. 
 
 Each participating list listens to one extra topic on the same stream. For a filtered list, fate also asks `authorize` about `{ kind: 'connection', procedure: 'Post.comments', args: { id: postId } }` when you subscribe. Only allow this if the viewer may know about changes across all filters. Returning `false` leaves the filtered subscription active.
 
-With Void, regenerate the client after changing `ownerInvalidations`. For a list from another graph, enable it on both servers. If you use a custom bus, implement `invalidateOwner` and listen to `liveOwnerTopic(procedure, ownerId)` from `@nkzw/fate/server` only when fate passes `ownerId` to your subscription handler.
+With Void, regenerate the client after changing `ownerInvalidations`. For a list from another graph, enable it on both servers. To enable owner invalidation on a custom bus, implement `invalidateOwner` and listen to `liveOwnerTopic(procedure, ownerId)` from `@nkzw/fate/server` only when fate passes `ownerId` to your subscription handler.
+
+The built-in buses always provide `invalidateOwner`. If you also accept custom buses that omit it, replace `ReturnType<typeof createLiveEventBus>` with `LiveEventBus` from `@nkzw/fate/server`. For the Void wrapper, replace `ReturnType<typeof createVoidFateLive>` with `VoidFateLive` from `void-fate/server`.
 
 ## Emitting Events
 
