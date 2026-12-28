@@ -155,7 +155,7 @@ test(`'connectFateDevtools' records network operations and the cache they produc
     stale: [],
     type: 'Post',
   });
-  expect(post?.coverage).toEqual(['author.id', 'author.name', 'id', 'title']);
+  expect(post?.coverage).toEqual(['author', 'id', 'title']);
   expect(snapshot.records.map(({ id }) => id)).toContain('User:user-1');
   expect(snapshot.changes.map(({ key }) => key)).toEqual(
     expect.arrayContaining(['Post:1', 'User:user-1']),

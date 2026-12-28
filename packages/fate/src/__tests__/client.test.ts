@@ -100,6 +100,41 @@ test('a coverage check reuses the root and related record across sibling fields'
   expect(observer.isComplete()).toBe(true);
 });
 
+test('records coverage for a link once and leaves its fields to the linked record', async () => {
+  const roots = { comment: clientRoot<Comment, 'Comment'>('Comment') };
+  const types = [
+    { fields: { author: { type: 'User' }, post: { type: 'Post' } }, type: 'Comment' },
+    { type: 'Post' },
+    { type: 'User' },
+  ];
+  const server = createClient({ roots, types });
+  server.write(
+    'Comment',
+    { author: { id: 'a', name: 'Ada' }, id: '1' },
+    new Set(['author.id', 'author.name', 'post.id', 'post.content']),
+  );
+  expect(Object.fromEntries(server.store.dehydrate().coverage)).toEqual({
+    'Comment:1': ['author', 'post.id', 'post.content'],
+    'User:a': ['id', 'name'],
+  });
+
+  const fetchById = vi.fn(async () => []);
+  const browser = createClient({ roots, transport: { fetchById }, types });
+  browser.hydrate(structuredClone(server.dehydrate()));
+  const CommentView = view<Comment>()({ author: { name: true }, post: { content: true } });
+  const { comment } = await browser.request({ comment: { id: '1', view: CommentView } });
+  expect((await browser.readView(CommentView, comment)).data).toMatchObject({
+    author: { name: 'Ada' },
+  });
+  expect(fetchById).not.toHaveBeenCalled();
+  const OtherView = view<Comment>()({ post: { likes: true } });
+  expect(
+    browser
+      .observeRequestForRender({ comment: { id: '1', view: OtherView } }, null, false)
+      .isComplete(),
+  ).toBe(false);
+});
+
 test('clears previously cached selected fields omitted by a refresh', async () => {
   type Profile = { __typename: 'Profile'; bio: string; id: string; name?: string };
   const FullProfile = view<Profile>()({ bio: true, id: true, name: true });
