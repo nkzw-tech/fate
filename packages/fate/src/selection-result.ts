@@ -3,7 +3,7 @@ import type { ErrorBoundary, BoundaryValue } from './error-boundary.ts';
 import type { DeferredSelection, ViewTag } from './types.ts';
 import type { ConditionalSelection } from './when.ts';
 
-type Intersect<U> = (U extends unknown ? (value: U) => void : never) extends (
+export type Intersect<U> = (U extends unknown ? (value: U) => void : never) extends (
   value: infer I,
 ) => void
   ? I
@@ -100,6 +100,36 @@ type MergeSelectedFields<A, B> = {
       : never;
 };
 
+// Index only finite discriminants. An open string or template literal can
+// overlap a specific name, so those unions still need pairwise comparison.
+export type OpenName<Name> = Name extends string
+  ? Record<never, never> extends Record<Name, never>
+    ? Name
+    : never
+  : never;
+type ByName<T extends { __typename: string }> = {
+  [Variant in T as Variant['__typename']]: Variant;
+};
+type MatchingVariants<A, B> = [B] extends [{ __typename: infer Names extends string }]
+  ? A extends { __typename: infer Name extends string }
+    ? [Names] extends [Name]
+      ? B
+      : [OpenName<Names>] extends [never]
+        ? ByName<B>[Name & Names]
+        : B
+    : B
+  : B;
+
+type MergeObjects<A, B> = B extends object
+  ? A extends { __typename: infer NameA }
+    ? B extends { __typename: infer NameB }
+      ? [NameA & NameB] extends [never]
+        ? never
+        : MergeSelectedFields<A, B>
+      : MergeSelectedFields<A, B>
+    : MergeSelectedFields<A, B>
+  : never;
+
 type MergeSelectedData<A, B> = [A] extends [never]
   ? B
   : [B] extends [never]
@@ -113,15 +143,7 @@ type MergeSelectedData<A, B> = [A] extends [never]
           : ReadonlyArray<MergeSelectedResults<ItemA, ItemB>>
         : never
       : A extends object
-        ? B extends object
-          ? A extends { __typename: infer NameA }
-            ? B extends { __typename: infer NameB }
-              ? [NameA & NameB] extends [never]
-                ? never
-                : MergeSelectedFields<A, B>
-              : MergeSelectedFields<A, B>
-            : MergeSelectedFields<A, B>
-          : never
+        ? MergeObjects<A, MatchingVariants<A, B>>
         : A & B;
 
 /** Combine additive selections without letting a conditional field erase an existing field. */
