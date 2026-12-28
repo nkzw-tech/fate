@@ -4,7 +4,13 @@ import { getDeferredMetadata } from './defer.ts';
 import { boundaryMode, isBoundary, type FieldError, type FieldResult } from './error-boundary.ts';
 import { inlineRows, isMaskedNode, type RowConnection } from './inline-rows.ts';
 import { keyPart } from './key.ts';
-import { countPageRows, getInsertedIds, initialWindowSize } from './list-page.ts';
+import {
+  countPageRows,
+  expandPage,
+  getInsertedIds,
+  compactPage,
+  initialWindowSize,
+} from './list-page.ts';
 import type { List } from './store.ts';
 import type { Deferred, Pagination, EntityId, View } from './types.ts';
 
@@ -102,8 +108,6 @@ export const getListEntries = (listState: List | undefined): Array<ListEntry> =>
 
 export type ListWindow = Readonly<{
   end?: string;
-  /** A repeated final edge can give the page a different continuation cursor. */
-  nextCursor?: string;
   size: number;
   start?: string;
 }>;
@@ -136,7 +140,7 @@ export const nestedWindowKey = (
   path: string,
 ) => getListWindowKey(args, scope === undefined ? undefined : nestedWindowScope(scope, path));
 
-export const getListPageSize = (list: List) => countPageRows(list);
+export const getListPageSize = (list: List) => countPageRows(list) + (list.repeats?.length ?? 0);
 
 export const getListWindow = (
   list: List | undefined,
@@ -155,44 +159,49 @@ export const getListWindow = (
       ? Math.trunc(args.last)
       : undefined;
   const requested = first ?? last;
-  const window =
-    list.windows?.[windowKey] ??
-    (requested !== undefined &&
-    list.pageBoundary?.limit === requested &&
-    args?.after == null &&
-    args?.before == null
-      ? list.pageBoundary
-      : undefined);
+  const window = list.windows?.[windowKey];
   const limit =
     window?.size ?? (requested === undefined ? undefined : initialWindowSize(list, requested));
   const after = args?.after;
   const before = args?.before;
-  if (after == null && before == null && !window && (limit ?? Infinity) >= list.ids.length) {
+  if (
+    after == null &&
+    before == null &&
+    !window &&
+    (limit ?? Infinity) >= list.ids.length + (list.repeats?.length ?? 0)
+  ) {
     return list;
   }
   const argsKey = getListWindowKey(args);
   const key = window
-    ? `${window.size}:${keyPart(window.start)}${keyPart(window.end)}${keyPart(window.nextCursor)}${argsKey}`
+    ? `${window.size}:${keyPart(window.start)}${keyPart(window.end)}${argsKey}`
     : argsKey;
   let cache = projectedLists.get(list);
   const cached = cache?.get(key);
   if (cached) {
     return cached;
   }
+  const source = list;
+  list = expandPage(source);
   const inserted = getInsertedIds(list);
   const indices = inserted
     ? list.ids.flatMap((id, index) => (inserted.has(id) ? [] : [index]))
     : undefined;
   const length = indices?.length ?? list.ids.length;
-  const cursorIndex = (cursor: unknown) => {
+  const cursorIndex = (cursor: unknown, last = false) => {
     if (cursor == null) {
       return -1;
+    }
+    if (last && source.repeats) {
+      return indices
+        ? indices.findLastIndex((index) => list.cursors?.[index] === cursor)
+        : (list.cursors?.lastIndexOf(cursor as string) ?? -1);
     }
     return indices
       ? indices.findIndex((index) => list.cursors?.[index] === cursor)
       : (list.cursors?.indexOf(cursor as string) ?? -1);
   };
-  const afterIndex = cursorIndex(after);
+  const afterIndex = cursorIndex(after, true);
   const beforeIndex = cursorIndex(before);
   let start =
     after == null ? 0 : afterIndex >= 0 ? afterIndex + 1 : after === list.afterCursor ? 0 : length;
@@ -205,7 +214,7 @@ export const getListWindow = (
           ? length
           : 0;
   const windowStart = cursorIndex(window?.start);
-  const windowEnd = cursorIndex(window?.end);
+  const windowEnd = cursorIndex(window?.end, true);
   if (windowStart >= 0) {
     start = windowStart;
   }
@@ -245,19 +254,18 @@ export const getListWindow = (
         hasNext: end < length || Boolean(list.pagination?.hasNext),
         hasPrevious: start > 0 || Boolean(list.pagination?.hasPrevious),
         nextCursor:
-          lastIndex === undefined || lastIndex < start
-            ? undefined
-            : windowEnd >= 0 && windowEnd === end - 1 && window?.nextCursor !== undefined
-              ? window.nextCursor
-              : list.cursors?.[lastIndex],
+          lastIndex === undefined || lastIndex < start ? undefined : list.cursors?.[lastIndex],
         previousCursor:
           firstIndex === undefined || start >= end ? undefined : list.cursors?.[firstIndex],
       },
     };
   }
+  if (list !== source) {
+    result = result === list ? source : compactPage(result);
+  }
   if (!cache) {
     cache = new Map();
-    projectedLists.set(list, cache);
+    projectedLists.set(source, cache);
   }
   cache.set(key, result);
   return result;
@@ -265,8 +273,12 @@ export const getListWindow = (
 
 const firstCursor = (list: List | undefined) =>
   list?.cursors?.[0] ?? list?.pagination?.previousCursor;
-const lastCursor = (list: List | undefined) =>
-  list?.cursors?.at(-1) ?? list?.pagination?.nextCursor;
+const lastCursor = (list: List | undefined) => {
+  const last = list?.repeats?.at(-1);
+  return last && last.after === list?.ids.at(-1)
+    ? (last.cursor ?? list?.pagination?.nextCursor)
+    : (list?.cursors?.at(-1) ?? list?.pagination?.nextCursor);
+};
 
 export const extendListWindow = (
   previous: List | undefined,
@@ -276,17 +288,29 @@ export const extendListWindow = (
   direction: 'forward' | 'backward',
 ): ListWindow => {
   const inserted = previous ? getInsertedIds(previous) : null;
-  const ids = new Set(previous?.ids.filter((id) => !inserted?.has(id)) ?? []);
-  const size =
-    ids.size + (page?.ids.filter((id) => !ids.has(id) && !inserted?.has(id)).length ?? 0);
-  const nextCursor = direction === 'backward' ? window?.nextCursor : page?.pageBoundary?.nextCursor;
+  const members = new Map<EntityId, string | undefined>();
+  previous?.ids.forEach((id, i) => {
+    if (!inserted?.has(id)) {
+      members.set(id, previous.cursors?.[i]);
+    }
+  });
+  let size = members.size + (previous?.repeats?.length ?? 0) + (page?.repeats?.length ?? 0);
+  page?.ids.forEach((id, i) => {
+    if (inserted?.has(id)) {
+      return;
+    }
+    const cursor = page.cursors?.[i];
+    const prior = members.get(id);
+    if (!members.has(id) || (cursor !== undefined && prior !== undefined && cursor !== prior)) {
+      size++;
+    }
+  });
   const end =
     direction === 'forward'
       ? (lastCursor(page) ?? window?.end)
       : (window?.end ?? (isBackwardPage(args) ? undefined : lastCursor(previous)));
   return {
     end,
-    ...(nextCursor !== undefined && nextCursor !== end && { nextCursor }),
     size,
     start:
       direction === 'backward'

@@ -3,6 +3,7 @@ import { createClient } from '../client.ts';
 import { mutation } from '../mutation.ts';
 import { createPersistence, type PersistenceStorage } from '../persistence.ts';
 import { clientRoot } from '../root.ts';
+import type { Transport } from '../transport.ts';
 import { ConnectionTag, type ConnectionMetadata } from '../types.ts';
 import { view } from '../view.ts';
 import { memoryStorage } from './persistenceStorage.ts';
@@ -31,15 +32,16 @@ const page = (ids: Array<string>, offset = 0, more = false) => ({
 });
 
 function setup(storage?: PersistenceStorage, online = true) {
+  const subscribeConnection = vi.fn<NonNullable<Transport['subscribeConnection']>>(() => () => {});
   const cards = page(['a', 'b', 'a']);
-  const fetchList = vi.fn(async () => cards);
+  const fetchList = vi.fn(async (_type: string, _name: string, _args?: unknown) => cards);
   const fetchById = vi.fn(async () => [{ cards, id: 'x' }]);
   const mutate = vi.fn().mockResolvedValue({ id: 'b' });
   const client = createClient<[typeof roots, typeof mutations]>({
     mutations,
     persistence: storage && createPersistence({ key: 'work', online: () => online, storage }),
     roots,
-    transport: { fetchById, fetchList, mutate, mutateDurably: mutate },
+    transport: { fetchById, fetchList, mutate, mutateDurably: mutate, subscribeConnection },
     types: [
       { fields: { cards: { listOf: 'Card' } }, type: 'Deck' },
       { fields: { name: 'scalar' }, type: 'Card' },
@@ -53,7 +55,7 @@ function setup(storage?: PersistenceStorage, online = true) {
       cursor,
     ]);
   };
-  return { client, fetchById, fetchList, load, mutate };
+  return { client, fetchById, fetchList, load, mutate, subscribeConnection };
 }
 
 test('a repeated member keeps its first edge and merges later fields through hydration', async () => {
@@ -126,6 +128,7 @@ async function saveLegacyList() {
     ...list,
     cursors: ['c0', 'c1', 'c2'],
     ids: [...list.ids, list.ids[0]],
+    repeats: undefined,
   });
   await client.persistence!.flush();
   return { client, storage };
@@ -254,3 +257,116 @@ test('an ID used as a repeated continuation cursor cannot drop intervening membe
     'd',
   ]);
 });
+
+test.each(['first', 'last'] as const)(
+  'shared %s readers slice server edges before removing repeats',
+  async (direction) => {
+    const { client, fetchList } = setup();
+    const request = (limit: number) => ({
+      cards: { args: { [direction]: limit }, list: connection },
+    });
+    const backward = direction === 'last';
+    const preview = backward ? page(['b', 'a', 'c'], 1) : page(['a', 'b', 'a'], 0, true);
+    preview.pagination.hasPrevious = backward;
+    fetchList.mockResolvedValueOnce(preview).mockResolvedValueOnce(page(['a', 'b', 'a', 'c']));
+    const small = request(3);
+    const large = request(4);
+    const read = (source: typeof client, query: typeof small) => {
+      const { cards } = source.getRequestResult(query);
+      return {
+        edges: cards.items.map(({ cursor, node }) => [node.id, cursor]),
+        pagination: cards.pagination,
+      };
+    };
+    await client.request(small);
+    const expected = read(client, small);
+    await client.request(large);
+    const full = read(client, large);
+    expect(read(client, small)).toEqual(expected);
+    const restored = setup();
+    restored.client.hydrate(client.dehydrate());
+    expect(read(restored.client, small)).toEqual(expected);
+    expect(read(restored.client, large)).toEqual(full);
+    fetchList.mockResolvedValueOnce(preview);
+    await client.request(small, { mode: 'network-only' });
+    expect(read(client, large)).toEqual(full);
+    expect(read(client, small)).toEqual(expected);
+  },
+);
+
+test('a duplicate at the end of a list still counts towards the server page size', async () => {
+  const { client, fetchList } = setup();
+  fetchList.mockResolvedValueOnce(page(['a', 'b', 'a', 'b']));
+  const small = { cards: { args: { first: 3 }, list: connection } };
+  await client.request({ cards: { args: { first: 4 }, list: connection } });
+  const { cards } = await client.request(small);
+  expect(cards.pagination).toMatchObject({ hasNext: true, nextCursor: 'c2' });
+  expect(fetchList).toHaveBeenCalledOnce();
+});
+
+test.each([{ ids: ['a', 'b', 'a', 'c'] }, { ids: ['c', 'a', 'b', 'a'] }])(
+  'a refresh with only page cursors keeps the correct edges of $ids',
+  async ({ ids }) => {
+    const { client, fetchList } = setup();
+    const large = { cards: { args: { first: 4 }, list: connection } };
+    const small = { cards: { args: { first: 3 }, list: connection } };
+    for (const result of [page(ids), page(ids.slice(0, 3), 0, true)]) {
+      for (const item of result.items) {
+        Reflect.deleteProperty(item, 'cursor');
+      }
+      fetchList.mockResolvedValueOnce(result);
+    }
+    await client.request(large);
+    const { cards } = await client.request(small, { mode: 'network-only' });
+    expect(cards.pagination?.nextCursor).toBe('c2');
+    const result = client.getRequestResult(large).cards;
+    expect(result.items.map(({ node }) => node.id)).toEqual([...new Set(ids)]);
+    expect(result.items[1].cursor).toBeUndefined();
+    expect(result.pagination).toMatchObject({ hasNext: false, nextCursor: 'c3' });
+  },
+);
+
+test.each(
+  [
+    ['a', 'b', 'a', 'c', 'd', 'e'],
+    ['a', 'b', 'c', 'd', 'e', 'd'],
+    ['a', 'b', 'c', 'a', 'd', 'e'],
+  ].map((ids) => ({ ids })),
+)('live recovery preserves the full page span for $ids', async ({ ids }) => {
+  const { client, fetchList, subscribeConnection } = setup();
+  fetchList
+    .mockResolvedValueOnce(page(ids.slice(0, 3), 0, true))
+    .mockResolvedValueOnce(page(ids.slice(3), 3))
+    .mockResolvedValueOnce(page(ids));
+  const query = { cards: { args: { first: 3 }, list: connection } };
+  const { cards } = await client.request(query);
+  const metadata = (cards as typeof cards & { [ConnectionTag]: ConnectionMetadata })[ConnectionTag];
+  await client.loadConnection(connection, metadata, { after: 'c2', first: 3 });
+  const assertWindow = () => {
+    const result = client.getRequestResult(query).cards;
+    expect(result.items.map(({ node }) => node.id)).toEqual([...new Set(ids)]);
+    expect(result.pagination).toMatchObject({ hasNext: false, nextCursor: 'c5' });
+  };
+  assertWindow();
+  const stop = client.subscribeLiveListView(CardView, metadata);
+  onTestFinished(stop);
+  await subscribeConnection.mock.calls[0][5].onRecover!(new AbortController().signal);
+  expect(fetchList.mock.calls.at(-1)?.[2]).toEqual({ first: 6 });
+  assertWindow();
+});
+
+test.each([
+  { id: 'a', nextCursor: 'c1', remaining: 'b' },
+  { id: 'b', nextCursor: 'c2', remaining: 'a' },
+])(
+  'deleting $id keeps the cursor of the last remaining edge',
+  async ({ id, nextCursor, remaining }) => {
+    const { client, fetchList } = setup();
+    fetchList.mockResolvedValueOnce(page(['a', 'b', 'a'], 0, true));
+    await client.request(root);
+    client.deleteRecord('Card', id);
+    const { cards } = client.getRequestResult(root);
+    expect(cards.items.map(({ node }) => node.id)).toEqual([remaining]);
+    expect(cards.pagination?.nextCursor).toBe(nextCursor);
+  },
+);

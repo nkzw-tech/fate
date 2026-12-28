@@ -2,6 +2,7 @@ import ViewDataCache from './cache.ts';
 import { embeddedRelation, mapEmbeddedEntities, type EmbeddedSchema } from './embedded.ts';
 import { argumentFieldKey } from './field-key.ts';
 import { keyPart } from './key.ts';
+import { compactPage, expandPage, type RepeatedEdge } from './list-page.ts';
 import type { ListWindow } from './list.ts';
 import {
   addPath,
@@ -59,11 +60,11 @@ export type List = Readonly<{
   insertedBeforeIds?: ReadonlyArray<EntityId>;
   liveAfterIds?: ReadonlyArray<EntityId>;
   liveBeforeIds?: ReadonlyArray<EntityId>;
-  /** A repeated row can separate the last visible edge from the server cursor. */
-  pageBoundary?: ListWindow & { limit?: number };
   pagination?: Pagination;
   pendingAfterIds?: ReadonlyArray<EntityId>;
   pendingBeforeIds?: ReadonlyArray<EntityId>;
+  /** Additional server edges, anchored to the preceding distinct member. */
+  repeats?: ReadonlyArray<RepeatedEdge>;
   stale?: true;
   /** Membership changes held before any server page has been fetched. */
   unloaded?: true;
@@ -482,6 +483,9 @@ const areListIdsEqual = (
   (left?.length === right?.length && !!left && left.every((id, index) => id === right?.[index]));
 
 export function withoutListMembers(list: List, targetIds: EntityId | ReadonlySet<EntityId>): List {
+  if (list.repeats?.length) {
+    return compactPage(withoutListMembers(expandPage(list), targetIds));
+  }
   const { ids, pagination } = list;
   const keep = (id: EntityId) =>
     typeof targetIds === 'string' ? id !== targetIds : !targetIds.has(id);
@@ -528,7 +532,6 @@ export function withoutListMembers(list: List, targetIds: EntityId | ReadonlySet
     forwardPageLimit: coverage(list.forwardPageLimit),
     ids: entityIds ?? ids,
     initialPageSize: list.initialPageSize,
-    ...(list.pageBoundary && { pageBoundary: list.pageBoundary }),
     insertedAfterIds: list.insertedAfterIds?.filter(keep),
     insertedBeforeIds: list.insertedBeforeIds?.filter(keep),
     liveAfterIds: list.liveAfterIds?.filter(keep),
@@ -2295,7 +2298,13 @@ export class Store {
           forwardPageLimit: list.forwardPageLimit,
           ids,
           initialPageSize: list.initialPageSize,
-          ...(list.pageBoundary && { pageBoundary: list.pageBoundary }),
+          ...(list.repeats && {
+            repeats: list.repeats.map(({ after, cursor, id }) => ({
+              after: after === previousId ? nextId : after,
+              cursor,
+              id: id === previousId ? nextId : id,
+            })),
+          }),
           insertedAfterIds,
           insertedBeforeIds,
           liveAfterIds: liveAfterIds?.filter((id) => !canonicalIds.has(id)),

@@ -1,5 +1,5 @@
 import { filterConnectionArgs } from './args.ts';
-import { countPageRows, initialWindowSize } from './list-page.ts';
+import { countPageRows, expandPage, initialWindowSize } from './list-page.ts';
 import { getListWindowKey, type ListWindow } from './list.ts';
 import { getErrorStatusCode } from './mutation.ts';
 import type { NormalizationInput } from './normalization-input.ts';
@@ -54,14 +54,18 @@ export function restoreWindows(
   if (!previous.windows) {
     return initialPageSize === next.initialPageSize ? next : { ...next, initialPageSize };
   }
-  const offset = oppositeSize(previous, args, backward);
-  const fresh = oppositeSize(next, args, backward);
+  const rows = expandPage(previous);
+  const incoming = expandPage(next);
+  const offset = oppositeSize(rows, args, backward);
+  const fresh = oppositeSize(incoming, args, backward);
   const windows: Record<string, ListWindow> = Object.create(null);
   for (const [key, window] of Object.entries(previous.windows)) {
-    const span = windowSpan(previous, window, offset, backward);
+    const span = windowSpan(rows, window, offset, backward);
     const edge = Math.max(0, fresh - span);
     const bound =
-      span > 0 && fresh ? next.cursors?.[backward ? next.ids.length - 1 - edge : edge] : undefined;
+      span > 0 && fresh
+        ? incoming.cursors?.[backward ? incoming.ids.length - 1 - edge : edge]
+        : undefined;
     windows[key] =
       bound === undefined
         ? { size: window.size }
@@ -82,6 +86,7 @@ export async function recoverConnection(
   read: (args: AnyRecord | undefined, isolated: boolean) => Promise<ConnectionPage | undefined>,
   { readers, signal }: LiveRecovery,
 ) {
+  list = expandPage(list);
   const opposite = oppositeSize(list, args, backward);
   const depth = countPageRows(list) - opposite;
   const filters = filterConnectionArgs(args);

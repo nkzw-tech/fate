@@ -497,8 +497,8 @@ const applyListUpdate = (latest: List, before: List, after: List): List => {
   if (before.beforeCursor !== after.beforeCursor) {
     result.beforeCursor = after.beforeCursor;
   }
-  if (before.pageBoundary !== after.pageBoundary) {
-    result.pageBoundary = after.pageBoundary;
+  if (before.repeats !== after.repeats) {
+    result.repeats = after.repeats;
   }
   for (const field of ['backwardPageLimit', 'forwardPageLimit', 'initialPageSize'] as const) {
     if (before[field] !== after[field]) {

@@ -527,7 +527,7 @@ const listKeys = new Set([
   'cursors',
   'forwardPageLimit',
   'initialPageSize',
-  'pageBoundary',
+  'repeats',
   'ids',
   'insertedAfterIds',
   'insertedBeforeIds',
@@ -559,15 +559,13 @@ const isPagination = (value: unknown): value is List['pagination'] =>
     (value.nextCursor === undefined || typeof value.nextCursor === 'string') &&
     (value.previousCursor === undefined || typeof value.previousCursor === 'string'));
 
-const windowKeys = new Set(['end', 'nextCursor', 'size', 'start']);
-const pageBoundaryKeys = new Set([...windowKeys, 'limit']);
-const isWindow = (window: unknown, keys: ReadonlySet<string>) =>
+const windowKeys = new Set(['end', 'size', 'start']);
+const repeatKeys = new Set(['after', 'cursor', 'id']);
+const isWindow = (window: unknown) =>
   isRecord(window) &&
-  hasOnlyKeys(window, keys) &&
+  hasOnlyKeys(window, windowKeys) &&
   typeof window.size === 'number' &&
   isOptionalLimit(window.size) &&
-  isOptionalLimit(window.limit) &&
-  (window.nextCursor === undefined || typeof window.nextCursor === 'string') &&
   (window.start === undefined || typeof window.start === 'string') &&
   (window.end === undefined || typeof window.end === 'string');
 
@@ -602,10 +600,18 @@ const isList = (value: unknown): value is List => {
     (value.pendingBeforeIds === undefined || isUniqueStringArray(value.pendingBeforeIds)) &&
     (value.stale === undefined || value.stale === true) &&
     (value.unloaded === undefined || value.unloaded === true) &&
-    (value.pageBoundary === undefined || isWindow(value.pageBoundary, pageBoundaryKeys)) &&
+    (value.repeats === undefined ||
+      (Array.isArray(value.repeats) &&
+        value.repeats.every(
+          (edge) =>
+            isRecord(edge) &&
+            hasOnlyKeys(edge, repeatKeys) &&
+            typeof edge.id === 'string' &&
+            typeof edge.after === 'string' &&
+            (edge.cursor === undefined || typeof edge.cursor === 'string'),
+        ))) &&
     (value.windows === undefined ||
-      (isRecord(value.windows) &&
-        Object.values(value.windows).every((window) => isWindow(window, windowKeys))))
+      (isRecord(value.windows) && Object.values(value.windows).every(isWindow)))
   );
 };
 

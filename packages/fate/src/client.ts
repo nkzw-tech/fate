@@ -31,7 +31,6 @@ import {
   applyEdit,
   editMemberRefs,
   getConnectionPageLimit,
-  indexPage,
   memberIds,
   reconcilePage,
   type ListEdit,
@@ -84,6 +83,7 @@ import {
 } from './hydration.ts';
 import { inlineRows, isMaskedNode, type RowConnection } from './inline-rows.ts';
 import { keyPart, keyParts } from './key.ts';
+import { compactPage, indexPage } from './list-page.ts';
 import {
   extendListWindow,
   getListEntries,
@@ -553,7 +553,7 @@ const areListStatesEqual = (left: List | undefined, right: List) =>
   left?.backwardPageLimit === right.backwardPageLimit &&
   left?.forwardPageLimit === right.forwardPageLimit &&
   left?.initialPageSize === right.initialPageSize &&
-  left?.pageBoundary === right.pageBoundary &&
+  left?.repeats === right.repeats &&
   left?.unloaded === right.unloaded &&
   arePaginationStatesEqual(left?.pagination, right.pagination);
 
@@ -649,7 +649,9 @@ const hasConnectionPageCoverage = (list: List, args?: AnyRecord) => {
     const cursor = args?.after ?? args?.before;
     const origin = args?.after != null ? list.afterCursor : list.beforeCursor;
     return (
-      (cursor === origin || list.cursors?.includes(cursor as string)) &&
+      (cursor === origin ||
+        list.cursors?.includes(cursor as string) ||
+        !!list.repeats?.some((edge) => edge.cursor === cursor)) &&
       hasConnectionCursorCoverage(list, args, direction) &&
       hasConnectionPageSize(list, args, direction, true)
     );
@@ -2091,12 +2093,7 @@ export class FateClient<
     if (seen.size === list.ids.length || this.isClientStateList(key)) {
       return list;
     }
-    const ids = [...seen];
-    const cursors = list.cursors?.filter((_, index) => seen.delete(list.ids[index]));
-    const next = { ...list, cursors, ids };
-    if (list.initialPageSize === list.ids.length) {
-      next.initialPageSize = ids.length;
-    }
+    const next = compactPage(list);
     const owner = parseListKey(key);
     if (owner) {
       const field = argumentFieldKey(owner.field, owner.hash);
@@ -4685,8 +4682,8 @@ export class FateClient<
           receivedPage = {
             cursors: page.cursors,
             ids: page.ids,
-            pageBoundary: page.pageBoundary,
             pagination,
+            repeats: page.repeats,
           };
           const previous = replacing ? undefined : this.store.getListState(connection.key);
           const nextListState = this.mergeListState(

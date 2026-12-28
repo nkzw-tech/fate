@@ -1,9 +1,10 @@
+import { expandPage, indexPage } from './list-page.ts';
 import type { ResolvedInsertion } from './mutation.ts';
 import { createNodeRef, getNodeRefId, type NodeRef } from './node-ref.ts';
 import type { FateLiveConnectionEvent } from './protocol.ts';
 import { getPaginationArgsInfo } from './request-descriptor.ts';
 import { type List, type Store, withoutListMembers } from './store.ts';
-import type { AnyRecord, ConnectionMetadata, EntityId, Pagination, View } from './types.ts';
+import type { AnyRecord, ConnectionMetadata, EntityId, View } from './types.ts';
 
 export type PagePolicy = {
   after?: string;
@@ -338,10 +339,12 @@ function spliceWindow(
     boundaryIndex: number;
     cursorAnchor: number | undefined;
     hasCursorArg: boolean;
+    incomingCursors?: ReadonlyArray<string | undefined>;
     isBackward: boolean;
     keepCursors: boolean;
     missingCursor: boolean;
     preserveTail: boolean;
+    repeated: boolean;
     terminalPage: boolean;
   },
 ) {
@@ -381,11 +384,15 @@ function spliceWindow(
   }
   // Only index this page. Old rows can supply a cursor omitted by a partial selection.
   const overlap = detached ? new Set<EntityId>() : undefined;
-  if (overlap || (missingCursor && previousWindow.cursors)) {
-    for (let i = 0; i < existingIds.length; i++) {
+  // A repeat outside the replaced interval owns a different cursor.
+  const replaced = window.repeated && !detached ? new Set<EntityId>() : undefined;
+  if (overlap || replaced || (missingCursor && previousWindow.cursors)) {
+    const end = replaced ? to : existingIds.length;
+    for (let i = replaced ? from : 0; i < end; i++) {
       const id = existingIds[i];
-      if (fresh.has(id)) {
+      if (fresh.has(id) && !replaced?.has(id)) {
         overlap?.add(id);
+        replaced?.add(id);
         if (fresh.get(id) === undefined) {
           fresh.set(id, previousWindow.cursors?.[i]);
         }
@@ -394,12 +401,24 @@ function spliceWindow(
   }
   const ids: Array<EntityId> = [];
   const cursors = keepCursors ? new Array<string | undefined>() : undefined;
+  // A retained edge can be a different occurrence of a replaced member.
+  let repeated = window.repeated || !!window.incomingCursors;
   const retain = (start: number, end: number) => {
     const before = ids.length;
     for (let i = start; i < end; i++) {
       const id = existingIds[i];
-      if (!overlap && fresh.has(id)) {
-        continue;
+      if (!overlap && fresh.has(id) && !replaced?.has(id)) {
+        const cursor = previousWindow.cursors?.[i];
+        const incoming = fresh.get(id);
+        if (
+          !hasCursorArg ||
+          cursor === undefined ||
+          incoming === undefined ||
+          incoming === cursor
+        ) {
+          continue;
+        }
+        repeated = true;
       }
       ids.push(id);
       cursors?.push(overlap?.has(id) ? fresh.get(id) : previousWindow.cursors?.[i]);
@@ -407,62 +426,19 @@ function spliceWindow(
     return ids.length > before;
   };
   const leading = retain(0, from);
-  for (const id of incomingIds) {
+  for (let i = 0; i < incomingIds.length; i++) {
+    const id = incomingIds[i];
     if (overlap?.has(id)) {
       continue;
     }
     ids.push(id);
-    cursors?.push(fresh.get(id));
+    cursors?.push(window.incomingCursors ? window.incomingCursors[i] : fresh.get(id));
   }
   const trailing = retain(to, existingIds.length);
   const preserveCursorContinuation =
     cursorAnchor !== undefined && (isBackward ? leading : trailing);
 
-  return { cursors, ids, preserveCursorContinuation };
-}
-
-// Normalize membership before computing page coverage or extending a reader's
-// window. Later rows contribute fields but the first edge owns the cursor.
-export function indexPage(
-  ids: ReadonlyArray<EntityId>,
-  cursors: ReadonlyArray<string | undefined>,
-  pagination?: Pagination,
-  allowRepeatedIds = false,
-) {
-  const fresh = new Map<EntityId, string | undefined>();
-  let missingCursor = false;
-  let hasCursor = false;
-  let aligned = ids.length === cursors.length;
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i];
-    if (fresh.has(id)) {
-      continue;
-    }
-    const value =
-      cursors[i] ??
-      (i === ids.length - 1 ? pagination?.nextCursor : undefined) ??
-      (i === 0 ? pagination?.previousCursor : undefined);
-    aligned &&= value === cursors[i];
-    missingCursor ||= value === undefined;
-    hasCursor ||= value !== undefined;
-    fresh.set(id, value);
-  }
-  const repeated = !allowRepeatedIds && fresh.size !== ids.length;
-  if (repeated) {
-    ids = [...fresh.keys()];
-    aligned = false;
-  }
-  const edges = hasCursor ? (aligned ? cursors : ids.map((id) => fresh.get(id))) : undefined;
-  return {
-    cursors: edges,
-    fresh,
-    ids,
-    missingCursor,
-    pageBoundary: repeated
-      ? { end: edges?.at(-1), nextCursor: pagination?.nextCursor, size: ids.length }
-      : undefined,
-    pagination,
-  };
+  return { cursors, ids, preserveCursorContinuation, repeated };
 }
 
 export function reconcilePage(
@@ -480,26 +456,28 @@ export function reconcilePage(
   if (refreshStale) {
     previous = undefined;
   }
+  const wireSize = incomingIds.length + (page.repeats?.length ?? 0);
   const preserveTail = Boolean(
     replace &&
     !options.hasCursorArg &&
     !resetInsertions &&
     previous &&
     options.pageLimit != null &&
-    previous.ids.length > Math.min(options.pageLimit, incomingIds.length) &&
+    previous.ids.length + (previous.repeats?.length ?? 0) > Math.min(options.pageLimit, wireSize) &&
     (isBackward ? incomingPagination?.hasPrevious === true : incomingPagination?.hasNext === true),
   );
-  const previousWindow = replace && !options.hasCursorArg && !preserveTail ? undefined : previous;
+  const previousWindow =
+    previous && (!replace || options.hasCursorArg || preserveTail)
+      ? expandPage(previous)
+      : undefined;
   const existingIds = previousWindow?.ids ?? [];
   const cursor = isBackward ? options.before : options.after;
-  // The wire cursor can identify an earlier duplicate. Anchor a continuation
-  // at the last retained edge of that page, leaving unrelated cursors alone.
-  const boundaryWindow = previousWindow?.pageBoundary;
-  const anchor =
-    !isBackward && cursor !== undefined && boundaryWindow?.nextCursor === cursor
-      ? boundaryWindow.end
-      : cursor;
-  const cursorIndex = anchor === undefined ? -1 : (previousWindow?.cursors?.indexOf(anchor) ?? -1);
+  const cursorIndex =
+    cursor === undefined
+      ? -1
+      : ((!isBackward && previous?.repeats
+          ? previousWindow?.cursors?.lastIndexOf(cursor)
+          : previousWindow?.cursors?.indexOf(cursor)) ?? -1);
   const cursorAnchor =
     cursorIndex >= 0
       ? cursorIndex
@@ -522,28 +500,53 @@ export function reconcilePage(
   );
   let cursors: ReadonlyArray<string | undefined> | undefined;
   let preserveCursorContinuation = false;
-  const boundary = isBackward ? incomingIds[0] : incomingIds.at(-1);
-  const boundaryIndex =
-    boundary === undefined || (!previousWindow && !tracking)
-      ? -1
-      : (previous?.ids.indexOf(boundary) ?? -1);
+  const incoming = previousWindow && page.repeats ? expandPage(page) : page;
+  const boundary = isBackward ? incoming.ids[0] : incoming.ids.at(-1);
+  let boundaryIndex = -1;
+  if (previous?.repeats && previousWindow && boundary !== undefined) {
+    // Interior edges may lack cursors, and some transports use IDs as
+    // cursors. Prefer the matching occurrence in the requested interval.
+    const position = isBackward
+      ? (cursorAnchor ?? existingIds.length) - wireSize
+      : (cursorAnchor ?? -1) + wireSize;
+    const edge = isBackward ? incoming.cursors?.[0] : incoming.cursors?.at(-1);
+    const old = previousWindow.cursors?.[position];
+    if (
+      existingIds[position] === boundary &&
+      (old === undefined || edge === undefined || old === edge)
+    ) {
+      boundaryIndex = position;
+    } else if (edge !== undefined) {
+      boundaryIndex = previousWindow.cursors?.indexOf(edge) ?? -1;
+    }
+  }
+  if (boundaryIndex < 0 && boundary !== undefined && (previousWindow || tracking)) {
+    boundaryIndex = (previousWindow ?? previous)?.ids.indexOf(boundary) ?? -1;
+  }
   let ids: ReadonlyArray<EntityId> = incomingIds;
+  let repeats = page.repeats;
   if (previousWindow) {
-    ({ cursors, ids, preserveCursorContinuation } = spliceWindow(
+    let repeated;
+    ({ cursors, ids, preserveCursorContinuation, repeated } = spliceWindow(
       previousWindow,
-      incomingIds,
+      incoming.ids,
       fresh,
       {
         boundaryIndex,
         cursorAnchor,
         hasCursorArg: options.hasCursorArg,
+        incomingCursors: page.repeats ? incoming.cursors : undefined,
         isBackward,
         keepCursors,
         missingCursor,
         preserveTail,
+        repeated: !!previous?.repeats,
         terminalPage,
       },
     ));
+    if (repeated) {
+      ({ cursors, ids, repeats } = indexPage(ids, cursors ?? []));
+    }
   } else if (keepCursors) {
     cursors = page.cursors ?? incomingIds.map((id) => fresh.get(id));
   }
@@ -579,9 +582,10 @@ export function reconcilePage(
     // Look up only tracked insertions. A terminal page can displace many
     // unconfirmed rows, so never scan the whole window for each one.
     let positions: Map<EntityId, number> | undefined;
+    const rows = previousWindow?.ids ?? previous.ids;
     const previousIndex = (id: EntityId) => {
       if ((insertedBeforeIds?.length ?? 0) + (insertedAfterIds?.length ?? 0) <= 1) {
-        return previous.ids.indexOf(id);
+        return rows.indexOf(id);
       }
       if (!positions) {
         positions = new Map();
@@ -591,8 +595,8 @@ export function reconcilePage(
         for (const value of insertedAfterIds ?? []) {
           positions.set(value, -1);
         }
-        for (let i = 0; i < previous.ids.length; i++) {
-          const value = previous.ids[i];
+        for (let i = 0; i < rows.length; i++) {
+          const value = rows[i];
           if (positions.has(value)) {
             positions.set(value, i);
           }
@@ -686,27 +690,18 @@ export function reconcilePage(
       : undefined;
 
   // A smaller preview can reuse a larger page until a refresh removes rows.
-  const coverage = ids.length < existingIds.length ? undefined : previousWindow;
+  const coverage =
+    ids.length + (repeats?.length ?? 0) < existingIds.length ? undefined : previousWindow;
   // Continuations expand one reader. Keep the original page boundary for
   // other readers of the same connection, including cache-only previews.
   let initialPageSize = previousWindow?.initialPageSize;
   const limit = options.pageLimit;
   const covered = isBackward ? coverage?.backwardPageLimit : coverage?.forwardPageLimit;
-  // A repeated member can shorten a preview without changing the size of
-  // the larger page it shares. Preserve the cursor separately for pagination.
-  const shortPreview =
-    page.pageBoundary && preserveTail && limit != null && covered !== undefined && limit < covered;
-  const pageBoundary =
-    page.pageBoundary && (shortPreview || incomingPagination?.hasNext)
-      ? { ...page.pageBoundary, limit: options.hasCursorArg ? undefined : (limit ?? undefined) }
-      : options.hasCursorArg
-        ? previousWindow?.pageBoundary
-        : undefined;
-  if (!shortPreview && limit !== undefined && (limit !== null || !covered)) {
+  if (limit !== undefined && (limit !== null || !covered)) {
     const more = isBackward ? incomingPagination?.hasPrevious : incomingPagination?.hasNext;
-    if (more && incomingIds.length && (limit === null || incomingIds.length < limit)) {
-      initialPageSize = incomingIds.length;
-    } else if (!more || (initialPageSize !== undefined && incomingIds.length > initialPageSize)) {
+    if (more && wireSize && (limit === null || wireSize < limit)) {
+      initialPageSize = wireSize;
+    } else if (!more || (initialPageSize !== undefined && wireSize > initialPageSize)) {
       initialPageSize = undefined;
     }
   }
@@ -725,7 +720,7 @@ export function reconcilePage(
         : coverage?.forwardPageLimit,
     ids,
     initialPageSize,
-    ...(pageBoundary && { pageBoundary }),
+    ...(repeats && { repeats }),
     insertedAfterIds,
     insertedBeforeIds,
     liveAfterIds: dropCanonical(previous?.liveAfterIds),
