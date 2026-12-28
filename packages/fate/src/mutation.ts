@@ -21,7 +21,13 @@ import type { MutationIdentity } from './persistence-types.ts';
 import { FateRequestError, isErrorStatus } from './protocol.ts';
 import { isDate, isRecord, setRecordValue } from './record.ts';
 import { toEntityId } from './ref.ts';
-import type { MergeSelectedResults, SelectedResult, WithBoundaries } from './selection-result.ts';
+import type {
+  Intersect,
+  MergeSelectedResults,
+  OpenName,
+  SelectedResult,
+  WithBoundaries,
+} from './selection-result.ts';
 import { getSelectionPlan, type SelectionPlan } from './selection.ts';
 import type {
   AnyRecord,
@@ -407,44 +413,39 @@ export function wrapAction<I extends MutationIdentifier<any, any, any>>(
 type MutationIdentifierFor<K extends string, Def extends MutationDefinition<any, any, any>> = Def &
   Readonly<{ key: K }>;
 
-type UnionToIntersection<U> = (U extends any ? (k: U) => void : never) extends (k: infer I) => void
-  ? I
-  : never;
-
-type NestedValue<Path extends string, Value> = Path extends `${infer Head}.${infer Tail}`
-  ? { [K in Head]: NestedValue<Tail, Value> }
-  : { [K in Path]: Value };
-
-/**
- * Base type for client mutations.
- */
-
 export type FateMutations = Record<string, MutationDefinition<any, any, any>>;
 
-type MutationTreeFromRecord<
-  Mutations extends FateMutations,
-  ValueMap extends Record<string, unknown>,
-> = [keyof Mutations] extends [never]
+type Segment<Path> = Path extends `${infer Name}.${string}` ? Name : Path;
+type Tail<Path> = Path extends `${string}.${infer Rest}` ? Rest : never;
+
+// Group sibling keys in one mapped type instead of intersecting a tree per
+// mutation. A path can be both callable and a namespace, e.g. edit and edit.title.
+type Branches<Values, Paths extends string, Prefix extends string = ''> = [Paths] extends [never]
   ? object
-  : UnionToIntersection<
-      {
-        [K in keyof Mutations & string]: NestedValue<K, ValueMap[K]>;
-      }[keyof Mutations & string]
-    >;
+  : {
+      [Path in Paths as Segment<Path>]: (Segment<Path> extends Path
+        ? Values[Extract<`${Prefix}${Segment<Path>}`, keyof Values>]
+        : unknown) &
+        ([Tail<Path>] extends [never]
+          ? unknown
+          : Branches<Values, Tail<Path>, `${Prefix}${Segment<Path>}.`>);
+    };
 
-export type MutationFunctionsFor<Mutations extends FateMutations> = MutationTreeFromRecord<
-  Mutations,
-  {
-    [K in keyof Mutations & string]: MutationFunction<MutationIdentifierFor<K, Mutations[K]>>;
-  }
->;
+// An open key such as `notes.${string}` would absorb `notes.edit.${string}`
+// when we group their tails. Only those schemas need a branch per path.
+type MutationTree<Values, Paths extends string = keyof Values & string> = [
+  OpenName<Paths>,
+] extends [never]
+  ? Branches<Values, Paths>
+  : Intersect<{ [Path in Paths]: Branches<Values, Path> }[Paths]>;
 
-export type MutationActionsFor<Mutations extends FateMutations> = MutationTreeFromRecord<
-  Mutations,
-  {
-    [K in keyof Mutations & string]: MutationAction<MutationIdentifierFor<K, Mutations[K]>>;
-  }
->;
+export type MutationFunctionsFor<Mutations extends FateMutations> = MutationTree<{
+  [K in keyof Mutations & string]: MutationFunction<MutationIdentifierFor<K, Mutations[K]>>;
+}>;
+
+export type MutationActionsFor<Mutations extends FateMutations> = MutationTree<{
+  [K in keyof Mutations & string]: MutationAction<MutationIdentifierFor<K, Mutations[K]>>;
+}>;
 
 export const collectImplicitSelectedPaths = (
   value: AnyRecord,
