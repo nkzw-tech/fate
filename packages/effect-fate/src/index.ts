@@ -1,5 +1,15 @@
-import { Data, Effect, type Layer, Queue, type Scope, Stream, type Types } from 'effect';
-import { Atom } from 'effect/reactivity';
+import {
+  type Context,
+  Data,
+  Effect,
+  Layer,
+  Option,
+  Queue,
+  type Scope,
+  Stream,
+  type Types,
+} from 'effect';
+import { Atom, AtomRegistry } from 'effect/reactivity';
 import { String as StringSchema, TaggedUnion, type Top, Void } from 'effect/Schema';
 import { type ArgsInput, type ArgsOf, Service as CommandService } from 'effect/ui/Command';
 
@@ -116,6 +126,32 @@ export function toAtom<T>(
     get.addFinalizer(observer.subscribe(() => get.setSelf(observer.getSnapshot())));
     return observer.getSnapshot();
   });
+}
+
+/**
+ * Observe a client supplied by an Effect service. Provide the returned Layer
+ * or include the initial value when building your own Atom registry.
+ */
+export function fromService<Id, Client>(service: Context.Key<Id, Client>) {
+  // Atom reads run outside the mount's Effect context. Keep the service value
+  // in the registry even when its last observer unmounts.
+  const client = Atom.readable((get) =>
+    Option.getOrThrowWith(
+      get.self<Client>(),
+      () =>
+        new Error(
+          `effect-fate: Missing '${service.key}' in the Atom registry. Provide the binding's layer or initialValue.`,
+        ),
+    ),
+  ).pipe(Atom.keepAlive);
+  const initialValue = Effect.map(service, (value) => Atom.initialValue(client, value));
+  return {
+    initialValue,
+    layer: Layer.unwrap(
+      Effect.map(initialValue, (value) => AtomRegistry.layerOptions({ initialValues: [value] })),
+    ),
+    observe: <T>(create: (client: Client) => Observer<T>) => toAtom((get) => create(get(client))),
+  };
 }
 
 /** Follow the current snapshot. A slow consumer skips superseded snapshots. */

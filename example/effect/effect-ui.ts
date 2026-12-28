@@ -1,7 +1,7 @@
 import type { ViewRef } from '@nkzw/fate';
 import { Context, Layer, Schema } from 'effect';
-import { command, toAtom } from 'effect-fate';
-import { Atom, AtomRegistry } from 'effect/reactivity';
+import { command, fromService } from 'effect-fate';
+import { Atom } from 'effect/reactivity';
 import { Command, UiAtom, UiSchema } from 'effect/ui';
 import { Html, BrowserHost } from 'effect/ui/html';
 import { AlbumView, catalog, type Client, summary } from './client.ts';
@@ -11,29 +11,23 @@ const Change = { delta: Schema.Literals([-1, 1]), id: Schema.String };
 const Message = UiSchema.TaggedEnum({ Clicked: Change, Finished: { message: Schema.String } });
 
 class Shop extends Context.Service<Shop, Client>()('shop/Client') {}
-const shopClient = Atom.make<Client | null>(null).pipe(Atom.keepAlive);
+const shop = fromService(Shop);
+const ShopAtoms = {
+  album: Atom.family((ref: ViewRef<'Album'>) =>
+    shop.observe((client) => client.observeView(AlbumView, ref, { live: true })),
+  ),
+  catalog: shop.observe((client) => client.observeRequest(catalog)),
+};
 
-function shop(get: Atom.AtomContext) {
-  const client = get(shopClient);
-  if (!client) {
-    throw new Error('Mount the counter with the shop Layer.');
-  }
-  return client;
-}
-
-const request = toAtom((get) => shop(get).observeRequest(catalog));
-const row = Atom.family((ref: ViewRef<'Album'>) =>
-  toAtom((get) => shop(get).observeView(AlbumView, ref, { live: true })),
-);
 const albums = UiAtom.share(
   Atom.readable((get) => {
-    const state = get(request);
+    const state = get(ShopAtoms.catalog);
     if (!state.data) {
       return state.status === 'error' ? 'error' : 'loading';
     }
     const result: Array<Release> = [];
     for (const ref of state.data.albums) {
-      const selected = get(row(ref));
+      const selected = get(ShopAtoms.album(ref));
       if (selected.status !== 'ready') {
         return 'error';
       }
@@ -143,9 +137,8 @@ export const Counter = Html.component({
 });
 
 export function shopLayer(client: Client) {
-  return Layer.merge(
-    AtomRegistry.layerOptions({ initialValues: [Atom.initialValue(shopClient, client)] }),
-    Layer.fresh(ChangeHold.layer).pipe(Layer.provide(Layer.succeed(Shop, client))),
+  return Layer.fresh(Layer.merge(shop.layer, ChangeHold.layer)).pipe(
+    Layer.provide(Layer.succeed(Shop, client)),
   );
 }
 

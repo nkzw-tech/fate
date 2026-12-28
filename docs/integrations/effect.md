@@ -149,33 +149,27 @@ For background work, `toStream(client.observeRequest(catalog))` gives you the cu
 
 We want to try the same counter against two servers. Each counter needs its own client, and the Hold button must write through the same client that displays the stock. We can define the component once and supply the client when we mount it.
 
-In [effect-ui.ts](https://github.com/nkzw-tech/fate/blob/main/example/effect/effect-ui.ts), `Shop` is the service our command uses. Atom reads have their own registry, so we also give the registry that same client. The Atom definition lives at module scope. Its value belongs to the registry.
+In [effect-ui.ts](https://github.com/nkzw-tech/fate/blob/main/example/effect/effect-ui.ts), we use an Effect service called `Shop`. Call `fromService(Shop)` once and group the Atoms in a plain object. Each counter gets its own client when its Layer starts.
 
 ```ts
 import { Context, Layer } from 'effect';
-import { AtomRegistry } from 'effect/reactivity';
+import { fromService } from 'effect-fate';
 import type { Client } from './client.ts';
 
 class Shop extends Context.Service<Shop, Client>()('shop/Client') {}
-const shopClient = Atom.make<Client | null>(null).pipe(Atom.keepAlive);
+const shop = fromService(Shop);
 
-function shop(get: Atom.AtomContext) {
-  const client = get(shopClient);
-  if (!client) {
-    throw new Error('Mount the counter with the shop Layer.');
-  }
-  return client;
-}
+const ShopAtoms = {
+  album: Atom.family((ref: ViewRef<'Album'>) =>
+    shop.observe((client) => client.observeView(AlbumView, ref, { live: true })),
+  ),
+  catalog: shop.observe((client) => client.observeRequest(catalog)),
+};
 ```
 
-Replace the two Atoms above with factories. `toAtom` calls each factory when the registry evaluates the Atom. If a dependency changes, it releases the previous subscription before observing the new value.
+In `firstTitle`, replace `get(request)` with `get(ShopAtoms.catalog)` and `get(row(ref))` with `get(ShopAtoms.album(ref))`. Each Atom creates its observer on first use and unsubscribes when the registry releases it. Adding another request is as simple as adding another property to `ShopAtoms`.
 
-```ts
-const request = toAtom((get) => shop(get).observeRequest(catalog));
-const row = Atom.family((ref: ViewRef<'Album'>) =>
-  toAtom((get) => shop(get).observeView(AlbumView, ref, { live: true })),
-);
-```
+If a read depends on another Atom, you can also pass a factory to `toAtom`, as in `toAtom((get) => get(feed).observeRequest(request))` in the feed starter. When a dependency changes, fate releases the previous subscription before observing the new value.
 
 ### Running a mutation from a button
 
@@ -216,18 +210,29 @@ By default, `onSuccess` receives `undefined`. If the component needs the new cou
 
 `Rejected` carries the message from the mutation. `CallFailed` carries only the tag. Use `mutate` directly if you need the original error or cause.
 
-Supply the same client to the registry and the command. When you mount two counters in one `Layer.merge`, Effect normally shares the command Layer. Use `Layer.fresh` so each counter sends holds to its own shop.
+Supply `Shop` once to both Layers. `shop.layer` creates an Atom registry with the client from `Shop`. The `ChangeHold` command gets the same client. If you mount two counters in one `Layer.merge`, use `Layer.fresh` so each counter gets its own registry and sends holds to its own shop.
 
 ```ts
 export function shopLayer(client: Client) {
-  return Layer.merge(
-    AtomRegistry.layerOptions({ initialValues: [Atom.initialValue(shopClient, client)] }),
-    Layer.fresh(ChangeHold.layer).pipe(Layer.provide(Layer.succeed(Shop, client))),
+  return Layer.fresh(Layer.merge(shop.layer, ChangeHold.layer)).pipe(
+    Layer.provide(Layer.succeed(Shop, client)),
   );
 }
 ```
 
-If you already provide a registry, add the initial value to that registry. Keep the client stable for the lifetime of the Layer. Even with `Atom.get(feed)`, the command gets its client once. Replacing the Atom value would switch the reads while writes still go to the old client. When switching accounts, close the old Layer and mount a new one with its own registry.
+If your app already builds a registry, include `yield* shop.initialValue` in its `initialValues` and use that registry in place of `shop.layer`. You can include several services in the same registry this way.
+
+```ts
+import { AtomRegistry } from 'effect/reactivity';
+
+const registry = Layer.unwrap(
+  Effect.gen(function* () {
+    return AtomRegistry.layerOptions({ initialValues: [yield* shop.initialValue] });
+  }),
+);
+```
+
+Keep the client stable for the lifetime of the Layer. Commands acquire the client once, even when you use `Atom.get(feed)`. When switching accounts, close the old Layer and mount a new one with its own registry.
 
 In [effect-entry.ts](https://github.com/nkzw-tech/fate/blob/main/example/effect/effect-entry.ts) we launch the Layer returned by `mount`. When replacing a counter in the same document, wait for its scope to close first. Removing the HTML alone leaves the old counter listening for stock changes.
 

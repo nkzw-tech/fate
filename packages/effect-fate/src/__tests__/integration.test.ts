@@ -1,8 +1,8 @@
 import { createClient, clientRoot, view, FateRequestError } from '@nkzw/fate';
-import { Effect, Fiber, Stream } from 'effect';
+import { Context, Effect, Fiber, Layer, Stream } from 'effect';
 import { Atom, AtomRegistry } from 'effect/reactivity';
 import { expect, test, vi, expectTypeOf } from 'vite-plus/test';
-import { mutate, read, toAtom, toStream } from '../index.ts';
+import { fromService, mutate, read, toAtom, toStream } from '../index.ts';
 
 type Post = { __typename: 'Post'; id: string; title: string };
 const Title = view<Post>()({ title: true });
@@ -116,6 +116,66 @@ test('an Atom factory follows its dependencies independently in each registry', 
   expect(second.stop).toHaveBeenCalledTimes(1);
   b.dispose();
   expect(second.stop).toHaveBeenCalledTimes(2);
+});
+
+class Shop extends Context.Service<Shop, ReturnType<typeof observe<string>>>()('test/Shop') {}
+
+test('service observers subscribe lazily and release their client with the registry', async () => {
+  const shop = fromService(Shop);
+  const client = observe('first');
+  const create = vi.fn((value: typeof client) => value);
+  const selected = shop.observe(create);
+  expectTypeOf(selected).toEqualTypeOf<Atom.Atom<string>>();
+  const program = Effect.gen(function* () {
+    const registry = yield* AtomRegistry.AtomRegistry;
+    expect(create).not.toHaveBeenCalled();
+    yield* Atom.mount(selected);
+    expect(registry.get(selected)).toBe('first');
+    expect(registry.get(selected)).toBe('first');
+    expect(client.subscribe).toHaveBeenCalledOnce();
+    expect(client.stop).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped, Effect.provide(shop.layer));
+  expectTypeOf<Effect.Services<typeof program>>().toEqualTypeOf<Shop>();
+  await Effect.runPromise(Effect.provideService(program, Shop, client));
+  expect(client.stop).toHaveBeenCalledOnce();
+});
+
+test('two service bindings can share an application registry', async () => {
+  class Other extends Context.Service<Other, typeof Shop.Service>()('test/Other') {}
+  const shop = fromService(Shop);
+  const other = fromService(Other);
+  const first = observe('first');
+  const second = observe('second');
+  const a = shop.observe((client) => client);
+  const b = other.observe((client) => client);
+  const selected = Atom.readable((get) => [get(a), get(b)]);
+  const registry = Layer.unwrap(
+    Effect.gen(function* () {
+      return AtomRegistry.layerOptions({
+        initialValues: [yield* shop.initialValue, yield* other.initialValue],
+      });
+    }),
+  );
+  const values = await Effect.runPromise(
+    Atom.get(selected).pipe(
+      Effect.provide(registry),
+      Effect.provideService(Shop, first),
+      Effect.provideService(Other, second),
+    ),
+  );
+  expect(values).toEqual(['first', 'second']);
+  expect(first.stop).toHaveBeenCalledOnce();
+  expect(second.stop).toHaveBeenCalledOnce();
+});
+
+test('an unbound observer identifies the missing service', () => {
+  const registry = AtomRegistry.make();
+  try {
+    const selected = fromService(Shop).observe((client) => client);
+    expect(() => registry.get(selected)).toThrow('test/Shop');
+  } finally {
+    registry.dispose();
+  }
 });
 
 test('a callable observer is still read directly', () => {
