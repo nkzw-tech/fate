@@ -1,4 +1,5 @@
 import { FieldFailure, isFieldFailure, isFieldError, publicFieldError } from './field-errors.ts';
+import { decodedMasks, emptyMask, fromPaths, maskChild, type FieldMask } from './mask.ts';
 import { createNodeRef, getNodeRefId, isNodeRef } from './node-ref.ts';
 import {
   isOptimisticFieldKey,
@@ -148,45 +149,31 @@ const packOptimisticFields = (entries: Array<[string, unknown]>) => {
 
 // A path tree lists field names. An array after a name holds that field's children.
 const pathTrees = new WeakMap<object, ReadonlyArray<FateSerializedValue>>();
-const expandedTrees = new WeakSet<object>();
 
 const encodePathTree = (paths: ReadonlyArray<string>): Array<FateSerializedValue> | undefined => {
   const root: Array<FateSerializedValue> = [];
   const levels = [root];
-  // Where each open parent's separator sits in the previous path.
-  const ends: Array<number> = [];
-  let previous = '';
+  // The prefix of each open parent, including its trailing separator.
+  const prefixes: Array<string> = [];
   for (const path of paths) {
     let depth = 0;
-    let start = 0;
-    for (; depth < ends.length; depth++) {
-      const end = ends[depth];
-      if (path.charCodeAt(end) !== 46) {
-        break;
-      }
-      let i = start;
-      while (i < end && path.charCodeAt(i) === previous.charCodeAt(i)) {
-        i++;
-      }
-      if (i < end) {
-        break;
-      }
-      start = end + 1;
+    while (depth < prefixes.length && path.startsWith(prefixes[depth])) {
+      depth++;
     }
-    if (depth < ends.length) {
-      ends.length = depth;
+    if (depth < prefixes.length) {
+      prefixes.length = depth;
       levels.length = depth + 1;
     }
-    previous = path;
+    let start = depth ? prefixes[depth - 1].length : 0;
     for (let end = path.indexOf('.', start); end !== -1; end = path.indexOf('.', start)) {
       if (end === start || depth === maxDepth - 1) {
         return;
       }
       const children: Array<FateSerializedValue> = [];
       levels[depth++].push(path.slice(start, end), children);
-      ends.push(end);
-      levels.push(children);
       start = end + 1;
+      prefixes.push(path.slice(0, start));
+      levels.push(children);
     }
     if (start === path.length) {
       return;
@@ -399,6 +386,8 @@ export const decodeHydrationValue = (
 ): unknown => {
   const resolvedLimits = limits === 'persistence' ? storageLimits : resolveHydrationLimits(limits);
   let nodes = 0;
+  // Locations only matter in errors, so a failed decode runs again to report one.
+  let locate = false;
 
   type DecodedValue =
     | null
@@ -502,7 +491,13 @@ export const decodeHydrationValue = (
       }
       case 'paths': {
         const paths: Array<string> = [];
-        const expand = (level: FateSerializedValue, prefix: string, nesting: number) => {
+        let repeated = false;
+        const expand = (
+          level: FateSerializedValue,
+          prefix: string,
+          nesting: number,
+          mask: FieldMask,
+        ) => {
           if (
             !Array.isArray(level) ||
             !isDenseArray(level) ||
@@ -520,11 +515,17 @@ export const decodeHydrationValue = (
             if (field.length > resolvedLimits.maxStringLength) {
               throw invalidPayload(path);
             }
+            let child = mask.children.get(name);
+            if (child) {
+              repeated = true;
+            } else {
+              child = maskChild(mask, name);
+            }
             if (Array.isArray(level[i + 1])) {
               if (!(level[i + 1] as ReadonlyArray<unknown>).length) {
                 throw invalidPayload(path);
               }
-              expand(level[++i], field + '.', nesting + 1);
+              expand(level[++i], field + '.', nesting + 1, child);
             } else {
               if (
                 ++nodes > resolvedLimits.maxNodes ||
@@ -532,11 +533,16 @@ export const decodeHydrationValue = (
               ) {
                 throw invalidPayload(path);
               }
+              child.all = true;
             }
           }
         };
-        expand(payload, '', 0);
-        expandedTrees.add(paths);
+        const mask = emptyMask();
+        expand(payload, '', 0, mask);
+        if (repeated && hasDuplicates(paths)) {
+          throw invalidPayload(path);
+        }
+        decodedMasks.set(paths, repeated ? fromPaths(paths) : mask);
         return paths;
       }
       case 'ref':
@@ -552,7 +558,9 @@ export const decodeHydrationValue = (
         ) {
           throw invalidPayload(path);
         }
-        return payload.map((item, index) => decode(item, `${path}[${String(index)}]`, depth + 1));
+        return payload.map((item, index) =>
+          decode(item, locate ? `${path}[${String(index)}]` : path, depth + 1),
+        );
       case 'object': {
         if (!Array.isArray(payload) || payload.length > resolvedLimits.maxCollectionLength) {
           throw invalidPayload(path);
@@ -570,7 +578,7 @@ export const decodeHydrationValue = (
           if (item[0] in result) {
             throw invalidPayload(path);
           }
-          result[item[0]] = decode(item[1], `${path}.${item[0]}`, depth + 1);
+          result[item[0]] = decode(item[1], locate ? `${path}.${item[0]}` : path, depth + 1);
         }
         if (compactOptimisticFields && Object.hasOwn(result, packedOptimisticFields)) {
           const packed = result[packedOptimisticFields];
@@ -608,7 +616,13 @@ export const decodeHydrationValue = (
     }
   };
 
-  return decode(value, 'data', 0);
+  try {
+    return decode(value, 'data', 0);
+  } catch {
+    nodes = 0;
+    locate = true;
+    return decode(value, 'data', 0);
+  }
 };
 
 const isRecord = (value: unknown): value is AnyRecord => {
@@ -816,12 +830,7 @@ export const decodeClientHydrationState = (
     if (validated.has(value)) {
       return true;
     }
-    // Expanding a tree already rejects empty segments.
-    if (
-      !(expandedTrees.has(value as object)
-        ? !hasDuplicates(value as Array<string>)
-        : isFieldPathArray(value))
-    ) {
+    if (!decodedMasks.has(value as Array<string>) && !isFieldPathArray(value)) {
       return false;
     }
     validated.add(value);

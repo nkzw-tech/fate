@@ -76,6 +76,16 @@ export function union(into: FieldMask, b: FieldMask) {
   }
 }
 
+// Masks assembled while decoding, shared by every store that hydrates them.
+// Whoever stores one must treat it as immutable.
+export const decodedMasks = new WeakMap<ReadonlyArray<string>, FieldMask>();
+
+export const maskChild = (mask: FieldMask, key: string) => {
+  const child = emptyMask();
+  writableChildren(mask).set(key, child);
+  return child;
+};
+
 export function fromPaths(paths: Iterable<string>): FieldMask {
   const mask = emptyMask();
   for (const path of paths) {

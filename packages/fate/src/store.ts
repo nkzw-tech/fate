@@ -7,6 +7,7 @@ import type { ListWindow } from './list.ts';
 import {
   addPath,
   cloneMask,
+  decodedMasks,
   diffPaths,
   emptyMask,
   FieldMask,
@@ -1443,7 +1444,7 @@ export class Store {
       }
       let incoming = masks.get(paths);
       if (!incoming) {
-        incoming = fromPaths(paths);
+        incoming = decodedMasks.get(paths) ?? fromPaths(paths);
         masks.set(paths, incoming);
         this.sharedCoverage.set(incoming, paths);
       }
@@ -1536,7 +1537,12 @@ export class Store {
         !areMasksEqual(visibleCoverage.get(id), this.coverage.get(id))
       ) {
         changedRecordIds.add(id);
-        if (this.recordReferencesChanged(id, visibleRecords.get(id), this.records.get(id))) {
+        const before = visibleRecords.get(id);
+        if (
+          before
+            ? this.recordReferencesChanged(id, before, this.records.get(id))
+            : this.recordReferenceFields.has(id)
+        ) {
           changedRecordReferences.add(id);
         }
       }
@@ -2744,8 +2750,11 @@ export class Store {
   }
 
   private addRecordReferenceIndexes(id: EntityId, record: AnyRecord) {
-    for (const [field, value] of Object.entries(record)) {
-      this.addRecordFieldReferenceIndex(id, field, value);
+    for (const field of Object.keys(record)) {
+      const value = record[field];
+      if (value && typeof value === 'object') {
+        this.addRecordFieldReferenceIndex(id, field, value);
+      }
     }
   }
 

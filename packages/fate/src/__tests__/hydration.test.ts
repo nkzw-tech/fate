@@ -99,7 +99,7 @@ test('stores repeated coverage once as a tree and keeps records independent', ()
 });
 
 test('rejects malformed coverage trees', () => {
-  for (const tree of [[['a']], ['a.b'], [''], ['a', []], [1]]) {
+  for (const tree of [[['a']], ['a.b'], [''], ['a', []], [1], ['a', 'a']]) {
     expect(() => decodeHydrationValue(['paths', tree])).toThrow(/Invalid hydration payload/);
   }
   expect(() => decodeHydrationValue(['paths', ['a', 'b']], { maxNodes: 2 })).toThrow(
@@ -1175,6 +1175,9 @@ test('rejects unsafe hydration values, unknown versions, and optimistic state', 
   settle();
 
   expect(() => decodeHydrationValue(['null', 'unexpected'])).toThrow(/Invalid hydration payload/);
+  expect(() =>
+    decodeHydrationValue(['object', [['items', ['array', [['null'], ['unknown']]]]]]),
+  ).toThrow("Invalid hydration payload at 'data.items[1]'.");
   expect(() => decodeHydrationValue(['unknown'])).toThrow(/Invalid hydration payload/);
   expect(() => decodeHydrationValue(['bigint', '01'])).toThrow(/Invalid hydration payload/);
   expect(() => decodeHydrationValue(['number', Number.NaN])).toThrow(/Invalid hydration payload/);
