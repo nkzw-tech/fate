@@ -68,6 +68,10 @@ type CachedPlan = Readonly<{
 const plans = new WeakMap<object, Array<CachedPlan>>();
 const nestedPlans = new WeakMap<object, Array<CachedPlan>>();
 const eagerPlans = new WeakMap<object, Array<CachedPlan>>();
+const sharedPaths = new WeakSet<ReadonlySet<string>>();
+
+/** @internal Whether these paths belong to a cached plan and never change. */
+export const isSharedSelection = (paths: ReadonlySet<string>) => sharedPaths.has(paths);
 type PlanOptions = { deferred?: 'include'; includeNestedViews?: boolean };
 
 export const getSelectionPlan = <T extends Entity, S extends Selection<T>, V extends View<T, S>>(
@@ -103,6 +107,7 @@ export const getSelectionPlan = <T extends Entity, S extends Selection<T>, V ext
       options,
     );
     cached = { plan, probes };
+    sharedPaths.add(plan.paths);
     if (!entries) {
       entries = [];
       cache.set(viewComposition, entries);

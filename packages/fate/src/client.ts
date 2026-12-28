@@ -196,6 +196,7 @@ import {
   deferredRetentionKey,
   getDeferredSelectionPlan,
   getSelectionPlan,
+  isSharedSelection,
   type DeferredRetention,
   type SelectionPlan,
 } from './selection.ts';
@@ -799,7 +800,7 @@ type NormalizationSelection = {
     Array<{ path: string; recordKey: string; storageKey: string; storagePath: string }>
   >;
 };
-type NormalizationSelections = Map<ReadonlySet<string>, Map<string, NormalizationSelection>>;
+type NormalizationSelections = WeakMap<ReadonlySet<string>, Map<string, NormalizationSelection>>;
 type NormalizationContext = {
   embedded?: Map<ReadonlySet<string>, ReadonlyMap<string, Set<string>>>;
   optimisticMutationId?: string;
@@ -825,9 +826,85 @@ function embeddedSelection(context: NormalizationContext, select: ReadonlySet<st
 }
 const createNormalizationContext = (optimisticMutationId?: string): NormalizationContext => ({
   optimisticMutationId,
-  selections: new Map(),
+  selections: new WeakMap(),
   windows: new Map(),
 });
+
+type CompiledSelection = Pick<NormalizationContext, 'embedded' | 'selections'> & {
+  args: SelectionPlan['args'];
+  types: ReadonlyMap<string, TypeConfig>;
+};
+// Server rendering creates a client per request, so keep compiled selections
+// with the view's shared paths instead of with one client.
+const compiledSelections = new WeakMap<ReadonlySet<string>, CompiledSelection>();
+
+const sameConfig = (left: unknown, right: unknown) =>
+  left === right || JSON.stringify(left) === JSON.stringify(right);
+
+function sameRelations(
+  left: ReadonlyMap<string, TypeConfig>,
+  right: ReadonlyMap<string, TypeConfig>,
+) {
+  if (left === right) {
+    return true;
+  }
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const [type, config] of left) {
+    const other = right.get(type);
+    if (
+      !other ||
+      !sameConfig(config.fields, other.fields) ||
+      !sameConfig(config.refetch, other.refetch)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameArgs(left: SelectionPlan['args'], right: SelectionPlan['args']) {
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const [path, args] of left) {
+    const other = right.get(path);
+    // Connection hashes leave out pagination, which normalization still reads.
+    if (
+      other !== args &&
+      (!other || other.hash !== args.hash || hashArgs(other.value) !== hashArgs(args.value))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sharedNormalizationContext(
+  types: ReadonlyMap<string, TypeConfig>,
+  select: ReadonlySet<string>,
+  plan: SelectionPlan | undefined,
+): NormalizationContext {
+  const context = createNormalizationContext();
+  if (!plan || select !== plan.paths || !isSharedSelection(select)) {
+    return context;
+  }
+  let compiled = compiledSelections.get(select);
+  if (!compiled || !sameArgs(compiled.args, plan.args) || !sameRelations(compiled.types, types)) {
+    compiled = {
+      args: new Map(plan.args),
+      embedded: new Map(),
+      selections: context.selections,
+      types,
+    };
+    compiledSelections.set(select, compiled);
+  }
+  compiled.types = types;
+  context.embedded = compiled.embedded;
+  context.selections = compiled.selections;
+  return context;
+}
 
 type CoverageMode = 'read' | 'cache-first' | 'refresh' | 'resume';
 type MissingSelection = (id: EntityId, fields: ReadonlySet<string>) => void;
@@ -7354,7 +7431,8 @@ export class FateClient<
         const records = await this.fetchEntities(type, ids, select, generation, sharedSignal, plan);
         throwIfAborted(sharedSignal);
         this.assertPersistenceActive();
-        const normalization = batch?.normalization ?? createNormalizationContext();
+        const normalization =
+          batch?.normalization ?? sharedNormalizationContext(this.types, select, plan);
         // Expose the confirmed base once for the entire response. Rebasing each
         // root separately replays every pending mutation for every returned ID.
         const entityIds = this.store.update(() =>
@@ -7562,7 +7640,15 @@ export class FateClient<
       }
 
       const entityId = this.withResponseWrite(generation, () =>
-        this.writeEntity(item.type, record as AnyRecord, item.plan.paths, item.plan),
+        this.writeEntity(
+          item.type,
+          record as AnyRecord,
+          item.plan.paths,
+          item.plan,
+          null,
+          undefined,
+          sharedNormalizationContext(this.types, item.plan.paths, item.plan),
+        ),
       );
       if (acceptRoot()) {
         this.rootRequests.set(item.queryKey, entityId);
@@ -7660,7 +7746,7 @@ export class FateClient<
           if (acceptList) {
             this.rootValues.delete(listKey);
           }
-          const normalization = createNormalizationContext();
+          const normalization = sharedNormalizationContext(this.types, item.plan.paths, item.plan);
           const cursors: Array<string | undefined> = [];
           for (const entry of items) {
             const id = this.writeEntity(

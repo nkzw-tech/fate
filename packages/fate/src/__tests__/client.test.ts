@@ -123,6 +123,29 @@ test('clears previously cached selected fields omitted by a refresh', async () =
   });
 });
 
+test('reuses a view across clients without mixing their schemas', async () => {
+  const CommentView = view<Comment>()({ author: { name: true }, content: true });
+  const roots = { comment: clientRoot<Comment, 'Comment'>('Comment') };
+  const transport = {
+    fetchById: async () => [],
+    fetchQuery: async () => ({ author: { id: 'a', name: 'Ada' }, content: 'Hi', id: '1' }),
+  };
+  const load = async (author: { embedded: string } | { type: string }) => {
+    const client = createClient({
+      roots,
+      transport,
+      types: [{ fields: { author }, type: 'Comment' }, { type: 'User' }],
+    });
+    const { comment } = await client.request({ comment: { view: CommentView } });
+    expect((await client.readView(CommentView, comment)).data.author?.name).toBe('Ada');
+    return client.store.read('User:a')?.name;
+  };
+  expect(await load({ type: 'User' })).toBe('Ada');
+  expect(await load({ type: 'User' })).toBe('Ada');
+  expect(await load({ embedded: 'User' })).toBeUndefined();
+  expect(await load({ type: 'User' })).toBe('Ada');
+});
+
 test('keeps refs stable by entity and view tags', () => {
   const client = createClient({
     roots: {},
