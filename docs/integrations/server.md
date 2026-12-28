@@ -525,6 +525,30 @@ fate also validates filters before checking access to a live list. Void picks th
 
 Without a schema, your resolver gets the original arguments. You can also [validate arguments on a field](#validating-field-arguments).
 
+### Timing server operations
+
+If the `viewer` query and the posts take 300 ms together, which one should we speed up? Pass `onOperation` to `createFateServer` to time each read and mutation separately, even when they share a request.
+
+```ts
+const fate = createFateServer({
+  ...serverOptions,
+  onOperation({ ctx, kind, name }) {
+    const start = performance.now();
+    return ({ committed, error }) => {
+      const duration = performance.now() - start;
+      ctx.timings.push(duration);
+      logger.info({ committed, duration, error: error?.code, kind, name });
+    };
+  },
+});
+```
+
+Create a fresh `timings` array in your request context. For a buffered response, the callbacks run before `handleRequest` resolves, so you can use the durations in a `Server-Timing` header. With streaming, each callback runs as its result becomes ready. The headers have already been sent.
+
+For a by-ID read, `name` is the entity type. You also get the selected paths in `select`. Treat names and paths as user input and keep them out of response headers. The observer receives no arguments, record IDs or mutation inputs.
+
+A successful operation has no `error`. If the write succeeded but its result failed, you get both `error.code` and `committed: true`. A saved mutation can replay a receipt, so a success doesn't imply a new write. fate ignores listener errors and doesn't wait for asynchronous logging.
+
 ### Reporting unexpected errors
 
 If the posts load but the `viewer` query throws, the entire batch can still return HTTP 200. Pass `onError` to `createFateServer` to report the original error to your monitoring service without changing what the client sees.

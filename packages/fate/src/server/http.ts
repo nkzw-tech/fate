@@ -13,6 +13,7 @@ import type {
   FateLiveConnectionSubscribeOperation,
   FateOperation,
   FateOperationResult,
+  FateProtocolErrorCode,
   FateProtocolRequest,
   FateProtocolResponse,
 } from '../protocol.ts';
@@ -433,6 +434,26 @@ type ContextualReads<Definitions, Schemas, Context, Page = unknown> = Definition
 type ContextualDefinitions<Definitions, Definition> = Definitions &
   Record<string, WithMetadata<Definition>>;
 
+type OperationFinish = (outcome: {
+  committed?: true;
+  error?: { code: FateProtocolErrorCode };
+}) => void;
+
+// Run listeners synchronously so a buffered response can include Server-Timing.
+function notify<T>(listener: (value: T) => OperationFinish | void, value: T) {
+  try {
+    const result = listener(value);
+    if (typeof result === 'function') {
+      return result;
+    }
+    if (isPromise(result)) {
+      void Promise.resolve(result).catch(() => {});
+    }
+  } catch {
+    // Telemetry failures must not affect operation results.
+  }
+}
+
 type FateServerOptions<
   Context,
   Roots extends RootMap,
@@ -469,6 +490,15 @@ type FateServerOptions<
   mutations?: ContextualDefinitions<Mutations, MutationDefinition<Context, any, any>> | undefined;
   /** Observe unexpected failures without changing the response or waiting for the handler. */
   onError?: ((error: unknown, failure: FateServerFailure) => MaybePromise<void>) | undefined;
+  /** Observe each native operation through result encoding, including streamed reads. */
+  onOperation?:
+    | ((operation: {
+        ctx: NoInfer<Context>;
+        kind: FateOperation['kind'];
+        name: string;
+        select: ReadonlyArray<string>;
+      }) => OperationFinish | void)
+    | undefined;
   queries?: ContextualReads<Queries, QuerySchemas, Context> | undefined;
   roots: Roots;
   sources: SourceResolver<SourceContext>;
@@ -948,6 +978,7 @@ export function createFateServer<
   maxPageSize: limitPerPage,
   mutations,
   onError,
+  onOperation,
   queries,
   roots,
   sources,
@@ -1213,18 +1244,48 @@ export function createFateServer<
     return { code: 'INTERNAL_ERROR', message: 'Internal server error.' } as const;
   };
 
-  const encodeResult = (operation: FateOperation, result: FateOperationResult) => {
+  const observe =
+    onOperation &&
+    (({ kind, name, select, type }: FateOperation, ctx: RequestContext) =>
+      notify(onOperation, {
+        ctx,
+        kind,
+        name: kind === 'byId' ? type! : name!,
+        select: [...select],
+      }));
+
+  const encodeResult = (
+    operation: FateOperation,
+    result: FateOperationResult,
+    finish?: OperationFinish,
+    serialize = true,
+  ) => {
+    let encoded: string;
     try {
-      return JSON.stringify(operationResult(operation, result));
+      result = operationResult(operation, result);
+      encoded = serialize ? JSON.stringify(result) : '';
     } catch (error) {
-      return JSON.stringify({
+      result = {
         ...(operation.kind === 'mutation' &&
           (result.ok || result.committed) && { committed: true }),
         error: encodingFailure(error, operation),
         id: operation.id,
         ok: false,
-      } satisfies FateOperationResult);
+      };
+      encoded = JSON.stringify(result);
     }
+    if (finish) {
+      notify(
+        finish,
+        result.ok
+          ? {}
+          : {
+              error: { code: result.error.code },
+              ...(result.committed && { committed: true }),
+            },
+      );
+    }
+    return encoded;
   };
 
   const encoder = new TextEncoder();
@@ -1232,6 +1293,7 @@ export function createFateServer<
   const streamResults = (
     signal: AbortSignal,
     operations: Array<FateOperation>,
+    ctx: RequestContext,
     execute: (operation: FateOperation) => Promise<FateOperationResult>,
   ) => {
     let output: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -1256,8 +1318,12 @@ export function createFateServer<
           // Start every read in the same turn so sources can still batch lookups.
           await Promise.all(
             operations.map(async (operation) => {
+              const finish = observe?.(operation, ctx);
               const result = await execute(operation);
-              output?.enqueue(encoder.encode(encodeResult(operation, result) + '\n'));
+              if (output || finish) {
+                const encoded = encodeResult(operation, result, finish, !!output);
+                output?.enqueue(encoder.encode(encoded + '\n'));
+              }
             }),
           );
           output?.close();
@@ -2357,6 +2423,7 @@ export function createFateServer<
       }
     },
     async handleRequest(request, adapterContext) {
+      let pending: Array<OperationFinish | undefined> | undefined;
       try {
         const body = assertProtocolRequest(
           await parseJSON(request, maxBodyBytes, maxOperations),
@@ -2387,9 +2454,17 @@ export function createFateServer<
           original: imported.original,
           signal: request.signal,
         };
+        // Time a receipt probe and any subsequent execution as a single operation.
+        if (overflow && observe) {
+          pending = body.operations.map((operation) =>
+            operation.mutation ? observe(operation, ctx) : undefined,
+          );
+        }
         const receipts = overflow
           ? await recoverBatch(body.operations, ctx, overflow, graphRequest)
           : undefined;
+        const observed = pending;
+        pending = undefined;
         const scope = readsOnly
           ? {
               batchByIds: body.operations.length > 1,
@@ -2399,12 +2474,14 @@ export function createFateServer<
             }
           : undefined;
         if (streaming && scope?.batchByIds && acceptsNDJSON(request.headers.get('accept'))) {
-          return streamResults(request.signal, body.operations, (operation) =>
+          return streamResults(request.signal, body.operations, ctx, (operation) =>
             executeOperation(operation, ctx, scope),
           );
         }
         const results = await Promise.all(
           body.operations.map(async (operation, index) => {
+            const finish =
+              observed && operation.mutation ? observed[index] : observe?.(operation, ctx);
             const result =
               receipts?.[index] ??
               (await executeOperation(
@@ -2418,7 +2495,7 @@ export function createFateServer<
                     registry: sources.registry,
                   }),
               ));
-            return encodeResult(operation, result);
+            return encodeResult(operation, result, finish);
           }),
         );
         return new Response(`{"results":[${results.join(',')}],"version":4}`, {
@@ -2427,6 +2504,13 @@ export function createFateServer<
         });
       } catch (error) {
         const protocolError = operationError(error);
+        if (pending) {
+          for (const finish of pending) {
+            if (finish) {
+              notify(finish, { error: { code: protocolError.code } });
+            }
+          }
+        }
         return Response.json(
           {
             results: [{ error: protocolError, id: 'request', ok: false }],
