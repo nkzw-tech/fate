@@ -45,6 +45,7 @@ import {
 } from './defer.ts';
 import {
   embeddedEntity,
+  embeddedLinkLength,
   embeddedOwner,
   embeddedRelation,
   mapEmbeddedEntities,
@@ -796,7 +797,13 @@ type NormalizationSelection = {
   refetchPaths: ReadonlyArray<string>;
   storagePaths: Map<
     string,
-    Array<{ path: string; recordKey: string; storageKey: string; storagePath: string }>
+    Array<{
+      linked?: Array<string>;
+      path: string;
+      recordKey: string;
+      storageKey: string;
+      storagePath: string;
+    }>
   >;
 };
 type NormalizationSelections = Map<ReadonlySet<string>, Map<string, NormalizationSelection>>;
@@ -8505,10 +8512,42 @@ export class FateClient<
     let storagePaths = normalized.storagePaths.get(prefix);
     if (!storagePaths) {
       storagePaths = [];
+      const schema = this.embedded;
+      let embeddedLinks: Map<string, Array<string>> | undefined;
       for (const path of expandedSelection) {
         const recordKey = path.split('.')[0];
         if (!fieldAppliesTo(recordKey, type)) {
           continue;
+        }
+        const descriptor = schema && recordKey !== path ? config.fields?.[recordKey] : undefined;
+        if (
+          schema &&
+          descriptor &&
+          descriptor !== 'scalar' &&
+          'embedded' in descriptor &&
+          !schema.aliases?.[type]?.[recordKey]
+        ) {
+          const parts = path.split('.');
+          const length = embeddedLinkLength(schema, descriptor.embedded, parts);
+          // Coverage checks follow this link, so the owner records only the link.
+          if (length && length < parts.length) {
+            const link = getStoragePath(parts.slice(0, length).join('.'), plan, prefix);
+            embeddedLinks ??= new Map();
+            let linked = embeddedLinks.get(link);
+            if (!linked) {
+              linked = [];
+              embeddedLinks.set(link, linked);
+              storagePaths.push({
+                linked,
+                path,
+                recordKey,
+                storageKey: link.split('.')[0],
+                storagePath: link,
+              });
+            }
+            linked.push(path);
+            continue;
+          }
         }
         const storagePath = getStoragePath(path, plan, prefix);
         storagePaths.push({
@@ -8520,11 +8559,21 @@ export class FateClient<
       }
       normalized.storagePaths.set(prefix, storagePaths);
     }
-    for (const { path, recordKey, storageKey, storagePath } of storagePaths) {
+    for (const { linked, path, recordKey, storageKey, storagePath } of storagePaths) {
       if (!select.has(path) || (rejectedPaths && coversPath(rejectedPaths, storagePath))) {
         continue;
       }
       if (Object.hasOwn(result, storageKey)) {
+        if (linked && contended) {
+          for (const child of linked) {
+            const exact = getStoragePath(child, plan, prefix);
+            if (projected) {
+              this.order.project(entityId, storageKey, exact, generation);
+            }
+            selectedPaths.push(exact);
+          }
+          continue;
+        }
         // Arrays and nulls stop normalization before their selection leaves.
         // Record those exact paths so a later mask change can recover them.
         if (projected && storageKey !== storagePath) {

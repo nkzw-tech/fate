@@ -125,3 +125,23 @@ export function mapEmbeddedEntities(
   }
   return copy ?? value;
 }
+
+/**
+ * The number of segments up to and including the first link to an entity
+ * below the embedded field `parts[0]`, or 0 when the path stays embedded.
+ */
+export function embeddedLinkLength(
+  schema: EmbeddedSchema,
+  owner: string,
+  parts: ReadonlyArray<string>,
+): number {
+  for (let i = 1; i < parts.length; i++) {
+    const descriptor = embeddedRelation(schema, owner, parts[i]);
+    if (descriptor && 'embedded' in descriptor) {
+      owner = descriptor.embedded;
+    } else {
+      return embeddedEntity(descriptor) ? i + 1 : 0;
+    }
+  }
+  return 0;
+}

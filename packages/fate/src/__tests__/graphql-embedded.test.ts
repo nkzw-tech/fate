@@ -223,6 +223,9 @@ test.each(['hydrate', 'persist'] as const)(
     const first = create(storage);
     await first.persistence?.ready;
     await first.request(request, { persist: { maxAge: 60_000 } });
+    expect(Object.fromEntries(first.store.dehydrate().coverage)['Post:1']).toEqual([
+      'byline.author',
+    ]);
     await first.persistence?.flush();
     first.persistence?.dispose();
     const next = create(storage);
