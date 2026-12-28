@@ -17,15 +17,15 @@
     "test:all": "vp check"
   },
   "dependencies": {
-    "@nkzw/design": "1.2.2",
+    "@nkzw/design": "1.6.0",
     "@nkzw/fate": "latest",
     "@nkzw/fate-indexeddb": "latest",
-    "@void/react": "1.20.1",
+    "@void/react": "1.21.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",
     "react-fate": "latest",
-    "void": "1.20.1",
+    "void": "1.21.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -47,5 +47,5 @@
     "node": "^24.22.0 || >=26.12.0",
     "pnpm": ">=11.0.0"
   },
-  "packageManager": "pnpm@12.30.1"
+  "packageManager": "pnpm@12.31.0"
 }

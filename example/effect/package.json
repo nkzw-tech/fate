@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.2.0",
-    "@nkzw/design": "1.2.2",
+    "@nkzw/design": "1.6.0",
     "@nkzw/fate": "workspace:*",
     "effect": "^4.2.2",
     "effect-fate": "workspace:*",

@@ -8,9 +8,9 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.2.0",
-    "@nkzw/design": "1.2.2",
+    "@nkzw/design": "1.6.0",
     "@nkzw/fate": "workspace:*",
-    "hono": "^5.0.5",
+    "hono": "^5.0.6",
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-fate": "workspace:*",

@@ -7,7 +7,7 @@
     "dev": "vp dev"
   },
   "dependencies": {
-    "@nkzw/design": "1.2.2",
+    "@nkzw/design": "1.6.0",
     "@nkzw/fate": "workspace:*",
     "@nkzw/fate-indexeddb": "workspace:*",
     "react": "catalog:",
