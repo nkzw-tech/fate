@@ -187,6 +187,70 @@ const openLiveStream = async () => {
   return source;
 };
 
+test('repeated 413s limit parallel retries and skip canceled reads', async () => {
+  const canceled = new AbortController();
+  const sent: Array<string> = [];
+  let active = 0;
+  let peak = 0;
+  const transport = createHTTPTransport({
+    fetch: async (_, init) => {
+      const { operations } = JSON.parse(String(init?.body));
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      if (operations.length > 1) {
+        canceled.abort();
+        return new Response(null, { status: 413 });
+      }
+      const [{ id, name }] = operations;
+      sent.push(name);
+      return jsonResponse({ results: [{ data: name, id, ok: true }], version: 4 });
+    },
+    url: '/fate',
+  });
+  const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  const reads = names.map((name) => transport.fetchQuery!(name, []));
+  const dropped = transport.fetchQuery!('dropped', [], undefined, { signal: canceled.signal });
+  await expect(dropped).rejects.toMatchObject({ name: 'AbortError' });
+  expect(await Promise.all(reads)).toEqual(names);
+  expect(sent.toSorted()).toEqual(names);
+  expect(peak).toBe(2);
+});
+
+test('split reads keep the arguments sent in the original request', async () => {
+  const args = { filter: 'original' };
+  const transport = createHTTPTransport({
+    fetch: async (_, init) => {
+      const { operations } = JSON.parse(String(init?.body));
+      if (operations.length > 1) {
+        args.filter = 'changed';
+        return new Response(null, { status: 413 });
+      }
+      const [{ args: data, id }] = operations;
+      return jsonResponse({ results: [{ data, id, ok: true }], version: 4 });
+    },
+    url: '/fate',
+  });
+  const reads = ['a', 'b'].map((name) => transport.fetchQuery!(name, [], args));
+  expect(await Promise.all(reads)).toEqual([{ filter: 'original' }, { filter: 'original' }]);
+});
+
+test('never splits writes or retries a generic bad request', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 413 }))
+    .mockResolvedValueOnce(new Response(null, { status: 400 }));
+  const transport = createHTTPTransport<{ mutations: { edit: { input: string; output: string } } }>(
+    { fetch, url: '/fate' },
+  );
+  const writes = ['a', 'b'].map((name) => transport.mutate!('edit', name, new Set()));
+  const reads = ['a', 'b'].map((name) => transport.fetchQuery!(name, []));
+  expect(await Promise.allSettled([...writes, ...reads])).toMatchObject(
+    [413, 413, 400, 400].map((status) => ({ reason: { status }, status: 'rejected' })),
+  );
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
 test('batches native HTTP operations in the same microtask', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
     jsonResponse({

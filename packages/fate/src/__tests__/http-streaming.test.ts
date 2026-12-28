@@ -20,10 +20,12 @@ const PanelView = view<Panel>()({ id: true, name: true });
 const createPanelServer = ({
   batchByIds = false,
   context,
+  maxOperations,
   streaming = true,
 }: {
   batchByIds?: boolean;
   context?: () => void;
+  maxOperations?: number;
   streaming?: boolean;
 } = {}) => {
   const slow = Promise.withResolvers<void>();
@@ -33,6 +35,7 @@ const createPanelServer = ({
   const source = { id: 'id', view: panel } as const;
   const server = createFateServer({
     context,
+    maxOperations,
     queries: {
       broken: { resolve: () => ({ id: 'e', name: BigInt(1) }) },
       empty: { resolve: () => undefined },
@@ -111,6 +114,35 @@ const readPanels = (
   );
   return { results: Promise.allSettled(reads), settled };
 };
+
+test('split batches stream results independently of a slow sibling', async () => {
+  const server = createPanelServer({ maxOperations: 2 });
+  const panels = createPanelClient(server.handle, true);
+  const { results, settled } = readPanels(panels, ['slow', 'a', 'b', 'c']);
+  await waitFor(() => expect(settled.toSorted()).toEqual(['a', 'b', 'c']));
+  server.release();
+  expect((await results).map(({ status }) => status)).toEqual(Array(4).fill('fulfilled'));
+  expect(panels.fetch).toHaveBeenCalledTimes(3);
+});
+
+test('reuses a free request slot when a slower half needs splitting again', async () => {
+  const server = createPanelServer({ maxOperations: 1 });
+  const split = Promise.withResolvers<void>();
+  onTestFinished(() => split.resolve());
+  const panels = createPanelClient(async (request) => {
+    const response = await server.handle(request);
+    if (response.status === 413 && panels.fetch.mock.calls.length > 1) {
+      await split.promise;
+    }
+    return response;
+  }, true);
+  const { results, settled } = readPanels(panels, ['first', 'slow', 'last']);
+  await waitFor(() => expect(settled).toEqual(['first']));
+  split.resolve();
+  await waitFor(() => expect(settled).toEqual(['first', 'last']));
+  server.release();
+  expect((await results).map(({ status }) => status)).toEqual(Array(3).fill('fulfilled'));
+});
 
 test('streaming settles fast reads while a slow one in the same request is pending', async () => {
   const server = createPanelServer();

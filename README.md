@@ -3987,7 +3987,9 @@ The native client sends reads and mutations separately. Each POST, including a r
 | `maxOperations` | 250     | The number of operations in the request.                                       |
 | `maxIds`        | 1,000   | All IDs across `byId` reads in a native or Void request, including duplicates. |
 
-For example, if you load 600 posts and 500 users together, the server rejects the whole batch with HTTP 413 and `BAD_REQUEST` before creating the context. It won't return just the first 1,000 records. Await the posts before requesting the users to send two separate requests. Exceeding the body or operation limit also returns HTTP 413 before any operation runs.
+If we load 600 posts and 500 users together, the server rejects the batch with HTTP 413 before creating the context. The native HTTP and Void clients retry the two reads separately. Each request gets its own context.
+
+The same happens when a batch exceeds the body or operation limit. The client halves the batch until each request fits, sending at most two retries at a time per original batch. A single read for 1,100 IDs still fails. Split the IDs yourself in that case. The client never splits a batch of mutations.
 
 Generated tRPC procedures check `maxIds` for each `byId` call, even when several calls share an HTTP request. The default is also 1,000. You can change it on `createPrismaFate`, `createDrizzleFate` or `createSourceProcedures`.
 
@@ -4080,7 +4082,7 @@ The estimate uses registered data views. For custom queries and lists, declare t
 
 ##### What happens when a request is too large?
 
-Try opening your busiest page and reconnecting after a live update. Allow room for all the requests the page makes together. If the batch exceeds `depth` or `breadth`, fate rejects it with `BAD_REQUEST` before creating the context or running a resolver.
+Try opening your busiest page and reconnecting after a live update. If a batch exceeds `depth` or `breadth`, fate rejects it with `BAD_REQUEST` before creating the context or running a resolver. A batch of two or more reads gets HTTP 413 so the client can [retry smaller batches](#how-large-can-a-request-be). A single read or a batch containing a mutation gets HTTP 400.
 
 The same usually happens when the estimated cost is too high. If you're retrying a [saved mutation](/docs/guide/persistence.md#server-deduplication), fate can still create the context and check for a receipt. Returning a saved result doesn't run the resolver again. If the remaining operations still cost too much, fate returns the saved results and rejects the rest without running them.
 

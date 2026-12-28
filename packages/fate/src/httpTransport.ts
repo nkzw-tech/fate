@@ -387,7 +387,10 @@ export function createHTTPTransport<
       signal,
     );
 
-  const flush = async (pending: Array<PendingOperation>) => {
+  const flush = async (
+    pending: Array<PendingOperation>,
+    retry?: { active: number; headers: Headers; queue: Array<Array<PendingOperation>> },
+  ): Promise<void> => {
     const batch = pending.filter((entry) => {
       if (entry.signal?.aborted) {
         entry.reject(getAbortReason(entry.signal));
@@ -404,23 +407,52 @@ export function createHTTPTransport<
     const control = pending === writes ? undefined : batchReadControl(batch);
     try {
       const readBatch = pending !== writes && batch.length > 1;
-      const requestHeadersValue = await requestHeaders(
-        {
-          ...(streaming && readBatch && { accept: 'application/x-ndjson, application/json' }),
-          'content-type': 'application/json',
-        },
-        headers,
-      );
+      const requestHeadersValue =
+        retry?.headers ??
+        (await requestHeaders(
+          {
+            ...(streaming && readBatch && { accept: 'application/x-ndjson, application/json' }),
+            'content-type': 'application/json',
+          },
+          headers,
+        ));
       throwIfAborted(control?.signal);
+      const body = JSON.stringify({
+        operations: batch.map((entry) => entry.operation),
+        version: 4,
+      } satisfies FateProtocolRequest);
       const response = await fetchImpl(endpoint, {
-        body: JSON.stringify({
-          operations: batch.map((entry) => entry.operation),
-          version: 4,
-        } satisfies FateProtocolRequest),
+        body,
         headers: requestHeadersValue,
         method: 'POST',
         signal: control?.signal,
       });
+      if (readBatch && response.status === 413) {
+        void response.body?.cancel().catch(() => {});
+        // Only snapshot on the first rejection. The caller may have reused
+        // its arguments while the original request was in flight.
+        if (!retry) {
+          const { operations } = JSON.parse(body) as FateProtocolRequest;
+          for (const [i, entry] of batch.entries()) {
+            entry.operation = operations[i];
+          }
+        }
+        // Limit each original batch to two concurrent retries.
+        const split = retry ?? { active: 0, headers: requestHeadersValue, queue: [] };
+        const right = batch.splice(Math.floor(batch.length / 2));
+        split.queue.push(right, batch);
+        const drain = async () => {
+          split.active++;
+          while (split.queue.length) {
+            await flush(split.queue.pop()!, split);
+          }
+          split.active--;
+        };
+        while (split.active < 2 && split.queue.length) {
+          void drain();
+        }
+        return;
+      }
       if (!response.ok) {
         throw await responseError(response);
       }

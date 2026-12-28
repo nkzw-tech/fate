@@ -2362,9 +2362,10 @@ export function createFateServer<
           await parseJSON(request, maxBodyBytes, maxOperations),
           maxIds,
         );
+        const readsOnly = !body.operations.some((op) => op.kind === 'mutation');
         let overflow: FateRequestError | undefined;
         try {
-          checkComplexity?.(body.operations);
+          checkComplexity?.(body.operations, readsOnly && body.operations.length > 1 ? 413 : 400);
         } catch (error) {
           if (
             !(error instanceof FateRequestError) ||
@@ -2389,7 +2390,7 @@ export function createFateServer<
         const receipts = overflow
           ? await recoverBatch(body.operations, ctx, overflow, graphRequest)
           : undefined;
-        const scope = !body.operations.some((op) => op.kind === 'mutation')
+        const scope = readsOnly
           ? {
               batchByIds: body.operations.length > 1,
               ctx,

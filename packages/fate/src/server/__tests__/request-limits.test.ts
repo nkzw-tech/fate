@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vite-plus/test';
 import { singleSource } from '../../__tests__/fixtures/single-source.ts';
 import { createHTTPTransport } from '../../httpTransport.ts';
+import type { ComplexityLimits } from '../complexity.ts';
 import { dataView } from '../dataView.ts';
 import { createSourceRegistry } from '../executor.ts';
 import { createFateServer } from '../http.ts';
@@ -14,7 +15,12 @@ const viewerView = dataView<Viewer>('Viewer')({ id: true });
 const viewerSource: SourceDefinition<Viewer> = { id: 'id', view: viewerView };
 
 const createServer = (
-  limits: { maxBodyBytes?: number; maxIds?: number; maxOperations?: number } = {},
+  limits: {
+    complexity?: ComplexityLimits;
+    maxBodyBytes?: number;
+    maxIds?: number;
+    maxOperations?: number;
+  } = {},
   live: { maxConcurrentReads?: number; maxConnections?: number; maxSubscriptions?: number } = {},
 ) => {
   const resolve = vi.fn(() => ({ __typename: 'Viewer' as const, id: 'v1' }));
@@ -227,6 +233,47 @@ test.each([0, -1, 1.5, Infinity, Number.NaN])('rejects invalid limits (%s)', (li
   expect(() => createServer({}, { maxConnections: limit })).toThrow('maxConnections');
   expect(() => createServer({}, { maxConcurrentReads: limit })).toThrow('maxConcurrentReads');
   expect(() => createServer({}, { maxSubscriptions: limit })).toThrow('maxSubscriptions');
+});
+
+test.each([
+  { maxOperations: 2 },
+  { maxBodyBytes: 160 },
+  { complexity: { breadth: 4 } },
+  { complexity: { complexity: 4 } },
+])('splits oversized reads before execution with %o', async (limits) => {
+  const { context, fate, resolve } = createServer(limits);
+  const headers = vi.fn(() => ({ authorization: 'viewer' }));
+  const responses: Array<number> = [];
+  const transport = createHTTPTransport({
+    fetch: async (url, init) => {
+      const response = await fate.handleRequest(new Request(url, init));
+      responses.push(response.status);
+      return response;
+    },
+    headers,
+    url: 'http://local/fate',
+  });
+  const reads = Array.from({ length: 4 }, () => transport.fetchQuery!('viewer', ['id']));
+  expect(await Promise.all(reads)).toMatchObject(reads.map(() => ({ id: 'v1' })));
+  expect(responses).toEqual([413, 200, 200]);
+  expect(context).toHaveBeenCalledTimes(2);
+  expect(resolve).toHaveBeenCalledTimes(4);
+  expect(headers).toHaveBeenCalledOnce();
+});
+
+test('one oversized by-ID read fails alone without splitting its IDs', async () => {
+  const { context, fate } = createServer({ maxIds: 2 });
+  const transport = createHTTPTransport({
+    fetch: (url, init) => fate.handleRequest(new Request(url, init)),
+    url: 'http://local/fate',
+  });
+  const read = (...ids: Array<number>) => transport.fetchById('Viewer', ids, ['id']);
+  expect(await Promise.allSettled([read(1, 2), read(3, 4, 5), read(6)])).toMatchObject([
+    { status: 'fulfilled' },
+    { reason: { status: 413 }, status: 'rejected' },
+    { status: 'fulfilled' },
+  ]);
+  expect(context).toHaveBeenCalledTimes(2);
 });
 
 test('the native transport reports oversized requests as bad requests', async () => {
