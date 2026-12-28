@@ -161,6 +161,8 @@ export type WithClientFields<
           : T;
 
 type RootResult<R> = R extends RootDefinition<any, infer Result, any> ? Result : never;
+// Index the inferred children separately. Indexing the mapped type directly
+// makes TypeScript 7 repeatedly expand it while checking client mutations.
 type FindEntities<T, Depth extends Array<unknown> = []> = 0 extends 1 & T
   ? never
   : Depth['length'] extends 4
@@ -169,7 +171,9 @@ type FindEntities<T, Depth extends Array<unknown> = []> = 0 extends 1 & T
       ? FindEntities<Item, [...Depth, 0]>
       : T extends object
         ? | (T extends Entity ? T : never)
-          | { [K in keyof T]: FindEntities<T[K], [...Depth, 0]> }[keyof T]
+          | ({ [K in keyof T]: FindEntities<T[K], [...Depth, 0]> } extends infer Children
+              ? Children[keyof Children]
+              : never)
         : never;
 
 type RemoteEntities<R extends FateRoots, M extends FateMutations> =
