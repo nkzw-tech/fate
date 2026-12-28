@@ -155,7 +155,7 @@ const mergeEvents = <T>(
     const cleanup = () => {
       done = true;
       unsubscribe();
-      signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener('abort', cleanup);
       for (const resolve of pending) {
         resolve({ done: true, value: undefined });
       }
@@ -171,9 +171,11 @@ const mergeEvents = <T>(
       queue.push(value);
     });
 
-    const onAbort = () => cleanup();
-
-    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) {
+      cleanup();
+    } else {
+      signal?.addEventListener('abort', cleanup, { once: true });
+    }
 
     return {
       async next() {
@@ -223,6 +225,9 @@ export function createLiveEventBus(): LiveEventBus &
     } satisfies LiveSourceEvent);
   };
   const listen = <T>(topic: string, handler: (event: T) => void, signal?: AbortSignal) => {
+    if (signal?.aborted) {
+      return () => {};
+    }
     const listener = (event: T) => handler(event);
     const cleanup = () => {
       emitter.off(topic, listener);
@@ -234,44 +239,47 @@ export function createLiveEventBus(): LiveEventBus &
 
     return cleanup;
   };
-  const listenScoped = (
-    topic: string,
-    ownerTopic: string | undefined,
-    handler: (event: LiveConnectionSourceEvent) => void,
-    signal?: AbortSignal,
-  ) => {
-    const exact = listen(topic, handler, signal);
-    if (!ownerTopic) {
-      return exact;
-    }
-    const owner = listen(ownerTopic, handler, signal);
-    return () => {
-      exact();
-      owner();
-    };
-  };
   const listenConnection = (
-    topics: ReturnType<typeof liveConnectionTopics>,
+    { exact, filtered, global, owner }: ReturnType<typeof liveConnectionTopics>,
     handler: (event: LiveConnectionSourceEvent) => void,
     signal?: AbortSignal,
+    scopedOnly = false,
   ) => {
-    const exact = listenScoped(topics.exact, topics.owner, handler, signal);
-    const global = listen<LiveConnectionSourceEvent>(
-      topics.global,
-      (event) => {
-        // Only the list query can tell whether a broadcast insert matches its filters.
-        if (topics.filtered && event.type !== 'deleteEdge' && event.type !== 'invalidate') {
-          handler({ eventId: event.eventId, type: 'invalidate' });
-        } else {
-          handler(event);
-        }
-      },
-      signal,
-    );
-    return () => {
-      exact();
-      global();
+    if (signal?.aborted) {
+      return () => {};
+    }
+    // A callback may be shared across registrations. Each needs its own listener.
+    const local = (event: LiveConnectionSourceEvent) => handler(event);
+    const broadcast =
+      filtered && !scopedOnly
+        ? (event: LiveConnectionSourceEvent) => {
+            // Only the list query can tell whether a broadcast insert matches its filters.
+            if (event.type !== 'deleteEdge' && event.type !== 'invalidate') {
+              handler({ eventId: event.eventId, type: 'invalidate' });
+            } else {
+              handler(event);
+            }
+          }
+        : local;
+    emitter.on(exact, local);
+    if (owner) {
+      emitter.on(owner, local);
+    }
+    if (!scopedOnly) {
+      emitter.on(global, broadcast);
+    }
+    const cleanup = () => {
+      emitter.off(exact, local);
+      if (owner) {
+        emitter.off(owner, local);
+      }
+      if (!scopedOnly) {
+        emitter.off(global, broadcast);
+      }
+      signal?.removeEventListener('abort', cleanup);
     };
+    signal?.addEventListener('abort', cleanup, { once: true });
+    return cleanup;
   };
 
   return {
@@ -347,11 +355,14 @@ export function createLiveEventBus(): LiveEventBus &
       );
     },
     listenScopedConnection({ args, ownerId, procedure }, handler, options) {
-      return listenScoped(
-        liveConnectionTopic(procedure, args),
-        ownerId === undefined ? undefined : liveOwnerTopic(procedure, ownerId),
+      if (ownerId === undefined) {
+        return listen(liveConnectionTopic(procedure, args), handler, options?.signal);
+      }
+      return listenConnection(
+        liveConnectionTopics(procedure, args, ownerId),
         handler,
         options?.signal,
+        true,
       );
     },
     recoverOnReconnect: true,
