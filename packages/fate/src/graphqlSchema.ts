@@ -7,6 +7,15 @@ export type GraphQLArguments = Readonly<Record<string, GraphQLArgument>>;
 
 export type GraphQLByIdConfig = Readonly<{ field: string; idArg?: string }>;
 
+const noArguments: GraphQLArguments = Object.freeze({});
+
+export const graphQLFieldArguments = (
+  schema: GraphQLArgumentSchema,
+  type: string,
+  field: string,
+): GraphQLArguments | undefined =>
+  schema.fields[type]?.[field] ?? (schema.outputs?.[type]?.[field] ? noArguments : undefined);
+
 export const validateGraphQLRefetchMappings = (
   byId: Readonly<Record<string, GraphQLByIdConfig>> | undefined,
   schema?: GraphQLArgumentSchema,
@@ -21,7 +30,7 @@ export const validateGraphQLRefetchMappings = (
       continue;
     }
     const path = `${schema.queryType}.${field}`;
-    const args = schema.fields[schema.queryType]?.[field];
+    const args = graphQLFieldArguments(schema, schema.queryType, field);
     if (!args) {
       throw new Error(`fate(graphql): Unknown refetch field '${path}'.`);
     }
@@ -47,6 +56,7 @@ export const validateGraphQLRefetchMappings = (
 /** Build-time schema metadata needed to validate inputs and declare wire variables. */
 export type GraphQLArgumentSchema = Readonly<{
   fieldAliases?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Arguments by type and field. A field listed only in `outputs` takes no arguments. */
   fields: Readonly<Record<string, Readonly<Record<string, GraphQLArguments>>>>;
   inputs: Readonly<
     Record<

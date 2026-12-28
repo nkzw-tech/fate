@@ -13,6 +13,7 @@ import { graphTarget, isGraphTarget, serverViews } from '../server/graph.ts';
 import { sortObjectKeys } from '../sortObjectKeys.ts';
 import type { AnyRecord, RelationDescriptor } from '../types.ts';
 import {
+  compactGraphQLArgumentSchema,
   createGraphQLArgumentSchema,
   createMappedGraphQLSchemaSource,
   embeddedOutputType,
@@ -955,7 +956,7 @@ const createGraphQLClientSource = ({
     mutations: graphQLMutations,
     ...(graphQLConfig.nodes !== undefined ? { nodes: graphQLConfig.nodes } : null),
     roots: graphQLRoots,
-    ...(argumentSchema ? { schema: argumentSchema } : null),
+    ...(argumentSchema ? { schema: compactGraphQLArgumentSchema(argumentSchema) } : null),
   };
 
   const typesBlock = indentBlock(

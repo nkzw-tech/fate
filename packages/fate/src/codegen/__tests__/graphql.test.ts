@@ -3,11 +3,15 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { buildSchema } from 'graphql';
-import { expect, test } from 'vite-plus/test';
-import { graphqlMutation } from '../../graphqlTransport.ts';
+import { expect, test, vi } from 'vite-plus/test';
+import { createGraphQLTransport, graphqlMutation } from '../../graphqlTransport.ts';
 import { dataView } from '../../server/dataView.ts';
 import { createClientSource } from '../client.ts';
-import { createGraphQLArgumentSchema, createGraphQLSchemaSource } from '../graphql.ts';
+import {
+  compactGraphQLArgumentSchema,
+  createGraphQLArgumentSchema,
+  createGraphQLSchemaSource,
+} from '../graphql.ts';
 
 const execFileAsync = promisify(execFile);
 const schema = `
@@ -107,6 +111,39 @@ test('extracts input defaults and custom root names from SDL and schema objects'
     queryType: 'Read',
   });
   expect(metadata.fields.Read.map.filter.type).toBe('Filter!');
+});
+
+test('ships argument metadata only for fields that take arguments', async () => {
+  expect(generate(moduleExports.fateGraphQL)).not.toContain('"name": {}');
+  const compact = compactGraphQLArgumentSchema(createGraphQLArgumentSchema(schema));
+  expect(Object.keys(compact.fields.Map)).toEqual(['state', 'images', 'nearby']);
+  expect(compact.fields.Image).toBeUndefined();
+
+  const fetch = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+    Response.json({ data: { f1: { __typename: 'Map', id: 'Map-1' } } }),
+  );
+  const transport = createGraphQLTransport({
+    fetch,
+    live: false,
+    roots: { viewer: { type: 'Map' } },
+    schema: compact,
+    types: [],
+    url: '/graphql',
+  });
+  await transport.fetchQuery!('viewer', new Set(['name', 'state', 'image.url']), undefined, {
+    selectionArgs: { state: { biome: 'Desert' } },
+  });
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+    query:
+      'query FateQuery($v1: Biome!) { f1: viewer { __typename id image { url } name state(biome: $v1) } }',
+    variables: { v1: 'Desert' },
+  });
+  expect(() => transport.fetchQuery!('viewer', new Set(['missing']))).toThrow(
+    "Unknown field 'Map.missing'",
+  );
+  expect(() => transport.fetchQuery!('viewer', new Set(['name']), { extra: 1 })).toThrow(
+    "Unknown argument 'Read.viewer.extra'",
+  );
 });
 
 test('generates concrete identity metadata for GraphQL interface relations', () => {

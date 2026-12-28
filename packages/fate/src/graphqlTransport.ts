@@ -12,6 +12,7 @@ import {
 } from './graphql-error.ts';
 import { readGraphQLIncremental } from './graphqlIncremental.ts';
 import {
+  graphQLFieldArguments,
   graphQLOutputRelations,
   validateGraphQLArguments,
   validateGraphQLRefetchMappings,
@@ -941,7 +942,7 @@ export function createGraphQLTransport<
       if (!schema) {
         return argsToGraphQL(args);
       }
-      const definitions = schema.fields[type]?.[field];
+      const definitions = graphQLFieldArguments(schema, type, field);
       if (!definitions) {
         throw new Error(`fate(graphql): Unknown field '${type}.${field}'.`);
       }
