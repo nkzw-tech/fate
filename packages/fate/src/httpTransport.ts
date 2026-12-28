@@ -25,6 +25,7 @@ import {
   FateLiveListError,
   FateMutationError,
   FateRequestError,
+  fromProtocolError,
 } from './protocol.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isRecord } from './record.ts';
@@ -131,8 +132,7 @@ type VoidLiveClientEvent<Data = unknown> = {
 const deliverNativeMessage = (subscription: LiveSubscription, message: FateLiveMessage) => {
   if (message.kind === 'error') {
     const ErrorType = 'onData' in subscription.handlers ? FateEntityError : FateRequestError;
-    const { code, issues, message: reason } = message.error;
-    reportSubscriptionError(subscription, new ErrorType(code, reason, { issues }));
+    reportSubscriptionError(subscription, fromProtocolError(message.error, ErrorType));
     return;
   }
 
@@ -182,10 +182,10 @@ const liveRefusal = { code: 'FORBIDDEN', message: 'Live subscription refused.' }
 
 const registrationError = (
   subscription: LiveSubscription,
-  { code, issues, message }: FateProtocolError = liveRefusal,
+  error: FateProtocolError = liveRefusal,
 ) => {
   const ErrorType = 'onData' in subscription.handlers ? FateEntityError : FateLiveListError;
-  return new ErrorType(code, message, { issues });
+  return fromProtocolError(error, ErrorType);
 };
 
 const notifyLiveData = (
@@ -293,9 +293,7 @@ const resultValue = (result: FateOperationResult, operation?: FateOperation): un
     : operation?.kind === 'byId'
       ? FateEntityError
       : FateRequestError;
-  const error = new ErrorType(result.error.code, result.error.message, {
-    issues: result.error.issues,
-  });
+  const error = fromProtocolError(result.error, ErrorType);
   if (
     result.error.code === 'INTERNAL_ERROR' &&
     (operation?.kind === 'mutation' ? result.committed : result.fieldErrors?.length)

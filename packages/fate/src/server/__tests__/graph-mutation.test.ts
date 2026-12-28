@@ -26,7 +26,7 @@ const ownerOptions = {
 const resolve = vi.fn(
   ({ ctx, input, mutationId }: { ctx: string; input: { name: string }; mutationId?: string }) => {
     if (ctx !== 'ada') {
-      throw new FateRequestError('FORBIDDEN', 'Denied.');
+      throw new FateRequestError('FORBIDDEN', 'Denied.', { status: 429 });
     }
     const row = { extra: mutationId, id: '1', name: input.name };
     return input.name
@@ -138,7 +138,7 @@ test('publishes and binds only named mutations with their original input and out
 test('keeps the owner’s admission and distinguishes rejection from a committed partial result', async () => {
   const denied = createFateServer({ ...local, context: () => 'guest', graphs: [binding] });
   expect(await post(denied)).toEqual({
-    error: { code: 'FORBIDDEN', message: 'Denied.' },
+    error: { code: 'FORBIDDEN', message: 'Denied.', status: 429 },
     id: 'a',
     ok: false,
   });

@@ -58,6 +58,7 @@ export async function subscribeGraph(
       const error = new FateRequestError(
         cause instanceof FateRequestError ? cause.code : 'INTERNAL_ERROR',
         'Graph subscription failed.',
+        cause instanceof FateRequestError ? { status: cause.status } : undefined,
       );
       if (!admitted) {
         reject(error);

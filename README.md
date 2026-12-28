@@ -2163,6 +2163,8 @@ If you like a post and then add a comment, fate sends the like first. With Web L
 
 On native HTTP and Void, throw a `FateRequestError` with `UNAUTHORIZED` if the user needs to sign in again. If they no longer have permission to like this post, throw `FORBIDDEN` in the mutation resolver. fate rolls back the like, keeps the failed input so you can inspect it and moves on to the comment.
 
+If you set a custom HTTP status on a `FateRequestError`, fate uses that status to decide whether to retry. For example, a 429 keeps the like queued and a 409 rolls it back. An `INTERNAL_ERROR` with a 5xx status counts toward the [repeated server error limit](#repeated-server-errors) if you set one.
+
 Upgrade servers before clients. Older versions of `createMutationIdempotency` report a missing or mismatched account as `FORBIDDEN`, which newer clients treat as a final refusal. The updated helper returns `UNAUTHORIZED` so delivery can resume with the original account. Custom idempotency adapters must do the same.
 
 The promise you get back from the mutation stays pending until the server confirms the change, which might be when you come back online. [`useFateAction`](/docs/guide/actions.md) lets you leave the page, but later calls on the same hook wait in memory. To save several offline edits, call `fate.mutations` directly for each one and [wait for the local save](#waiting-for-local-persistence). After a reload, use [Persistence State](#persistence-state) to show pending or failed edits.

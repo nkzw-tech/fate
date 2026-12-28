@@ -1893,6 +1893,8 @@ test('confirmed history releases capacity without an account reset', async () =>
 
 test.each([
   new FateHTTPError('NOT_FOUND', 'Route missing'),
+  new FateMutationError('INTERNAL_ERROR', 'Upstream missing', { status: 404 }),
+  new FateMutationError('NOT_FOUND', 'Entity gone', { status: 410 }),
   new GraphQLRequestError([], { status: 410 }),
 ])('a failed request during receipt lookup keeps the mutation pending ($status)', async (error) => {
   const storage = memoryStorage();

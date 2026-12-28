@@ -1612,7 +1612,13 @@ test('a transient list registration failure retries on reconnect', async () => {
   const fetch = liveControlFetch();
   fetch.mockResolvedValueOnce(
     jsonResponse({
-      results: [{ error: { code: 'INTERNAL_ERROR', message: 'Unavailable' }, id: '1', ok: false }],
+      results: [
+        {
+          error: { code: 'INTERNAL_ERROR', message: 'Unavailable', status: 503 },
+          id: '1',
+          ok: false,
+        },
+      ],
       version: 4,
     }),
   );
@@ -1640,6 +1646,7 @@ test('a transient list registration failure retries on reconnect', async () => {
   );
   const source = await openLiveStream();
   await waitFor(() => expect(onLiveError).toHaveBeenCalledOnce());
+  expect(onLiveError.mock.calls[0][0]).toMatchObject({ status: 503 });
   expect(source.closed).toBe(false);
   source.ready();
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));

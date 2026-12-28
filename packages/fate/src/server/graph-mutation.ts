@@ -1,6 +1,11 @@
 import { isFieldError, publicFieldError } from '../field-errors.ts';
 import { assertProtocolResponse } from '../httpTransport.ts';
-import { FateRequestError, type FateOperation, type FateOperationResult } from '../protocol.ts';
+import {
+  FateRequestError,
+  fromProtocolError,
+  type FateOperation,
+  type FateOperationResult,
+} from '../protocol.ts';
 import { graphHeaders, graphSelection, projectGraphRow } from './graph-read.ts';
 import { getBinding, type BoundSource } from './graph.ts';
 
@@ -61,11 +66,14 @@ export async function writeGraph(
     throw new Error('fate: Invalid graph mutation result.');
   }
   if (!result.ok && !result.committed) {
-    const { code, issues, message } = result.error;
-    if (plan instanceof FateRequestError && !mutation?.replayOnly && code === 'NOT_FOUND') {
+    if (
+      plan instanceof FateRequestError &&
+      !mutation?.replayOnly &&
+      result.error.code === 'NOT_FOUND'
+    ) {
       throw plan;
     }
-    throw new FateRequestError(code, message, { issues });
+    throw fromProtocolError(result.error);
   }
   try {
     if (plan instanceof FateRequestError) {

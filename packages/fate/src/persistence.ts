@@ -144,7 +144,11 @@ const getDeliveryStatus = (error: unknown) => {
 // A missing route says nothing about a receipt. Only an explicit marker
 // proves that a queued mutation has no stored result.
 const receiptFailure = (error: unknown, status: number | undefined) => {
-  if ((status !== 404 && status !== 410) || !isMutationResponse(error, status)) {
+  if (
+    (status !== 404 && status !== 410) ||
+    !isMutationResponse(error, status) ||
+    (error instanceof FateRequestError && error.code !== errorCodeFromStatus(status))
+  ) {
     return 'unavailable';
   }
   if (status === 410) {
@@ -518,7 +522,10 @@ class Session implements PersistenceRuntime {
             error: entry.error?.message,
             expiresAt: readMutationLifetime(entry.id)?.expiresAt,
             ...(entry.status === 'failed' &&
-              entry.error.status === 410 && { failureReason: 'expired' as const }),
+              entry.error.status === 410 &&
+              (entry.error.code === undefined || entry.error.code === 'MUTATION_EXPIRED') && {
+                failureReason: 'expired' as const,
+              }),
             ...(entry.status === 'failed' &&
               entry.failureReason && { failureReason: entry.failureReason }),
             id: entry.id,
@@ -1272,7 +1279,9 @@ class Session implements PersistenceRuntime {
       }
       const limit = this.mutationServerErrorMaxAge;
       const code =
-        limit !== undefined && status === 500 ? mutationError(error, status)?.code : undefined;
+        limit !== undefined && status !== undefined && status >= 500 && status < 600
+          ? mutationError(error, status)?.code
+          : undefined;
       const serverError = code === 'INTERNAL_ERROR' || code === 'INTERNAL_SERVER_ERROR';
       const first = entry.firstServerErrorAt;
       if (

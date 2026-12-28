@@ -56,6 +56,9 @@ const createPanelServer = ({
             batchByIds,
             async byIds({ ids }) {
               lookups.push(ids);
+              if (ids.includes('offline')) {
+                throw new FateRequestError('INTERNAL_ERROR', 'Service down', { status: 503 });
+              }
               if (ids.includes('private')) {
                 throw new FateRequestError('FORBIDDEN', 'This panel is private.');
               }
@@ -139,6 +142,20 @@ test('streaming settles a failed read with its own error and leaves the others a
   ]);
   expect(panels.fetch).toHaveBeenCalledOnce();
 });
+
+test.each([false, true])(
+  'reads preserve individual error statuses with streaming %s',
+  async (streaming) => {
+    const panels = createPanelClient(createPanelServer().handle, streaming);
+    const { results } = readPanels(panels, ['offline', 'private', 'ok']);
+    expect(await results).toMatchObject([
+      { reason: { code: 'INTERNAL_ERROR', status: 503 }, status: 'rejected' },
+      { reason: { code: 'FORBIDDEN', status: 403 }, status: 'rejected' },
+      { status: 'fulfilled' },
+    ]);
+    expect(panels.fetch).toHaveBeenCalledOnce();
+  },
+);
 
 test('a stream that ends early keeps finished reads and rejects unfinished ones', async () => {
   const panels = createPanelClient(

@@ -373,14 +373,45 @@ test.each(['http', 'graphql'] as const)(
   },
 );
 
+test('a saved mutation retries a 429 and rolls back a 409 using the server status', async () => {
+  const { edit, resolve, statuses, title } = await setup(http);
+  resolve.mockImplementationOnce(() => {
+    throw new FateRequestError('FORBIDDEN', 'Rate limited', { status: 429 });
+  });
+  await expect((await edit('1')).pending).resolves.toMatchObject({ result: { id: '1' } });
+  expect(resolve).toHaveBeenCalledTimes(2);
+
+  resolve.mockImplementationOnce(() => {
+    throw new FateRequestError('INTERNAL_ERROR', 'Conflict', { status: 409 });
+  });
+  await expect((await edit('2')).pending).resolves.toMatchObject({ error: { status: 409 } });
+  expect(statuses()).toEqual(['failed']);
+  expect(title('2')).toBe('Original');
+  expect(resolve).toHaveBeenCalledTimes(3);
+});
+
+test('a 410 for a deleted note does not mark the mutation as expired', async () => {
+  const { edit, resolve, session } = await setup(http);
+  resolve.mockImplementationOnce(() => {
+    throw new FateRequestError('NOT_FOUND', 'Note deleted', { status: 410 });
+  });
+  await expect((await edit('1')).pending).rejects.toMatchObject({ code: 'NOT_FOUND', status: 410 });
+  expect(session.getSnapshot().mutations[0].failureReason).toBeUndefined();
+});
+
 const hour = 3_600_000;
 const fail = () => {
   throw new TypeError('Failure');
 };
 
-test.each(['http', 'graphql', 'trpc'] as const)(
-  'an opted-in %s queue advances only after the server confirms a missing receipt',
-  async (name) => {
+test.each([
+  ['http', 500],
+  ['http', 503],
+  ['graphql', 500],
+  ['trpc', 500],
+] as const)(
+  'an opted-in %s queue with a %i advances only after the server confirms a missing receipt',
+  async (name, status) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { edit, resolve, session, statuses, title } = await setup(servers[name], {
       mutationServerErrorMaxAge: hour,
@@ -389,6 +420,9 @@ test.each(['http', 'graphql', 'trpc'] as const)(
       if (id === 'broken') {
         if (name === 'graphql') {
           throw new GraphQLError('Failure', { extensions: { code: 'INTERNAL_SERVER_ERROR' } });
+        }
+        if (status === 503) {
+          throw new FateRequestError('INTERNAL_ERROR', 'Service down', { status });
         }
         throw new Error('Failure');
       }
@@ -400,7 +434,7 @@ test.each(['http', 'graphql', 'trpc'] as const)(
     expect(statuses()).toEqual(['queued', 'queued']);
     vi.setSystemTime(Date.now() + hour);
     session.retry();
-    await expect(first.pending).rejects.toMatchObject({ code: 'INTERNAL_ERROR', status: 500 });
+    await expect(first.pending).rejects.toMatchObject({ code: 'INTERNAL_ERROR', status });
     await expect(second.pending).resolves.toMatchObject({ result: { id: '2' } });
     expect(title('broken')).toBe('Original');
     const [failure] = session.getSnapshot().mutations;

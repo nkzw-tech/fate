@@ -62,7 +62,7 @@ function setup(live = true) {
             {
               byIds: async ({ ids }) => {
                 if (ids.includes('missing')) {
-                  throw new FateRequestError('NOT_FOUND', 'Owner details');
+                  throw new FateRequestError('NOT_FOUND', 'Owner details', { status: 410 });
                 }
                 return ids.map((id) => ({ id, tickets: [] }));
               },
@@ -258,7 +258,11 @@ test('preserves the error code without owner details on an update', async () => 
   bus.update('Person', 'missing');
   await waitFor(() => expect(onError).toHaveBeenCalled());
   expect(onError).toHaveBeenCalledWith(
-    expect.objectContaining({ code: 'NOT_FOUND', message: 'Graph subscription failed.' }),
+    expect.objectContaining({
+      code: 'NOT_FOUND',
+      message: 'Graph subscription failed.',
+      status: 410,
+    }),
   );
 });
 

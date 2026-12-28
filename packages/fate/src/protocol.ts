@@ -165,6 +165,7 @@ export type FateProtocolError = Readonly<{
   issues?: unknown;
   message: string;
   path?: string;
+  status?: number;
 }>;
 
 export class FateRequestError extends Error {
@@ -234,12 +235,23 @@ export const errorCodeFromStatus = (status: number): FateProtocolErrorCode => {
   return 'INTERNAL_ERROR';
 };
 
+export const isErrorStatus = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 400 && value <= 599;
+
+export function fromProtocolError(
+  { code, issues, message, status }: FateProtocolError,
+  ErrorType = FateRequestError,
+) {
+  return new ErrorType(code, message, isErrorStatus(status) ? { issues, status } : { issues });
+}
+
 export const toProtocolError = (error: unknown): FateProtocolError => {
   if (error instanceof FateRequestError) {
     return {
       code: error.code,
       issues: error.issues,
       message: error.message,
+      status: error.status !== statusFromErrorCode(error.code) ? error.status : undefined,
     };
   }
 

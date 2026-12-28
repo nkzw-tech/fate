@@ -18,7 +18,7 @@ import {
 } from './optimistic-snapshot.ts';
 import { waitForRestore } from './persistence-restore.ts';
 import type { MutationIdentity } from './persistence-types.ts';
-import { FateRequestError } from './protocol.ts';
+import { FateRequestError, isErrorStatus } from './protocol.ts';
 import { isDate, isRecord, setRecordValue } from './record.ts';
 import { toEntityId } from './ref.ts';
 import type { MergeSelectedResults, SelectedResult, WithBoundaries } from './selection-result.ts';
@@ -1040,9 +1040,6 @@ const graphQLErrorStatuses = new Map<string, number>([
   ['SERVICE_UNAVAILABLE', 503],
   ['GATEWAY_TIMEOUT', 504],
 ]);
-
-const isErrorStatus = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isInteger(value) && value >= 400 && value <= 599;
 
 export const getErrorStatusCode = (error: Error): number | undefined => {
   if (error instanceof FateRequestError) {
