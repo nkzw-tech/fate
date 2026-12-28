@@ -1,6 +1,11 @@
 import { EventEmitter, on } from 'node:events';
 import type { FieldError } from '../error-boundary.ts';
-import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
+import {
+  liveConnectionTopic,
+  liveConnectionTopics,
+  liveEntityTopic,
+  liveGlobalConnectionTopic,
+} from '../liveTopics.ts';
 
 export type LiveEventType = 'delete' | 'update';
 
@@ -130,8 +135,7 @@ export type LiveEventBus = Readonly<{
 }>;
 
 const mergeEvents = <T>(
-  emitter: EventEmitter,
-  names: ReadonlyArray<string>,
+  listen: (handler: (event: T) => void) => () => void,
   signal?: AbortSignal,
 ): AsyncIterable<readonly [T]> => ({
   [Symbol.asyncIterator]() {
@@ -141,9 +145,7 @@ const mergeEvents = <T>(
 
     const cleanup = () => {
       done = true;
-      for (const name of names) {
-        emitter.off(name, listener);
-      }
+      unsubscribe();
       signal?.removeEventListener('abort', onAbort);
       for (const resolve of pending) {
         resolve({ done: true, value: undefined });
@@ -151,20 +153,17 @@ const mergeEvents = <T>(
       pending.length = 0;
     };
 
-    const listener = (value: T) => {
+    const unsubscribe = listen((value) => {
       const resolve = pending.shift();
       if (resolve) {
         resolve({ done: false, value: [value] as const });
         return;
       }
       queue.push(value);
-    };
+    });
 
     const onAbort = () => cleanup();
 
-    for (const name of names) {
-      emitter.on(name, listener);
-    }
     signal?.addEventListener('abort', onAbort, { once: true });
 
     return {
@@ -213,25 +212,40 @@ export function createLiveEventBus(): LiveEventBus {
       type: options.type ?? 'update',
     } satisfies LiveSourceEvent);
   };
-  const listen = <T>(
-    names: ReadonlyArray<string>,
-    handler: (event: T) => void,
-    signal?: AbortSignal,
-  ) => {
+  const listen = <T>(topic: string, handler: (event: T) => void, signal?: AbortSignal) => {
     const listener = (event: T) => handler(event);
     const cleanup = () => {
-      for (const name of names) {
-        emitter.off(name, listener);
-      }
+      emitter.off(topic, listener);
       signal?.removeEventListener('abort', cleanup);
     };
 
-    for (const name of names) {
-      emitter.on(name, listener);
-    }
+    emitter.on(topic, listener);
     signal?.addEventListener('abort', cleanup, { once: true });
 
     return cleanup;
+  };
+  const listenConnection = (
+    topics: ReturnType<typeof liveConnectionTopics>,
+    handler: (event: LiveConnectionSourceEvent) => void,
+    signal?: AbortSignal,
+  ) => {
+    const exact = listen(topics.exact, handler, signal);
+    const global = listen<LiveConnectionSourceEvent>(
+      topics.global,
+      (event) => {
+        // Only the list query can tell whether a broadcast insert matches its filters.
+        if (topics.filtered && event.type !== 'deleteEdge' && event.type !== 'invalidate') {
+          handler({ eventId: event.eventId, type: 'invalidate' });
+        } else {
+          handler(event);
+        }
+      },
+      signal,
+    );
+    return () => {
+      exact();
+      global();
+    };
   };
 
   return {
@@ -291,24 +305,13 @@ export function createLiveEventBus(): LiveEventBus {
     },
     emit,
     listen(type, id, handler, options) {
-      return listen<LiveSourceEvent>([liveEntityTopic(type, id)], handler, options?.signal);
+      return listen(liveEntityTopic(type, id), handler, options?.signal);
     },
-    listenConnection(target, handler, options) {
-      return listen<LiveConnectionSourceEvent>(
-        [
-          liveConnectionTopic(target.procedure, target.args),
-          liveGlobalConnectionTopic(target.procedure),
-        ],
-        handler,
-        options?.signal,
-      );
+    listenConnection({ args, procedure }, handler, options) {
+      return listenConnection(liveConnectionTopics(procedure, args), handler, options?.signal);
     },
     listenScopedConnection(target, handler, options) {
-      return listen<LiveConnectionSourceEvent>(
-        [liveConnectionTopic(target.procedure, target.args)],
-        handler,
-        options?.signal,
-      );
+      return listen(liveConnectionTopic(target.procedure, target.args), handler, options?.signal);
     },
     recoverOnReconnect: true,
     subscribe(type, id, options) {
@@ -316,13 +319,10 @@ export function createLiveEventBus(): LiveEventBus {
         signal: options?.signal,
       }) as AsyncIterable<readonly [LiveSourceEvent]>;
     },
-    subscribeConnection(target, options) {
+    subscribeConnection({ args, procedure }, options) {
+      const topics = liveConnectionTopics(procedure, args);
       return mergeEvents<LiveConnectionSourceEvent>(
-        emitter,
-        [
-          liveConnectionTopic(target.procedure, target.args),
-          liveGlobalConnectionTopic(target.procedure),
-        ],
+        (handler) => listenConnection(topics, handler),
         options?.signal,
       );
     },

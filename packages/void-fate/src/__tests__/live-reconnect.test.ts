@@ -94,6 +94,7 @@ const setup = (cursors = true, refusal = 'FORBIDDEN') => {
         subscriptionId: id,
         topic: controls.find((operation) => operation.id === id)?.topic,
       }),
+    send,
     setDenied: (value: boolean) => {
       denied = value;
     },
@@ -331,6 +332,41 @@ test.each(['record', 'list'])('a terminal %s refusal lets a new reader subscribe
     expect(server.controls).toContainEqual(expect.objectContaining({ id: '2', kind: 'subscribe' }));
   } finally {
     next();
+  }
+});
+
+test('an owner list refetches on a broadcast insert and loads a node for an exact insert', async () => {
+  const server = setup();
+  const onEvent = vi.fn();
+  const dispose = server.transport.subscribeConnection!(
+    'User.posts',
+    'Post',
+    { id: 'alice' },
+    ['title'],
+    undefined,
+    { onEvent },
+  );
+  try {
+    await server.open();
+    const insert = (subscriptionId: string) =>
+      server.send('message', {
+        data: { id: 'post-1', nodeType: 'Post' },
+        subscriptionId,
+        topic: server.controls.find(({ id }) => id === subscriptionId)?.topic,
+        type: 'appendNode',
+      });
+    insert('1:global');
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ type: 'invalidate' });
+    expect(server.read).not.toHaveBeenCalled();
+    insert('1');
+    await waitFor(() => expect(onEvent).toHaveBeenCalledTimes(2));
+    expect(onEvent.mock.calls[1][0]).toMatchObject({
+      edge: { node: { id: 'post-1' } },
+      type: 'appendNode',
+    });
+    expect(server.read).toHaveBeenCalledOnce();
+  } finally {
+    dispose();
   }
 });
 

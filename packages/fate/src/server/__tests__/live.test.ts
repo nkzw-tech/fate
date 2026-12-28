@@ -130,15 +130,36 @@ test('live connection iterators settle concurrent reads in order and release the
   }
 });
 
+test('a broadcast preserves the event ID when a filtered list must refetch', async () => {
+  const live = createLiveEventBus();
+  const subscribe = (args: Record<string, unknown>) =>
+    live.subscribeConnection({ args, procedure: 'posts' })[Symbol.asyncIterator]();
+  const filtered = subscribe({ categoryId: 'fruit', first: 5 });
+  const page = subscribe({ after: 'cursor', first: 5 });
+  try {
+    live.connection('posts').prependEdge('Post', '1', { eventId: 'new' });
+    expect((await filtered.next()).value).toEqual([{ eventId: 'new', type: 'invalidate' }]);
+    expect((await page.next()).value).toMatchObject([
+      { eventId: 'new', id: '1', type: 'prependEdge' },
+    ]);
+
+    live.connection('posts').deleteEdge('Post', '1');
+    expect((await filtered.next()).value).toMatchObject([{ id: '1', type: 'deleteEdge' }]);
+  } finally {
+    await filtered.return?.();
+    await page.return?.();
+  }
+});
+
 test('live event bus matches numeric and string connection id args', async () => {
   const live = createLiveEventBus();
-  const subscription = live.subscribeConnection({
-    args: { id: '123' },
-    procedure: 'Post.comments',
-  });
+  const args = { id: '123' };
+  const subscription = live.subscribeConnection({ args, procedure: 'Post.comments' });
+  args.id = '456';
   const iterator = subscription[Symbol.asyncIterator]();
   const next = iterator.next();
 
+  live.connection('Post.comments', args).invalidate();
   live.connection('Post.comments', { id: 123 }).appendNode('Comment', 'comment-1', {
     eventId: 'event-5',
   });

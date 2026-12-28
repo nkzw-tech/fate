@@ -446,6 +446,37 @@ test('a custom bus receives the checked ID and late events cannot overflow the r
   }
 });
 
+test('broadcast inserts refresh filtered lists but exact inserts still resolve the node', async () => {
+  const { bus, readThreads, server } = createServer(() => true);
+  const filtered = { id: 'alice', kind: 'open' };
+  const { close, next, send } = await openAs(server, 'alice');
+  try {
+    await send(
+      { ...scoped, args: filtered, id: 'alice-open' },
+      { ...scoped, args: { id: 'bob', kind: 'open' }, id: 'bob-open' },
+      { ...scoped, id: 'alice-all' },
+    );
+    bus.connection(scoped.procedure).appendNode('Thread', 'thread-1');
+    const messages = [await next(), await next(), await next()];
+    for (const id of ['alice-open', 'bob-open', 'alice-all']) {
+      expect(messages.find((message) => message?.includes(`"id":"${id}"`))).toContain(
+        '"event":{"type":"invalidate"}',
+      );
+    }
+    expect(readThreads).not.toHaveBeenCalled();
+
+    bus.connection(scoped.procedure, filtered).prependNode('Thread', 'thread-1');
+    const exact = await next();
+    expect(exact).toContain('"id":"alice-open"');
+    expect(exact).toContain('"type":"prependNode"');
+    expect(readThreads).toHaveBeenCalledOnce();
+    bus.connection(scoped.procedure, scoped.args).invalidate();
+    expect(await next()).toContain('"id":"alice-all"');
+  } finally {
+    await close();
+  }
+});
+
 test('owner queries authorize the parent and invalidate membership without exposing member reads', async () => {
   const view = dataView<User>('User')({
     id: true,

@@ -5,7 +5,7 @@ import { readResults } from './http-stream.ts';
 import { createLiveEventQueue } from './live-event-queue.ts';
 import { liveRetry, liveRetryGroup, isTransientStatus } from './live-retry.ts';
 import { createLiveSelection } from './liveSelection.ts';
-import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
+import { liveConnectionTopics, liveEntityTopic } from './liveTopics.ts';
 import type {
   FateOperation,
   FateOperationResult,
@@ -1308,6 +1308,7 @@ export function createHTTPTransport<
         return () => nativeLiveClient?.remove(liveId);
       }
 
+      const topics = liveConnectionTopics(procedure, args);
       const deliverEvent = (event: VoidLiveClientEvent, signal: AbortSignal) => {
         if (!isActive()) {
           return;
@@ -1345,6 +1346,10 @@ export function createHTTPTransport<
           return;
         }
 
+        if (topics.filtered && event.topic === topics.global) {
+          handlers.onEvent({ type: 'invalidate' });
+          return;
+        }
         const eventType = event.type;
         const sendNode = (node: unknown, fieldErrors?: ReadonlyArray<FieldError>) => {
           handlers.onEvent({
@@ -1402,8 +1407,8 @@ export function createHTTPTransport<
         subscription,
         events,
         handleEvent,
-        liveConnectionTopic(procedure, args),
-        liveGlobalConnectionTopic(procedure),
+        topics.exact,
+        topics.global,
       );
     };
   }

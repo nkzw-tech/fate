@@ -750,6 +750,16 @@ test('subscribes to live connector connection topics', async () => {
   });
   expect(onEvent).toHaveBeenCalledWith({ id: '1', nodeType: 'Post', type: 'deleteEdge' });
 
+  const broadcast = {
+    data: { id: '2', node: { id: '2', title: 'Two' }, nodeType: 'Post' },
+    subscriptionId: '1:global',
+    topic: globalTopic,
+  };
+  source.message({ ...broadcast, type: 'insertEdgeAfter' });
+  expect(onEvent).toHaveBeenLastCalledWith({ type: 'invalidate' });
+  source.message({ ...broadcast, type: 'deleteEdge' });
+  expect(onEvent).toHaveBeenLastCalledWith({ id: '2', nodeType: 'Post', type: 'deleteEdge' });
+
   dispose?.();
 });
 

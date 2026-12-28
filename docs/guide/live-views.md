@@ -256,6 +256,8 @@ live.connection('posts', { categoryId }).invalidate();
 
 Pass the list's filters, such as `categoryId`, when emitting events. Pagination arguments like `first` and `after` don't affect which list receives an event.
 
+What if you broadcast a new post with `live.connection('posts').prependNode('Post', post.id)`? The built-in bus and Void refetch each list with a filter or owner ID so the server can check whether the post belongs there. An unfiltered list can insert the post directly. If you implement a custom bus, send an `invalidate` event when you can't tell whether the new post matches.
+
 ## Emitting Events
 
 After a mutation changes an object, emit an update event for that object:
