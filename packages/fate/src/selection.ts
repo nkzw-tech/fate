@@ -127,6 +127,8 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
   const deferred: Array<DeferredRetention> = [];
   const paths = new Set<string>();
   const responsePaths = new Map<string, string>();
+  // Paths without aliases are their own response paths.
+  const plainPaths = new Set<string>();
   let hasTypeBranches: true | undefined;
 
   const assignArgs = (path: string, value: AnyRecord, ignoreKeys?: ReadonlySet<string>) => {
@@ -146,6 +148,7 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
     type?: string,
     viewTag?: string,
     viewPath = '',
+    responsePrefix = prefix,
   ) => {
     if (prefix === null && context !== 'connection' && isConnectionSelection(selection)) {
       if (selection.live && isRecord(selection.live)) {
@@ -164,7 +167,7 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
       }
 
       const { args: _args, live: _live, ...withoutArgs } = selection;
-      walk(withoutArgs, prefix, 'connection', namespace, type, viewTag, viewPath);
+      walk(withoutArgs, prefix, 'connection', namespace, type, viewTag, viewPath, responsePrefix);
       return;
     }
 
@@ -177,13 +180,22 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
         hasTypeBranches = true;
         // Identity is enough when the concrete view has only deferred fields.
         paths.add(prefix ? `${prefix}.__typename` : '__typename');
-        walk(rawValue.view, prefix, context, namespace, rawValue.type, viewTag, viewPath);
+        walk(
+          rawValue.view,
+          prefix,
+          context,
+          namespace,
+          rawValue.type,
+          viewTag,
+          viewPath,
+          responsePrefix,
+        );
         continue;
       }
       if (isAliasedView(rawValue)) {
         aliasedField(key, key);
         for (const [tag, payload] of getViewPayloadEntries(rawValue.view)) {
-          walk(payload.select, prefix, context, [...namespace, key], type, tag);
+          walk(payload.select, prefix, context, [...namespace, key], type, tag, '', responsePrefix);
         }
         continue;
       }
@@ -234,15 +246,23 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
               undefined,
               viewTag,
               viewPath,
+              responsePrefix,
             );
           }
           continue;
         }
       }
 
+      const aliased = path.includes(':');
+      const responsePath = !aliased
+        ? path
+        : responsePrefix
+          ? `${responsePrefix}.${responseField(field)}`
+          : responseField(field);
       if (!isViewTag(key) && !isDeferredSelection(value)) {
-        const responsePath = path.split('.').map(responseField).join('.');
-        const previous = responsePaths.get(responsePath);
+        const previous = plainPaths.has(responsePath)
+          ? responsePath
+          : responsePaths.get(responsePath);
         if (previous && previous !== path) {
           throw new Error(`fate: Conflicting alias selections for '${responsePath}'.`);
         }
@@ -253,7 +273,11 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
         ) {
           throw new Error(`fate: Conflicting arguments for '${path}'. Use distinct aliases.`);
         }
-        responsePaths.set(responsePath, path);
+        if (aliased) {
+          responsePaths.set(responsePath, path);
+        } else {
+          plainPaths.add(responsePath);
+        }
       }
 
       if (valueType === 'boolean') {
@@ -277,7 +301,16 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
 
       if (isViewTag(key)) {
         if (type || options?.includeNestedViews || hasView(key)) {
-          walk((value as { select: AnyRecord }).select, prefix, context, namespace, type, key);
+          walk(
+            (value as { select: AnyRecord }).select,
+            prefix,
+            context,
+            namespace,
+            type,
+            key,
+            '',
+            responsePrefix,
+          );
         }
         continue;
       }
@@ -302,7 +335,7 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
           }
 
           const { args: _ignored, live: _live, ...withoutArgs } = selectionObject;
-          walk(withoutArgs, path, 'connection', [], undefined, viewTag, localPath);
+          walk(withoutArgs, path, 'connection', [], undefined, viewTag, localPath, responsePath);
           continue;
         }
 
@@ -321,7 +354,16 @@ const createSelectionPlan = <T extends Entity, S extends Selection<T>, V extends
 
         const hasEntries = Object.keys(selectionWithoutArgs).length > 0;
         if (hasEntries) {
-          walk(selectionWithoutArgs, path, 'default', [], undefined, viewTag, localPath);
+          walk(
+            selectionWithoutArgs,
+            path,
+            'default',
+            [],
+            undefined,
+            viewTag,
+            localPath,
+            responsePath,
+          );
         } else if (hasArgs) {
           paths.add(path);
         }

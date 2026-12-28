@@ -32,7 +32,10 @@ const serializeIds = (ids: ReadonlyArray<string | number>) =>
   ids.some(isNonFiniteId) ? ids.map((id) => (isNonFiniteId(id) ? [String(id)] : id)) : ids;
 
 // Cached plans share their immutable path sets across reader and transport keys.
-const pathOrder = new WeakMap<ReadonlySet<string>, { key?: string; sorted: Array<string> }>();
+const pathOrder = new WeakMap<
+  ReadonlySet<string>,
+  { json?: string; key?: string; sorted: Array<string> }
+>();
 const orderedPaths = ({ paths }: SelectionPlan) => {
   let order = pathOrder.get(paths);
   if (!order) {
@@ -175,17 +178,20 @@ const sortedItems = (items: ReadonlyArray<RequestItemDescriptor>) =>
 
 // Reader keys also identify persisted roots. Preserve their on-disk format.
 const descriptorKey = (items: ReadonlyArray<RequestItemDescriptor>) =>
-  JSON.stringify(
-    sortedItems(items).map((item) => [
-      item.kind,
-      item.name,
-      'ids' in item ? item.type : item.procedure,
-      readerSignature(item),
-      'ids' in item ? serializeIds(item.ids) : item.kind === 'list' ? item.hasItems : null,
-      item.argsKey ?? null,
-      orderedPaths(item.plan).sorted,
-    ]),
-  );
+  `[${sortedItems(items)
+    .map((item) => {
+      const paths = orderedPaths(item.plan);
+      const head = JSON.stringify([
+        item.kind,
+        item.name,
+        'ids' in item ? item.type : item.procedure,
+        readerSignature(item),
+        'ids' in item ? serializeIds(item.ids) : item.kind === 'list' ? item.hasItems : null,
+        item.argsKey ?? null,
+      ]);
+      return `${head.slice(0, -1)},${(paths.json ??= JSON.stringify(paths.sorted))}]`;
+    })
+    .join(',')}]`;
 
 export function selectionKey(item: RequestItemDescriptor) {
   const paths = orderedPaths(item.plan);
