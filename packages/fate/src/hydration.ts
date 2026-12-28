@@ -527,6 +527,7 @@ const listKeys = new Set([
   'cursors',
   'forwardPageLimit',
   'initialPageSize',
+  'pageBoundary',
   'ids',
   'insertedAfterIds',
   'insertedBeforeIds',
@@ -558,12 +559,23 @@ const isPagination = (value: unknown): value is List['pagination'] =>
     (value.nextCursor === undefined || typeof value.nextCursor === 'string') &&
     (value.previousCursor === undefined || typeof value.previousCursor === 'string'));
 
+const windowKeys = new Set(['end', 'nextCursor', 'size', 'start']);
+const pageBoundaryKeys = new Set([...windowKeys, 'limit']);
+const isWindow = (window: unknown, keys: ReadonlySet<string>) =>
+  isRecord(window) &&
+  hasOnlyKeys(window, keys) &&
+  typeof window.size === 'number' &&
+  isOptionalLimit(window.size) &&
+  isOptionalLimit(window.limit) &&
+  (window.nextCursor === undefined || typeof window.nextCursor === 'string') &&
+  (window.start === undefined || typeof window.start === 'string') &&
+  (window.end === undefined || typeof window.end === 'string');
+
 const isList = (value: unknown): value is List => {
   if (
     !isRecord(value) ||
     !hasOnlyKeys(value, listKeys) ||
     !isStringArray(value.ids) ||
-    hasDuplicates(value.ids) ||
     (value.cursors !== undefined &&
       (!Array.isArray(value.cursors) || value.cursors.length !== value.ids.length))
   ) {
@@ -590,17 +602,10 @@ const isList = (value: unknown): value is List => {
     (value.pendingBeforeIds === undefined || isUniqueStringArray(value.pendingBeforeIds)) &&
     (value.stale === undefined || value.stale === true) &&
     (value.unloaded === undefined || value.unloaded === true) &&
+    (value.pageBoundary === undefined || isWindow(value.pageBoundary, pageBoundaryKeys)) &&
     (value.windows === undefined ||
       (isRecord(value.windows) &&
-        Object.values(value.windows).every(
-          (window) =>
-            isRecord(window) &&
-            hasOnlyKeys(window, new Set(['end', 'size', 'start'])) &&
-            typeof window.size === 'number' &&
-            isOptionalLimit(window.size) &&
-            (window.start === undefined || typeof window.start === 'string') &&
-            (window.end === undefined || typeof window.end === 'string'),
-        )))
+        Object.values(value.windows).every((window) => isWindow(window, windowKeys))))
   );
 };
 
@@ -617,6 +622,7 @@ export const decodeClientHydrationState = (
   value: FateSerializedValue,
   limits?: CodecLimits,
   compactOptimisticFields = false,
+  isClientStateList?: (key: string) => boolean,
 ): ClientHydrationState => {
   let hasFailures = false;
   const decoded = decodeHydrationValue(value, limits, compactOptimisticFields, () => {
@@ -654,7 +660,12 @@ export const decodeClientHydrationState = (
       (entry) => !isEntry(entry) || !isFieldPathArray(entry[1]),
     ) ||
     decoded.store.coverage.some((entry) => !isEntry(entry) || !isFieldPathArray(entry[1])) ||
-    decoded.store.lists.some((entry) => !isEntry(entry) || !isList(entry[1])) ||
+    decoded.store.lists.some(
+      (entry) =>
+        !isEntry(entry) ||
+        !isList(entry[1]) ||
+        (limits !== 'persistence' && hasDuplicates(entry[1].ids) && !isClientStateList?.(entry[0])),
+    ) ||
     decoded.store.records.some((entry) => !isEntry(entry) || !isRecord(entry[1]))
   ) {
     throw invalidPayload('data');

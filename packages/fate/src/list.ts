@@ -100,7 +100,13 @@ export const getListEntries = (listState: List | undefined): Array<ListEntry> =>
   return entries;
 };
 
-export type ListWindow = Readonly<{ end?: string; size: number; start?: string }>;
+export type ListWindow = Readonly<{
+  end?: string;
+  /** A repeated final edge can give the page a different continuation cursor. */
+  nextCursor?: string;
+  size: number;
+  start?: string;
+}>;
 
 const argumentKeys = new WeakMap<object, string>();
 const projectedLists = new WeakMap<List, Map<string, List>>();
@@ -140,7 +146,6 @@ export const getListWindow = (
   if (!list) {
     return list;
   }
-  const window = list.windows?.[windowKey];
   const first =
     typeof args?.first === 'number' && Number.isFinite(args.first) && args.first >= 0
       ? Math.trunc(args.first)
@@ -150,6 +155,14 @@ export const getListWindow = (
       ? Math.trunc(args.last)
       : undefined;
   const requested = first ?? last;
+  const window =
+    list.windows?.[windowKey] ??
+    (requested !== undefined &&
+    list.pageBoundary?.limit === requested &&
+    args?.after == null &&
+    args?.before == null
+      ? list.pageBoundary
+      : undefined);
   const limit =
     window?.size ?? (requested === undefined ? undefined : initialWindowSize(list, requested));
   const after = args?.after;
@@ -159,7 +172,7 @@ export const getListWindow = (
   }
   const argsKey = getListWindowKey(args);
   const key = window
-    ? `${window.size}:${keyPart(window.start)}${keyPart(window.end)}${argsKey}`
+    ? `${window.size}:${keyPart(window.start)}${keyPart(window.end)}${keyPart(window.nextCursor)}${argsKey}`
     : argsKey;
   let cache = projectedLists.get(list);
   const cached = cache?.get(key);
@@ -232,7 +245,11 @@ export const getListWindow = (
         hasNext: end < length || Boolean(list.pagination?.hasNext),
         hasPrevious: start > 0 || Boolean(list.pagination?.hasPrevious),
         nextCursor:
-          lastIndex === undefined || lastIndex < start ? undefined : list.cursors?.[lastIndex],
+          lastIndex === undefined || lastIndex < start
+            ? undefined
+            : windowEnd >= 0 && windowEnd === end - 1 && window?.nextCursor !== undefined
+              ? window.nextCursor
+              : list.cursors?.[lastIndex],
         previousCursor:
           firstIndex === undefined || start >= end ? undefined : list.cursors?.[firstIndex],
       },
@@ -262,11 +279,14 @@ export const extendListWindow = (
   const ids = new Set(previous?.ids.filter((id) => !inserted?.has(id)) ?? []);
   const size =
     ids.size + (page?.ids.filter((id) => !ids.has(id) && !inserted?.has(id)).length ?? 0);
+  const nextCursor = direction === 'backward' ? window?.nextCursor : page?.pageBoundary?.nextCursor;
+  const end =
+    direction === 'forward'
+      ? (lastCursor(page) ?? window?.end)
+      : (window?.end ?? (isBackwardPage(args) ? undefined : lastCursor(previous)));
   return {
-    end:
-      direction === 'forward'
-        ? (lastCursor(page) ?? window?.end)
-        : (window?.end ?? (isBackwardPage(args) ? undefined : lastCursor(previous))),
+    end,
+    ...(nextCursor !== undefined && nextCursor !== end && { nextCursor }),
     size,
     start:
       direction === 'backward'

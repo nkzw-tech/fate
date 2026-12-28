@@ -1015,6 +1015,9 @@ test('mutation snapshots stay detached across shared relationships and later wri
     },
     new Set(['id', 'todos', 'todos.id', 'todos.title']),
   );
+  const restored = createClient().registerClientSchema(schema, () => ({}));
+  restored.hydrate(client.dehydrate());
+  expect(restored.store.read('UI:main')?.todos).toHaveLength(2);
   const { result } = await client.mutations.edit();
   result!.todos![0].title = 'Changed returned snapshot';
   expect(client.store.read('Todo:a')!.title).toBe('After');

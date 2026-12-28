@@ -31,6 +31,7 @@ import {
   applyEdit,
   editMemberRefs,
   getConnectionPageLimit,
+  indexPage,
   memberIds,
   reconcilePage,
   type ListEdit,
@@ -552,6 +553,7 @@ const areListStatesEqual = (left: List | undefined, right: List) =>
   left?.backwardPageLimit === right.backwardPageLimit &&
   left?.forwardPageLimit === right.forwardPageLimit &&
   left?.initialPageSize === right.initialPageSize &&
+  left?.pageBoundary === right.pageBoundary &&
   left?.unloaded === right.unloaded &&
   arePaginationStatesEqual(left?.pagination, right.pagination);
 
@@ -892,9 +894,7 @@ export class FateClient<
     key: string,
     generation: number,
     previous: List | undefined,
-    ids: ReadonlyArray<EntityId>,
-    cursors: ReadonlyArray<string | undefined>,
-    pagination: Pagination | undefined,
+    page: ReturnType<typeof indexPage>,
     policy: PagePolicy,
   ): List {
     const next = reconcilePage(
@@ -902,9 +902,7 @@ export class FateClient<
       this.newerListEdits(key, generation),
       generation,
       previous,
-      ids,
-      cursors,
-      pagination,
+      page,
       policy,
     );
     if ('ids' in next) {
@@ -1601,7 +1599,9 @@ export class FateClient<
     const snapshots = this.refSource?.hydrationData ?? this.hydrationData;
     let decoded = snapshots.get(state);
     if (!decoded) {
-      decoded = decodeClientHydrationState(state.data, this.hydrationLimits, true);
+      decoded = decodeClientHydrationState(state.data, this.hydrationLimits, true, (key) =>
+        this.isClientStateList(key),
+      );
       snapshots.set(state, decoded);
     }
     this.hasFieldFailures ||= !!decoded.hasFieldFailures;
@@ -2082,6 +2082,40 @@ export class FateClient<
     return false;
   }
 
+  // Earlier clients saved repeated edges in both cached lists and queued mutation bases.
+  private restoredList(key: string, list: List): List {
+    if (list.ids.length < 2) {
+      return list;
+    }
+    const seen = new Set(list.ids);
+    if (seen.size === list.ids.length || this.isClientStateList(key)) {
+      return list;
+    }
+    const ids = [...seen];
+    const cursors = list.cursors?.filter((_, index) => seen.delete(list.ids[index]));
+    const next = { ...list, cursors, ids };
+    if (list.initialPageSize === list.ids.length) {
+      next.initialPageSize = ids.length;
+    }
+    const owner = parseListKey(key);
+    if (owner) {
+      const field = argumentFieldKey(owner.field, owner.hash);
+      const refs = this.store.read(owner.ownerId)?.[field];
+      // A preview can share its field with a different, larger window.
+      const members = memberIds(list);
+      if (
+        Array.isArray(refs) &&
+        refs.length === members.length &&
+        refs.every((ref, index) => isNodeRef(ref) && getNodeRefId(ref) === members[index])
+      ) {
+        this.store.merge(owner.ownerId, { [field]: createNodeRefsForIds(memberIds(next), refs) }, [
+          field,
+        ]);
+      }
+    }
+    return next;
+  }
+
   /** @internal Merge a small disk read beneath optimistic layers. */
   restorePersistenceData(state: ClientHydrationState) {
     this.store.update(() => {
@@ -2158,7 +2192,7 @@ export class FateClient<
           !this.store.getListState(key) &&
           !(this.persistenceRuntime?.mutateClient && this.isClientStateList(key))
         ) {
-          this.store.setList(key, list);
+          this.store.setList(key, this.restoredList(key, list));
           this.restoredLists.set(key, this.store.getListState(key));
         }
       }
@@ -4620,7 +4654,6 @@ export class FateClient<
           const nodeType = owner
             ? this.getListNodeType(owner.type, connection.field)
             : connection.type;
-          const seen = pages.length > 1 ? new Set<EntityId>() : undefined;
           for (const { input, items, pagination: info } of pages) {
             for (let index = 0; index < items.length; index++) {
               const { cursor, node } = items[index];
@@ -4634,14 +4667,9 @@ export class FateClient<
                 undefined,
                 input,
               );
-              if (
-                !this.store.read(id) ||
-                !this.canReferenceEntity(id, node as AnyRecord) ||
-                seen?.has(id)
-              ) {
+              if (!this.store.read(id) || !this.canReferenceEntity(id, node as AnyRecord)) {
                 continue;
               }
-              seen?.add(id);
               incomingIds.push(id);
               incomingCursors.push(
                 cursor ??
@@ -4653,15 +4681,19 @@ export class FateClient<
           if (!acceptsList() || (owner && !this.order.allowsRecord(connection.owner, generation))) {
             return;
           }
-          receivedPage = { cursors: incomingCursors, ids: incomingIds, pagination };
+          const page = indexPage(incomingIds, incomingCursors, pagination);
+          receivedPage = {
+            cursors: page.cursors,
+            ids: page.ids,
+            pageBoundary: page.pageBoundary,
+            pagination,
+          };
           const previous = replacing ? undefined : this.store.getListState(connection.key);
           const nextListState = this.mergeListState(
             connection.key,
             generation,
             previous,
-            incomingIds,
-            incomingCursors,
-            pagination,
+            page,
             owner
               ? {
                   ...getPaginationMergeInfo(initialArgs, isPage),
@@ -7660,11 +7692,17 @@ export class FateClient<
           const previous = this.store.getListState(item.listKey);
           this.store.setList(
             item.listKey,
-            this.mergeListState(item.listKey, generation, previous, ids, cursors, pagination, {
-              ...getPaginationMergeInfo(item.argsPayload),
-              refreshStale: true,
-              replace: true,
-            }),
+            this.mergeListState(
+              item.listKey,
+              generation,
+              previous,
+              indexPage(ids, cursors, pagination),
+              {
+                ...getPaginationMergeInfo(item.argsPayload),
+                refreshStale: true,
+                replace: true,
+              },
+            ),
           );
         }),
       );
@@ -8307,6 +8345,12 @@ export class FateClient<
           const replace =
             !this.mutationWrite ||
             ((!this.mutationWrite.fields || this.mutationWrite.fields.has(fieldPath)) && complete);
+          const page = indexPage(
+            ids,
+            cursors,
+            pagination,
+            this.hasClientState() && this.clientState.isLocalField(type, key),
+          );
           // A preview must not truncate a compatible full page returned by another alias.
           // These windows belong to one response; a later snapshot still replaces them.
           const responseWindow = windows.get(listKey);
@@ -8315,26 +8359,26 @@ export class FateClient<
             !mergeInfo.hasCursorArg &&
             responseWindow.direction === mergeInfo.direction &&
             (responseWindow.pageLimit ?? Infinity) >= (mergeInfo.pageLimit ?? Infinity) &&
-            ids.length <= responseWindow.ids.length &&
-            ids.every(
+            page.ids.length <= responseWindow.ids.length &&
+            page.ids.every(
               (id, index) =>
                 id ===
                 responseWindow.ids[
                   mergeInfo.direction === 'forward'
                     ? index
-                    : responseWindow.ids.length - ids.length + index
+                    : responseWindow.ids.length - page.ids.length + index
                 ],
             );
           // Equal windows can contribute complementary cursors and pagination.
           const mergeWindowMetadata =
             preserveWindow &&
             previousList &&
-            ids.length === previousList.ids.length &&
-            (pagination !== undefined || cursors.some((cursor) => cursor !== undefined));
+            page.ids.length === previousList.ids.length &&
+            (pagination !== undefined || page.cursors !== undefined);
           const nextListState =
             preserveWindow && previousList && !mergeWindowMetadata
               ? previousList
-              : this.mergeListState(listKey, generation, previousList, ids, cursors, pagination, {
+              : this.mergeListState(listKey, generation, previousList, page, {
                   ...mergeInfo,
                   // A versioned owner can supply the whole array without pagination flags.
                   completeSnapshot: snapshot !== undefined && array && mergeInfo.pageLimit == null,
@@ -8346,7 +8390,7 @@ export class FateClient<
             windows.set(listKey, {
               direction: mergeInfo.direction,
               generation,
-              ids,
+              ids: page.ids,
               pageLimit: mergeInfo.pageLimit,
             });
           }

@@ -59,6 +59,8 @@ export type List = Readonly<{
   insertedBeforeIds?: ReadonlyArray<EntityId>;
   liveAfterIds?: ReadonlyArray<EntityId>;
   liveBeforeIds?: ReadonlyArray<EntityId>;
+  /** A repeated row can separate the last visible edge from the server cursor. */
+  pageBoundary?: ListWindow & { limit?: number };
   pagination?: Pagination;
   pendingAfterIds?: ReadonlyArray<EntityId>;
   pendingBeforeIds?: ReadonlyArray<EntityId>;
@@ -526,6 +528,7 @@ export function withoutListMembers(list: List, targetIds: EntityId | ReadonlySet
     forwardPageLimit: coverage(list.forwardPageLimit),
     ids: entityIds ?? ids,
     initialPageSize: list.initialPageSize,
+    ...(list.pageBoundary && { pageBoundary: list.pageBoundary }),
     insertedAfterIds: list.insertedAfterIds?.filter(keep),
     insertedBeforeIds: list.insertedBeforeIds?.filter(keep),
     liveAfterIds: list.liveAfterIds?.filter(keep),
@@ -2292,6 +2295,7 @@ export class Store {
           forwardPageLimit: list.forwardPageLimit,
           ids,
           initialPageSize: list.initialPageSize,
+          ...(list.pageBoundary && { pageBoundary: list.pageBoundary }),
           insertedAfterIds,
           insertedBeforeIds,
           liveAfterIds: liveAfterIds?.filter((id) => !canonicalIds.has(id)),

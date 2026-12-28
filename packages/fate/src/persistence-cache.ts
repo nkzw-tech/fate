@@ -402,6 +402,10 @@ const mergeIds = (
   const next = new Set(after);
   let retained = latest.filter((id) => !old.has(id) || next.has(id));
   const present = new Set(retained);
+  // Older snapshots can have multiple slots for one member of the new order.
+  if (present.size !== retained.length) {
+    retained = [...present];
+  }
   const oldOrder = before.filter((id) => next.has(id));
   const nextOrder = after.filter((id) => old.has(id));
   if (oldOrder.some((id, index) => id !== nextOrder[index])) {
@@ -492,6 +496,9 @@ const applyListUpdate = (latest: List, before: List, after: List): List => {
   }
   if (before.beforeCursor !== after.beforeCursor) {
     result.beforeCursor = after.beforeCursor;
+  }
+  if (before.pageBoundary !== after.pageBoundary) {
+    result.pageBoundary = after.pageBoundary;
   }
   for (const field of ['backwardPageLimit', 'forwardPageLimit', 'initialPageSize'] as const) {
     if (before[field] !== after[field]) {

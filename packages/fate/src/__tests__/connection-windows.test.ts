@@ -2331,3 +2331,47 @@ test.each(['name first', 'title first', 'live name', 'live title', 'replace', 'd
     }
   },
 );
+
+test('a terminal continuation supersedes a live edge inserted after its cursor', async () => {
+  const { client, fetchList, ids, subscribeConnection } = setup();
+  fetchList.mockResolvedValueOnce(page(['a', 'b'])).mockResolvedValueOnce(page(['c', 'd'], false));
+  const { items } = await client.request(request(2));
+  const metadata = windowMetadata(items);
+  const stop = client.subscribeLiveListView(ItemView, metadata);
+  try {
+    subscribeConnection.mock.calls[0][5].onEvent({
+      edge: { cursor: 'z', node: { __typename: 'Item', id: 'z', name: 'z' } },
+      nodeType: 'Item',
+      targetCursor: 'b',
+      type: 'insertEdgeAfter',
+    });
+    expect(ids(2)).toEqual(['a', 'b', 'z']);
+    await client.loadConnection(ItemView, metadata, { after: 'b', first: 2 });
+    expect(ids(2)).toEqual(['a', 'b', 'c', 'd']);
+  } finally {
+    stop();
+  }
+});
+
+test('an opaque continuation keeps the order of overlapping members', async () => {
+  const { client, fetchList, ids } = setup();
+  const initial = page(['a', 'b']);
+  initial.pagination.nextCursor = 'opaque';
+  fetchList.mockResolvedValueOnce(initial).mockResolvedValueOnce(page(['a', 'c'], false));
+  const { items } = await client.request(request(2));
+  await client.loadConnection(ItemView, windowMetadata(items), { after: 'opaque', first: 2 });
+  expect(ids(2)).toEqual(['a', 'b', 'c']);
+});
+
+test('a repeated boundary in the second page retains the last distinct edge on the third page', async () => {
+  const { client, fetchList, ids } = setup();
+  fetchList
+    .mockResolvedValueOnce(page(['a', 'b']))
+    .mockResolvedValueOnce(page(['c', 'd', 'c']))
+    .mockResolvedValueOnce(page(['e'], false));
+  const { items } = await client.request(request(2));
+  const metadata = windowMetadata(items);
+  await client.loadConnection(ItemView, metadata, { after: 'b', first: 3 });
+  await client.loadConnection(ItemView, metadata, { after: 'c', first: 3 });
+  expect(ids(2)).toEqual(['a', 'b', 'c', 'd', 'e']);
+});
