@@ -127,21 +127,40 @@ export function mapEmbeddedEntities(
 }
 
 /**
- * The number of segments up to and including the first link to an entity
- * below the embedded field `parts[0]`, or 0 when the path stays embedded.
+ * Finds where paths below one embedded field enter another entity. Returns a
+ * function that takes a path and the offset of its second segment, and gives
+ * the offset of the separator after that link, or -1 when no field follows one.
  */
-export function embeddedLinkLength(
-  schema: EmbeddedSchema,
-  owner: string,
-  parts: ReadonlyArray<string>,
-): number {
-  for (let i = 1; i < parts.length; i++) {
-    const descriptor = embeddedRelation(schema, owner, parts[i]);
-    if (descriptor && 'embedded' in descriptor) {
-      owner = descriptor.embedded;
-    } else {
-      return embeddedEntity(descriptor) ? i + 1 : 0;
+export function embeddedLinkScanner(schema: EmbeddedSchema, owner: string) {
+  // Sibling paths are usually adjacent, so reuse what the previous one resolved.
+  const ends: Array<number> = [];
+  const owners: Array<string> = [owner];
+  let previous = '';
+  let decisive = -1;
+  let linked = false;
+  return (path: string, start: number): number => {
+    let depth = 0;
+    while (depth < ends.length && path.startsWith(previous.slice(0, ends[depth] + 1))) {
+      start = ends[depth++] + 1;
     }
-  }
-  return 0;
+    previous = path;
+    if (decisive !== -1 && depth > decisive) {
+      return linked ? ends[decisive] : -1;
+    }
+    ends.length = depth;
+    owners.length = depth + 1;
+    decisive = -1;
+    for (let end = path.indexOf('.', start); end !== -1; end = path.indexOf('.', start)) {
+      const descriptor = embeddedRelation(schema, owners[depth], path.slice(start, end));
+      ends.push(end);
+      if (!descriptor || !('embedded' in descriptor)) {
+        decisive = depth;
+        linked = !!embeddedEntity(descriptor);
+        return linked ? end : -1;
+      }
+      owners[++depth] = descriptor.embedded;
+      start = end + 1;
+    }
+    return -1;
+  };
 }

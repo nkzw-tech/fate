@@ -45,7 +45,7 @@ import {
 } from './defer.ts';
 import {
   embeddedEntity,
-  embeddedLinkLength,
+  embeddedLinkScanner,
   embeddedOwner,
   embeddedRelation,
   mapEmbeddedEntities,
@@ -8514,7 +8514,14 @@ export class FateClient<
       storagePaths = [];
       const schema = this.embedded;
       let embeddedLinks: Map<string, Array<string>> | undefined;
+      let scanners: Map<string, ReturnType<typeof embeddedLinkScanner>> | undefined;
+      let siblings: Array<string> | undefined;
+      let below = '';
       for (const path of expandedSelection) {
+        if (siblings && path.startsWith(below)) {
+          siblings.push(path);
+          continue;
+        }
         const recordKey = path.split('.')[0];
         if (!fieldAppliesTo(recordKey, type)) {
           continue;
@@ -8527,16 +8534,22 @@ export class FateClient<
           'embedded' in descriptor &&
           !schema.aliases?.[type]?.[recordKey]
         ) {
-          const parts = path.split('.');
-          const length = embeddedLinkLength(schema, descriptor.embedded, parts);
+          scanners ??= new Map();
+          let scan = scanners.get(recordKey);
+          if (!scan) {
+            scan = embeddedLinkScanner(schema, descriptor.embedded);
+            scanners.set(recordKey, scan);
+          }
+          const end = scan(path, recordKey.length + 1);
           // Coverage checks follow this link, so the owner records only the link.
-          if (length && length < parts.length) {
-            const link = getStoragePath(parts.slice(0, length).join('.'), plan, prefix);
+          if (end !== -1) {
+            const head = path.slice(0, end);
             embeddedLinks ??= new Map();
-            let linked = embeddedLinks.get(link);
+            let linked = embeddedLinks.get(head);
             if (!linked) {
               linked = [];
-              embeddedLinks.set(link, linked);
+              embeddedLinks.set(head, linked);
+              const link = getStoragePath(head, plan, prefix);
               storagePaths.push({
                 linked,
                 path,
@@ -8546,6 +8559,8 @@ export class FateClient<
               });
             }
             linked.push(path);
+            siblings = linked;
+            below = `${head}.`;
             continue;
           }
         }
