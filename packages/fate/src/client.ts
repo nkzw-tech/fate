@@ -37,6 +37,15 @@ import {
   type PagePolicy,
 } from './connection-state.ts';
 import {
+  childMask,
+  coverageTree,
+  coversSubtree,
+  embeddedLinks,
+  isMaskCovered,
+  type CoverageNode,
+  type EmbeddedLink,
+} from './coverage-tree.ts';
+import {
   createDeferred,
   getDeferredMetadata,
   getDeferredSelection,
@@ -6553,9 +6562,12 @@ export class FateClient<
         last ? storageKey : getStoragePath(parts.slice(index).join('.'), plan, prefix),
       );
     };
-    for (const path of selection) {
-      if (!covered(entityId, splitPath(path), 0, '')) {
-        missing.add(path);
+    const tree = coverageTree(selection, plan);
+    if (!tree || !this.coversTree(entityId, root, tree, plan, dependencies, revalidate)) {
+      for (const path of selection) {
+        if (!covered(entityId, splitPath(path), 0, '')) {
+          missing.add(path);
+        }
       }
     }
     // Masked node views can leave only the connection arguments in this plan.
@@ -6566,6 +6578,171 @@ export class FateClient<
       }
     }
     return missing;
+  }
+
+  // Answers whether a whole selection is covered, visiting each relation once.
+  // Callers fall back to checking single paths to learn which ones are missing.
+  private coversTree(
+    entityId: EntityId,
+    root: AnyRecord,
+    tree: ReadonlyArray<CoverageNode>,
+    plan: SelectionPlan,
+    dependencies: Set<string> | undefined,
+    revalidate: boolean,
+  ): boolean {
+    const { store } = this;
+    const schema = this.embedded;
+    const branches = plan.hasTypeBranches;
+
+    const entity = (id: EntityId, nodes: ReadonlyArray<CoverageNode>, known?: AnyRecord) => {
+      let record = known;
+      if (!record) {
+        dependencies?.add(`entity:${id}`);
+        record = store.read(id);
+        if (!record) {
+          return false;
+        }
+      }
+      if (revalidate && store.hasStaleRecord(id)) {
+        return false;
+      }
+      const { type } = parseEntityId(id);
+      const fields = this.types.get(type)?.fields;
+      const mask = store.coverageMask(id);
+      for (const node of nodes) {
+        if (branches && node.condition !== undefined && node.condition !== type) {
+          continue;
+        }
+        const { children, storageKey } = node;
+        const relation = fields?.[node.name];
+        const linked = relation !== undefined && relation !== 'scalar';
+        if (!linked && !this.hasFieldFailures) {
+          if (!coversSubtree(childMask(mask, storageKey), node)) {
+            return false;
+          }
+          continue;
+        }
+        const value = Object.hasOwn(record, storageKey) ? record[storageKey] : undefined;
+        if (this.hasFieldFailures && isFieldFailure(value)) {
+          continue;
+        }
+        if (linked && ('type' in relation || 'listOf' in relation)) {
+          if (value === null) {
+            continue;
+          }
+          if (isNodeRef(value)) {
+            if (children && !entity(getNodeRefId(value), children)) {
+              return false;
+            }
+            continue;
+          }
+          if (Array.isArray(value) && 'listOf' in relation) {
+            const args = plan.args.get(node.path);
+            const key = getListKey(id, node.name, args?.hash);
+            dependencies?.add(`list:${key}`);
+            const list = store.getListState(key);
+            if (list) {
+              if (revalidate && list.stale) {
+                return false;
+              }
+              const { direction, hasCursorArg } = getPaginationArgsInfo(args?.value);
+              if (
+                !hasConnectionCursorCoverage(list, args?.value, direction) ||
+                (args?.ignoreKeys &&
+                  !hasConnectionPageSize(list, args.value, direction, hasCursorArg))
+              ) {
+                return false;
+              }
+            }
+            if (children) {
+              if (list) {
+                for (const entry of getListEntries(getListWindow(list, args?.value))) {
+                  if (!entity(entry.id, children)) {
+                    return false;
+                  }
+                }
+              } else {
+                for (const child of value) {
+                  if (isNodeRef(child) && !entity(getNodeRefId(child), children)) {
+                    return false;
+                  }
+                }
+              }
+            }
+            continue;
+          }
+        }
+        const own = childMask(mask, storageKey);
+        if (
+          children &&
+          schema &&
+          linked &&
+          'embedded' in relation &&
+          !schema.aliases?.[type]?.[node.name]
+        ) {
+          if (node.selected && !isMaskCovered(own)) {
+            return false;
+          }
+          const links = embeddedLinks(schema, relation.embedded, children, own);
+          if (!links || (links.length && !followLinks(value, links))) {
+            return false;
+          }
+          continue;
+        }
+        if (!coversSubtree(own, node)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const link = (current: unknown, node: CoverageNode): boolean => {
+      if (Array.isArray(current)) {
+        for (const child of current) {
+          if (!link(child, node)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      if (current === null || isFieldFailure(current)) {
+        return true;
+      }
+      return isNodeRef(current) && (!node.children || entity(getNodeRefId(current), node.children));
+    };
+
+    const followLinks = (current: unknown, links: ReadonlyArray<EmbeddedLink>): boolean => {
+      if (Array.isArray(current)) {
+        for (const child of current) {
+          if (!followLinks(child, links)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      if (current === null || isFieldFailure(current)) {
+        return true;
+      }
+      if (!isRecord(current)) {
+        return false;
+      }
+      for (const { inner, node } of links) {
+        if (
+          node.condition !== undefined &&
+          typeof current.__typename === 'string' &&
+          node.condition !== current.__typename
+        ) {
+          continue;
+        }
+        const next = current[node.storageKey];
+        if (!(inner ? followLinks(next, inner) : link(next, node))) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    return entity(entityId, tree, root);
   }
 
   private hasRootListData(

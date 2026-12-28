@@ -1914,6 +1914,11 @@ export class Store {
     return diffPaths(requested, mask);
   }
 
+  /** @internal The record's coverage, for callers that walk it as a tree. */
+  coverageMask(id: EntityId): FieldMask | undefined {
+    return this.records.has(id) ? this.coverage.get(id) : undefined;
+  }
+
   hasCoverage(id: EntityId, path: string): boolean {
     const mask = this.coverage.get(id);
     return this.records.has(id) && !!mask && isCovered(mask, path);

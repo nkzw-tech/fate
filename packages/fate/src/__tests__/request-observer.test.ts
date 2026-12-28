@@ -347,7 +347,7 @@ test('unchanged cached requests reuse completeness checks until the store change
   const request = { user: { id: '1', view: Name } };
   await client.request(request);
   await client.request(request);
-  const coverage = vi.spyOn(client.store, 'hasCoverage');
+  const coverage = vi.spyOn(client.store, 'coverageMask');
   await client.request(request);
   await client.request(request);
   expect(coverage).not.toHaveBeenCalled();
