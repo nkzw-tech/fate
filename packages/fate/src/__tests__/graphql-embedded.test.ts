@@ -141,12 +141,35 @@ test('commits entities from value and union payloads without replacing the retur
     ...viewFor('LikePayload', view<Payload>()(select)),
     ...viewFor('Locked', view<Locked>()({ reason: true })),
   } as const;
-  await client.mutations.tryLike({ input: '1', select: selection });
+  const saved = await client.mutations.tryLike({ input: '1', select: selection });
+  expect(saved.result).toEqual({
+    __typename: 'LikePayload',
+    post: { __typename: 'Post', id: '1', likes: 7 },
+  });
   expect(observer.getSnapshot()).toMatchObject({ data: { likes: 7 } });
-  await client.mutations.tryLike({ input: 'locked', select: selection });
+  const denied = await client.mutations.tryLike({ input: 'locked', select: selection });
+  expect(denied.result).toEqual({ __typename: 'Locked', reason: 'closed' });
   expect(observer.getSnapshot()).toMatchObject({ data: { likes: 7 } });
   expect(fetch).toHaveBeenCalledTimes(4);
   stop();
+});
+
+test('combines common fields and type branches in either selection order', async () => {
+  const { client } = setup();
+  const branch = viewFor(
+    'LikePayload',
+    view<Payload>()({ post: { byline: { author: { name: true } } } }),
+  );
+  const common = { post: { likes: true } } as const;
+  for (const select of [
+    { ...common, ...branch },
+    { ...branch, ...common },
+  ]) {
+    const { result } = await client.mutations.like({ input: '1', select });
+    expect(result).toMatchObject({
+      post: { byline: { author: { name: 'Ada' } }, likes: expect.any(Number) },
+    });
+  }
 });
 
 test('reads the same entity through a composed view, an alias and arrays of wrappers', async () => {

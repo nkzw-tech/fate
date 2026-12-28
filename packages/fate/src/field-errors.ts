@@ -1,10 +1,21 @@
-import { publicFieldName, responseField, schemaField, fieldAppliesTo } from './alias.ts';
+import {
+  publicFieldName,
+  responseField,
+  schemaField,
+  fieldAppliesTo,
+  typeCondition,
+} from './alias.ts';
 import type { FieldError, BoundaryMode, BoundaryValue } from './error-boundary.ts';
 import { getFieldKey, getStoragePath } from './field-key.ts';
 import { getListEntries, getListWindow, nestedWindowKey } from './list.ts';
 import { isNodeRef, getNodeRefId } from './node-ref.ts';
-import { isRecord } from './record.ts';
-import { compileSelectionTree, projectChildren, type SelectionTree } from './selection-tree.ts';
+import { isRecord, setRecordValue } from './record.ts';
+import {
+  compileSelectionTree,
+  mergeSelections,
+  projectChildren,
+  type SelectionTree,
+} from './selection-tree.ts';
 import type { SelectionPlan } from './selection.ts';
 import { getListKey, type Store } from './store.ts';
 import type { AnyRecord, EntityId } from './types.ts';
@@ -340,7 +351,7 @@ export function selectedErrors(
 // Project unmasked action and value results after committing the raw response.
 // Only selected paths are visited. Arbitrary scalar JSON remains opaque.
 export function projectFields<T>(data: T, plan?: SelectionPlan): T {
-  if (!plan?.boundaries) {
+  if (!plan?.boundaries && !plan?.hasTypeBranches) {
     return data;
   }
   const { boundaries, paths } = plan;
@@ -363,8 +374,26 @@ export function projectFields<T>(data: T, plan?: SelectionPlan): T {
           return visit(child, selection, path, caught);
         }
         const next = path ? path + '.' + field : field;
-        return visit(child, selection, field === '*' ? path : next, caught, boundaries.get(next));
+        return visit(child, selection, field === '*' ? path : next, caught, boundaries?.get(next));
       });
+      // Project both selections before combining them so a common field and
+      // a type branch can select different children in either order.
+      if (plan.hasTypeBranches && isRecord(value)) {
+        for (const [field, child] of tree) {
+          if (typeCondition(field) && Object.hasOwn(value, field)) {
+            const key = publicFieldName(field);
+            const branch = value[field];
+            delete value[field];
+            setRecordValue(
+              value,
+              key,
+              child.size && Object.hasOwn(value, key)
+                ? mergeSelections(value[key], branch)
+                : branch,
+            );
+          }
+        }
+      }
     }
     return mode ? fieldResult(mode, value, caught) : value;
   };

@@ -3,9 +3,15 @@ import type { FieldError } from './error-boundary.ts';
 import { getPartial, partialError } from './field-errors.ts';
 import { FateRequestError } from './protocol.ts';
 import { isRecord } from './record.ts';
-import { addSelectionPath, projectChildren, type SelectionTree } from './selection-tree.ts';
+import {
+  addSelectionPath,
+  mergeSelections,
+  type MergedIndexes,
+  projectChildren,
+  type SelectionTree,
+} from './selection-tree.ts';
 import { LiveAliasPaths, type ReadContext, type Transport } from './transport.ts';
-import type { SelectionArgs, AnyRecord, MutationShape, TypeConfig, FateRoots } from './types.ts';
+import type { SelectionArgs, MutationShape, TypeConfig, FateRoots } from './types.ts';
 
 export class UnsupportedSelectionError extends Error {}
 
@@ -120,43 +126,6 @@ const scopedArgs = (args: SelectionArgs | undefined, group: Group): SelectionArg
   return result;
 };
 
-type MergedIndexes = Map<Array<unknown>, Array<number>>;
-
-const merge = (left: unknown, right: unknown, indexes?: MergedIndexes): unknown => {
-  if (Array.isArray(left) && Array.isArray(right)) {
-    const rightById = new Map<unknown, number>();
-    for (let i = 0; i < right.length; i++) {
-      const entry = right[i];
-      if (isRecord(entry) && entry.id !== undefined && !rightById.has(entry.id)) {
-        rightById.set(entry.id, i);
-      }
-    }
-    const positions: Array<number> | undefined = indexes && [];
-    if (positions) {
-      indexes?.set(right, positions);
-    }
-    return left.map((item, index) => {
-      const match = isRecord(item) && item.id !== undefined ? rightById.get(item.id) : index;
-      if (match === undefined || right[match] === undefined) {
-        return item;
-      }
-      if (positions) {
-        positions[match] = index;
-      }
-      return merge(item, right[match], indexes);
-    });
-  }
-  if (isRecord(left) && isRecord(right)) {
-    const result: AnyRecord = { __proto__: null, ...left };
-    for (const [key, value] of Object.entries(right)) {
-      result[key] = Object.hasOwn(left, key) ? merge(left[key], value, indexes) : value;
-    }
-    // oxlint-disable-next-line quality/no-known-value-widening -- Alias projection also passes through arbitrary transport values.
-    return result;
-  }
-  return right;
-};
-
 const projectErrors = (
   errors: ReadonlyArray<FieldError>,
   group: Group,
@@ -218,7 +187,7 @@ async function projectGroups(groups: Array<Group>, fetch: (group: Group) => Prom
     // Remember how the merge reordered each array only for partial alias groups.
     const indexes: MergedIndexes | undefined = i && group.errors ? new Map() : undefined;
     if (i) {
-      data = merge(data, values[i], indexes);
+      data = mergeSelections(data, values[i], indexes);
     }
     if (group.errors) {
       errors.push(...projectErrors(group.errors, group, indexes && values[i], indexes));

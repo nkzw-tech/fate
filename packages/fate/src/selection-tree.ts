@@ -65,3 +65,44 @@ export function projectChildren(
   }
   return result;
 }
+
+export type MergedIndexes = Map<Array<unknown>, Array<number>>;
+
+export const mergeSelections = (
+  left: unknown,
+  right: unknown,
+  indexes?: MergedIndexes,
+): unknown => {
+  if (Array.isArray(left) && Array.isArray(right)) {
+    const rightById = new Map<unknown, number>();
+    for (let i = 0; i < right.length; i++) {
+      const entry = right[i];
+      if (isRecord(entry) && entry.id !== undefined && !rightById.has(entry.id)) {
+        rightById.set(entry.id, i);
+      }
+    }
+    const positions: Array<number> | undefined = indexes && [];
+    if (positions) {
+      indexes?.set(right, positions);
+    }
+    return left.map((item, index) => {
+      const match = isRecord(item) && item.id !== undefined ? rightById.get(item.id) : index;
+      if (match === undefined || right[match] === undefined) {
+        return item;
+      }
+      if (positions) {
+        positions[match] = index;
+      }
+      return mergeSelections(item, right[match], indexes);
+    });
+  }
+  if (isRecord(left) && isRecord(right)) {
+    const result: AnyRecord = { __proto__: null, ...left };
+    for (const [key, value] of Object.entries(right)) {
+      result[key] = Object.hasOwn(left, key) ? mergeSelections(left[key], value, indexes) : value;
+    }
+    // oxlint-disable-next-line quality/no-known-value-widening -- Alias projection also passes through arbitrary transport values.
+    return result;
+  }
+  return right;
+};
