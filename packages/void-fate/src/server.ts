@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   createFateFetchHandler,
+  FateRequestError,
   type FateServer,
   type LiveConnectionEventType,
   type LiveEventBus,
@@ -273,8 +274,11 @@ export function createVoidFateSubscriptionHandler(server: FateServer<unknown, Cl
       ) {
         return;
       }
-    } catch {
-      // Refuse just this topic. Never forward a policy or source error to the subscriber.
+    } catch (error) {
+      // Context creation may explicitly deny the request before the policy runs.
+      if (!(error instanceof FateRequestError) || error.code === 'INTERNAL_ERROR') {
+        return new Response(null, { status: 503 });
+      }
     }
     // Void forwards the body to the connector without the HTTP status.
     return new Response('FATE_LIVE_FORBIDDEN', { status: 403 });

@@ -27,28 +27,49 @@ afterEach(() => {
  * it reconnects by itself after a stream ends, and closes for good when a request
  * is answered with anything but an event stream.
  */
-const mountPost = ({ authorized = true, failedSubscribes = 0 } = {}) => {
+const mountPost = ({ authorized = true, failedChecks = 0, failedSubscribes = 0 } = {}) => {
   const postView = dataView<{ id: string; title: string }>('Post')({ id: true, title: true });
   const source = { id: 'id', view: postView };
   const bus = createLiveEventBus();
   let title = 'First';
-  const server = createFateServer({
-    live: { authorize: () => authorized, bus },
-    roots: { posts: list(postView) },
-    sources: {
-      getSource: singleSource(source),
-      registry: createSourceRegistry([
-        [source, { byIds: async ({ ids }) => ids.map((id) => ({ id, title })) }],
-      ]),
-    },
-  });
   const requests = {
+    failedBroadcasts: 0,
+    failedChecks,
     failedReads: 0,
     failedStreams: 0,
     failedSubscribes,
     streams: 0,
     subscribes: 0,
   };
+  const server = createFateServer({
+    live: {
+      authorize: ({ canRead, topic }) => {
+        if (topic.kind === 'global' && requests.failedBroadcasts-- > 0) {
+          throw new Error('Broadcast service unavailable.');
+        }
+        return authorized && (topic.kind !== 'entity' || canRead());
+      },
+      bus,
+    },
+    roots: { posts: list(postView) },
+    sources: {
+      getSource: singleSource(source),
+      registry: createSourceRegistry([
+        [
+          source,
+          {
+            byIds: async ({ ids }) => {
+              if (requests.failedChecks-- > 0) {
+                throw new Error('Private source error.');
+              }
+              return ids.map((id) => ({ id, title }));
+            },
+            connection: async () => [{ id: '1', title }],
+          },
+        ],
+      ]),
+    },
+  });
   let endStream: () => void;
 
   class BrowserEventSource extends EventTarget {
@@ -126,6 +147,8 @@ const mountPost = ({ authorized = true, failedSubscribes = 0 } = {}) => {
   const dispose = client.subscribeLiveView(PostView, client.ref<Post>('Post', '1', PostView));
 
   return {
+    bus,
+    client,
     dispose,
     dropStream: () => endStream(),
     onLiveError,
@@ -145,6 +168,7 @@ const expectLiveUpdate = async (post: ReturnType<typeof mountPost>, title: strin
 };
 
 const dropAndRecover = async (failures: {
+  failedChecks?: number;
   failedReads?: number;
   failedStreams?: number;
   failedSubscribes?: number;
@@ -171,6 +195,9 @@ test('a mounted live view recovers after one reconnect is answered with a 502', 
 test('a mounted live view recovers after one resubscribe request fails', () =>
   dropAndRecover({ failedSubscribes: 1 }));
 
+test('a failed access check on reconnect catches up on missed updates', () =>
+  dropAndRecover({ failedChecks: 1 }));
+
 test('a mounted live view retries a failed catch-up read after resubscribing', () =>
   dropAndRecover({ failedReads: 1 }));
 
@@ -192,6 +219,56 @@ test('a live view recovers after its first subscribe request fails', async () =>
   const post = mountPost({ failedSubscribes: 1 });
   await vi.advanceTimersByTimeAsync(30_000);
   await expectLiveUpdate(post, 'Live');
+});
+
+test('a failed initial source check grants no access and retries with a fresh read', async () => {
+  const post = mountPost({ failedChecks: 1 });
+  const listen = vi.spyOn(post.bus, 'listen');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(listen).not.toHaveBeenCalled();
+  expect(post.onLiveError).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ code: 'INTERNAL_ERROR', message: 'Internal server error.' }),
+  );
+  post.update('Missed');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(listen).toHaveBeenCalledOnce();
+  expect(post.title()).toBe('Missed');
+  await expectLiveUpdate(post, 'Live');
+  post.dispose();
+});
+
+test('a failed broadcast check retries just the affected list and refreshes its rows', async () => {
+  const post = mountPost();
+  const listen = vi.spyOn(post.bus, 'listen');
+  const scoped = vi.spyOn(post.bus, 'listenScopedConnection');
+  const full = vi.spyOn(post.bus, 'listenConnection');
+  post.requests.failedBroadcasts = 1;
+  post.client.store.setList('posts', { ids: ['Post:1', 'Post:2'] });
+  const stop = post.client.subscribeLiveListView(PostView, {
+    args: { category: 'books' },
+    field: 'posts',
+    key: 'posts',
+    owner: 'posts',
+    procedure: 'posts',
+    root: true,
+    type: 'Post',
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(scoped).not.toHaveBeenCalled();
+  expect(full).not.toHaveBeenCalled();
+  expect(listen).toHaveBeenCalledOnce();
+  post.update('Still live');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(post.title()).toBe('Still live');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(full).toHaveBeenCalledOnce();
+  expect(listen).toHaveBeenCalledOnce();
+  expect(post.client.store.getListState('posts')?.ids).toEqual(['Post:1']);
+  post.bus.connection('posts').deleteEdge('Post', '1');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(post.client.store.getListState('posts')?.ids).toEqual([]);
+  stop();
+  post.dispose();
 });
 
 test('a refused live view is not retried', async () => {

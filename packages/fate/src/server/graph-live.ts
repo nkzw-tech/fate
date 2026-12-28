@@ -209,13 +209,14 @@ export async function forwardGraphStream(
       if (target) {
         const type = target.kind === 'entity' ? target.type : nested.get(target.procedure);
         const source = type && sources.get(type);
-        if (
-          source &&
-          getBinding(source) === owner &&
-          graphLive(source) === 'void' &&
-          (await check(target))
-        ) {
-          return;
+        if (source && getBinding(source) === owner && graphLive(source) === 'void') {
+          try {
+            if (await check(target)) {
+              return;
+            }
+          } catch {
+            return new Response(null, { status: 503 });
+          }
         }
       }
       return new Response('FATE_LIVE_FORBIDDEN', { status: 403 });

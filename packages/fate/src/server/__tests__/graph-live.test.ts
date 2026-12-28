@@ -42,13 +42,15 @@ function setup(live = true) {
   const people = { id: 'id', view: person };
   const tickets = { id: 'id', view: ticket };
   const firstStream = new AbortController();
+  const authorizeOwner = vi.fn(
+    (ctx: string) => ctx !== 'denied' && (ctx !== 'revoked' || !firstStream.signal.aborted),
+  );
   const owner = createFateFetchHandler(
     createFateServer({
       context: ({ request }) => request.headers.get('viewer')!,
       fieldErrors: true,
       live: {
-        authorize: ({ ctx }) =>
-          ctx !== 'denied' && (ctx !== 'revoked' || !firstStream.signal.aborted),
+        authorize: ({ ctx }) => authorizeOwner(ctx),
         bus,
       },
       roots: { people: list(person) },
@@ -128,7 +130,7 @@ function setup(live = true) {
 
     return transport;
   }
-  return { bus, connect, controls, firstStream, host, reads, streams };
+  return { authorizeOwner, bus, connect, controls, firstStream, host, reads, streams };
 }
 
 test('two subscriptions share a stream per viewer and forward selected payloads without refetching', async () => {
@@ -188,6 +190,37 @@ test.each(['blocked', 'denied', 'disabled'])(
     expect(streams.every((s) => s.aborted)).toBe(true);
   },
 );
+
+test('an unavailable graph owner retries admission and signals missed updates', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const { authorizeOwner, bus, connect } = setup();
+  authorizeOwner.mockImplementationOnce(() => {
+    throw new Error('Private owner details.');
+  });
+  const onError = vi.fn();
+  const onRecover = vi.fn();
+  const onData = vi.fn();
+  onTestFinished(
+    connect('ada').subscribeById!('Person', '1', ['id'], undefined, {
+      onData,
+      onError,
+      onRecover,
+    }),
+  );
+  await waitFor(() =>
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: 'INTERNAL_ERROR', message: 'Graph subscription failed.' }),
+    ),
+  );
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(onRecover).toHaveBeenCalledOnce();
+  expect(authorizeOwner).toHaveBeenCalledTimes(2);
+  bus.update('Person', '1');
+  await waitFor(() => expect(onData).toHaveBeenCalledWith({ id: '1' }));
+});
 
 test('ends an invalid owner subscription without retrying', async () => {
   const { connect, controls } = setup();
@@ -418,8 +451,12 @@ test('Void owners use a separate stream and admit only authorized published topi
       },
     ],
     live: {
-      authorize: ({ topic }) =>
-        topic.kind === 'entity' ? topic.id === '1' : topic.kind === 'connection',
+      authorize: ({ topic }) => {
+        if (topic.kind === 'entity' && topic.id === 'unavailable') {
+          throw new Error('Private policy error.');
+        }
+        return topic.kind === 'entity' ? topic.id === '1' : topic.kind === 'connection';
+      },
       bus: createLiveEventBus(),
       session: () => ({
         expiresAt: Date.now() + 30 * 86_400_000,
@@ -441,6 +478,7 @@ test('Void owners use a separate stream and admit only authorized published topi
       body: JSON.stringify({
         topics: [
           'entity:Person:1',
+          'entity:Person:unavailable',
           'entity:Person:2',
           'entity:Post:1',
           liveConnectionTopic('Person.tickets', { id: '1' }),
@@ -452,7 +490,7 @@ test('Void owners use a separate stream and admit only authorized published topi
       method: 'POST',
     }),
   );
-  expect(await post.json()).toEqual([200, 403, 403, 200, 403, 403]);
+  expect(await post.json()).toEqual([200, 503, 403, 403, 200, 403, 403]);
   expect(await host.authorizeTopic({ request: new Request(url), topic: 'entity:Person:1' })).toBe(
     false,
   );

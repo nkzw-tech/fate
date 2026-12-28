@@ -301,7 +301,7 @@ test('reports a failed live list stream with its procedure name', async () => {
   }
 });
 
-test('reports a thrown live policy error but keeps both refusals private', async () => {
+test('reports a thrown live policy error once and distinguishes it from a refusal', async () => {
   const error = new Error('Access check failed.');
   const authorize = vi
     .fn(() => false)
@@ -313,7 +313,7 @@ test('reports a thrown live policy error but keeps both refusals private', async
   try {
     const response = await control([subscribe, { ...subscribe, id: 'second' }]);
     const refused = { error: { code: 'FORBIDDEN', message: 'Live subscription refused.' } };
-    expect(await response.json()).toMatchObject({ results: [refused, refused] });
+    expect(await response.json()).toMatchObject({ results: [{ error: generic }, refused] });
     expect(onError.mock.calls).toEqual([[error, { kind: 'subscribe', name: 'Post' }]]);
   } finally {
     await reader.cancel();

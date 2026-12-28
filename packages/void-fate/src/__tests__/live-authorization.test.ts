@@ -2,6 +2,7 @@ import { createClient, createHTTPTransport, view } from '@nkzw/fate';
 import {
   createFateServer,
   dataView,
+  FateRequestError,
   list,
   liveConnectionTopic,
   liveEntityTopic,
@@ -25,28 +26,33 @@ const setup = (protect = true, id = 'test-policy') => {
     }),
   );
   const { live } = createVoidFateLive();
+  const source = { id: 'id', view: user };
+  const onError = vi.fn();
+  const byIds = vi.fn(async () => [{ id: 'alice' }]);
   const server = createFateServer({
     context,
     live: protect
       ? {
-          authorize: ({ ctx, topic }) => {
+          authorize: ({ canRead, ctx, topic }) => {
             if (topic.kind === 'entity' && topic.id === 'unavailable') {
               throw new Error('private detail');
             }
             return topic.kind === 'entity'
-              ? topic.id === ctx.viewer
+              ? topic.id === ctx.viewer && canRead()
               : topic.kind === 'connection' && topic.args.viewer === ctx.viewer;
           },
           bus: live,
         }
       : live,
+    onError,
     roots: { users: list(user) },
-    sources: { getSource: () => ({ id: 'id', view: user }), registry: new Map() },
+    sources: { getSource: () => source, registry: new Map([[source, { byIds }]]) },
   });
+  const onSubscribe = createVoidFateSubscriptionHandler(server);
   const stream = defineLiveStream({
     allowAnonymousControl: true,
     id: protect ? id : 'test-unconfigured',
-    onSubscribe: createVoidFateSubscriptionHandler(server),
+    onSubscribe,
   });
   const route = defineVoidFateLiveRoute(stream);
   const registered: Array<string> = [];
@@ -89,7 +95,7 @@ const setup = (protect = true, id = 'test-policy') => {
     };
     return { adapterContext, results };
   };
-  return { context, control, post, registered };
+  return { byIds, context, control, onError, onSubscribe, post, registered };
 };
 
 test('Void registers only authorized topics and rechecks a new control request', async () => {
@@ -106,16 +112,54 @@ test('Void registers only authorized topics and rechecks a new control request',
   ]);
   expect(registered).toEqual([own, scoped]);
   expect(results.map(({ ok }) => ok)).toEqual([true, false, true, false, false, false]);
-  for (const result of results.filter(({ ok }) => !ok)) {
+  for (const result of results.slice(0, -1).filter(({ ok }) => !ok)) {
     expect(result.error?.code).toBe('FORBIDDEN');
-    expect(result.error?.message).not.toContain('private detail');
   }
+  expect(['BAD_REQUEST', 'INTERNAL_ERROR']).toContain(results.at(-1)?.error?.code);
+  expect(results.at(-1)?.error?.message).not.toContain('private detail');
   expect(context).toHaveBeenCalledOnce();
   expect(context.mock.calls[0][0].adapterContext).toBe(adapterContext);
   expect((await post('bob', [own])).results[0].ok).toBe(false);
   expect(context).toHaveBeenCalledTimes(2);
   expect(registered).toEqual([own, scoped]);
 });
+
+test.each([
+  ['context', 503],
+  ['policy', 503],
+  ['source', 503],
+  ['denied', 403],
+] as const)(
+  'the Void subscription hook redacts %s failures and returns %i',
+  async (failure, status) => {
+    const { byIds, context, onError, onSubscribe } = setup(true, 'test-' + failure);
+    if (failure === 'context' || failure === 'denied') {
+      context.mockImplementationOnce(() => {
+        if (failure === 'denied') {
+          throw new FateRequestError('FORBIDDEN', 'private detail');
+        }
+        throw new Error('private detail');
+      });
+    } else if (failure === 'source') {
+      byIds.mockRejectedValueOnce(new Error('private detail'));
+    }
+    const response = await onSubscribe({
+      connection: { id: 'test-live-connection' },
+      env: {} as Parameters<typeof onSubscribe>[0]['env'],
+      owner: null,
+      request: new Request('https://example.com/fate-live', {
+        headers: { viewer: 'alice' },
+        method: 'POST',
+      }),
+      subscription: { id: '0' },
+      topic: liveEntityTopic('User', failure === 'policy' ? 'unavailable' : 'alice'),
+      user: null,
+    });
+    expect(response?.status).toBe(status);
+    expect(await response?.text()).not.toContain('private detail');
+    expect(onError).toHaveBeenCalledTimes(status === 503 ? 1 : 0);
+  },
+);
 
 test('installing the Void guard without a policy fails closed', async () => {
   const { post, registered } = setup(false);

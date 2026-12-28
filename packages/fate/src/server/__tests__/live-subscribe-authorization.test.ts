@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vite-plus/test';
 import { liveConnectionTopic, liveEntityTopic } from '../../liveTopics.ts';
+import { FateRequestError } from '../../protocol.ts';
 import type { LiveTopic } from '../../server.ts';
 import type { AnyRecord } from '../../types.ts';
 import { dataView, list, type DataView } from '../dataView.ts';
@@ -392,10 +393,10 @@ test('a pending policy cannot register after an unsubscribe or replacement', asy
   }
 });
 
-test('a policy exception refuses just that topic and never reveals its reason', async () => {
+test('a policy exception fails just that topic and never reveals its reason', async () => {
   const { server } = createServer((topic) => {
-    if (topic.kind !== 'connection') {
-      throw new Error('private detail');
+    if (topic.kind === 'entity') {
+      throw new FateRequestError('INTERNAL_ERROR', 'private detail', { issues: ['private'] });
     }
     return true;
   });
@@ -406,10 +407,22 @@ test('a policy exception refuses just that topic and never reveals its reason', 
         { ...scoped, id: 'a' },
         { entityId: 'alice', id: 'b', kind: 'subscribe', select: ['id'], type: 'User' },
       ),
-    ).toMatchObject([
-      { id: 'a', ok: true },
-      { error: { code: 'FORBIDDEN', message: 'Live subscription refused.' }, id: 'b', ok: false },
+    ).toEqual([
+      { data: null, id: 'a', ok: true },
+      { error: { code: 'INTERNAL_ERROR', message: 'Internal server error.' }, id: 'b', ok: false },
     ]);
+  } finally {
+    await close();
+  }
+});
+
+test('explicit access errors stay private and terminal', async () => {
+  const { server } = createServer(() => {
+    throw new FateRequestError('FORBIDDEN', 'private detail');
+  });
+  const { close, result } = await subscribeAs(server, 'alice', scoped);
+  try {
+    expect(result.error).toEqual({ code: 'FORBIDDEN', message: 'Live subscription refused.' });
   } finally {
     await close();
   }

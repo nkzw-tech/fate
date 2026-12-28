@@ -1,4 +1,5 @@
 import { liveEntityTopic } from '../liveTopics.ts';
+import { FateRequestError } from '../protocol.ts';
 import { resolveSourceByIds, type SourceRegistry } from './executor.ts';
 import type { LiveTopic } from './live-topic.ts';
 import { referenceScope, type ReferenceScope } from './reference-reads.ts';
@@ -74,9 +75,13 @@ export function createLiveAuthorization<SourceContext, Context extends SourceCon
     try {
       return (await authorize({ canRead, ctx, topic })) === true;
     } catch (error) {
+      if (error instanceof FateRequestError && error.code !== 'INTERNAL_ERROR') {
+        return false;
+      }
+      // Keep policy details private. The control handler can retry this registration
+      // without reporting the original exception a second time.
       report(error, topic);
-      // A failed source or policy check grants no access to this topic.
-      return false;
+      throw new FateRequestError('INTERNAL_ERROR', 'Internal server error.');
     }
   };
 }

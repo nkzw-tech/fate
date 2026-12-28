@@ -146,7 +146,9 @@ When you subscribe, fate passes the kind of update you requested to `authorize`.
 - For a list (`connection`), you get the procedure and its arguments without pagination. In our example we check that the threads belong to the signed-in user. For a nested list, `canRead()` only checks the owner. Check any additional permissions or filters yourself. Root lists have no owner, so `canRead()` returns `false`.
 - A broadcast (`global`) like `live.connection('posts').invalidate()` can reach every filtered list of posts. Give broadcasts their own access check, even if you've already allowed `live.connection('posts', {})`. `canRead()` returns `false` for broadcasts.
 
-Only `true` grants access. fate refuses unknown topics and failed checks. With the built-in bus, you can let someone follow a specific list without receiving broadcasts. A custom native bus needs `listenScopedConnection` to do this. Otherwise fate refuses that subscription.
+Only `true` grants access. Return `false` to refuse a subscription. If a source is temporarily unavailable and the check throws, the native HTTP client retries the subscription and refreshes the data when it reconnects. A failed broadcast check pauses updates for that list until the retry succeeds.
+
+With the built-in bus, you can let someone follow a specific list without receiving broadcasts. A custom native bus needs `listenScopedConnection` to do this. Otherwise fate refuses that subscription.
 
 fate checks access when you subscribe and reconnect. It only looks up a record when you call `canRead()` and shares that lookup within a single POST. It doesn't run `authorize` for every event. Keep checking permissions in your sources, too. See the [private posts example](/integrations/server#row-level-read-access) for comments, counts and writes.
 
