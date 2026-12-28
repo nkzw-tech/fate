@@ -19,6 +19,8 @@ export type FateViteTransport = NonNullable<ClientSourceOptions['transport']>;
 
 export type FateVitePluginOptions = {
   clientModule?: ClientSourceOptions['clientModule'];
+  /** Module exporting fateOptions with the client schema and optional client mutations. */
+  clientSchema?: string;
   generatedFile?: false | string;
   /** Publish the server's Graph export with type-only imports from a public module. */
   graph?: { file?: string; mutations?: ReadonlyArray<string>; name: string; types: string };
@@ -195,6 +197,13 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
       generatedFile,
       createClientSource({
         clientModule: options.clientModule ?? defaultClientRuntime,
+        clientSchema:
+          options.clientSchema &&
+          toGeneratedModuleName({
+            fromFile: generatedFile,
+            moduleName: options.clientSchema,
+            root: config.root,
+          }),
         moduleExports,
         moduleName: toGeneratedModuleName({
           fromFile: generatedFile,
@@ -327,6 +336,12 @@ export const fate = (options: FateVitePluginOptions): Plugin => {
     const moduleExports = await importServerModule();
     const source = createClientSource({
       clientModule: options.clientModule ?? defaultClientRuntime,
+      clientSchema:
+        options.clientSchema &&
+        toVirtualRuntimeModuleName({
+          moduleName: options.clientSchema,
+          root: config.root,
+        }),
       moduleExports,
       moduleName: options.module,
       runtimeModuleName: toVirtualRuntimeModuleName({

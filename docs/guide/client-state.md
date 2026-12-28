@@ -186,6 +186,22 @@ export const createAppClient = (): AppClient =>
 
 Without added mutations, we can use `ClientOf<typeof schema>`. For a client with server data, pass the original client type as the third parameter: `ClientOf<typeof schema, ReturnType<typeof defineMutations>, BaseClient>`. The resulting type includes its server roots, mutations, and hydration scope alongside the client schema.
 
+### Using a generated client
+
+If you already generate a client for your server, we can add the counter to it. In `src/client-state.ts`, use the generated server roots and mutations for the builder above and export `fateOptions`.
+
+```ts
+import type { ClientMutations, ClientRoots } from 'react-fate/client';
+
+type Builder = ClientMutationBuilder<ClientRoots, ClientMutations, typeof schema>;
+
+export const fateOptions = { clientSchema: schema, clientMutations: defineMutations };
+```
+
+In `vite.config.ts`, add `clientSchema: './src/client-state.ts'` to your existing `fate({ ... })` options. The module runs wherever the client runs, so keep server-only imports out of it. You can omit `clientMutations` if you only need the schema.
+
+Each call to `createFateClient` now registers the counter before returning. You can remove the manual call to `registerClientSchema` and the `ClientRegistration` declaration. Use `ReturnType<typeof createFateClient>` for the finished client outside the state module. Using that type to define its own mutations would create a circular reference.
+
 ## Client Queries
 
 The counter above always refers to the same object. Let's say we are building a task list and want to look up a task by ID instead. We can define a root with `clientQuery.byId`:

@@ -253,44 +253,27 @@ Try switching accounts while the next page is loading. With `Suspense` inside `V
 
 ## Client State
 
-Let's keep a comment draft in [client state](/guide/client-state). Even if the loader only fetches the post, it needs the same `clientSchema` as the layout. If the loader omits the schema, fate rejects its snapshot during server rendering.
+Let's keep a comment draft in [client state](/guide/client-state). Even if the loader only fetches the post, it needs the same client schema as the layout. Otherwise fate rejects the snapshot during server rendering.
 
-In `src/client-state.ts`, export one set of options alongside your `schema` and [`defineMutations`](/guide/client-state#typed-mutation-helpers). Pass the generated client type to `ClientOf` so the loader can read both posts and drafts.
+In `src/client-state.ts`, export `fateOptions` alongside your schema. If you haven't defined any [client mutations](/guide/client-state#typed-mutation-helpers), omit `clientMutations`.
 
 ```ts
-import type { ClientOf } from 'react-fate';
-import type { createFateClient } from 'react-fate/client';
-
 export const fateOptions = { clientSchema: schema, clientMutations: defineMutations };
-export type AppClient = ClientOf<
-  typeof schema,
-  ReturnType<typeof defineMutations>,
-  ReturnType<typeof createFateClient>
->;
 ```
 
-In the [React layout](#layout), import `fateOptions` from `../src/client-state.ts` and spread it into `VoidFateClient`. Keep the schema and mutations outside the component. Changing either creates a new client.
-
-```tsx
-<VoidFateClient {...fateOptions} origin={origin} userId={userId}>
-  <Suspense fallback="Loading…">{children}</Suspense>
-</VoidFateClient>
-```
-
-Wrap `prefetchPage` once so each loader uses the same options. Each document request still gets a fresh client.
+Point the fate plugin in `vite.config.ts` at that module.
 
 ```ts
-// src/prefetch.server.ts
-import type { CloudContext } from 'void';
-import { prefetchPage } from 'void-fate/server';
-import { type AppClient, fateOptions } from './client-state.ts';
-
-export function prefetchAppPage<T>(c: CloudContext, load: (fate: AppClient) => T) {
-  return prefetchPage(c, load, fateOptions);
-}
+fate({
+  clientSchema: './src/client-state.ts',
+  module: './src/fate/server.ts',
+  transport: 'void',
+});
 ```
 
-In the [post loader](#prefetching-client-navigations), import `prefetchAppPage` from `../../src/prefetch.server.ts` and use it in place of `prefetchPage`. If you use `prefetch` directly, pass `fateOptions` as its second argument. Register `AppClient` with [`ClientRegistration`](/guide/client-state#client-setup) to give the React hooks the same types.
+Now `prefetch`, `prefetchPage` and `VoidFateClient` all use the same schema. Each document request still gets a fresh client. You can remove the options from your [layout](#layout) and use `prefetchPage` directly in each [loader](#prefetching-client-navigations).
+
+If you pass a schema explicitly, include the same set of client mutations. Together they replace the generated defaults for that client. If your app uses unrelated schemas, leave out the plugin option and pass matching options to each layout and its loaders.
 
 ## Persistence
 

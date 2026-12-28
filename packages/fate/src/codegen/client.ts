@@ -31,10 +31,37 @@ const sharedClientOptions = (
   persistence?: import('${clientModule}').Persistence | undefined;
   requestMode?: import('${clientModule}').RequestMode | undefined;`;
 
+const clientFactory = (schema?: string) =>
+  schema ? 'const createBaseClient' : 'export const createFateClient';
+
+const voidClientState = `
+createFateClient.withoutClientSchema = createBaseClient;
+
+declare module '@nkzw/fate/codegen' {
+  interface VoidClientState {
+    schema: typeof clientSchema;
+    mutations: typeof clientMutations;
+  }
+}
+`;
+
 const clientModuleAugmentation = (
   clientModule: ClientModule,
   types: ReadonlyArray<{ type: string }>,
-) => `
+  clientSchema: string | undefined,
+  voidTransport = false,
+) => `${
+  clientSchema
+    ? `
+import { fateOptions } from ${JSON.stringify(clientSchema)};
+
+const defaults = { clientMutations: undefined };
+const { clientSchema, clientMutations } = { ...defaults, ...fateOptions };
+export const createFateClient = (...args: Parameters<typeof createBaseClient>) =>
+  createBaseClient(...args).registerClientSchema(clientSchema, clientMutations);
+${voidTransport ? voidClientState : ''}`
+    : ''
+}
 import type {} from '${clientModule}/client';
 
 type GeneratedCreateFateClient = typeof createFateClient;
@@ -141,6 +168,8 @@ const getHydrationScope = (
 export type ClientSourceOptions = {
   /** Package providing the client runtime. Defaults to `@nkzw/fate`. */
   clientModule?: ClientModule;
+  /** Import specifier for the module exporting fateOptions. */
+  clientSchema?: string | undefined;
   /** The imported server or GraphQL mapping module. */
   moduleExports: ModuleExports;
   /** Import specifier for that module, resolved from the generated file. */
@@ -154,6 +183,7 @@ export type ClientSourceOptions = {
 /** Generates TypeScript source for a client from the server module's exports. */
 export const createClientSource = ({
   clientModule = '@nkzw/fate',
+  clientSchema,
   moduleExports,
   moduleName,
   runtimeModuleName = moduleName,
@@ -162,6 +192,7 @@ export const createClientSource = ({
   if (transport === 'graphql') {
     return createGraphQLClientSource({
       clientModule,
+      clientSchema,
       moduleExports,
       moduleName,
     });
@@ -170,6 +201,7 @@ export const createClientSource = ({
   if (transport === 'native' || transport === 'void') {
     return createNativeClientSource({
       clientModule,
+      clientSchema,
       moduleExports,
       moduleName,
       runtimeModuleName,
@@ -445,7 +477,7 @@ const trpcMutations = {
 ${mutationResolverBlock}
 } as const;
 
-export const createFateClient = (options: {
+${clientFactory(clientSchema)} = (options: {
   links: Parameters<typeof createTRPCProxyClient>[0]['links'];
 ${indentBlock(liveOptions.trim(), 2)}
   mutateDurably?: Parameters<typeof createTRPCTransport<AppRouter, typeof trpcMutations>>[0]['mutateDurably'];
@@ -477,7 +509,7 @@ ${liveTransportAssignment}
   });
 };
 
-${clientModuleAugmentation(clientModule, types)}
+${clientModuleAugmentation(clientModule, types, clientSchema)}
 `;
 };
 
@@ -585,10 +617,12 @@ const graphQLMappings = (
 
 const createGraphQLClientSource = ({
   clientModule,
+  clientSchema,
   moduleExports,
   moduleName,
 }: {
   clientModule: ClientModule;
+  clientSchema: string | undefined;
   moduleExports: ModuleExports;
   moduleName: string;
 }) => {
@@ -965,7 +999,7 @@ export type GeneratedClientMutations = typeof mutations;
 export type GeneratedClientRoots = typeof roots;
 const hydrationScope = ${JSON.stringify(getHydrationScope(moduleName, argumentSchema ? { argumentSchema, roots } : roots, types))} as const;
 
-export const createFateClient = (options: {
+${clientFactory(clientSchema)} = (options: {
   decodeNodeId?: ((type: string, id: string | number) => string | number) | undefined;
   encodeNodeId?: ((type: string, id: string | number) => string | number) | undefined;
   durableMutations?: Parameters<typeof createGraphQLTransport<GraphQLTransportMutations>>[0]['durableMutations'];
@@ -1007,18 +1041,20 @@ ${sharedClientOptions(clientModule)}
     types: ${typesBlock.trimStart()},
   });
 
-${clientModuleAugmentation(clientModule, transportTypes)}
+${clientModuleAugmentation(clientModule, transportTypes, clientSchema)}
 `;
 };
 
 const createNativeClientSource = ({
   clientModule,
+  clientSchema,
   moduleExports,
   moduleName,
   runtimeModuleName,
   voidTransport,
 }: {
   clientModule: ClientModule;
+  clientSchema: string | undefined;
   moduleExports: ModuleExports;
   moduleName: string;
   runtimeModuleName: string;
@@ -1352,8 +1388,8 @@ const graphListRoutes = new Map<string, string>(${JSON.stringify([...listRoutes]
 
 `
     : ''
-}export const createFateClient = (${createClientOptions})${clientSetup};
+}${clientFactory(clientSchema)} = (${createClientOptions})${clientSetup};
 
-${clientModuleAugmentation(clientModule, types)}
+${clientModuleAugmentation(clientModule, types, clientSchema, voidTransport)}
 `;
 };

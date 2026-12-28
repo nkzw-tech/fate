@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { build, createServer, resolveConfig, type Plugin, type RunnableDevEnvironment } from 'vite';
@@ -373,6 +374,113 @@ test('client generation keeps the app SSR rules when a test runner inlines all d
     expect(server.config.ssr.noExternal).toBe(true);
     expect(await readFile(path.join(root, '.fate/client.generated.ts'), 'utf8')).toContain(
       'prices',
+    );
+  } finally {
+    await server?.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test('Void loaders and the layout use the same typed client state on fresh clients', async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'fate-client-state-')));
+  const repo = path.resolve(import.meta.dirname, '../../../..');
+  let server: Awaited<ReturnType<typeof createServer>> | undefined;
+  try {
+    await symlink(
+      path.join(repo, 'example/void/node_modules'),
+      path.join(root, 'node_modules'),
+      'junction',
+    );
+    await writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+    await writeFile(
+      path.join(root, 'server.ts'),
+      `
+      import { createFateServer } from '@nkzw/fate/server';
+      export const Root = {};
+      export const fate = createFateServer({
+        roots: Root, sources: { registry: new Map(), getSource() { throw new Error(); } },
+      });
+    `,
+    );
+    await writeFile(
+      path.join(root, 'state.ts'),
+      `
+      import { type ClientMutationBuilder, clientSchema, dataView } from 'react-fate';
+      import type { ClientMutations, ClientRoots } from 'react-fate/client';
+      const schema = clientSchema({
+        roots: { draft: { id: 'main', type: 'Draft' } },
+        types: { Draft: {
+          defaults: (id) => ({ body: '', id }),
+          view: dataView<{ body: string; id: string }>('Draft')({ body: true, id: true }),
+        } },
+      });
+      type Builder = ClientMutationBuilder<ClientRoots, ClientMutations, typeof schema>;
+      export const fateOptions = {
+        clientSchema: schema,
+        clientMutations: ({ mutation }: Builder) => ({
+          save: mutation('Draft', { resolve: ({ store }) => store.update('Draft', 'main', { body: 'saved' }) }),
+        }),
+      };
+    `,
+    );
+    await writeFile(
+      path.join(root, 'loader.ts'),
+      `
+      import { createFateClient } from 'react-fate/client';
+      import { prefetch, prefetchPage } from 'void-fate/server';
+      import { fateOptions } from './state.ts';
+      export const layout = createFateClient();
+      export const load = () => prefetchPage({}, client => client.mutations.save());
+      export const override = () => prefetch(client => client.mutations.save(), fateOptions);
+      // @ts-expect-error A replacement must include the mutations used by the app.
+      export const invalid = () => prefetch(client => client.mutations.save(), { clientSchema: fateOptions.clientSchema });
+      // @ts-expect-error A loader should only see declared mutations.
+      export const unknown = () => prefetch(client => client.mutations.remove());
+    `,
+    );
+    server = await createServer({
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        fate({
+          clientModule: 'react-fate',
+          clientSchema: './state.ts',
+          module: './server.ts',
+          transport: 'void',
+        }),
+      ],
+      root,
+      server: { middlewareMode: true, watch: null },
+      ssr: { noExternal: ['void-fate'] },
+    });
+    const { runner } = server.environments.ssr as RunnableDevEnvironment;
+    const { layout, load, override } = await runner.import('/loader.ts');
+    const { snapshot } = await load();
+    expect(snapshot.scope).toContain('|client:');
+    expect((await override()).snapshot.scope).toEqual(snapshot.scope);
+    expect(layout.store.read('Draft:main')?.body).toBe('');
+    layout.hydrate(snapshot);
+    expect(layout.store.read('Draft:main')?.body).toBe('saved');
+    execFileSync(
+      process.execPath,
+      [
+        path.join(repo, 'node_modules/tsrs/bin/tsrs'),
+        '--ignoreConfig',
+        '--noEmit',
+        '--strict',
+        '--exactOptionalPropertyTypes',
+        '--skipLibCheck',
+        '--allowImportingTsExtensions',
+        '--types',
+        'vite/client',
+        '--module',
+        'esnext',
+        '--moduleResolution',
+        'bundler',
+        'loader.ts',
+        '.fate/client.generated.ts',
+      ],
+      { cwd: root, stdio: 'inherit' },
     );
   } finally {
     await server?.close();
