@@ -10,6 +10,9 @@ import {
   type ClientStore,
   type ClientDefinitionOf,
   type EntityOf,
+  type Entity,
+  type MutationDefinition,
+  type View,
   clientRoot,
   mutation,
 } from '../index.ts';
@@ -43,6 +46,17 @@ test('public client mutation types support extracted helpers in every framework'
   const { result } = await client.mutations.increment();
   expectTypeOf(result?.value).toEqualTypeOf<number | undefined>();
   expect(result?.value).toBe(1);
+});
+
+test('remote mutations accept a generic view and preserve the result type', () => {
+  type Save<T extends Entity> = { save: MutationDefinition<T, { id: string }, T> };
+  function save<T extends Entity>(
+    context: ClientMutationContext<Empty, Save<T>, Empty>,
+    view: View<T>,
+  ) {
+    return context.mutateRemote('save', { id: 'main' }, { view });
+  }
+  expectTypeOf(save<Entities['Counter']>).returns.toEqualTypeOf<Promise<Entities['Counter']>>();
 });
 
 test('a store implementing the 2.1.0 contract still satisfies the public types', () => {

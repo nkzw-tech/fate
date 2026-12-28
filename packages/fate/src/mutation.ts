@@ -36,7 +36,6 @@ import type {
   MutationResult,
   OptimisticUpdate,
   OptimisticUpdater,
-  Selection,
   SelectionOf,
   TypeConfig,
   ValidateSelection,
@@ -210,6 +209,12 @@ type OptimisticOptions<I extends MutationIdentifier<any, any, any>> =
   | OptimisticUpdater<MutationEntity<I>, MutationInput<I>>
   | OptimisticUpdate<MutationFields<I>>;
 
+// Defer the recursive view selection until the mutation is known.
+// Keep union identifiers together so the view still covers the whole result.
+type MutationView<Identifier> = [Identifier] extends [infer Mutation]
+  ? View<MutationEntity<Mutation>>
+  : never;
+
 /**
  * Options accepted by a mutation invocation, including optimistic updates and
  * optional selection for the returned payload.
@@ -237,7 +242,7 @@ type MutationBaseOptions<
       })
     | undefined;
   /** Optional view specifying which fields to select from the server. */
-  view?: (V & View<MutationEntity<Identifier>, Selection<MutationEntity<Identifier>>>) | undefined;
+  view?: (V & MutationView<Identifier>) | undefined;
 };
 
 /** Mutation options. Input may be omitted only for mutations with no input fields. */

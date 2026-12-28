@@ -292,12 +292,7 @@ export type ClientStore<Entities, S extends ClientSchema> = {
   ): Partial<Entities[N]> & { id: string | number };
 };
 
-export type ClientMutationContext<
-  Entities,
-  M extends FateMutations,
-  I,
-  S extends ClientSchema = ClientSchema,
-> = {
+type MutationContext<Store, M extends FateMutations, I> = {
   input: I;
   /** Execute and stage a remote response. Local changes publish only after the resolver succeeds. */
   mutateRemote<K extends keyof M & string>(
@@ -305,8 +300,15 @@ export type ClientMutationContext<
     input: Omit<MutationInput<M[K]>, 'select'>,
     options?: Pick<MutationOptions<M[K] & { key: K }>, 'select' | 'view'>,
   ): Promise<MutationResult<M[K]>>;
-  store: ClientStore<Entities, S>;
+  store: Store;
 };
+
+export type ClientMutationContext<
+  Entities,
+  M extends FateMutations,
+  I,
+  S extends ClientSchema = ClientSchema,
+> = MutationContext<ClientStore<Entities, S>, M, I>;
 
 /** The store provided by fate to a client mutation resolver. */
 export type ClientMutationStore<Entities, S extends ClientSchema> = Omit<
@@ -336,9 +338,7 @@ type ClientMutationResolverContext<
   M extends FateMutations,
   I,
   S extends ClientSchema,
-> = Omit<ClientMutationContext<Entities, M, I, S>, 'store'> & {
-  store: ClientMutationStore<Entities, S>;
-};
+> = MutationContext<ClientMutationStore<Entities, S>, M, I>;
 
 export type ClientMutationDefinition = {
   entity: string;
