@@ -279,6 +279,25 @@ const getViewNamesKey = (names: ReadonlySet<string>) => {
   return key;
 };
 
+// Once one response supplies every selected field, later responses that do the
+// same reuse its coverage without visiting each path.
+const completeCoverage = new WeakMap<
+  ReadonlyArray<unknown>,
+  { coverage: CoverageSelection; keys: ReadonlyArray<string> }
+>();
+const noStoragePaths: ReadonlyArray<never> = [];
+function findCompleteCoverage(paths: ReadonlyArray<unknown>, result: AnyRecord) {
+  const complete = completeCoverage.get(paths);
+  if (complete) {
+    for (const key of complete.keys) {
+      if (!Object.hasOwn(result, key)) {
+        return;
+      }
+    }
+    return complete.coverage;
+  }
+}
+
 const splitPaths = new Map<string, ReadonlyArray<string>>();
 const splitPath = (path: string) => {
   let parts = splitPaths.get(path);
@@ -8520,7 +8539,11 @@ export class FateClient<
       }
       normalized.storagePaths.set(prefix, storagePaths);
     }
-    for (const { path, recordKey, storageKey, storagePath } of storagePaths) {
+    const reusable = select === expandedSelection && !rejectedPaths && !contended && !writtenPaths;
+    const complete = reusable ? findCompleteCoverage(storagePaths, result) : undefined;
+    for (const { path, recordKey, storageKey, storagePath } of complete
+      ? noStoragePaths
+      : storagePaths) {
       if (!select.has(path) || (rejectedPaths && coversPath(rejectedPaths, storagePath))) {
         continue;
       }
@@ -8592,14 +8615,24 @@ export class FateClient<
       }
     }
 
-    let coverage = normalized.coverage.get(prefix);
+    let coverage: CoverageSelection | undefined = complete ?? normalized.coverage.get(prefix);
     if (
       !coverage ||
-      coverage.paths.length !== selectedPaths.length ||
-      !selectedPaths.every((path, index) => path === coverage?.paths[index])
+      (!complete &&
+        (coverage.paths.length !== selectedPaths.length ||
+          !selectedPaths.every((path, index) => path === coverage?.paths[index])))
     ) {
       coverage = new CoverageSelection(selectedPaths);
       normalized.coverage.set(prefix, coverage);
+    }
+    if (reusable && !complete && selectedPaths.length === storagePaths.length) {
+      const keys = [...new Set(storagePaths.map(({ storageKey }) => storageKey))];
+      if (
+        keys.every((key) => Object.hasOwn(result, key)) &&
+        storagePaths.every((entry, index) => entry.storagePath === selectedPaths[index])
+      ) {
+        completeCoverage.set(storagePaths, { coverage, keys });
+      }
     }
     if (this.order.applying === generation) {
       this.store.merge(entityId, result, coverage, replacedPaths, !this.mutationWrite);
