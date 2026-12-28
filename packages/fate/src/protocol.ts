@@ -106,6 +106,8 @@ export type FateLiveConnectionSubscribeOperation = Readonly<{
   id: string;
   kind: 'subscribeConnection' | 'subscribeScopedConnection';
   lastEventId?: string;
+  /** A relay must explicitly allow the same owner after filter normalization. */
+  ownerScope?: string | false;
   procedure: string;
   resume?: true;
   select: Array<string>;

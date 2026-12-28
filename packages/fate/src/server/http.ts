@@ -329,6 +329,8 @@ type LiveConfig<Context> =
       maxQueueSize?: number | undefined;
       /** Active or pending subscriptions per native stream. Defaults to 250. */
       maxSubscriptions?: number | undefined;
+      /** Nested list procedures that accept invalidations across one owner's filters. */
+      ownerInvalidations?: ReadonlyArray<string> | undefined;
       /** Bind native streams to a session. Checked on connect and once per control POST. Return null to deny access. */
       session?: ((options: { ctx: Context }) => LiveSession | null) | undefined;
     };
@@ -337,6 +339,22 @@ type ContextOptions<AdapterContext> = {
   adapterContext?: AdapterContext;
   request: Request;
 };
+
+// On a graph relay both servers must approve the same owner, even if the
+// upstream filter schema changes the ID. Older relays grant no owner access.
+function listOwnerScope(operation: FateLiveConnectionSubscribeOperation, request: Request) {
+  const id = operation.args?.id;
+  if (typeof id !== 'string' && typeof id !== 'number') {
+    return;
+  }
+  const owner = String(id);
+  if (operation.ownerScope !== undefined) {
+    return operation.ownerScope === owner ? owner : undefined;
+  }
+  return operation.kind === 'subscribeConnection' && !request.headers.has('x-fate-hops')
+    ? owner
+    : undefined;
+}
 
 const abortSubscription = <Context>(
   connection: LiveConnection<Context>,
@@ -613,6 +631,7 @@ export type FateServerManifest = Readonly<{
   live: Record<string, true>;
   liveConnections?: true;
   mutations: Record<string, { selected?: true; type: string }>;
+  ownerInvalidations?: ReadonlyArray<string>;
   queries: Record<string, { type: string }>;
   types: Record<string, true>;
 }>;
@@ -846,6 +865,9 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
       if (
         typeof operation.type !== 'string' ||
         typeof operation.procedure !== 'string' ||
+        (operation.ownerScope !== undefined &&
+          operation.ownerScope !== false &&
+          typeof operation.ownerScope !== 'string') ||
         ('args' in operation && operation.args !== undefined && !isRecord(operation.args)) ||
         !validSelectionArgs(operation.selectionArgs) ||
         (operation.resume !== undefined && operation.resume !== true) ||
@@ -1008,6 +1030,7 @@ export function createFateServer<
     maxConnections = Number.MAX_SAFE_INTEGER,
     maxQueueSize,
     maxSubscriptions = 250,
+    ownerInvalidations,
     session,
   } = liveConfig || {};
   for (const [name, limit] of Object.entries({
@@ -1073,7 +1096,9 @@ export function createFateServer<
   let ownerLists: Set<string> | undefined;
   const liveListTypes = liveBus && new Map<string, string>();
   let validateFields = false;
-  const nested = authorize || (imported && liveBus) ? new Map<string, string>() : undefined;
+  const owners = ownerInvalidations?.length ? new Set(ownerInvalidations) : undefined;
+  const nested =
+    authorize || owners || (imported && liveBus) ? new Map<string, string>() : undefined;
   const graphList = (procedure: string) => {
     const type = nested?.get(procedure);
     return type ? imported?.byType.get(type) : undefined;
@@ -1547,7 +1572,18 @@ export function createFateServer<
     }
   };
 
+  owners?.forEach((procedure) => {
+    if (!nested?.has(procedure) || rootLists.has(procedure)) {
+      throw new Error(`fate: ownerInvalidations requires a nested list, got '${procedure}'.`);
+    }
+    const graph = graphList(procedure);
+    if (graph ? !graphLive(graph) : !liveBus?.invalidateOwner) {
+      throw new Error(`fate: No live owner invalidation support for '${procedure}'.`);
+    }
+  });
+
   const manifest: FateServerManifest = {
+    ...(owners && { ownerInvalidations: [...owners] }),
     lists: Object.fromEntries(
       [
         ...[...rootLists.entries()].map(
@@ -2057,10 +2093,16 @@ export function createFateServer<
     operation: FateLiveConnectionSubscribeOperation,
     subscription: LiveServerSubscription,
     scopedOnly: boolean,
+    ownerId: string | undefined,
     waitUntil?: WaitUntil,
   ) => {
     subscription.topic = liveConnectionTopic(operation.procedure, operation.args);
     const bus = liveBus!;
+    const target = {
+      args: operation.args,
+      procedure: operation.procedure,
+      ...(ownerId && { ownerId }),
+    };
     const listen = scopedOnly ? bus.listenScopedConnection : bus.listenConnection;
     if (scopedOnly && !listen) {
       throw new FateRequestError('FORBIDDEN', 'Live subscription refused.');
@@ -2068,7 +2110,7 @@ export function createFateServer<
     if (listen) {
       subscription.unsubscribe = listen.call(
         bus,
-        { args: operation.args, procedure: operation.procedure },
+        target,
         (event) => {
           enqueueLiveItem(connection, {
             event,
@@ -2087,13 +2129,10 @@ export function createFateServer<
 
     const task = (async () => {
       try {
-        const iterable = liveBus!.subscribeConnection(
-          { args: operation.args, procedure: operation.procedure },
-          {
-            lastEventId: operation.lastEventId,
-            signal: subscription.controller.signal,
-          },
-        );
+        const iterable = liveBus!.subscribeConnection(target, {
+          lastEventId: operation.lastEventId,
+          signal: subscription.controller.signal,
+        });
 
         for await (const [event] of iterable) {
           enqueueLiveItem(connection, { event, kind: 'connection', operation, subscription });
@@ -2193,6 +2232,7 @@ export function createFateServer<
             const selectionArgs = await prepareSelectionArgs(operation, rootFor(operation), true);
             operation = { ...operation, selectionArgs };
           }
+          let ownerId: string | undefined;
           let scopedOnly = operation.kind === 'subscribeScopedConnection';
           if (operation.kind === 'subscribe') {
             if (
@@ -2219,6 +2259,17 @@ export function createFateServer<
               scopedOnly ||=
                 !!check && !signal.aborted && !(await check({ kind: 'global', procedure }));
             }
+            if (owners?.has(procedure) && !signal.aborted) {
+              const id = listOwnerScope(operation, request);
+              if (
+                id &&
+                (!check ||
+                  Object.keys(operation.args!).length === 1 ||
+                  (await check({ args: { id }, kind: 'connection', procedure })))
+              ) {
+                ownerId = id;
+              }
+            }
           }
           // Context, filters and topic checks may finish after the stream ends.
           if (!signal.aborted && isActive(connection)) {
@@ -2232,6 +2283,7 @@ export function createFateServer<
                 maxPageSize,
                 !!fieldErrors,
                 scopedOnly,
+                ownerId,
                 () => cleanupLiveConnection(connection.id),
               );
             } else if (operation.kind === 'subscribe') {
@@ -2242,6 +2294,7 @@ export function createFateServer<
                 operation,
                 subscription,
                 scopedOnly,
+                ownerId,
                 waitUntil,
               );
             }
@@ -2278,14 +2331,14 @@ export function createFateServer<
       if (!policy || !controls) {
         return false;
       }
-      const target = parseLiveTopic(topic);
+      const target = parseLiveTopic(topic, owners);
       if (
         !target ||
         (target.kind === 'entity' ? imported?.byType.has(target.type) : graphList(target.procedure))
       ) {
         return false;
       }
-      if (target.kind === 'connection') {
+      if (target.kind === 'connection' && !topic.startsWith('owner:')) {
         const schema = lists?.[target.procedure]?.args;
         if (schema !== undefined) {
           try {
@@ -2339,6 +2392,7 @@ export function createFateServer<
             hops,
             nested,
             owner,
+            owners,
             session,
             sources: imported.byType,
           });

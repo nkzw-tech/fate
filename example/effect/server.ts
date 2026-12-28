@@ -1,7 +1,7 @@
 import {
   createFateServer,
   createFateFetchHandler,
-  createLiveEventBus,
+  type LiveEventBus,
   dataView,
   FateRequestError,
   list,
@@ -38,7 +38,7 @@ registry.set(source, {
   },
 });
 
-export function createShopServer(live: ReturnType<typeof createLiveEventBus>, input: ReadSchema) {
+export function createShopServer(live: LiveEventBus, input: ReadSchema) {
   return createFateServer({
     context({ adapterContext }: { adapterContext?: Shop }) {
       if (!adapterContext) {
@@ -64,7 +64,7 @@ export function createShopServer(live: ReturnType<typeof createLiveEventBus>, in
 }
 
 // This handler and its imports also work without Effect.
-export function nativeShop(inventory: Inventory, live: ReturnType<typeof createLiveEventBus>) {
+export function nativeShop(inventory: Inventory, live: LiveEventBus) {
   const server = createShopServer(live, {
     parse(value) {
       if (

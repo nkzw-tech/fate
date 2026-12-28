@@ -17,6 +17,9 @@ export const normalizeConnectionArgs = (args?: Record<string, unknown>) => {
 export const liveEntityTopic = (type: string, id: string | number): string =>
   `entity:${encodeTopicPart(type)}:${encodeTopicPart(id)}`;
 
+export const liveOwnerTopic = (procedure: string, id: string | number): string =>
+  `owner:${encodeTopicPart(procedure)}:${encodeTopicPart(id)}`;
+
 const connectionTopic = (procedure: string, filters?: Record<string, unknown>): string =>
   `connection:${encodeTopicPart(procedure)}:${encodeTopicPart(hashArgs(filters ?? {}))}`;
 
@@ -26,12 +29,17 @@ export const liveConnectionTopic = (procedure: string, args?: Record<string, unk
 export const liveGlobalConnectionTopic = (procedure: string): string =>
   `connection:${encodeTopicPart(procedure)}:*`;
 
-export const liveConnectionTopics = (procedure: string, args?: Record<string, unknown>) => {
+export const liveConnectionTopics = (
+  procedure: string,
+  args?: Record<string, unknown>,
+  ownerId?: string | number,
+) => {
   // An owner ID also restricts membership. Pagination only changes the window.
   const filters = normalizeConnectionArgs(args);
   return {
     exact: connectionTopic(procedure, filters),
     filtered: !!filters,
     global: liveGlobalConnectionTopic(procedure),
+    owner: ownerId === undefined ? undefined : liveOwnerTopic(procedure, ownerId),
   };
 };

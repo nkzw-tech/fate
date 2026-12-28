@@ -1,4 +1,4 @@
-import { liveRegistered, liveScoped } from '../httpTransport.ts';
+import { liveRegistered, liveScope } from '../httpTransport.ts';
 import { createLiveSelection } from '../liveSelection.ts';
 import { liveConnectionTopic } from '../liveTopics.ts';
 import {
@@ -24,6 +24,7 @@ export async function subscribeGraph(
   maxPageSize: number | undefined,
   fieldErrors: boolean,
   scopedOnly: boolean,
+  ownerId: string | undefined,
   reconnect: () => void,
 ) {
   const { id, select, type } = operation;
@@ -48,7 +49,7 @@ export async function subscribeGraph(
       admitted = true;
       resolve();
     },
-    [liveScoped]: scopedOnly,
+    [liveScope]: { ownerScope: ownerId ?? false, scopedOnly },
     onClose() {
       if (admitted) {
         reconnect();
@@ -179,6 +180,7 @@ export async function forwardGraphStream(
     hops,
     nested,
     owner,
+    owners,
     session,
     sources,
   }: {
@@ -188,6 +190,7 @@ export async function forwardGraphStream(
     hops: number;
     nested: Map<string, string>;
     owner: Binding;
+    owners: ReadonlySet<string> | undefined;
     session: { expiresAt: number; signal?: AbortSignal | undefined } | undefined;
     sources: Map<string, BoundSource>;
   },
@@ -206,7 +209,7 @@ export async function forwardGraphStream(
       : request.signal;
   const response = await owner.live(request, {
     async authorize(topic) {
-      const target = parseLiveTopic(topic);
+      const target = parseLiveTopic(topic, owners);
       if (target) {
         const type = target.kind === 'entity' ? target.type : nested.get(target.procedure);
         const source = type && sources.get(type);

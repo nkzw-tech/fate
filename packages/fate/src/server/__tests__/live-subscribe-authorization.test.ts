@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vite-plus/test';
-import { liveConnectionTopic, liveEntityTopic } from '../../liveTopics.ts';
+import { liveConnectionTopic, liveEntityTopic, liveOwnerTopic } from '../../liveTopics.ts';
 import { FateRequestError } from '../../protocol.ts';
 import type { LiveTopic } from '../../server.ts';
 import type { AnyRecord } from '../../types.ts';
@@ -50,6 +50,7 @@ const createServer = (
   ) => boolean | Promise<boolean> = (_topic, _viewer, canRead) => canRead(),
   maxQueueSize?: number,
   view: DataView<User> = userView,
+  ownerInvalidations?: ReadonlyArray<string>,
 ) => {
   const bus = createLiveEventBus();
   // Each user can read only their own User row and their own threads.
@@ -65,6 +66,7 @@ const createServer = (
       authorize: ({ canRead, ctx, topic }) => authorize(topic, ctx, canRead),
       bus,
       maxQueueSize,
+      ownerInvalidations,
     },
     roots: { users: list(view) },
     sources: {
@@ -506,4 +508,78 @@ test('owner queries authorize the parent and invalidate membership without expos
   } finally {
     await connection.close();
   }
+});
+
+const procedure = 'User.threads';
+const follow = (id: string, owner: string, filter?: string) => ({
+  args: { id: owner, ...(filter && { filter }), first: 10 },
+  id,
+  kind: 'subscribeConnection',
+  procedure,
+  select: ['id'],
+  type: 'Thread',
+});
+
+test('an owner invalidation reaches only that owner’s lists, independently of broadcasts', async () => {
+  const authorize = vi.fn((topic: LiveTopic) => topic.kind !== 'global');
+  const { bus, server } = createServer(authorize, undefined, userView, [procedure]);
+  const { close, next, send } = await openAs(server, 'alice');
+  try {
+    const results = await send(
+      follow('open', 'alice', 'open'),
+      follow('other', 'bob', 'open'),
+      follow('all', 'alice'),
+    );
+    expect(results.every((result) => result.ok)).toBe(true);
+    authorize.mockClear();
+    bus.connection(procedure, { id: 'alice' }).invalidate();
+    expect(await next()).toContain('"id":"all"');
+    bus.invalidateOwner(procedure, 'alice');
+    const events = [await next(), await next()];
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('"id":"all"'),
+        expect.stringContaining('"id":"open"'),
+      ]),
+    );
+    expect(events.every((event) => event?.includes('"type":"invalidate"'))).toBe(true);
+    bus.invalidateOwner(procedure, 'bob');
+    expect(await next()).toContain('"id":"other"');
+    expect(authorize).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+test('denying the owner topic keeps the filtered subscription active', async () => {
+  const { bus, server } = createServer(
+    (topic) => topic.kind === 'connection' && !!topic.args.filter,
+    undefined,
+    userView,
+    [procedure],
+  );
+  const { close, next, send } = await openAs(server, 'alice');
+  try {
+    expect(await send(follow('open', 'alice', 'open'))).toMatchObject([{ ok: true }]);
+    bus.invalidateOwner(procedure, 'alice', { eventId: 'forbidden' });
+    bus.connection(procedure, { filter: 'open', id: 'alice' }).invalidate({ eventId: 'allowed' });
+    expect(await next()).toContain('id: allowed');
+  } finally {
+    await close();
+  }
+});
+
+test('owner topics are opt-in, canonical, and use the owner visibility policy', async () => {
+  const request = requestAs('alice');
+  const topic = liveOwnerTopic(procedure, 'alice');
+  expect(await createServer().server.authorizeTopic({ request, topic })).toBe(false);
+  const { server } = createServer(undefined, undefined, userView, [procedure]);
+  expect(await server.authorizeTopic({ request, topic })).toBe(true);
+  expect(await server.authorizeTopic({ request, topic: liveOwnerTopic(procedure, 'bob') })).toBe(
+    false,
+  );
+  expect(await server.authorizeTopic({ request, topic: topic.replace('alice', '%61lice') })).toBe(
+    false,
+  );
+  expect(() => createServer(undefined, undefined, userView, ['users'])).toThrow('users');
 });

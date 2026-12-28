@@ -87,7 +87,12 @@ export {
 export { withConnection, connectionArgs, selectionArgs } from './server/connection.ts';
 export { partialRow } from './server/partial-row.ts';
 export { createLiveEventBus } from './server/live.ts';
-export { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from './liveTopics.ts';
+export {
+  liveConnectionTopic,
+  liveEntityTopic,
+  liveGlobalConnectionTopic,
+  liveOwnerTopic,
+} from './liveTopics.ts';
 export {
   FateFieldError,
   partial,

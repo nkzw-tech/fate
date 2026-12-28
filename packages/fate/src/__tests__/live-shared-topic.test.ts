@@ -13,35 +13,40 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 // A client on the HTTP transport with a fake live connector. Topics listed in
 // `refuse` reject their subscribe call, the way a server refuses a topic that
 // is already at its subscriber cap.
-const createLiveClient = (refuse: ReadonlyArray<string> = []) => {
+const createLiveClient = (
+  refuse: ReadonlyArray<string> = [],
+  ownerInvalidations?: Array<string>,
+) => {
   const listeners = new Map<string, Array<(event: any) => void>>();
   const subscribed: Array<string> = [];
   const unsubscribed: Array<string> = [];
   const onLiveError = vi.fn();
+  const transport = createHTTPTransport({
+    fetch: vi.fn(
+      async () =>
+        new Response(JSON.stringify({ results: [], version: 4 }), {
+          headers: { 'content-type': 'application/json' },
+        }),
+    ),
+    live: () => ({
+      async subscribe({ onEvent, topic }) {
+        subscribed.push(topic);
+        if (refuse.includes(topic)) {
+          throw new Error(`Topic '${topic}' has reached its subscriber limit.`);
+        }
+        listeners.set(topic, [...(listeners.get(topic) ?? []), onEvent!]);
+        return () => {
+          unsubscribed.push(topic);
+        };
+      },
+    }),
+    ownerInvalidations,
+    url: 'http://local/fate',
+  });
   const client = createClient({
     onLiveError,
     roots: {},
-    transport: createHTTPTransport({
-      fetch: vi.fn(
-        async () =>
-          new Response(JSON.stringify({ results: [], version: 4 }), {
-            headers: { 'content-type': 'application/json' },
-          }),
-      ),
-      live: () => ({
-        async subscribe({ onEvent, topic }) {
-          subscribed.push(topic);
-          if (refuse.includes(topic)) {
-            throw new Error(`Topic '${topic}' has reached its subscriber limit.`);
-          }
-          listeners.set(topic, [...(listeners.get(topic) ?? []), onEvent!]);
-          return () => {
-            unsubscribed.push(topic);
-          };
-        },
-      }),
-      url: 'http://local/fate',
-    }),
+    transport,
     types: [{ type: 'Post' }],
   });
   const emit = (topic: string, type: string, data: Record<string, unknown>) => {
@@ -49,7 +54,7 @@ const createLiveClient = (refuse: ReadonlyArray<string> = []) => {
       listener({ data, subscriptionId: '1', topic, type });
     }
   };
-  return { client, emit, listeners, onLiveError, subscribed, unsubscribed };
+  return { client, emit, listeners, onLiveError, subscribed, transport, unsubscribed };
 };
 
 const PostView = view<Post>()({ content: true, id: true });
@@ -112,3 +117,34 @@ test('stops listening to the shared topic when the list’s own topic is refused
   await waitFor(() => expect(unsubscribed).toEqual([sharedTopic]));
   dispose();
 });
+
+test.each([false, true])(
+  'Void owner invalidation keeps the exact subscription active (refused: %s)',
+  async (refused) => {
+    const owner = 'owner:User.posts:1';
+    const { emit, subscribed, transport, unsubscribed } = createLiveClient(refused ? [owner] : [], [
+      'User.posts',
+    ]);
+    const args = { id: 1, kind: 'open' };
+    const onEvent = vi.fn();
+    const stop = transport.subscribeConnection!('User.posts', 'Post', args, ['id'], undefined, {
+      onError: vi.fn(),
+      onEvent,
+    });
+    const stopOther = transport.subscribeConnection!('posts', 'Post', args, ['id'], undefined, {
+      onEvent,
+    });
+    await flush();
+    expect(subscribed.filter((topic) => topic.startsWith('owner:'))).toEqual([owner]);
+    emit(owner, 'invalidate', {});
+    emit(liveConnectionTopic('User.posts', args), 'invalidate', {});
+    await waitFor(() => expect(onEvent).toHaveBeenCalledTimes(refused ? 1 : 2));
+    expect(onEvent).toHaveBeenCalledWith({ type: 'invalidate' });
+    stop();
+    stopOther();
+    await flush();
+    expect(unsubscribed.sort()).toEqual(
+      subscribed.filter((topic) => !refused || topic !== owner).sort(),
+    );
+  },
+);

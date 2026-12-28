@@ -95,10 +95,13 @@ type PendingOperation = {
 };
 
 // A relay acknowledges a downstream registration only after the owner admits it.
-export const liveScoped = Symbol('fate.liveScoped');
+export const liveScope = Symbol('fate.liveScope');
 export const liveRegistered = Symbol('fate.liveRegistered');
 type LiveSubscription = {
-  handlers: { [liveRegistered]?: () => void } & (
+  handlers: {
+    [liveRegistered]?: () => void;
+    [liveScope]?: { ownerScope: string | false; scopedOnly: boolean };
+  } & (
     | Parameters<NonNullable<Transport['subscribeById']>>[4]
     | Parameters<NonNullable<Transport['subscribeConnection']>>[5]
   );
@@ -333,6 +336,7 @@ export function createHTTPTransport<
   liveRetryMs = 1000,
   liveUrl,
   mixedLists,
+  ownerInvalidations,
   releaseHiddenAfter,
   streaming = false,
   url,
@@ -348,6 +352,8 @@ export function createHTTPTransport<
   liveRetryMs?: number | undefined;
   liveUrl?: string | URL | undefined;
   mixedLists?: ReadonlyArray<string> | undefined;
+  /** Nested lists using owner topics on a Void connector. Native SSE is configured on the server. */
+  ownerInvalidations?: ReadonlyArray<string> | undefined;
   /** Forwarded to a custom live connector that manages hidden tabs. */
   releaseHiddenAfter?: number | false | undefined;
   /** Request complete results as each read in a batch finishes. */
@@ -650,6 +656,7 @@ export function createHTTPTransport<
       onEvent: (event: VoidLiveClientEvent<Data>) => void,
       topic: string,
       globalTopic?: string,
+      ownerTopic?: string,
     ) => {
       const { client, controller } = getLiveClient();
       const pending = new AbortController();
@@ -715,6 +722,9 @@ export function createHTTPTransport<
       void subscribe(liveId, topic);
       if (globalTopic && active()) {
         void subscribe(`${liveId}:global`, globalTopic);
+      }
+      if (ownerTopic && active()) {
+        void subscribe(`${liveId}:owner`, ownerTopic);
       }
       return dispose;
     };
@@ -1321,14 +1331,13 @@ export function createHTTPTransport<
       const isActive = () => liveSubscriptions.has(liveId);
       liveSubscriptions.set(liveId, subscription);
       if (!liveConnector) {
+        const scope = subscription.handlers[liveScope];
         getNativeLiveClient().add({
           args,
+          ...(scope && { ownerScope: scope.ownerScope }),
           id: liveId,
           ...(handlers.fieldErrors && { fieldErrors: true }),
-          kind:
-            liveScoped in handlers && handlers[liveScoped]
-              ? 'subscribeScopedConnection'
-              : 'subscribeConnection',
+          kind: scope?.scopedOnly ? 'subscribeScopedConnection' : 'subscribeConnection',
           procedure,
           select: subscription.select,
           selectionArgs,
@@ -1338,13 +1347,22 @@ export function createHTTPTransport<
         return () => nativeLiveClient?.remove(liveId);
       }
 
-      const topics = liveConnectionTopics(procedure, args);
+      const ownerId =
+        ownerInvalidations?.includes(procedure) &&
+        (typeof args?.id === 'string' || typeof args?.id === 'number')
+          ? args.id
+          : undefined;
+      const topics = liveConnectionTopics(procedure, args, ownerId);
       const deliverEvent = (event: VoidLiveClientEvent, signal: AbortSignal) => {
         if (!isActive()) {
           return;
         }
         const data = isRecord(event.data) ? event.data : {};
-        if (event.type === 'invalidate' || mixedLists?.includes(procedure)) {
+        if (
+          event.type === 'invalidate' ||
+          mixedLists?.includes(procedure) ||
+          (topics.owner && event.topic === topics.owner)
+        ) {
           handlers.onEvent({ type: 'invalidate' });
           return;
         }
@@ -1439,6 +1457,7 @@ export function createHTTPTransport<
         handleEvent,
         topics.exact,
         topics.global,
+        topics.owner,
       );
     };
   }

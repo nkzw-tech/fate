@@ -323,3 +323,22 @@ test('the Void RPC route checks the whole selection batch before resolving it', 
   expect((await query(['id'])).status).toBe(200);
   expect(resolve).toHaveBeenCalledOnce();
 });
+
+test('owner invalidations send no node or filter data from routes and jobs', async () => {
+  const stream = createTestStream();
+  const { live, withContext } = createVoidFateLive();
+  await withContext({ env: {}, stream }, async () => {
+    live.invalidateOwner('Post.comments', '1:2', { eventId: 'one' });
+  });
+  const publisher = createVoidFatePublisher(stream);
+  const delivery = publisher.invalidateOwner('Post.comments', '1:2', { eventId: 'two' });
+  expectTypeOf(delivery).toEqualTypeOf<Promise<void>>();
+  await delivery;
+  expect(stream.publish.mock.calls).toEqual(
+    ['one', 'two'].map((eventId) => [
+      'owner:Post.comments:1%3A2',
+      {},
+      { eventId, type: 'invalidate' },
+    ]),
+  );
+});

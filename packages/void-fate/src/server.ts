@@ -9,6 +9,7 @@ import {
   liveConnectionTopic,
   liveEntityTopic,
   liveGlobalConnectionTopic,
+  liveOwnerTopic,
 } from '@nkzw/fate/server';
 import { defineHandler, type CloudContext } from 'void';
 import type { LiveSubscribeHookContext } from 'void/live';
@@ -174,10 +175,17 @@ function createPublisher<T>(
       return publishEntity(type, id, { ...options, type: 'delete' });
     },
     emit: publishEntity,
+    invalidateOwner(procedure, id, options?: { eventId?: string }) {
+      return publish(
+        liveOwnerTopic(procedure, id),
+        {},
+        { eventId: options?.eventId, type: 'invalidate' },
+      );
+    },
     update(type, id, options?: UpdateOptions) {
       return publishEntity(type, id, { ...options, type: 'update' });
     },
-  } satisfies Pick<LiveEventBus, 'connection' | 'delete' | 'emit' | 'update'>;
+  } satisfies Pick<LiveEventBus, 'connection' | 'delete' | 'emit' | 'invalidateOwner' | 'update'>;
 }
 
 /** Await live updates from webhooks, jobs and other code outside the fate route. */
@@ -185,7 +193,9 @@ export function createVoidFatePublisher(stream: VoidPublisher) {
   return createPublisher(async (topic, data, options) => stream.publish(topic, data, options));
 }
 
-export function createVoidFateLive(_options: VoidFateLiveOptions = {}): VoidFateLive {
+export function createVoidFateLive(
+  _options: VoidFateLiveOptions = {},
+): VoidFateLive & { readonly live: Required<Pick<LiveEventBus, 'invalidateOwner'>> } {
   const contextStore = new AsyncLocalStorage<FateLiveContext>();
   let reportedMissingContext = false;
   const publisher = createPublisher((topic, data, options) => {

@@ -1,4 +1,9 @@
-import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
+import {
+  liveConnectionTopic,
+  liveEntityTopic,
+  liveGlobalConnectionTopic,
+  liveOwnerTopic,
+} from '../liveTopics.ts';
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 
@@ -99,7 +104,7 @@ function readArgs(input: string) {
 
 // Void caps topics at 512 characters. Re-encode to reject aliases, extra
 // arguments (including pagination), and malformed or trailing input.
-export function parseLiveTopic(topic: string): LiveTopic | undefined {
+export function parseLiveTopic(topic: string, owners?: ReadonlySet<string>): LiveTopic | undefined {
   if (topic.length > 512) {
     return;
   }
@@ -113,6 +118,11 @@ export function parseLiveTopic(topic: string): LiveTopic | undefined {
       const id = decodeURIComponent(value);
       if (topic === liveEntityTopic(procedure, id)) {
         return { id, kind, type: procedure };
+      }
+    } else if (kind === 'owner' && owners?.has(procedure)) {
+      const id = decodeURIComponent(value);
+      if (topic === liveOwnerTopic(procedure, id)) {
+        return { args: { id }, kind: 'connection', procedure };
       }
     } else if (kind === 'connection') {
       if (topic === liveGlobalConnectionTopic(procedure)) {

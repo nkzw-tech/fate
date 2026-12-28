@@ -10,6 +10,7 @@ import {
   list,
   createLiveEventBus,
   liveConnectionTopic,
+  liveOwnerTopic,
   defineGraph,
   resolver,
   FateFieldError,
@@ -23,7 +24,7 @@ const directory = defineGraph<{ Person: Person; Ticket: Ticket }>('directory', 1
   Person: { fields: { id: true, label: true, tickets: { listOf: 'Ticket' } }, live: true },
   Ticket: { fields: { id: true, title: true }, live: true },
 });
-function setup(live = true) {
+function setup(live = true, ownerInvalidations?: ReadonlyArray<string>) {
   const bus = createLiveEventBus();
   const ticket = dataView<{ id: string; title: string }>('Ticket')({ id: true, title: true });
   const person = dataView<{ id: string; tickets: Array<{ id: string; title: string }> }>('Person')({
@@ -50,8 +51,11 @@ function setup(live = true) {
       context: ({ request }) => request.headers.get('viewer')!,
       fieldErrors: true,
       live: {
-        authorize: ({ ctx }) => authorizeOwner(ctx),
+        authorize: ({ ctx, topic }) =>
+          authorizeOwner(ctx) &&
+          (ctx !== 'deny-owner' || topic.kind !== 'connection' || !!topic.args.filter),
         bus,
+        ownerInvalidations,
       },
       roots: { people: list(person) },
       sources: {
@@ -102,8 +106,11 @@ function setup(live = true) {
     ],
     live: {
       authorize: ({ ctx, topic }) =>
-        ctx !== 'blocked' && (ctx !== 'scoped' || topic.kind !== 'global'),
+        ctx !== 'blocked' &&
+        (ctx !== 'scoped' || topic.kind !== 'global') &&
+        (ctx !== 'deny-host' || topic.kind !== 'connection' || !!topic.args.filter),
       bus: createLiveEventBus(),
+      ownerInvalidations,
     },
     roots: {},
     sources: {
@@ -284,6 +291,33 @@ test('relays field errors with the original entity path', async () => {
   );
 });
 
+test('owner invalidation requires a live graph binding', () => {
+  expect(() => setup(false, ['Person.tickets'])).toThrow('Person.tickets');
+});
+
+test.each(['scoped', 'deny-host', 'deny-owner'])(
+  'both graphs must allow owner invalidations (%s)',
+  async (viewer) => {
+    const { bus, connect, controls } = setup(true, ['Person.tickets']);
+    const onEvent = vi.fn();
+    const args = { filter: 'open', id: '1' };
+    onTestFinished(
+      connect(viewer).subscribeConnection!('Person.tickets', 'Ticket', args, ['id'], undefined, {
+        onEvent,
+      }),
+    );
+    await waitFor(() => expect(controls).toHaveBeenCalled());
+    bus.invalidateOwner('Person.tickets', '1');
+    bus.connection('Person.tickets', args).deleteEdge('Ticket', 'end');
+    await waitFor(() =>
+      expect(onEvent).toHaveBeenCalledWith({ id: 'end', nodeType: 'Ticket', type: 'deleteEdge' }),
+    );
+    expect(onEvent.mock.calls.map(([event]) => event.type)).toEqual(
+      viewer === 'scoped' ? ['invalidate', 'deleteEdge'] : ['deleteEdge'],
+    );
+  },
+);
+
 test('preserves a host restriction to the exact owner list across the relay', async () => {
   const { bus, connect, controls } = setup();
   const onEvent = vi.fn();
@@ -462,6 +496,7 @@ test('Void owners use a separate stream and admit only authorized published topi
         return topic.kind === 'entity' ? topic.id === '1' : topic.kind === 'connection';
       },
       bus: createLiveEventBus(),
+      ownerInvalidations: ['Person.tickets'],
       session: () => ({
         expiresAt: Date.now() + 30 * 86_400_000,
         key: 'ada',
@@ -488,13 +523,15 @@ test('Void owners use a separate stream and admit only authorized published topi
           liveConnectionTopic('Person.tickets', { id: '1' }),
           'connection:Person.tickets:*',
           'connection:Person.other:*',
+          liveOwnerTopic('Person.tickets', '1'),
+          liveOwnerTopic('Person.other', '1'),
         ],
       }),
       headers: { 'content-type': 'application/json' },
       method: 'POST',
     }),
   );
-  expect(await post.json()).toEqual([200, 503, 403, 403, 200, 403, 403]);
+  expect(await post.json()).toEqual([200, 503, 403, 403, 200, 403, 403, 200, 403]);
   expect(await host.authorizeTopic({ request: new Request(url), topic: 'entity:Person:1' })).toBe(
     false,
   );
@@ -519,6 +556,7 @@ test('Void owners use a separate stream and admit only authorized published topi
       transport,
     });
     expect(code).toContain('connectLiveStream');
+    expect(code).toContain('ownerInvalidations: ["Person.tickets"]');
     expect(code).toContain('["Person","directory"]');
     expect(code).toContain('["Person.tickets","directory"]');
     expect(

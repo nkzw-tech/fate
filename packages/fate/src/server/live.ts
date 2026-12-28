@@ -5,6 +5,7 @@ import {
   liveConnectionTopics,
   liveEntityTopic,
   liveGlobalConnectionTopic,
+  liveOwnerTopic,
 } from '../liveTopics.ts';
 
 export type LiveEventType = 'delete' | 'update';
@@ -42,6 +43,8 @@ export type LiveConnectionSourceEvent = Readonly<{
 
 type LiveConnectionTarget = Readonly<{
   args?: Record<string, unknown>;
+  /** Listen for invalidations across filters only when authorized for this owner. */
+  ownerId?: string;
   procedure: string;
 }>;
 
@@ -98,6 +101,12 @@ export type LiveEventBus = Readonly<{
       type?: LiveEventType;
     },
   ) => void;
+  /** Publish an invalidation for all live variants of a nested list. */
+  invalidateOwner?: (
+    procedure: string,
+    id: string | number,
+    options?: { eventId?: string },
+  ) => void;
   listen?: (
     type: string,
     id: string | number,
@@ -109,7 +118,7 @@ export type LiveEventBus = Readonly<{
     handler: (event: LiveConnectionSourceEvent) => void,
     options?: { lastEventId?: string; signal?: AbortSignal },
   ) => () => void;
-  /** Register only this exact list. Required when a live policy refuses global events. */
+  /** Listen to the exact list and any authorized ownerId, without global broadcasts. */
   listenScopedConnection?: LiveEventBus['listenConnection'];
   /** Request a fresh snapshot after a native SSE reconnect when the bus cannot replay. */
   recoverOnReconnect?: boolean;
@@ -197,7 +206,8 @@ const mergeEvents = <T>(
  * clients. It does not persist events or replay events after reconnects; provide
  * a durable custom bus for lossless `lastEventId` resume behavior.
  */
-export function createLiveEventBus(): LiveEventBus {
+export function createLiveEventBus(): LiveEventBus &
+  Required<Pick<LiveEventBus, 'invalidateOwner'>> {
   const emitter = new EventEmitter();
   emitter.setMaxListeners(0);
 
@@ -224,12 +234,28 @@ export function createLiveEventBus(): LiveEventBus {
 
     return cleanup;
   };
+  const listenScoped = (
+    topic: string,
+    ownerTopic: string | undefined,
+    handler: (event: LiveConnectionSourceEvent) => void,
+    signal?: AbortSignal,
+  ) => {
+    const exact = listen(topic, handler, signal);
+    if (!ownerTopic) {
+      return exact;
+    }
+    const owner = listen(ownerTopic, handler, signal);
+    return () => {
+      exact();
+      owner();
+    };
+  };
   const listenConnection = (
     topics: ReturnType<typeof liveConnectionTopics>,
     handler: (event: LiveConnectionSourceEvent) => void,
     signal?: AbortSignal,
   ) => {
-    const exact = listen(topics.exact, handler, signal);
+    const exact = listenScoped(topics.exact, topics.owner, handler, signal);
     const global = listen<LiveConnectionSourceEvent>(
       topics.global,
       (event) => {
@@ -304,14 +330,29 @@ export function createLiveEventBus(): LiveEventBus {
       emit(type, id, { ...options, type: 'delete' });
     },
     emit,
+    invalidateOwner(procedure, id, options) {
+      emitter.emit(liveOwnerTopic(procedure, id), {
+        eventId: options?.eventId,
+        type: 'invalidate',
+      });
+    },
     listen(type, id, handler, options) {
       return listen(liveEntityTopic(type, id), handler, options?.signal);
     },
-    listenConnection({ args, procedure }, handler, options) {
-      return listenConnection(liveConnectionTopics(procedure, args), handler, options?.signal);
+    listenConnection({ args, ownerId, procedure }, handler, options) {
+      return listenConnection(
+        liveConnectionTopics(procedure, args, ownerId),
+        handler,
+        options?.signal,
+      );
     },
-    listenScopedConnection(target, handler, options) {
-      return listen(liveConnectionTopic(target.procedure, target.args), handler, options?.signal);
+    listenScopedConnection({ args, ownerId, procedure }, handler, options) {
+      return listenScoped(
+        liveConnectionTopic(procedure, args),
+        ownerId === undefined ? undefined : liveOwnerTopic(procedure, ownerId),
+        handler,
+        options?.signal,
+      );
     },
     recoverOnReconnect: true,
     subscribe(type, id, options) {
@@ -319,8 +360,8 @@ export function createLiveEventBus(): LiveEventBus {
         signal: options?.signal,
       }) as AsyncIterable<readonly [LiveSourceEvent]>;
     },
-    subscribeConnection({ args, procedure }, options) {
-      const topics = liveConnectionTopics(procedure, args);
+    subscribeConnection({ args, ownerId, procedure }, options) {
+      const topics = liveConnectionTopics(procedure, args, ownerId);
       return mergeEvents<LiveConnectionSourceEvent>(
         (handler) => listenConnection(topics, handler),
         options?.signal,

@@ -1062,8 +1062,12 @@ const createNativeClientSource = ({
     live?: Record<string, true>;
     liveConnections?: true;
     mutations?: Record<string, { selected?: true; type: string }>;
+    ownerInvalidations?: ReadonlyArray<string>;
     types?: Record<string, true>;
   };
+  const owners = manifest.ownerInvalidations?.length
+    ? `ownerInvalidations: ${JSON.stringify(manifest.ownerInvalidations)},\n`
+    : '';
   const hasLive = manifest.liveConnections === true || Object.keys(manifest.live ?? {}).length > 0;
   const mixedLists = indentBlock(formatMixedLists({ roots, types }), 2);
 
@@ -1241,7 +1245,7 @@ ${sharedClientOptions(clientModule)}
 ${graphEndpoint}
         transport = createHTTPTransport<FateAPI>({
           fetch: ${voidTransport ? 'createVoidFetch(options)' : 'options.fetch'},
-          headers: options.headers,
+${voidOwner ? indentBlock(owners, 10) : ''}          headers: options.headers,
           ${
             voidOwner
               ? `live: graph ? ${graphConnector} : true,
@@ -1284,7 +1288,7 @@ ${graphLive}
     roots,
     transport: ${graphLive ? 'relay(' : ''}createHTTPTransport<FateAPI>({
       durableMutations: options.durableMutations,
-${mixedLists}      eventSource: options.eventSource,
+${mixedLists}${indentBlock(owners, 6)}      eventSource: options.eventSource,
       fetch: createVoidFetch(options),
       headers: options.headers,
       live: ${voidLive},

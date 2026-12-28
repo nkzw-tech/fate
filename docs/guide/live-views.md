@@ -258,6 +258,24 @@ Pass the list's filters, such as `categoryId`, when emitting events. Pagination 
 
 What if you broadcast a new post with `live.connection('posts').prependNode('Post', post.id)`? The built-in bus and Void refetch each list with a filter or owner ID so the server can check whether the post belongs there. An unfiltered list can insert the post directly. If you implement a custom bus, send an `invalidate` event when you can't tell whether the new post matches.
 
+### Refreshing all comment filters for one post
+
+Let's say you can search the comments on a post. When someone adds a comment, we know which post it belongs to, but we don't know what everyone is searching for. We can opt into owner invalidations for `Post.comments` on the server.
+
+```ts
+export const fate = createFateServer({
+  live: { authorize, bus: live, ownerInvalidations: ['Post.comments'] },
+  roots: Root,
+  sources,
+});
+```
+
+After saving the comment, call `live.invalidateOwner('Post.comments', postId)`. Each active live list for that post refetches with its own filters, including the list without a search term. Lists on other posts stay put. Calling `live.connection('Post.comments', { id: postId }).invalidate()` still refreshes only the unfiltered list.
+
+Each participating list listens to one extra topic on the same stream. For a filtered list, fate also asks `authorize` about `{ kind: 'connection', procedure: 'Post.comments', args: { id: postId } }` when you subscribe. Only allow this if the viewer may know about changes across all filters. Returning `false` leaves the filtered subscription active.
+
+With Void, regenerate the client after changing `ownerInvalidations`. For a list from another graph, enable it on both servers. If you use a custom bus, implement `invalidateOwner` and listen to `liveOwnerTopic(procedure, ownerId)` from `@nkzw/fate/server` only when fate passes `ownerId` to your subscription handler.
+
 ## Emitting Events
 
 After a mutation changes an object, emit an update event for that object:
