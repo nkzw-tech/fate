@@ -163,8 +163,11 @@ export const getPaginationArgsInfo = (argsPayload: ResolvedArgsPayload | undefin
     hasCursorArg: hasCursorArgs(argsPayload),
   }) as const;
 
-const readerSignature = (item: RequestItemDescriptor) => {
-  const view = item.kind === 'value' ? null : item.viewSignature;
+const readerSignature = (item: RequestItemDescriptor, compact: boolean) => {
+  let view = item.kind === 'value' ? null : item.viewSignature;
+  if (compact && view && view.length > 256) {
+    view = intern(view, 'views');
+  }
   return item.plan.boundaries
     ? [view, [...item.plan.boundaries].sort(([a], [b]) => a.localeCompare(b))]
     : view;
@@ -173,9 +176,19 @@ const readerSignature = (item: RequestItemDescriptor) => {
 const sortedItems = (items: ReadonlyArray<RequestItemDescriptor>) =>
   items.length === 1 ? items : [...items].sort((a, b) => a.name.localeCompare(b.name));
 
-// Keys that stay in memory name a long selection instead of repeating its paths.
-// Equal selections get the same name, so equivalent inline views still match.
-const selectionNames = new Map<string, string>();
+// Keys that stay in memory name long selections and view signatures instead of
+// repeating them. Equal contents get the same name, so equivalent inline views
+// still match. Encoded paths start with a digit and signatures with a view tag.
+const names = new Map<string, string>();
+function intern(content: string, kind: string) {
+  let name = names.get(content);
+  if (name === undefined) {
+    name = `${kind}:${names.size}`;
+    names.set(content, name);
+  }
+  return name;
+}
+
 const namesByPaths = new WeakMap<ReadonlySet<string>, string>();
 function selectionName(plan: SelectionPlan) {
   if (plan.paths.size < 32) {
@@ -183,9 +196,7 @@ function selectionName(plan: SelectionPlan) {
   }
   let name = namesByPaths.get(plan.paths);
   if (name === undefined) {
-    const content = keyParts(orderedPaths(plan).sorted);
-    name = selectionNames.get(content) ?? `selection:${selectionNames.size}`;
-    selectionNames.set(content, name);
+    name = intern(keyParts(orderedPaths(plan).sorted), 'selection');
     namesByPaths.set(plan.paths, name);
   }
   return name;
@@ -198,7 +209,7 @@ const descriptorKey = (items: ReadonlyArray<RequestItemDescriptor>, compact: boo
       item.kind,
       item.name,
       'ids' in item ? item.type : item.procedure,
-      readerSignature(item),
+      readerSignature(item, compact),
       'ids' in item ? serializeIds(item.ids) : item.kind === 'list' ? item.hasItems : null,
       item.argsKey ?? null,
       (compact ? selectionName(item.plan) : undefined) ?? orderedPaths(item.plan).sorted,

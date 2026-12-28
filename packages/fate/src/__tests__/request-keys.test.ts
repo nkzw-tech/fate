@@ -17,6 +17,9 @@ type User = {
   third: Leaf;
 };
 const defineUser = view<User>();
+const part = view<User>()((_parameters: { index: number }) => ({ id: true }));
+const composed = (count: number) =>
+  defineUser(Object.assign({}, ...Array.from({ length: count }, (_, index) => part({ index }))));
 const all = { first: leaf, fourth: leaf, second: leaf, third: leaf };
 
 function setup(persistence?: ReturnType<typeof createPersistence>) {
@@ -58,4 +61,18 @@ test('clients with persistence keep the full request key', () => {
   const { client } = setup(createPersistence({ key: 'keys', storage: memoryStorage() }));
   expect(client.getRequestKey({ user: { view: defineUser(all) } })).toContain('"first.a"');
   client.persistence?.dispose();
+});
+
+test('long lists of composed views get short request keys', () => {
+  const { client } = setup();
+  const key = client.getRequestKey({ user: { view: composed(20) } });
+  expect(key).toContain('"views:');
+  expect(client.getRequestKey({ user: { view: composed(20) } })).toBe(key);
+  expect(client.getRequestKey({ user: { view: composed(21) } })).not.toBe(key);
+
+  const { client: persisted } = setup(
+    createPersistence({ key: 'views', storage: memoryStorage() }),
+  );
+  expect(persisted.getRequestKey({ user: { view: composed(20) } })).not.toContain('"views:');
+  persisted.persistence?.dispose();
 });
