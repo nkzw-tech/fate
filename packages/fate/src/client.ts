@@ -73,6 +73,7 @@ import {
 import { argumentFieldKey, getFieldKey, getStoragePath } from './field-key.ts';
 import {
   decodeClientHydrationState,
+  encodeClientHydrationState,
   encodeHydrationValue,
   resolveHydrationLimits,
   type ClientHydrationState,
@@ -1553,13 +1554,13 @@ export class FateClient<
     }
 
     return {
-      data: encodeHydrationValue(
+      data: encodeClientHydrationState(
         {
           ...(missingIds && { missingIds }),
           rootLists: [...this.rootLists].map(([type, keys]) => [type, [...keys]]),
           rootRequests: [...this.rootRequests],
           rootValues: [...this.rootValues],
-          store: this.store.dehydrate(),
+          store: this.store.dehydrate(true),
         },
         this.hydrationLimits,
         this.hasOptimisticSnapshots,

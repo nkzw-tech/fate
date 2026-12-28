@@ -74,6 +74,48 @@ const hydrationState = (data: unknown, scope?: string) =>
     version: 1,
   }) as const;
 
+test('stores repeated coverage once as a tree and keeps records independent', () => {
+  const server = createMetadataClient();
+  const paths = ['id', 'stats.views.daily', 'stats.views.total', 'stats.likes'];
+  for (const id of ['1', '2']) {
+    server.write(
+      'Post',
+      { id, stats: { likes: 1, views: { daily: 2, total: 3 } } },
+      new Set(paths),
+    );
+  }
+  const snapshot = jsonRoundTrip(server.dehydrate());
+  expect(JSON.stringify(snapshot)).toContain(
+    '["paths",["id","stats",["views",["daily","total"],"likes"]]]',
+  );
+  expect(JSON.stringify(snapshot).match(/"daily"/g)).toHaveLength(3);
+
+  const browser = createMetadataClient();
+  browser.hydrate(snapshot);
+  expect(browser.store.dehydrate().coverage).toEqual(server.store.dehydrate().coverage);
+  browser.write('Post', { id: '1', stats: { shares: 4 } }, new Set(['stats.shares']));
+  expect(browser.store.hasCoverage('Post:1', 'stats.shares')).toBe(true);
+  expect(browser.store.hasCoverage('Post:2', 'stats.shares')).toBe(false);
+});
+
+test('rejects malformed coverage trees', () => {
+  for (const tree of [[['a']], ['a.b'], [''], ['a', []], [1]]) {
+    expect(() => decodeHydrationValue(['paths', tree])).toThrow(/Invalid hydration payload/);
+  }
+  expect(() => decodeHydrationValue(['paths', ['a', 'b']], { maxNodes: 2 })).toThrow(
+    /Invalid hydration payload/,
+  );
+  const state = emptyHydrationState();
+  expect(() =>
+    createHydrationClient().hydrate(
+      hydrationState({
+        ...state,
+        store: { ...state.store, coverage: [['Post:1', 1]], sharedCoverage: [['id']] },
+      }),
+    ),
+  ).toThrow(/Invalid hydration payload/);
+});
+
 test('hydrates normalized records and field coverage without refetching', async () => {
   const PostView = view<Post>()({ content: true, id: true, title: true });
   const server = createClient({

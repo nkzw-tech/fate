@@ -1290,9 +1290,17 @@ export class Store {
     };
   }
 
-  dehydrate(): StoreHydrationState {
+  dehydrate(reuseShared = false): StoreHydrationState {
+    const shared = reuseShared ? new Map<FieldMask, Array<string>>() : undefined;
     return {
-      coverage: [...this.coverage].map(([id, mask]) => [id, toPaths(mask)]),
+      coverage: [...this.coverage].map(([id, mask]) => {
+        let paths = shared?.get(mask);
+        if (!paths) {
+          paths = toPaths(mask);
+          shared?.set(mask, paths);
+        }
+        return [id, paths];
+      }),
       lists: [...this.lists],
       records: [...this.records],
       ...(this.stalePaths.size && { stale: [...this.stalePaths] }),
@@ -1428,11 +1436,17 @@ export class Store {
       }
     }
 
+    const masks = new Map<ReadonlyArray<string>, FieldMask>();
     for (const [id, paths] of state.coverage) {
       if (this.hasVersionedDeletions && optimisticDeletionRevision(records.get(id)) !== undefined) {
         continue;
       }
-      const incoming = fromPaths(paths);
+      let incoming = masks.get(paths);
+      if (!incoming) {
+        incoming = fromPaths(paths);
+        masks.set(paths, incoming);
+        this.sharedCoverage.set(incoming, paths);
+      }
       const previous = coverage.get(id);
       if (
         previous &&

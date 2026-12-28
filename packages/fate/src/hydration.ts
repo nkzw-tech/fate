@@ -146,6 +146,56 @@ const packOptimisticFields = (entries: Array<[string, unknown]>) => {
   ] satisfies Array<[string, unknown]>;
 };
 
+// A path tree lists field names. An array after a name holds that field's children.
+const pathTrees = new WeakMap<object, ReadonlyArray<FateSerializedValue>>();
+const expandedTrees = new WeakSet<object>();
+
+const encodePathTree = (paths: ReadonlyArray<string>): Array<FateSerializedValue> | undefined => {
+  const root: Array<FateSerializedValue> = [];
+  const levels = [root];
+  // Where each open parent's separator sits in the previous path.
+  const ends: Array<number> = [];
+  let previous = '';
+  for (const path of paths) {
+    let depth = 0;
+    let start = 0;
+    for (; depth < ends.length; depth++) {
+      const end = ends[depth];
+      if (path.charCodeAt(end) !== 46) {
+        break;
+      }
+      let i = start;
+      while (i < end && path.charCodeAt(i) === previous.charCodeAt(i)) {
+        i++;
+      }
+      if (i < end) {
+        break;
+      }
+      start = end + 1;
+    }
+    if (depth < ends.length) {
+      ends.length = depth;
+      levels.length = depth + 1;
+    }
+    previous = path;
+    for (let end = path.indexOf('.', start); end !== -1; end = path.indexOf('.', start)) {
+      if (end === start || depth === maxDepth - 1) {
+        return;
+      }
+      const children: Array<FateSerializedValue> = [];
+      levels[depth++].push(path.slice(start, end), children);
+      ends.push(end);
+      levels.push(children);
+      start = end + 1;
+    }
+    if (start === path.length) {
+      return;
+    }
+    levels[depth].push(start ? path.slice(start) : path);
+  }
+  return root;
+};
+
 export const encodeHydrationValue = (
   value: unknown,
   limits?: CodecLimits,
@@ -222,6 +272,29 @@ export const encodeHydrationValue = (
       throw error(path, `Received unsupported '${type}' value.`);
     }
 
+    const tree = pathTrees.get(entry);
+    if (tree) {
+      const paths = entry as ReadonlyArray<string>;
+      if (paths.length > resolvedLimits.maxCollectionLength) {
+        throw error(
+          path,
+          `Maximum collection length of ${String(resolvedLimits.maxCollectionLength)} exceeded.`,
+        );
+      }
+      nodes += paths.length;
+      if (nodes > resolvedLimits.maxNodes) {
+        throw error(path, `Maximum node count of ${String(resolvedLimits.maxNodes)} exceeded.`);
+      }
+      for (const field of paths) {
+        if (field.length > resolvedLimits.maxStringLength) {
+          throw error(
+            path,
+            `Maximum string length of ${String(resolvedLimits.maxStringLength)} exceeded.`,
+          );
+        }
+      }
+      return ['paths', tree];
+    }
     if (isFieldFailure(entry)) {
       return ['failure', encode(entry.errors, path, depth + 1)];
     }
@@ -312,6 +385,7 @@ const tagLengths = {
   null: 1,
   number: 2,
   object: 2,
+  paths: 2,
   ref: 2,
   string: 2,
   undefined: 1,
@@ -425,6 +499,45 @@ export const decodeHydrationValue = (
         }
         onFailure?.();
         return new FieldFailure(errors.map(publicFieldError));
+      }
+      case 'paths': {
+        const paths: Array<string> = [];
+        const expand = (level: FateSerializedValue, prefix: string, nesting: number) => {
+          if (
+            !Array.isArray(level) ||
+            !isDenseArray(level) ||
+            level.length > resolvedLimits.maxCollectionLength * 2 ||
+            nesting >= maxDepth
+          ) {
+            throw invalidPayload(path);
+          }
+          for (let i = 0; i < level.length; i++) {
+            const name = level[i];
+            if (typeof name !== 'string' || !name || name.includes('.')) {
+              throw invalidPayload(path);
+            }
+            const field = prefix + name;
+            if (field.length > resolvedLimits.maxStringLength) {
+              throw invalidPayload(path);
+            }
+            if (Array.isArray(level[i + 1])) {
+              if (!(level[i + 1] as ReadonlyArray<unknown>).length) {
+                throw invalidPayload(path);
+              }
+              expand(level[++i], field + '.', nesting + 1);
+            } else {
+              if (
+                ++nodes > resolvedLimits.maxNodes ||
+                paths.push(field) > resolvedLimits.maxCollectionLength
+              ) {
+                throw invalidPayload(path);
+              }
+            }
+          }
+        };
+        expand(payload, '', 0);
+        expandedTrees.add(paths);
+        return paths;
       }
       case 'ref':
         if (typeof payload !== 'string' || payload.length > resolvedLimits.maxStringLength) {
@@ -542,7 +655,7 @@ const listKeys = new Set([
 ]);
 const paginationKeys = new Set(['hasNext', 'hasPrevious', 'nextCursor', 'previousCursor']);
 const clientStateKeys = new Set(['missingIds', 'rootLists', 'rootRequests', 'rootValues', 'store']);
-const storeStateKeys = new Set(['coverage', 'lists', 'records', 'stale']);
+const storeStateKeys = new Set(['coverage', 'lists', 'records', 'sharedCoverage', 'stale']);
 
 const isEntry = (value: unknown): value is [string, unknown] =>
   Array.isArray(value) && value.length === 2 && typeof value[0] === 'string';
@@ -624,6 +737,48 @@ const isFieldPathArray = (value: unknown): value is Array<string> =>
 const hasDuplicateEntries = (entries: ReadonlyArray<unknown>): boolean =>
   hasDuplicates(entries.map((entry) => (entry as [string, unknown])[0]));
 
+/** Encode coverage as trees and store identical lists once. */
+export const encodeClientHydrationState = (
+  state: ClientHydrationState,
+  limits?: CodecLimits,
+  compactOptimisticFields = false,
+) => {
+  const { coverage } = state.store;
+  if (!coverage.length) {
+    return encodeHydrationValue(state, limits, compactOptimisticFields);
+  }
+  const byList = new Map<ReadonlyArray<string>, number>();
+  const byContent = new Map<string, number>();
+  const sharedCoverage: Array<ReadonlyArray<string>> = [];
+  const entries = coverage.map(([id, paths]) => {
+    let index = byList.get(paths);
+    if (index !== undefined) {
+      return [id, index];
+    }
+    const key = `${paths.length}:${paths[0]}:${paths[paths.length >> 1]}:${paths.at(-1)}`;
+    index = byContent.get(key);
+    const known = index === undefined ? undefined : sharedCoverage[index];
+    if (known && (known.length !== paths.length || known.some((path, i) => path !== paths[i]))) {
+      index = undefined;
+    }
+    if (index === undefined) {
+      const tree = encodePathTree(paths);
+      if (tree) {
+        pathTrees.set(paths, tree);
+      }
+      index = sharedCoverage.push(paths) - 1;
+      byContent.set(key, index);
+    }
+    byList.set(paths, index);
+    return [id, index];
+  });
+  return encodeHydrationValue(
+    { ...state, store: { ...state.store, coverage: entries, sharedCoverage } },
+    limits,
+    compactOptimisticFields,
+  );
+};
+
 export const decodeClientHydrationState = (
   value: FateSerializedValue,
   limits?: CodecLimits,
@@ -656,6 +811,36 @@ export const decodeClientHydrationState = (
     throw invalidPayload('data');
   }
 
+  const validated = new Set<unknown>();
+  const isCoverage = (value: unknown) => {
+    if (validated.has(value)) {
+      return true;
+    }
+    // Expanding a tree already rejects empty segments.
+    if (
+      !(expandedTrees.has(value as object)
+        ? !hasDuplicates(value as Array<string>)
+        : isFieldPathArray(value))
+    ) {
+      return false;
+    }
+    validated.add(value);
+    return true;
+  };
+  const shared = decoded.store.sharedCoverage;
+  if (shared !== undefined) {
+    if (!Array.isArray(shared) || !shared.every(isCoverage)) {
+      throw invalidPayload('data');
+    }
+    for (const entry of decoded.store.coverage) {
+      if (!isEntry(entry) || !Number.isInteger(entry[1]) || !shared[entry[1] as number]) {
+        throw invalidPayload('data');
+      }
+      entry[1] = shared[entry[1] as number];
+    }
+    delete decoded.store.sharedCoverage;
+  }
+
   if (
     decoded.rootLists.some((entry) => !isEntry(entry) || !isStringArray(entry[1])) ||
     decoded.rootRequests.some(
@@ -665,7 +850,7 @@ export const decodeClientHydrationState = (
     (decoded.store.stale as Array<unknown> | undefined)?.some(
       (entry) => !isEntry(entry) || !isFieldPathArray(entry[1]),
     ) ||
-    decoded.store.coverage.some((entry) => !isEntry(entry) || !isFieldPathArray(entry[1])) ||
+    decoded.store.coverage.some((entry) => !isEntry(entry) || !isCoverage(entry[1])) ||
     decoded.store.lists.some(
       (entry) =>
         !isEntry(entry) ||
