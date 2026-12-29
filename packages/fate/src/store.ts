@@ -1517,12 +1517,19 @@ export class Store {
     const changedRecordIds = new Set<EntityId>();
     const changedRecordReferences = new Set<EntityId>();
     for (const id of new Set([...visibleRecords.keys(), ...this.records.keys()])) {
+      const before = visibleRecords.get(id);
+      const after = this.records.get(id);
       if (
-        !areHydrationValuesEqual(visibleRecords.get(id), this.records.get(id)) ||
+        !areHydrationValuesEqual(before, after) ||
         !areMasksEqual(visibleCoverage.get(id), this.coverage.get(id))
       ) {
         changedRecordIds.add(id);
-        if (this.recordReferencesChanged(id, visibleRecords.get(id), this.records.get(id))) {
+        // New records have no previous links. Their index already includes replayed writes.
+        if (
+          before
+            ? this.recordReferencesChanged(id, before, after)
+            : this.recordReferenceFields.has(id)
+        ) {
           changedRecordReferences.add(id);
         }
       }
@@ -2738,8 +2745,11 @@ export class Store {
   }
 
   private addRecordReferenceIndexes(id: EntityId, record: AnyRecord) {
-    for (const [field, value] of Object.entries(record)) {
-      this.addRecordFieldReferenceIndex(id, field, value);
+    for (const field of Object.keys(record)) {
+      const value = record[field];
+      if (value && typeof value === 'object') {
+        this.addRecordFieldReferenceIndex(id, field, value);
+      }
     }
   }
 

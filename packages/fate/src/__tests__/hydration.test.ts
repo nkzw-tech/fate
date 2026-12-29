@@ -1645,6 +1645,33 @@ test('publishes a confirmed record that an optimistic deletion hides', () => {
   expect(browser.read(postId)?.title).toBe('Server');
 });
 
+test('reports links on newly hydrated records and when a later snapshot removes them', () => {
+  const post = toEntityId('Post', 'p1');
+  const user = toEntityId('User', 'u1');
+  const server = new Store();
+  server.merge(user, { id: 'u1', name: 'Ada' }, ['id', 'name']);
+  server.merge(post, { author: createNodeRef(user), id: 'p1' }, ['author', 'id']);
+  const onChange = vi.fn();
+  const browser = new Store(undefined, onChange);
+  browser.hydrate(server.dehydrate(), 'replace');
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: user, referencesChanged: false }),
+    undefined,
+  );
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: post, referencesChanged: true }),
+    undefined,
+  );
+
+  onChange.mockClear();
+  server.merge(post, { author: null }, ['author']);
+  browser.hydrate(server.dehydrate(), 'replace');
+  expect(onChange).toHaveBeenCalledWith(
+    expect.objectContaining({ key: post, referencesChanged: true }),
+    undefined,
+  );
+});
+
 test('reports confirmed reference changes that an optimistic update hides', () => {
   const postId = toEntityId('Post', 'p1');
   const server = new Store();

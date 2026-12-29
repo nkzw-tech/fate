@@ -77,8 +77,12 @@ export const rememberOptimisticDeletion = (record: AnyRecord, deletion: number |
 export const latestOptimisticRevision = (record: AnyRecord | undefined) => {
   let latest = optimisticDeletionRevision(record) ?? optimisticIncarnationFloor(record);
   if (record) {
-    for (const [key, value] of Object.entries(record)) {
-      if (isOptimisticFieldKey(key) && isRecord(value)) {
+    for (const key of Object.keys(record)) {
+      if (!isOptimisticFieldKey(key)) {
+        continue;
+      }
+      const value = record[key];
+      if (isRecord(value)) {
         const { revision } = value;
         if (isSnapshotRevision(revision) && (latest === undefined || revision > latest)) {
           latest = revision;
