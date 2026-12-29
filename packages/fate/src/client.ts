@@ -801,13 +801,18 @@ type NormalizationPath = {
   storageKey: string;
   storagePath: string;
 };
+type NormalizationStorage = {
+  complete?: CoverageSelection;
+  fields: Record<string, NormalizationField>;
+  keys: Array<string>;
+  partial?: CoverageSelection;
+  paths?: Array<NormalizationPath>;
+};
 type NormalizationSelection = {
   children: ReadonlyMap<string, Set<string>>;
-  coverage: Map<string, CoverageSelection>;
-  fields: Map<string, Record<string, NormalizationField>>;
   paths: ReadonlySet<string>;
   refetchPaths: ReadonlyArray<string>;
-  storagePaths: Map<string, Array<NormalizationPath>>;
+  storage: Map<string, NormalizationStorage>;
 };
 type NormalizationSelections = Map<ReadonlySet<string>, Map<string, NormalizationSelection>>;
 type NormalizationContext = {
@@ -824,6 +829,20 @@ type NormalizationContext = {
     }
   >;
 };
+function hasSelectedFields(record: AnyRecord, keys: Array<string>) {
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (!Object.hasOwn(record, key)) {
+      // Siblings often omit the same field. Check it first on the next row
+      // without changing the order of the selection paths.
+      keys[i] = keys[0];
+      keys[0] = key;
+      return false;
+    }
+  }
+  return true;
+}
+
 function embeddedSelection(context: NormalizationContext, select: ReadonlySet<string>) {
   const cache = (context.embedded ??= new Map());
   let fields = cache.get(select);
@@ -8059,12 +8078,9 @@ export class FateClient<
       normalized = {
         // Each child adds its own implicit locators when present in the response.
         children: groupSelectionByPrefix(select),
-        coverage: new Map(),
-
-        fields: new Map(),
         paths,
         refetchPaths: [...paths].filter((path) => !select.has(path) && !path.includes('.')),
-        storagePaths: new Map(),
+        storage: new Map(),
       };
       let byType = selections.get(select);
       if (!byType) {
@@ -8090,11 +8106,12 @@ export class FateClient<
     }
     const selectionTree = normalized.children;
     const prefix = pathPrefix ?? '';
-    let fields = normalized.fields.get(prefix);
-    if (!fields) {
-      fields = Object.create(null) as Record<string, NormalizationField>;
-      normalized.fields.set(prefix, fields);
+    let storage = normalized.storage.get(prefix);
+    if (!storage) {
+      storage = { fields: Object.create(null) as Record<string, NormalizationField>, keys: [] };
+      normalized.storage.set(prefix, storage);
     }
+    const { fields } = storage;
 
     // A nested initializer only supplies fields the related record does not have yet.
     const existing = initializing ? this.store.read(entityId) : undefined;
@@ -8533,10 +8550,10 @@ export class FateClient<
       }
     }
 
-    const selectedPaths: Array<string> = [];
-    let storagePaths = normalized.storagePaths.get(prefix);
+    let storagePaths = storage.paths;
     if (!storagePaths) {
       storagePaths = [];
+      const { keys } = storage;
       const links = new Map<string, Array<string>>();
       // Paths below one field are usually adjacent, so resolve that field once.
       let below: string | undefined;
@@ -8561,6 +8578,9 @@ export class FateClient<
           config,
           plan,
         );
+        if (keys.at(-1) !== storageKey) {
+          keys.push(storageKey);
+        }
         // Linked records keep their own coverage, so the owner records only the link.
         if (
           recordKey !== path &&
@@ -8592,66 +8612,92 @@ export class FateClient<
           storagePath: getStoragePath(path, plan, prefix),
         });
       }
-      normalized.storagePaths.set(prefix, storagePaths);
+      storage.paths = storagePaths;
     }
-    for (const { children, path, recordKey, storageKey, storagePath } of storagePaths) {
-      if (!select.has(path) || (rejectedPaths && coversPath(rejectedPaths, storagePath))) {
-        continue;
-      }
-      if (Object.hasOwn(result, storageKey)) {
-        // Arrays and nulls stop normalization before their selection leaves.
-        // Record those exact paths so a later mask change can recover them.
-        if (projected && storageKey !== storagePath) {
-          this.order.project(entityId, storageKey, storagePath, generation);
+    let coverage: CoverageSelection;
+    // Expanded paths are a superset even if refetch metadata cloned the set.
+    if (
+      select.size === expandedSelection.size &&
+      !rejectedPaths &&
+      !contended &&
+      !writtenPaths &&
+      hasSelectedFields(result, storage.keys)
+    ) {
+      coverage = storage.complete ??= new CoverageSelection(
+        storagePaths.map((entry) => entry.storagePath),
+      );
+    } else {
+      const selectedPaths: Array<string> = [];
+      for (const { children, path, recordKey, storageKey, storagePath } of storagePaths) {
+        if (!select.has(path) || (rejectedPaths && coversPath(rejectedPaths, storagePath))) {
+          continue;
         }
-        selectedPaths.push(storagePath);
-      } else if (
-        !initializing &&
-        !(input ? input.has(record, recordKey) : Object.hasOwn(record, recordKey))
-      ) {
-        // JSON omits selected undefined fields. Reconcile them as replacements.
-        const previous = this.store.read(entityId);
-        if (acceptReconciled) {
-          if (!acceptReconciled(storageKey)) {
+        if (Object.hasOwn(result, storageKey)) {
+          // Arrays and nulls stop normalization before their selection leaves.
+          // Record those exact paths so a later mask change can recover them.
+          if (projected && storageKey !== storagePath) {
+            this.order.project(entityId, storageKey, storagePath, generation);
+          }
+          selectedPaths.push(storagePath);
+        } else if (
+          !initializing &&
+          !(input ? input.has(record, recordKey) : Object.hasOwn(record, recordKey))
+        ) {
+          // JSON omits selected undefined fields. Reconcile them as replacements.
+          const previous = this.store.read(entityId);
+          if (acceptReconciled) {
+            if (!acceptReconciled(storageKey)) {
+              continue;
+            }
+          } else if (!this.order.acceptField(entityId, storageKey, generation)) {
+            (rejectedPaths ??= new Set()).add(storageKey);
+            const retained = this.order.keepNewerFields(
+              entityId,
+              storageKey,
+              previous?.[storageKey],
+              generation,
+              (replacedPaths ??= new Set()),
+            );
+            if (retained) {
+              setRecordValue(result, storageKey, retained);
+            }
             continue;
           }
-        } else if (!this.order.acceptField(entityId, storageKey, generation)) {
-          (rejectedPaths ??= new Set()).add(storageKey);
-          const retained = this.order.keepNewerFields(
-            entityId,
-            storageKey,
-            previous?.[storageKey],
-            generation,
-            (replacedPaths ??= new Set()),
-          );
-          if (retained) {
-            setRecordValue(result, storageKey, retained);
+          if (acceptEmbeddedPath && !acceptEmbeddedPath(storageKey, 'replace')) {
+            continue;
           }
-          continue;
-        }
-        if (acceptEmbeddedPath && !acceptEmbeddedPath(storageKey, 'replace')) {
-          continue;
-        }
-        if (
-          snapshot ||
-          (previous && Object.hasOwn(previous, storageKey) && previous[storageKey] !== undefined)
-        ) {
-          setRecordValue(result, storageKey, undefined);
-          (replacedPaths ??= new Set()).add(storageKey);
-        }
-        if (children) {
-          // An omitted link has no record to follow, so keep the exact paths.
-          for (const child of children) {
-            selectedPaths.push(getStoragePath(child, plan, prefix));
+          if (
+            snapshot ||
+            (previous && Object.hasOwn(previous, storageKey) && previous[storageKey] !== undefined)
+          ) {
+            setRecordValue(result, storageKey, undefined);
+            (replacedPaths ??= new Set()).add(storageKey);
           }
-        } else {
-          selectedPaths.push(storagePath);
+          if (children) {
+            // An omitted link has no record to follow, so keep the exact paths.
+            for (const child of children) {
+              selectedPaths.push(getStoragePath(child, plan, prefix));
+            }
+          } else {
+            selectedPaths.push(storagePath);
+          }
         }
       }
-    }
 
-    if (contended && replacedPaths?.size) {
-      this.order.restoreEmbeddedCoverage(entityId, generation, replacedPaths, selectedPaths);
+      if (contended && replacedPaths?.size) {
+        this.order.restoreEmbeddedCoverage(entityId, generation, replacedPaths, selectedPaths);
+      }
+
+      const previous = storage.partial;
+      if (
+        previous &&
+        previous.paths.length === selectedPaths.length &&
+        selectedPaths.every((path, index) => path === previous.paths[index])
+      ) {
+        coverage = previous;
+      } else {
+        coverage = storage.partial = new CoverageSelection(selectedPaths);
+      }
     }
 
     if (writtenPaths) {
@@ -8673,15 +8719,6 @@ export class FateClient<
       }
     }
 
-    let coverage = normalized.coverage.get(prefix);
-    if (
-      !coverage ||
-      coverage.paths.length !== selectedPaths.length ||
-      !selectedPaths.every((path, index) => path === coverage?.paths[index])
-    ) {
-      coverage = new CoverageSelection(selectedPaths);
-      normalized.coverage.set(prefix, coverage);
-    }
     if (this.order.applying === generation) {
       this.store.merge(entityId, result, coverage, replacedPaths, !this.mutationWrite);
     } else {

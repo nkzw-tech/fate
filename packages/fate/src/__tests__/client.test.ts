@@ -135,6 +135,35 @@ test('records coverage for a link once and leaves its fields to the linked recor
   ).toBe(false);
 });
 
+test('reuses complete coverage across siblings without covering an omitted link', () => {
+  const client = createClient({
+    roots: { post: clientRoot('Post') },
+    types: [
+      { fields: { comments: { listOf: 'Comment' } }, type: 'Post' },
+      { fields: { author: { type: 'User' } }, type: 'Comment' },
+      { type: 'User' },
+    ],
+  });
+  const merge = vi.spyOn(client.store, 'merge');
+  const items = [
+    { node: { author: { id: 'a', name: 'Ada' }, id: 'first' } },
+    { node: { id: 'second' } },
+    { node: { author: null, id: 'third' } },
+  ];
+  client.write(
+    'Post',
+    { comments: { items }, id: 'p' },
+    new Set(['comments.id', 'comments.author.id', 'comments.author.name']),
+  );
+  const coverage = merge.mock.calls
+    .filter(([id]) => id.startsWith('Comment:'))
+    .map(([, , paths]) => paths);
+  expect(coverage).toHaveLength(3);
+  expect([...coverage[0]]).toEqual(['id', 'author']);
+  expect([...coverage[1]]).toEqual(['id', 'author.id', 'author.name']);
+  expect(coverage[2]).toBe(coverage[0]);
+});
+
 test('clears previously cached selected fields omitted by a refresh', async () => {
   type Profile = { __typename: 'Profile'; bio: string; id: string; name?: string };
   const FullProfile = view<Profile>()({ bio: true, id: true, name: true });
