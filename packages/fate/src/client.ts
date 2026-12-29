@@ -188,6 +188,7 @@ import {
   type ValueRequestDescriptor,
   type RequestDescriptor,
   type RequestItemDescriptor,
+  type RequestKeys,
 } from './request-descriptor.ts';
 import {
   createRequestObserver,
@@ -1120,6 +1121,7 @@ export class FateClient<
       }
     }
   });
+  private readonly requestKeys: RequestKeys = new WeakMap();
   private readonly requests = new Map<string, RequestHandles<RequestResult<Roots, Request>>>();
   private readonly requestExecutionOptions = new WeakMap<RequestDescriptor, ReadExecutionOptions>();
   private readonly rootRequests = new Map<string, EntityId | null>();
@@ -6374,7 +6376,12 @@ export class FateClient<
   }
 
   private createRequestDescriptor(request: Request, options?: RequestSelection): RequestDescriptor {
-    const descriptor = createRequestDescriptor(request, (name) => this.getRootType(name), options);
+    const descriptor = createRequestDescriptor(
+      request,
+      (name) => this.getRootType(name),
+      options,
+      this.requestKeys,
+    );
     if (!this.transport.supportsFieldErrors) {
       for (const item of descriptor.items) {
         this.assertBoundaries(item.plan);
