@@ -56,7 +56,8 @@ const markConnectionPageAvailable = (listState: List, direction: 'forward' | 'ba
   if (direction === 'forward') {
     if (!pagination.hasNext || pagination.nextCursor === undefined) {
       pagination.nextCursor =
-        listState.cursors?.findLast((cursor) => cursor !== undefined) ?? pagination.nextCursor;
+        expandPage(listState).cursors?.findLast((cursor) => cursor !== undefined) ??
+        pagination.nextCursor;
     }
     pagination.hasNext = true;
   } else {
@@ -255,7 +256,9 @@ function insertEdge(
   if (isAppendEvent || isPrependEvent) {
     const direction = isAppendEvent ? 'forward' : 'backward';
     const limit = getConnectionPageLimit(connection.args, direction);
-    const full = limit !== null && withoutExisting.ids.length >= limit;
+    const full =
+      limit !== null &&
+      withoutExisting.ids.length + (withoutExisting.repeats?.length ?? 0) >= limit;
     const hasMore = isAppendEvent
       ? withoutExisting.pagination?.hasNext
       : withoutExisting.pagination?.hasPrevious;

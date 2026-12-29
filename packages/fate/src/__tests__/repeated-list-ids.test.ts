@@ -370,3 +370,32 @@ test.each([
     expect(cards.pagination?.nextCursor).toBe(nextCursor);
   },
 );
+
+test.each([
+  { args: { last: 3 }, expected: { hasNext: true, nextCursor: 'c2' }, type: 'appendNode' },
+  {
+    args: { first: 3 },
+    expected: { hasPrevious: true, previousCursor: 'c0' },
+    type: 'prependNode',
+  },
+] as const)(
+  '$type respects a full page ending in a repeated edge',
+  async ({ args, expected, type }) => {
+    const { client, fetchList, subscribeConnection } = setup();
+    fetchList.mockResolvedValueOnce(page(['a', 'b', 'b']));
+    const query = { cards: { args, list: connection } };
+    const { cards } = await client.request(query);
+    const metadata = (cards as typeof cards & { [ConnectionTag]: ConnectionMetadata })[
+      ConnectionTag
+    ];
+    onTestFinished(client.subscribeLiveListView(CardView, metadata));
+    subscribeConnection.mock.calls[0][5].onEvent({
+      edge: { node: { __typename: 'Card', id: 'x', name: 'x' } },
+      nodeType: 'Card',
+      type,
+    });
+    const result = client.getRequestResult(query).cards;
+    expect(result.items.map(({ node }) => node.id)).toEqual(['a', 'b']);
+    expect(result.pagination).toMatchObject(expected);
+  },
+);
