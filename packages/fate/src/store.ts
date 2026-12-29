@@ -1428,20 +1428,27 @@ export class Store {
       }
     }
 
+    let last: { mask: FieldMask; paths: ReadonlyArray<string> } | undefined;
     for (const [id, paths] of state.coverage) {
       if (this.hasVersionedDeletions && optimisticDeletionRevision(records.get(id)) !== undefined) {
         continue;
       }
-      const incoming = fromPaths(paths);
       const previous = coverage.get(id);
       if (
         previous &&
         mode === 'preserve-existing' &&
         !options.initialRecords?.has(previousRecords.get(id)!)
       ) {
-        union(previous, incoming);
+        union(previous, fromPaths(paths));
+      } else if (last?.paths === paths) {
+        // Opt into the same copy-on-write behavior as shared network selections.
+        if (!this.sharedCoverage.has(last.mask)) {
+          this.sharedCoverage.set(last.mask, [...paths]);
+        }
+        coverage.set(id, last.mask);
       } else {
-        coverage.set(id, incoming);
+        last = { mask: fromPaths(paths), paths };
+        coverage.set(id, last.mask);
       }
     }
 

@@ -621,6 +621,27 @@ const isFieldPath = (value: string): boolean =>
 const isFieldPathArray = (value: unknown): value is Array<string> =>
   isUniqueStringArray(value) && value.every(isFieldPath);
 
+// Adjacent rows often select the same paths. Reuse the validated array so
+// the store can recognize identical coverage by reference during hydration.
+function validateCoverage(entries: ReadonlyArray<unknown>) {
+  let previous: Array<string> | undefined;
+  for (const entry of entries) {
+    if (!isEntry(entry) || !Array.isArray(entry[1])) {
+      return false;
+    }
+    const paths = entry[1];
+    const last = previous;
+    if (last && paths.length === last.length && paths.every((path, i) => path === last[i])) {
+      entry[1] = last;
+    } else if (isFieldPathArray(paths)) {
+      previous = paths;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 const hasDuplicateEntries = (entries: ReadonlyArray<unknown>): boolean =>
   hasDuplicates(entries.map((entry) => (entry as [string, unknown])[0]));
 
@@ -665,7 +686,7 @@ export const decodeClientHydrationState = (
     (decoded.store.stale as Array<unknown> | undefined)?.some(
       (entry) => !isEntry(entry) || !isFieldPathArray(entry[1]),
     ) ||
-    decoded.store.coverage.some((entry) => !isEntry(entry) || !isFieldPathArray(entry[1])) ||
+    !validateCoverage(decoded.store.coverage) ||
     decoded.store.lists.some(
       (entry) =>
         !isEntry(entry) ||

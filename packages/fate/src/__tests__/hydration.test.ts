@@ -2315,3 +2315,44 @@ test('reports incomplete queries and list rows alongside missing roots without e
   expect(message).toMatch(/search.*term/);
   expect(message).not.toContain('private search');
 });
+
+test('hydrated records share coverage until a write adds or replaces fields', () => {
+  const server = createMetadataClient();
+  for (const id of ['Post:1', 'Post:2', 'Post:3']) {
+    server.store.merge(id, { stats: { a: 1, b: 2 } }, ['stats.a', 'stats.b']);
+  }
+  const client = createMetadataClient();
+  client.hydrate(jsonRoundTrip(server.dehydrate()));
+  const { store } = client;
+  expect(store.coverageMask('Post:1')).toBe(store.coverageMask('Post:2'));
+  expect(store.coverageMask('Post:2')).toBe(store.coverageMask('Post:3'));
+
+  store.merge('Post:1', { extra: 1 }, ['extra']);
+  store.merge('Post:2', { stats: { c: 3 } }, ['stats.c'], ['stats']);
+  expect(store.hasCoverage('Post:1', 'extra')).toBe(true);
+  expect(store.hasCoverage('Post:2', 'stats.a')).toBe(false);
+  expect(store.hasCoverage('Post:2', 'stats.c')).toBe(true);
+  expect(store.hasCoverage('Post:3', 'extra')).toBe(false);
+  expect(store.hasCoverage('Post:3', 'stats.a')).toBe(true);
+  expect(store.hasCoverage('Post:3', 'stats.c')).toBe(false);
+});
+
+test('validates the entire coverage list when only the last field differs', () => {
+  const empty = emptyHydrationState();
+  const state = (field: string) =>
+    encodeHydrationValue({
+      ...empty,
+      store: {
+        ...empty.store,
+        coverage: [
+          ['Post:1', ['id', 'title']],
+          ['Post:2', ['id', field]],
+        ],
+      },
+    });
+  const decoded = decodeClientHydrationState(state('content'));
+  expect(decoded.store.coverage[1][1]).toEqual(['id', 'content']);
+  for (const invalid of ['id', 'stats..count']) {
+    expect(() => decodeClientHydrationState(state(invalid))).toThrow(/Invalid hydration payload/);
+  }
+});
