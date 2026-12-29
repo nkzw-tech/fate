@@ -39,6 +39,14 @@ import {
   type PagePolicy,
 } from './connection-state.ts';
 import {
+  childMask,
+  coverageTree,
+  coversField,
+  embeddedFields,
+  type CoverageField,
+  type EmbeddedField,
+} from './coverage-tree.ts';
+import {
   createDeferred,
   getDeferredMetadata,
   getDeferredSelection,
@@ -50,7 +58,6 @@ import {
   embeddedLinkPath,
   embeddedOwner,
   embeddedRelation,
-  hasMixedEntities,
   mapEmbeddedEntities,
   mixedEntity,
   type EmbeddedSchema,
@@ -98,7 +105,7 @@ import {
   nestedWindowKey,
   nestedWindowScope,
 } from './list.ts';
-import { CoverageSelection } from './mask.ts';
+import { CoverageSelection, type FieldMask } from './mask.ts';
 import {
   collectImplicitSelectedPaths,
   FateMutations,
@@ -284,16 +291,6 @@ const getViewNamesKey = (names: ReadonlySet<string>) => {
     viewNamesKeys.set(names, key);
   }
   return key;
-};
-
-const splitPaths = new Map<string, ReadonlyArray<string>>();
-const splitPath = (path: string) => {
-  let parts = splitPaths.get(path);
-  if (!parts) {
-    parts = path.split('.');
-    splitPaths.set(path, parts);
-  }
-  return parts;
 };
 
 const selectionEntries = new WeakMap<object, ReadonlyArray<[string, unknown]>>();
@@ -607,11 +604,10 @@ const createNodeRefsForIds = (
 
 const hasConnectionCursorCoverage = (
   listState: List,
-  args: AnyRecord | undefined,
+  selected: List | undefined,
   direction: 'forward' | 'backward',
 ) => {
   const pagination = listState.pagination;
-  const selected = getListWindow(listState, args);
   return (
     !selected?.ids.length ||
     !(direction === 'forward'
@@ -628,7 +624,7 @@ const hasConnectionPageSize = (
   listState: List,
   args: AnyRecord | undefined,
   direction: 'forward' | 'backward',
-  cursorPage = false,
+  cursorPage?: List,
 ) => {
   const limit = getConnectionPageLimit(args, direction);
   if (limit == null) {
@@ -644,9 +640,9 @@ const hasConnectionPageSize = (
     required = Math.min(limit, listState.initialPageSize ?? limit);
   }
   // Rows loaded on the other side of a cursor cannot fill a depleted page.
-  const page = cursorPage ? getListWindow(listState, args) : listState;
-  const hasMore = forward ? page?.pagination?.hasNext : page?.pagination?.hasPrevious;
-  return hasMore === false || (page !== undefined && getListPageSize(page) >= required);
+  const page = cursorPage ?? listState;
+  const hasMore = forward ? page.pagination?.hasNext : page.pagination?.hasPrevious;
+  return hasMore === false || getListPageSize(page) >= required;
 };
 
 const hasConnectionPageCoverage = (list: List, args?: AnyRecord) => {
@@ -654,6 +650,7 @@ const hasConnectionPageCoverage = (list: List, args?: AnyRecord) => {
     return false;
   }
   const { direction, hasCursorArg } = getPaginationArgsInfo(args);
+  const selected = getListWindow(list, args);
   if (hasCursorArg) {
     const cursor = args?.after ?? args?.before;
     const origin = args?.after != null ? list.afterCursor : list.beforeCursor;
@@ -661,15 +658,15 @@ const hasConnectionPageCoverage = (list: List, args?: AnyRecord) => {
       (cursor === origin ||
         list.cursors?.includes(cursor as string) ||
         !!list.repeats?.some((edge) => edge.cursor === cursor)) &&
-      hasConnectionCursorCoverage(list, args, direction) &&
-      hasConnectionPageSize(list, args, direction, true)
+      hasConnectionCursorCoverage(list, selected, direction) &&
+      hasConnectionPageSize(list, args, direction, selected)
     );
   }
   return (
     list.afterCursor === undefined &&
     list.beforeCursor === undefined &&
     !(direction === 'forward' ? list.pagination?.hasPrevious : list.pagination?.hasNext) &&
-    hasConnectionCursorCoverage(list, args, direction) &&
+    hasConnectionCursorCoverage(list, selected, direction) &&
     hasConnectionPageSize(list, args, direction)
   );
 };
@@ -6467,208 +6464,259 @@ export class FateClient<
       }
       return missing;
     }
-    const missing = new Set<string>();
-    // The same selected path is checked for every row of a relationship.
-    const storageKeys = new Map<string, string>();
-    // Reuse the last related record across sibling fields without retaining a whole list.
-    let childId: EntityId | undefined;
-    let child: AnyRecord | undefined;
-    let childType = rootType;
-    const covered = (
+    const { store } = this;
+    const schema = this.embedded;
+    // A later row may be the first to miss an earlier field. Collect misses
+    // by selection order so no second pass over the records is needed.
+    const absent: Array<string> = [];
+    const miss = (field: CoverageField) => {
+      if (field.order >= 0) {
+        absent[field.order] = field.path;
+      }
+    };
+    const missAll = (field: CoverageField) => {
+      miss(field);
+      field.children?.fields.forEach(missAll);
+    };
+    // One missing row settles a path, unless we still need to subscribe to
+    // every row. A covered sibling must not keep a missing subtree alive.
+    const settled = (field: CoverageField): boolean =>
+      (field.order < 0 || absent[field.order] !== undefined) &&
+      (!field.children || (!field.children.pending && field.children.fields.every(settled)));
+
+    // Invalidation can stop at individual paths below a relationship. Only
+    // follow the remaining fields, keeping the shared selection immutable.
+    const freshFields = (
       id: EntityId,
-      parts: ReadonlyArray<string>,
-      index: number,
-      prefix: string,
-    ): boolean => {
-      dependencies?.add(`entity:${id}`);
-      if (id !== entityId && id !== childId) {
-        childId = id;
-        child = this.store.read(id);
-        childType = parseEntityId(id).type;
+      field: CoverageField,
+      path: string,
+    ): CoverageField | undefined => {
+      if (!store.hasStalePath(id, path)) {
+        return field;
       }
-      const record = id === entityId ? root : child;
+      miss(field);
+      if (!field.children) {
+        return;
+      }
+      const children: Array<CoverageField> = [];
+      for (const child of field.children.fields) {
+        const fresh = freshFields(id, child, path + '.' + child.key);
+        if (fresh) {
+          children.push(fresh);
+        }
+      }
+      return children.length ? { ...field, children: { fields: children }, order: -1 } : undefined;
+    };
+    const checkMask = (field: CoverageField, mask: FieldMask | undefined) => {
+      if (!mask) {
+        missAll(field);
+      } else if (!mask.all) {
+        if (mask.children.size) {
+          miss(field);
+        }
+        if (field.children) {
+          for (const child of field.children.fields) {
+            checkMask(child, mask.children.get(child.key));
+          }
+        }
+      }
+    };
+
+    const missEmbedded = (entry: EmbeddedField) => {
+      if (entry.entity || entry.inline) {
+        missAll(entry.field);
+      } else {
+        entry.children?.forEach(missEmbedded);
+      }
+    };
+    const settledEmbedded = (entry: EmbeddedField): boolean =>
+      entry.entity || entry.inline
+        ? settled(entry.field)
+        : !!entry.children?.every(settledEmbedded);
+    const follow = (value: unknown, entry: EmbeddedField): void => {
+      if (Array.isArray(value)) {
+        for (const row of value) {
+          if (absent.length && !dependencies && settledEmbedded(entry)) {
+            break;
+          }
+          follow(row, entry);
+        }
+        return;
+      }
+      if (value === null || isFieldFailure(value)) {
+        return;
+      }
+      if (isNodeRef(value)) {
+        if (entry.field.children) {
+          visit(getNodeRefId(value), entry.field.children.fields);
+        }
+        return;
+      }
+      // Old snapshots with inline entities must refetch their selection.
+      if (entry.entity || (entry.target && schema && mixedEntity(schema, entry.target, value))) {
+        missEmbedded(entry);
+        return;
+      }
+      if (entry.inline && !coversField(entry.mask)) {
+        miss(entry.field);
+      }
+      if (entry.children) {
+        if (!isRecord(value)) {
+          entry.children.forEach(missEmbedded);
+          return;
+        }
+        for (const child of entry.children) {
+          if (absent.length && !dependencies && settledEmbedded(child)) {
+            continue;
+          }
+          const { condition, key } = child.field;
+          if (
+            condition !== undefined &&
+            typeof value.__typename === 'string' &&
+            condition !== value.__typename
+          ) {
+            continue;
+          }
+          // Coverage strips type conditions. A different member may have
+          // supplied this key without the current one receiving the field.
+          if (!Object.hasOwn(value, key)) {
+            missEmbedded(child);
+          } else {
+            follow(value[key], child);
+          }
+        }
+      }
+    };
+    const visit = (id: EntityId, nodes: ReadonlyArray<CoverageField>): void => {
+      if (dependencies && id !== entityId) {
+        dependencies.add(`entity:${id}`);
+      }
+      const record = id === entityId ? root : store.read(id);
       if (!record) {
-        return false;
+        nodes.forEach(missAll);
+        return;
       }
-      const field = parts[index];
-      const last = index === parts.length - 1;
-      const type = id === entityId ? rootType : childType;
-      if (plan.hasTypeBranches && !fieldAppliesTo(field, type)) {
-        return true;
-      }
-      const path = prefix ? `${prefix}.${field}` : field;
-      let storageKey = storageKeys.get(path);
-      if (storageKey === undefined) {
-        storageKey = getFieldKey(path, plan);
-        storageKeys.set(path, storageKey);
-      }
-      if (
-        revalidate &&
-        this.store.hasStaleRecord(id) &&
-        this.store.hasStalePath(
-          id,
-          last ? storageKey : getStoragePath(parts.slice(index).join('.'), plan, prefix),
-        )
-      ) {
-        return false;
-      }
-      const value = Object.hasOwn(record, storageKey) ? record[storageKey] : undefined;
-      if (this.hasFieldFailures && isFieldFailure(value)) {
-        return true;
-      }
-      const relation = this.types.get(type)?.fields?.[schemaField(field)];
-      if (
-        relation &&
-        typeof relation === 'object' &&
-        ('type' in relation || 'listOf' in relation)
-      ) {
-        if (value === null) {
-          return true;
+      const type = id === entityId ? rootType : parseEntityId(id).type;
+      const relations = this.types.get(type)?.fields;
+      const mask = store.coverageMask(id);
+      const stale = revalidate && store.hasStaleRecord(id);
+      for (const node of nodes) {
+        if (plan.hasTypeBranches && node.condition !== undefined && node.condition !== type) {
+          continue;
         }
-        if (isNodeRef(value)) {
-          return last || covered(getNodeRefId(value), parts, index + 1, path);
+        if (absent.length && !dependencies && settled(node)) {
+          continue;
         }
-        if (Array.isArray(value) && 'listOf' in relation) {
-          const args = plan.args.get(path);
-          const key = getListKey(id, schemaField(field), args?.hash);
-          dependencies?.add(`list:${key}`);
-          const list = this.store.getListState(key);
-          if (revalidate && list?.stale) {
-            return false;
+        const field = stale ? freshFields(id, node, node.key) : node;
+        if (!field) {
+          continue;
+        }
+        const { key, name, path } = field;
+        const relation = relations?.[name];
+        const linked = relation && typeof relation === 'object';
+        if (!linked && !this.hasFieldFailures) {
+          checkMask(field, childMask(mask, key));
+          continue;
+        }
+        const value = Object.hasOwn(record, key) ? record[key] : undefined;
+        if (this.hasFieldFailures && isFieldFailure(value)) {
+          continue;
+        }
+        if (linked && ('type' in relation || 'listOf' in relation)) {
+          if (value === null) {
+            continue;
           }
-          const { direction, hasCursorArg } = getPaginationArgsInfo(args?.value);
-          let childrenCovered =
-            !list ||
-            (hasConnectionCursorCoverage(list, args?.value, direction) &&
-              (!args?.ignoreKeys ||
-                hasConnectionPageSize(list, args.value, direction, hasCursorArg)));
-          if (!childrenCovered && !dependencies) {
-            return false;
+          if (isNodeRef(value)) {
+            const children = field.children?.fields;
+            if (children) {
+              visit(getNodeRefId(value), children);
+            }
+            continue;
           }
-          if (last) {
-            return childrenCovered;
-          }
-          const children = list ? getListEntries(getListWindow(list, args?.value)) : value;
-          for (const child of children) {
-            const childId = list
-              ? (child as { id: EntityId }).id
-              : isNodeRef(child)
-                ? getNodeRefId(child)
-                : undefined;
-            if (childId === undefined) {
+          if (Array.isArray(value) && 'listOf' in relation) {
+            const args = plan.args.get(path);
+            const listKey = getListKey(id, name, args?.hash);
+            dependencies?.add(`list:${listKey}`);
+            const list = store.getListState(listKey);
+            if (revalidate && list?.stale) {
+              missAll(field);
               continue;
             }
-            // Keep collecting dependencies even if an earlier child is missing.
-            if (!covered(childId, parts, index + 1, path)) {
-              if (!dependencies) {
-                return false;
+            const selected = list && getListWindow(list, args?.value);
+            if (list) {
+              const { direction, hasCursorArg } = getPaginationArgsInfo(args?.value);
+              if (
+                !hasConnectionCursorCoverage(list, selected, direction) ||
+                (args?.ignoreKeys &&
+                  !hasConnectionPageSize(
+                    list,
+                    args.value,
+                    direction,
+                    hasCursorArg ? selected : undefined,
+                  ))
+              ) {
+                missAll(field);
+                if (!dependencies) {
+                  continue;
+                }
               }
-              childrenCovered = false;
             }
-          }
-          return childrenCovered;
-        }
-      }
-      const schema = this.embedded;
-      if (
-        !last &&
-        schema &&
-        relation &&
-        relation !== 'scalar' &&
-        'embedded' in relation &&
-        !schema.aliases?.[type]?.[schemaField(field)]
-      ) {
-        // Resolve the relationship once per path, before iterating any arrays.
-        let owner = relation.embedded;
-        let polymorphic = !!schema.types.get(owner)?.possibleTypes?.length;
-        let nested: Record<number, string> | undefined;
-        let i = index + 1;
-        for (; i < parts.length; i++) {
-          const descriptor = embeddedRelation(schema, owner, parts[i]);
-          if (descriptor && 'embedded' in descriptor) {
-            owner = descriptor.embedded;
-            if (schema.types.get(owner)?.possibleTypes?.length) {
-              polymorphic = true;
-              if (hasMixedEntities(schema, owner)) {
-                (nested ??= {})[i + 1] = owner;
+            const children = field.children?.fields;
+            if (children) {
+              if (selected) {
+                for (const child of memberIds(selected)) {
+                  if (absent.length && !dependencies && children.every(settled)) {
+                    break;
+                  }
+                  visit(child, children);
+                }
+              } else {
+                for (const row of value) {
+                  if (absent.length && !dependencies && children.every(settled)) {
+                    break;
+                  }
+                  if (isNodeRef(row)) {
+                    visit(getNodeRefId(row), children);
+                  }
+                }
               }
             }
             continue;
           }
-          if (!embeddedEntity(descriptor)) {
-            i = parts.length;
+        }
+        const own = childMask(mask, key);
+        if (
+          field.children &&
+          schema &&
+          linked &&
+          'embedded' in relation &&
+          !schema.aliases?.[type]?.[name]
+        ) {
+          if (!coversField(own)) {
+            miss(field);
           }
-          break;
-        }
-        if (polymorphic || i < parts.length) {
-          let inlineCovered: boolean | undefined;
-          const follow = (current: unknown, j: number, at: string): boolean => {
-            if (Array.isArray(current)) {
-              let ok = true;
-              for (const child of current) {
-                if (!follow(child, j, at)) {
-                  if (!dependencies) {
-                    return false;
-                  }
-                  ok = false;
-                }
-              }
-              return ok;
-            }
-            if (current === null || isFieldFailure(current)) {
-              return true;
-            }
-            if (isNodeRef(current)) {
-              return j === parts.length || covered(getNodeRefId(current), parts, j, at);
-            }
-            const target = j === index + 1 ? relation.embedded : nested?.[j];
-            if (j > i || (polymorphic && target && mixedEntity(schema, target, current))) {
-              // Old snapshots with inline children must refetch this selection.
-              return false;
-            }
-            if (j === parts.length) {
-              return (inlineCovered ??= this.store.hasCoverage(
-                id,
-                getStoragePath(parts.slice(index).join('.'), plan, prefix),
-              ));
-            }
-            if (!isRecord(current)) {
-              return false;
-            }
-            if (
-              typeof current.__typename === 'string' &&
-              !fieldAppliesTo(parts[j], current.__typename)
-            ) {
-              return true;
-            }
-            const sub = at + '.' + parts[j];
-            const key = getFieldKey(sub, plan);
-            // Coverage strips type conditions. Another branch can cover the
-            // same path without this member having received the field.
-            return (
-              (!polymorphic || Object.hasOwn(current, key)) && follow(current[key], j + 1, sub)
-            );
-          };
-          return follow(value, index + 1, path);
+          const target = relation.embedded;
+          const union = schema.types.get(target)?.possibleTypes?.length;
+          const links = embeddedFields(
+            schema,
+            target,
+            field.children.fields,
+            own,
+            !!union,
+            checkMask,
+            miss,
+          );
+          if (links) {
+            follow(value, { children: links, field, target: union ? target : undefined });
+          }
+        } else {
+          checkMask(field, own);
         }
       }
-      return this.store.hasCoverage(
-        id,
-        last ? storageKey : getStoragePath(parts.slice(index).join('.'), plan, prefix),
-      );
     };
-    for (const path of selection) {
-      if (!covered(entityId, splitPath(path), 0, '')) {
-        missing.add(path);
-      }
-    }
-    // Masked node views can leave only the connection arguments in this plan.
-    // Its membership and boundary cursors still need to be covered.
-    for (const [path, args] of plan.args) {
-      if (path && args.ignoreKeys && !covered(entityId, splitPath(path), 0, '')) {
-        missing.add(path);
-      }
-    }
+    visit(entityId, coverageTree(selection, plan));
+    const missing = new Set<string>();
+    absent.forEach((path) => missing.add(path));
     return missing;
   }
 

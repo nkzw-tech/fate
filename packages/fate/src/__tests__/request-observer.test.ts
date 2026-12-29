@@ -335,6 +335,90 @@ test('parent requests detect coverage removed from normalized children and fetch
   }
 });
 
+test('checks a connection once and fetches missing fields in selection order across rows', async () => {
+  type Member = { __typename: 'Member'; id: string; name: string; role: string };
+  type Team = { __typename: 'Team'; id: string; members: Array<Member> };
+  const TeamView = view<Team>()({
+    members: { args: { first: 2 }, items: { node: { id: true, name: true, role: true } } },
+  });
+  const team = {
+    id: '1',
+    members: {
+      items: [
+        { node: { id: '1', name: 'Ada', role: 'Owner' } },
+        { node: { id: '2', name: 'Linus', role: 'Guest' } },
+      ],
+      pagination: { hasNext: false, hasPrevious: false },
+    },
+  };
+  const fetchById = vi.fn().mockResolvedValue([team]);
+  const client = createClient({
+    roots: { team: clientRoot<Team, 'Team'>('Team') },
+    transport: { fetchById },
+    types: [{ fields: { members: { listOf: 'Member' } }, type: 'Team' }, { type: 'Member' }],
+  });
+  client.write('Team', team, new Set(['members.id']));
+  client.write('Member', { id: '1', name: 'Ada' }, new Set(['name']));
+  client.write('Member', { id: '2', role: 'Guest' }, new Set(['role']));
+  const ref = client.ref('Team', '1', TeamView);
+  const list = vi.spyOn(client.store, 'getListState');
+  expect(client.peekView(TeamView, ref)).toBeUndefined();
+  expect(list).toHaveBeenCalledTimes(1);
+  await client.readView(TeamView, ref);
+  expect([...fetchById.mock.calls[0][2]]).toEqual(['members.name', 'members.role']);
+  list.mockClear();
+  expect(client.peekView(TeamView, ref)).toBeDefined();
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+test('stops checking a missing subtree even when a sibling is covered', () => {
+  type Person = { __typename: 'Person'; friends: Array<Person>; id: string; name: string };
+  const Friends = view<Person>()({
+    friends: { friends: { friends: { name: true } }, id: true },
+  });
+  const client = createClient({
+    types: [{ fields: { friends: { array: true, listOf: 'Person' } }, type: 'Person' }],
+  });
+  const friends = [{ id: '1' }, { id: '2' }, { id: '3' }];
+  for (const { id } of friends) {
+    client.write('Person', { friends, id }, new Set(['id', 'friends.id']));
+  }
+  const list = vi.spyOn(client.store, 'getListState');
+  expect(client.peekView(Friends, client.ref('Person', '1', Friends))).toBeUndefined();
+  expect(list).toHaveBeenCalledTimes(3);
+});
+
+test('keeps observing later rows when an earlier row lacks the same field', async () => {
+  type Team = { __typename: 'Team'; id: string; members: Array<User> };
+  const TeamView = view<Team>()({ members: { name: true } });
+  const client = createClient({
+    roots: { team: clientRoot<Team, 'Team'>('Team') },
+    types: [
+      { fields: { members: { array: true, listOf: 'User' } }, type: 'Team' },
+      { type: 'User' },
+    ],
+  });
+  client.write('Team', { id: '1', members: [{ id: '1' }, { id: '2' }] }, new Set(['members.id']));
+  const observer = client.observeRequest(
+    { team: { id: '1', view: TeamView } },
+    { mode: 'cache-only' },
+  );
+  const stop = observer.subscribe(() => {});
+  try {
+    expect(observer.getSnapshot().status).toBe('missing');
+    const coverage = vi.spyOn(client, 'hasRequestData');
+    client.write('User', { id: '2', name: 'Ada' }, new Set(['name']));
+    await Promise.resolve();
+    expect(coverage).toHaveBeenCalled();
+    expect(observer.getSnapshot().status).toBe('missing');
+    client.write('User', { id: '1', name: 'Mia' }, new Set(['name']));
+    await Promise.resolve();
+    expect(observer.getSnapshot().status).toBe('ready');
+  } finally {
+    stop();
+  }
+});
+
 test('unchanged cached requests reuse completeness checks until the store changes', async () => {
   type User = { __typename: 'User'; id: string; name: string };
   const Name = view<User>()({ name: true });
@@ -347,7 +431,7 @@ test('unchanged cached requests reuse completeness checks until the store change
   const request = { user: { id: '1', view: Name } };
   await client.request(request);
   await client.request(request);
-  const coverage = vi.spyOn(client.store, 'hasCoverage');
+  const coverage = vi.spyOn(client.store, 'coverageMask');
   await client.request(request);
   await client.request(request);
   expect(coverage).not.toHaveBeenCalled();
