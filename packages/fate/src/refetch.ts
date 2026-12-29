@@ -130,11 +130,11 @@ export const resolveRefetchArgs = (
 const clientsWithRefetch = new WeakMap<ReadonlyMap<string, TypeConfig>, boolean>();
 
 /** Add each selected entity's locator fields without changing the component's view. */
-export const expandRefetchSelection = (
+export const expandRefetchSelection = <T extends Iterable<string>>(
   types: ReadonlyMap<string, TypeConfig>,
   type: string,
-  select: Iterable<string>,
-): Iterable<string> => {
+  select: T,
+): T | ReadonlySet<string> => {
   let active = clientsWithRefetch.get(types);
   if (active === undefined) {
     active = [...types.values()].some((config) => config.refetch);

@@ -106,6 +106,30 @@ const setup = (persistence?: ReturnType<typeof createPersistence>, withRefetch =
   return { client, connection, fetch, user };
 };
 
+test('shares GraphQL connection coverage only when refetch adds no paths', async () => {
+  const Friends = view<User>()({
+    friends: { args: { first: 1 }, items: { node: { id: true, username: true } } },
+    id: true,
+  });
+  const load = async (refetch: boolean) => {
+    const { client } = setup(undefined, refetch);
+    const merge = vi.spyOn(client.store, 'merge');
+    await client.request({ viewer: { view: Friends } });
+    return {
+      friend: merge.mock.calls.find(([id]) => id === 'User:2')![2],
+      viewer: merge.mock.calls.find(([id]) => id === 'User:1')![2],
+    };
+  };
+  const first = await load(false);
+  const initial = await load(false);
+  expect(first.friend).not.toBe(initial.friend);
+  const expanded = await load(true);
+  expect([...initial.viewer]).not.toContain('username');
+  expect([...expanded.viewer]).toContain('username');
+  expect(expanded.friend).toBe(initial.friend);
+  expect([...(await load(false)).viewer]).not.toContain('username');
+});
+
 test('fetches missing fields through the configured username query without leaking the locator', async () => {
   const { client, fetch } = setup();
   const { viewer } = await client.request({ viewer: { view: Name } });

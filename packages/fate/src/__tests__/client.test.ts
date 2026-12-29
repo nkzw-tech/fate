@@ -164,6 +164,50 @@ test('reuses complete coverage across siblings without covering an omitted link'
   expect(coverage[2]).toBe(coverage[0]);
 });
 
+test('reuses a view’s complete coverage only while its links match', async () => {
+  const ByAuthor = view<Comment>()({ author: { name: true } });
+  const load = async (author: { type: string } | { embedded: string }) => {
+    const client = createClient({
+      roots: { comment: clientRoot<Comment, 'Comment'>('Comment') },
+      transport: {
+        fetchById: async () => [],
+        fetchQuery: async () => ({ author: { id: 'a', name: 'Ada' }, id: '1' }),
+      },
+      types: [{ fields: { author }, type: 'Comment' }, { type: 'User' }],
+    });
+    const merge = vi.spyOn(client.store, 'merge');
+    await client.request({ comment: { view: ByAuthor } });
+    return merge.mock.calls.find(([id]) => id === 'Comment:1')![2];
+  };
+
+  await load({ type: 'User' });
+  const links = await load({ type: 'User' });
+  expect([...links]).toEqual(['author']);
+  expect(await load({ type: 'User' })).toBe(links);
+  expect([...(await load({ embedded: 'User' }))]).toEqual(['author.name']);
+  expect([...(await load({ type: 'User' }))]).toEqual(['author']);
+});
+
+test('reusing a view keeps connection windows local to each response', async () => {
+  const Recent = view<Post>()({ comments: { args: { first: 3 }, items: { node: { id: true } } } });
+  const request = { post: { view: Recent } };
+  for (const count of [3, 3, 1]) {
+    const client = createClient({
+      roots: { post: clientRoot<Post, 'Post'>('Post') },
+      transport: {
+        fetchById: async () => [],
+        fetchQuery: async () => ({
+          comments: { items: createCommentConnectionItems(count) },
+          id: 'p',
+        }),
+      },
+      types: [{ fields: { comments: { listOf: 'Comment' } }, type: 'Post' }, { type: 'Comment' }],
+    });
+    const { post } = await client.request(request);
+    expect((await client.readView(Recent, post)).data.comments.items).toHaveLength(count);
+  }
+});
+
 test('clears previously cached selected fields omitted by a refresh', async () => {
   type Profile = { __typename: 'Profile'; bio: string; id: string; name?: string };
   const FullProfile = view<Profile>()({ bio: true, id: true, name: true });

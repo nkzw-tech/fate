@@ -136,6 +136,29 @@ function setup() {
   return { client, create, fetch, rename, user };
 }
 
+test('derives coverage below embedded fields from the current transport', async () => {
+  const { client } = setup();
+  // Same entity types, but this transport returns an inline author.
+  const fetchById = vi.fn(async () => [{ byline: { author: { name: 'Ada' } }, id: '1' }]);
+  const inline = createClient({ roots, transport: { fetchById }, types });
+  await inline.request(request);
+  await inline.request(request, { mode: 'network-only' });
+  fetchById.mockClear();
+
+  await client.request(request);
+  expect(Object.fromEntries(client.store.dehydrate().coverage)['Post:1']).toEqual([
+    'byline.author',
+  ]);
+
+  await inline.request(request, { mode: 'network-only' });
+  expect(Object.fromEntries(inline.store.dehydrate().coverage)['Post:1']).toEqual([
+    'byline.author.name',
+  ]);
+  const Identity = view<Post>()({ byline: { author: { id: true } } });
+  await inline.request({ post: { id: '1', view: Identity } });
+  expect(fetchById).toHaveBeenCalledTimes(2);
+});
+
 test('commits entities from value and union payloads without replacing the returned value', async () => {
   const { client, fetch } = setup();
   const { post } = await client.request({ post: { id: '1', view: Likes } });

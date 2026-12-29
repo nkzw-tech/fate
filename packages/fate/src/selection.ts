@@ -69,6 +69,30 @@ type CachedPlan = Readonly<{
 const plans = new WeakMap<object, Array<CachedPlan>>();
 const nestedPlans = new WeakMap<object, Array<CachedPlan>>();
 const eagerPlans = new WeakMap<object, Array<CachedPlan>>();
+const cachedArgs = new WeakMap<
+  ReadonlySet<string>,
+  { args: SelectionPlan['args']; used: boolean }
+>();
+
+// Callers can add dependencies to their copy of the argument map.
+export function isCachedSelection({ args, paths }: SelectionPlan) {
+  const original = cachedArgs.get(paths);
+  if (original?.args.size !== args.size) {
+    return false;
+  }
+  for (const [path, entry] of args) {
+    if (original.args.get(path) !== entry) {
+      return false;
+    }
+  }
+  // Only retain compiled metadata for views that actually receive another response.
+  if (!original.used) {
+    original.used = true;
+    return false;
+  }
+  return true;
+}
+
 type PlanOptions = { deferred?: 'include'; includeNestedViews?: boolean };
 
 export const getSelectionPlan = <T extends Entity, S extends Selection<T>, V extends View<T, S>>(
@@ -104,6 +128,7 @@ export const getSelectionPlan = <T extends Entity, S extends Selection<T>, V ext
       options,
     );
     cached = { plan, probes };
+    cachedArgs.set(plan.paths, { args: plan.args, used: false });
     if (!entries) {
       entries = [];
       cache.set(viewComposition, entries);

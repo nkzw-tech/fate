@@ -202,6 +202,7 @@ import {
   deferredRetentionKey,
   getDeferredSelectionPlan,
   getSelectionPlan,
+  isCachedSelection,
   type DeferredRetention,
   type SelectionPlan,
 } from './selection.ts';
@@ -745,7 +746,7 @@ const groupSelectionByPrefix = (
     const separatorIndex = path.indexOf('.');
     if (separatorIndex === -1) {
       if (leaves && !result.has(path)) {
-        result.set(path, new Set());
+        result.set(path, emptySet);
       }
       continue;
     }
@@ -754,7 +755,7 @@ const groupSelectionByPrefix = (
     const remainder = path.slice(separatorIndex + 1);
 
     let bucket = result.get(prefix);
-    if (!bucket) {
+    if (!bucket || bucket === emptySet) {
       bucket = new Set();
       result.set(prefix, bucket);
     }
@@ -803,17 +804,59 @@ type NormalizationPath = {
   storageKey: string;
   storagePath: string;
 };
-type NormalizationStorage = {
+type NormalizationPaths = {
   complete?: CoverageSelection;
-  fields: Record<string, NormalizationField>;
   keys: Array<string>;
-  partial?: CoverageSelection;
-  paths?: Array<NormalizationPath>;
+  paths: Array<NormalizationPath>;
 };
+type NormalizationStorage = {
+  compiled?: NormalizationPaths;
+  fields: Record<string, NormalizationField>;
+  links?: ReadonlyArray<string>;
+  missingKey?: string;
+  partial?: CoverageSelection;
+};
+type SelectionShape = {
+  children: ReadonlyMap<string, Set<string>>;
+  compiled?: {
+    coverage: NormalizationPaths;
+    links: ReadonlyArray<string>;
+    type: string;
+  };
+};
+
+// Each child set belongs to one prefix of one cached plan. Only share
+// immutable path metadata, never fields, records or response windows.
+const selectionShapes = new WeakMap<ReadonlySet<string>, SelectionShape>();
+const embeddedShapes = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, Set<string>>>();
+const nodeSelections = new WeakMap<ReadonlySet<string>, Set<string>>();
+
+function coverageLinks(shape: SelectionShape, config: TypeConfig, embedded: boolean) {
+  const links: Array<string> = [];
+  for (const [key, paths] of shape.children) {
+    const field = config.fields?.[schemaField(key)];
+    if (!field || field === 'scalar') {
+      continue;
+    }
+    if (!('embedded' in field)) {
+      links.push(key);
+    } else if (embedded) {
+      // Deeper links depend on the transport's output types and aliases.
+      for (const path of paths) {
+        if (path.includes('.')) {
+          return;
+        }
+      }
+    }
+  }
+  return links;
+}
+
 type NormalizationSelection = {
   children: ReadonlyMap<string, Set<string>>;
   paths: ReadonlySet<string>;
   refetchPaths: ReadonlyArray<string>;
+  shape?: SelectionShape;
   storage: Map<string, NormalizationStorage>;
 };
 type NormalizationSelections = Map<ReadonlySet<string>, Map<string, NormalizationSelection>>;
@@ -821,6 +864,7 @@ type NormalizationContext = {
   embedded?: Map<ReadonlySet<string>, ReadonlyMap<string, Set<string>>>;
   optimisticMutationId?: string;
   selections: NormalizationSelections;
+  shared?: boolean;
   windows: Map<
     string,
     {
@@ -831,14 +875,15 @@ type NormalizationContext = {
     }
   >;
 };
-function hasSelectedFields(record: AnyRecord, keys: Array<string>) {
+function hasSelectedFields(record: AnyRecord, keys: Array<string>, storage: NormalizationStorage) {
+  // Siblings often omit the same field. Keep that hint local to this response.
+  if (storage.missingKey && !Object.hasOwn(record, storage.missingKey)) {
+    return false;
+  }
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     if (!Object.hasOwn(record, key)) {
-      // Siblings often omit the same field. Check it first on the next row
-      // without changing the order of the selection paths.
-      keys[i] = keys[0];
-      keys[0] = key;
+      storage.missingKey = key;
       return false;
     }
   }
@@ -846,7 +891,7 @@ function hasSelectedFields(record: AnyRecord, keys: Array<string>) {
 }
 
 function embeddedSelection(context: NormalizationContext, select: ReadonlySet<string>) {
-  const cache = (context.embedded ??= new Map());
+  const cache = context.shared ? embeddedShapes : (context.embedded ??= new Map());
   let fields = cache.get(select);
   if (!fields) {
     fields = groupSelectionByPrefix(select, true);
@@ -8090,13 +8135,29 @@ export class FateClient<
     let rejectedPaths: Set<string> | undefined;
     let normalized = selections.get(select)?.get(type);
     if (!normalized) {
-      const expanded = expandRefetchSelection(this.types, type, select);
-      const paths = expanded === select ? select : new Set(expanded);
+      const paths = expandRefetchSelection(this.types, type, select);
+      if (pathPrefix === null) {
+        normalization.shared =
+          !!this.remoteWriteDepth && plan?.paths === select && isCachedSelection(plan);
+      }
+      let shape: SelectionShape | undefined;
+      if (normalization.shared && select.size) {
+        shape = selectionShapes.get(select);
+        if (!shape) {
+          shape = { children: groupSelectionByPrefix(select) };
+          selectionShapes.set(select, shape);
+        }
+      }
       normalized = {
         // Each child adds its own implicit locators when present in the response.
-        children: groupSelectionByPrefix(select),
+        children: shape?.children ?? groupSelectionByPrefix(select),
         paths,
-        refetchPaths: [...paths].filter((path) => !select.has(path) && !path.includes('.')),
+        refetchPaths:
+          paths.size === select.size
+            ? []
+            : [...paths].filter((path) => !select.has(path) && !path.includes('.')),
+        // Additional locator fields depend on the current refetch schema.
+        shape: paths.size === select.size ? shape : undefined,
         storage: new Map(),
       };
       let byType = selections.get(select);
@@ -8125,7 +8186,21 @@ export class FateClient<
     const prefix = pathPrefix ?? '';
     let storage = normalized.storage.get(prefix);
     if (!storage) {
-      storage = { fields: Object.create(null) as Record<string, NormalizationField>, keys: [] };
+      const shape = normalized.shape;
+      const links = shape && coverageLinks(shape, config, !!this.embedded);
+      const cached = shape?.compiled;
+      const compiled =
+        links &&
+        cached?.type === type &&
+        cached.links.length === links.length &&
+        links.every((key, i) => cached.links[i] === key)
+          ? cached.coverage
+          : undefined;
+      storage = {
+        compiled,
+        fields: Object.create(null) as Record<string, NormalizationField>,
+        links,
+      };
       normalized.storage.set(prefix, storage);
     }
     const { fields } = storage;
@@ -8306,7 +8381,9 @@ export class FateClient<
           const ids: Array<EntityId> = [];
           const cursors: Array<string | undefined> = [];
 
-          let nodeSelection = field.nodeSelection;
+          let nodeSelection =
+            field.nodeSelection ??
+            (normalization.shared ? nodeSelections.get(childPaths) : undefined);
           if (!nodeSelection) {
             nodeSelection = [...childPaths].some(
               (path) => path.startsWith('items.') || path.startsWith('node.'),
@@ -8334,8 +8411,11 @@ export class FateClient<
               }
             }
 
-            field.nodeSelection = nodeSelection;
+            if (normalization.shared && nodeSelection !== childPaths) {
+              nodeSelections.set(childPaths, nodeSelection);
+            }
           }
+          field.nodeSelection = nodeSelection;
 
           for (const entry of items) {
             const item =
@@ -8568,10 +8648,10 @@ export class FateClient<
       }
     }
 
-    let storagePaths = storage.paths;
-    if (!storagePaths) {
-      storagePaths = [];
-      const { keys } = storage;
+    let compiled = storage.compiled;
+    if (!compiled) {
+      const storagePaths: Array<NormalizationPath> = [];
+      const keys: Array<string> = [];
       const links = new Map<string, Array<string>>();
       // Paths below one field are usually adjacent, so resolve that field once.
       let below: string | undefined;
@@ -8633,8 +8713,13 @@ export class FateClient<
           storagePath: getStoragePath(path, plan, prefix),
         });
       }
-      storage.paths = storagePaths;
+      compiled = { keys, paths: storagePaths };
+      if (normalized.shape && storage.links) {
+        normalized.shape.compiled = { coverage: compiled, links: storage.links, type };
+      }
+      storage.compiled = compiled;
     }
+    const storagePaths = compiled.paths;
     let coverage: CoverageSelection;
     // Expanded paths are a superset even if refetch metadata cloned the set.
     if (
@@ -8643,9 +8728,9 @@ export class FateClient<
       !contended &&
       !writtenPaths &&
       !omittedEmbedded &&
-      hasSelectedFields(result, storage.keys)
+      hasSelectedFields(result, compiled.keys, storage)
     ) {
-      coverage = storage.complete ??= new CoverageSelection(
+      coverage = compiled.complete ??= new CoverageSelection(
         storagePaths.map((entry) => entry.storagePath),
       );
     } else {
