@@ -221,7 +221,8 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
             schema: `${schema}
               scalar UUID
               type External { id: UUID! label: String! }
-              union Source = External | Image | Map
+              type Scoped { id(scope: String!): ID! label: String! }
+              union Source = External | Image | Map | Scoped
               extend type Map { source: Source! }
             `,
           },
@@ -260,7 +261,7 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       type Map = GraphQLEntities['Map'];
       import { createFateClient, type GraphQLFieldArguments } from './client.ts';
       import { createPersistence, type PersistenceStorage } from '@nkzw/fate/persistence';
-      const serverTypes = { External: false, Map: true, Node: true, Replay: false, SearchResult: true } satisfies Record<ServerTypeName, boolean>;
+      const serverTypes = { External: false, Map: true, Node: true, Replay: false, Scoped: false, SearchResult: true } satisfies Record<ServerTypeName, boolean>;
       // @ts-expect-error Embedded values are not registered server types.
       const embedded: ServerTypeName = 'Image';
       void embedded;
@@ -302,11 +303,12 @@ test.each(['@nkzw/fate', 'react-fate', 'vue-fate'] as const)(
       const SourceView = view<Map>()({
         source: {
           ...viewFor('External', view<GraphQLEntities['External']>()({ label: true })),
+          ...viewFor('Scoped', view<GraphQLEntities['Scoped']>()({ label: true })),
           ...viewFor('Map', MapView),
         },
       });
       const { source: origin } = (await client.readView(SourceView, client.ref<Map>('Map', '1', SourceView))).data;
-      if (origin.__typename === 'External') {
+      if (origin.__typename === 'External' || origin.__typename === 'Scoped') {
         const label: string = origin.label;
         void label;
       }

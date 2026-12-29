@@ -30,6 +30,7 @@ const schema = buildSchema(`
   interface Node { id: ID! }
   interface Named { name: String! }
   type User implements Node & Named { id: ID! name: String! }
+  type Scoped implements Named { id(scope: String!): ID! name: String! }
   type Guest implements Named { owner: User! name: String! reason: String! }
   type Preview { id: ID name: String! }
   union Author = User | Guest | Preview
@@ -58,7 +59,7 @@ function setup() {
   const preview: Preview = { __typename: 'Preview', id: null, name: 'Draft' };
   const post = {
     __typename: 'Post',
-    author: user as typeof user | typeof guest,
+    author: user as typeof user | typeof guest | { __typename: 'Scoped'; name: string },
     byline: { __typename: 'Byline', author: user },
     id: 'Post-1',
     result: user as typeof user | typeof guest,
@@ -299,4 +300,11 @@ test('mixed leaf selections expose the same public identity for an object and an
   restored.hydrate(client.dehydrate());
   await check(restored);
   await check();
+});
+
+test('keeps mixed members inline when their ID requires arguments', async () => {
+  const { client, post } = setup();
+  post.author = { __typename: 'Scoped', name: 'Restricted' };
+  const { post: ref } = await client.request(request);
+  expect((await client.readView(Detail, ref)).data.author).toEqual(post.author);
 });

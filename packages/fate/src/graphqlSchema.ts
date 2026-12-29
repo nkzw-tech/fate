@@ -82,8 +82,14 @@ export const isGraphQLEntity = (schema: GraphQLArgumentSchema | undefined, type:
   return Boolean(possible?.length && possible.every((name) => schema?.outputs?.[name]?.id));
 };
 
-// Only these built-in output types guarantee a usable identity for every row.
-export const isMixedMemberId = (type?: string) => /^(ID|String|Int|Float)!$/.test(type ?? '');
+// Mixed members need a non-null identity that we can select without arguments.
+export function isMixedEntity(schema: GraphQLArgumentSchema, type: string) {
+  if (!/^(ID|String|Int|Float)!$/.test(schema.outputs?.[type]?.id ?? '')) {
+    return false;
+  }
+  const args = schema.fields[type]?.id;
+  return !args || !Object.values(args).some((arg) => arg.type.endsWith('!') && !arg.hasDefault);
+}
 
 const baseGraphQLType = (type: string) => type.replaceAll(/[![\]]/g, '');
 

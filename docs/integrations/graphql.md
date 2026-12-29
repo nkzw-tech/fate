@@ -181,7 +181,7 @@ const CommentView = view<GraphQLEntities['Comment']>()({
 });
 ```
 
-For mixed unions and interfaces, fate shares members with a required `ID!`, `String!`, `Int!` or `Float!` identifier. Members with a nullable ID or a custom ID scalar stay inline, even when the server returns a value.
+For mixed unions and interfaces, fate shares members with a required `ID!`, `String!`, `Int!` or `Float!` identifier. If the ID is nullable, uses a custom scalar or requires arguments, the member stays inline.
 
 When `comment.parent.__typename` is `'Post'`, `comment.parent` is a ref for `PostCard`. fate shares that post with every other view, so editing its title updates the comment too. An `Unavailable` parent has no ref. Read `comment.parent.reason` directly. Select these fields up front because `defer()` needs an entity ID to fetch them later.
 

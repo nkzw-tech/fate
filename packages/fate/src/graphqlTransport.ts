@@ -15,7 +15,7 @@ import {
   graphQLFieldArguments,
   graphQLOutputRelations,
   isGraphQLEntity,
-  isMixedMemberId,
+  isMixedEntity,
   validateGraphQLArguments,
   validateGraphQLRefetchMappings,
   validateGraphQLQueryRefetch,
@@ -944,9 +944,7 @@ export function createGraphQLTransport<
   let members: Map<string, ReadonlyArray<string>> | undefined;
   for (const config of types.values()) {
     if (schema && config.possibleTypes?.length && !isGraphQLEntity(schema, config.type)) {
-      const entities = config.possibleTypes.filter((name) =>
-        isMixedMemberId(schema.outputs?.[name]?.id),
-      );
+      const entities = config.possibleTypes.filter((name) => isMixedEntity(schema, name));
       if (entities.length) {
         (members ??= new Map()).set(config.type, entities);
       }

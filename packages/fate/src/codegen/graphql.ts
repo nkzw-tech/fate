@@ -3,7 +3,7 @@ import type { GraphQLInterfaceType, GraphQLSchema } from 'graphql';
 import {
   graphQLConnectionNode,
   isGraphQLEntity,
-  isMixedMemberId,
+  isMixedEntity,
   type GraphQLArgumentSchema,
   type GraphQLArguments,
 } from '../graphqlSchema.ts';
@@ -256,12 +256,8 @@ export const createMappedGraphQLSchemaSource = (
   const memberType = (map: string, type: string, mixed: boolean) => {
     const member = `${map}[${JSON.stringify(type)}]`;
     const id = mixed && schema.outputs?.[type]?.id;
-    // Enums and custom scalar mappings can look like a string ID in TypeScript.
-    if (id && id.endsWith('!') && !isMixedMemberId(id)) {
-      const scalar = id.slice(0, -1);
-      if (!scalars[scalar] && schema.inputs[scalar]?.kind !== 'enum') {
-        return member;
-      }
+    // A non-null ID can look usable in TypeScript even when it requires arguments.
+    if (id && id.endsWith('!') && !isMixedEntity(schema, type)) {
       inlineBrand = 'declare const inlineMember: unique symbol;\n';
       return `${member} & { readonly [inlineMember]?: 'fate.graphql.inline' }`;
     }
