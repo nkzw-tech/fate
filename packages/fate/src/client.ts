@@ -9500,6 +9500,11 @@ export class FateClient<
         const nested =
           selectionKind === true ? undefined : getNestedSelection(selectionKind as AnyRecord);
         if (!nested || nested.hasArgsOnly) {
+          if (isNodeRef(value)) {
+            const { id, type } = parseEntityId(getNodeRefId(value));
+            setRecordValue(target, key, recycleViewResult({ __typename: type, id }, previousValue));
+            continue;
+          }
           setRecordValue(
             target,
             key,

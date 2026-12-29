@@ -282,3 +282,21 @@ test('retains exact paths below a mixed union arm', async () => {
     owner: { name: 'Grace' },
   });
 });
+
+test('mixed leaf selections expose the same public identity for an object and an array', async () => {
+  const { client, create } = setup();
+  const Leaf = view<Post>()({ author: true, team: true });
+  const { post } = await client.request({ post: { id: '1', view: Leaf } });
+  const identity = { __typename: 'User', id: '2' };
+  const check = async (reader = client) => {
+    const { author, team } = (await reader.readView(Leaf, post)).data;
+    expect(author).toEqual(identity);
+    expect(team).toEqual([identity, { __typename: 'Guest' }]);
+  };
+  await check();
+  await client.request(request, { mode: 'network-only' });
+  const restored = create();
+  restored.hydrate(client.dehydrate());
+  await check(restored);
+  await check();
+});
