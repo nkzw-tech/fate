@@ -80,7 +80,10 @@ export const publicFieldName = (field: string) => {
   const name = responseField(field);
   return type ? name.slice(branchPrefix(type).length) : name;
 };
-export const responseField = (field: string): string => field.split(':')[0];
+export const responseField = (field: string): string => {
+  const end = field.indexOf(':');
+  return end < 0 ? field : field.slice(0, end);
+};
 export const aliasedField = (name: string, field: string): string => {
   if (
     !/^[_A-Za-z][_0-9A-Za-z]*$/.test(name) ||

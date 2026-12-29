@@ -7,7 +7,7 @@ import {
   resolvedArgsFromPlan,
 } from './args.ts';
 import { isBoundary } from './error-boundary.ts';
-import { keyPart, keyParts } from './key.ts';
+import { keyPart } from './key.ts';
 import { getListWindowKey } from './list.ts';
 import { getRootViewNames } from './ref.ts';
 import { getSelectionPlan, type SelectionPlan } from './selection.ts';
@@ -31,16 +31,28 @@ const isNonFiniteId = (id: string | number) => typeof id === 'number' && !Number
 const serializeIds = (ids: ReadonlyArray<string | number>) =>
   ids.some(isNonFiniteId) ? ids.map((id) => (isNonFiniteId(id) ? [String(id)] : id)) : ids;
 
-// Cached plans share their immutable path sets across reader and transport keys.
-const pathOrder = new WeakMap<ReadonlySet<string>, { key?: string; sorted: Array<string> }>();
-const orderedPaths = ({ paths }: SelectionPlan) => {
+// Reader and in-flight keys share the same encoded paths. Only value roots
+// also need the original comma-separated form for persisted queries.
+const emptyPathOrder = { json: '[]', value: '' };
+const pathOrder = new WeakMap<ReadonlySet<string>, { json: string; value?: string }>();
+function orderedPaths({ paths }: SelectionPlan, value = false) {
+  if (!paths.size) {
+    return emptyPathOrder;
+  }
   let order = pathOrder.get(paths);
-  if (!order) {
-    order = { sorted: [...paths].sort() };
+  if (!order || (value && order.value === undefined)) {
+    const sorted = [...paths].sort();
+    order = { json: JSON.stringify(sorted), value: value ? sorted.join(',') : undefined };
     pathOrder.set(paths, order);
   }
   return order;
-};
+}
+
+// Preserve persisted JSON tuples while encoding each immutable selection once.
+function keyWithPaths(parts: ReadonlyArray<unknown>, plan: SelectionPlan) {
+  const paths = orderedPaths(plan);
+  return JSON.stringify(parts).slice(0, -1) + ',' + paths.json + ']';
+}
 
 const viewSignatures = new WeakMap<object, string>();
 
@@ -141,10 +153,7 @@ export type ListRequestDescriptor = Readonly<{
 }>;
 
 export const getRootListWindowKey = (item: ListRequestDescriptor): string =>
-  getListWindowKey(
-    item.argsPayload,
-    JSON.stringify([item.name, item.viewSignature, orderedPaths(item.plan).sorted]),
-  );
+  getListWindowKey(item.argsPayload, keyWithPaths([item.name, item.viewSignature], item.plan));
 
 export type RequestItemDescriptor =
   | NodeRequestDescriptor
@@ -174,23 +183,33 @@ const sortedItems = (items: ReadonlyArray<RequestItemDescriptor>) =>
   items.length === 1 ? items : [...items].sort((a, b) => a.name.localeCompare(b.name));
 
 // Reader keys also identify persisted roots. Preserve their on-disk format.
-const descriptorKey = (items: ReadonlyArray<RequestItemDescriptor>) =>
-  JSON.stringify(
-    sortedItems(items).map((item) => [
-      item.kind,
-      item.name,
-      'ids' in item ? item.type : item.procedure,
-      readerSignature(item),
-      'ids' in item ? serializeIds(item.ids) : item.kind === 'list' ? item.hasItems : null,
-      item.argsKey ?? null,
-      orderedPaths(item.plan).sorted,
-    ]),
-  );
+const descriptorKey = (items: ReadonlyArray<RequestItemDescriptor>) => {
+  let key = '[';
+  for (const item of sortedItems(items)) {
+    if (key.length > 1) {
+      key += ',';
+    }
+    key += keyWithPaths(
+      [
+        item.kind,
+        item.name,
+        'ids' in item ? item.type : item.procedure,
+        readerSignature(item),
+        'ids' in item ? serializeIds(item.ids) : item.kind === 'list' ? item.hasItems : null,
+        item.argsKey ?? null,
+      ],
+      item.plan,
+    );
+  }
+  return key + ']';
+};
 
 export function selectionKey(item: RequestItemDescriptor) {
-  const paths = orderedPaths(item.plan);
-  const fields = (paths.key ??= keyPart(keyParts(paths.sorted)));
-  return keyPart('ids' in item ? item.type : item.procedure) + keyPart(item.argsKey) + fields;
+  return (
+    keyPart('ids' in item ? item.type : item.procedure) +
+    keyPart(item.argsKey) +
+    keyPart(orderedPaths(item.plan).json)
+  );
 }
 
 const readIdsKey = (ids: ReadonlyArray<string | number>) => {
@@ -248,7 +267,7 @@ export const createRequestDescriptor = (
         name,
         plan,
         procedure,
-        queryKey: `${getRootDescriptorKey(procedure, argsKey)}#${orderedPaths(plan).sorted.join(',')}`,
+        queryKey: `${getRootDescriptorKey(procedure, argsKey)}#${orderedPaths(plan, true).value}`,
         refViewNames: new Set(),
         type,
       });

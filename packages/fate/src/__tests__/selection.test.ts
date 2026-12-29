@@ -1,5 +1,12 @@
 import { expect, test } from 'vite-plus/test';
+import { alias } from '../alias.ts';
 import { defer } from '../defer.ts';
+import { getListWindowKey } from '../list.ts';
+import {
+  createRequestDescriptor,
+  getRootListWindowKey,
+  getViewSignature,
+} from '../request-descriptor.ts';
 import { getDeferredSelectionPlan, getSelectionPlan } from '../selection.ts';
 import { ViewsTag } from '../types.ts';
 import { view } from '../view.ts';
@@ -31,6 +38,39 @@ test('shared plan contents are readonly while each args map is mutable', () => {
 
   plan.args.set('title', { hash: 'object:{"locale":string:"ja"}', value: { locale: 'ja' } });
   expect(getSelectionPlan(PostView, null).args.get('title')!.value.locale).toBe('en');
+});
+
+test('reports alias conflicts by their response path through composed views', () => {
+  const Name = view<User>()({ label: alias('name', true) });
+  const Email = view<User>()({ label: alias('email', true) });
+  const Article = view<Post>()({ writer: alias('author', { ...Name, ...Email }) });
+  expect(() => getSelectionPlan(Article, null)).toThrow(
+    "Conflicting alias selections for 'writer.label'.",
+  );
+});
+
+test('preserves persisted keys when a selection is shared by different roots', () => {
+  const UserView = view<User>()({ id: true, name: true });
+  const signature = getViewSignature(UserView);
+  const paths = ['id', 'name'];
+  const {
+    items: [list],
+  } = createRequestDescriptor({ users: { list: UserView } }, () => 'User');
+  expect(list.kind === 'list' && getRootListWindowKey(list)).toBe(
+    getListWindowKey(undefined, JSON.stringify(['users', signature, paths])),
+  );
+  const id = 'a",b';
+  const { items, key } = createRequestDescriptor(
+    { profile: { value: UserView }, viewer: { id, view: UserView } },
+    () => 'User',
+  );
+  expect(key).toBe(
+    JSON.stringify([
+      ['value', 'profile', 'profile', null, null, null, paths],
+      ['node', 'viewer', 'User', signature, [id], null, paths],
+    ]),
+  );
+  expect(items[0]).toMatchObject({ queryKey: 'profile#id,name' });
 });
 
 test('collects scalar and nested selections', () => {
