@@ -29,7 +29,7 @@ type Post = {
   likes: number;
   source: Byline | Credit;
 };
-type Payload = { __typename: 'LikePayload'; post: Post };
+type Payload = { __typename: 'LikePayload'; nodes: Array<User | Post>; post: Post };
 type Locked = { __typename: 'Locked'; reason: string };
 
 const schema = buildSchema(`
@@ -43,7 +43,7 @@ const schema = buildSchema(`
   union Source = Byline | Credit
   extend type Post { source: Source! }
   type Post implements Node { attribution: Attribution! id: ID! likes: Int! byline: Byline! credits: [Byline!]! }
-  type LikePayload { post: Post! }
+  type LikePayload { nodes: [Node!]! post: Post! }
   type Locked { reason: String! }
   union Outcome = LikePayload | Locked
   type Query { nodes(ids: [ID!]!): [Node]! }
@@ -84,7 +84,7 @@ function setup() {
   };
   const like = () => {
     post.likes++;
-    return { __typename: 'LikePayload', post };
+    return { __typename: 'LikePayload', nodes: [{ ...user, id: 'User-1' }, post], post };
   };
   const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
     const { query, variables } = JSON.parse(String(init?.body));
@@ -185,6 +185,26 @@ test('commits entities from value and union payloads without replacing the retur
   expect(observer.getSnapshot()).toMatchObject({ data: { likes: 7 } });
   expect(fetch).toHaveBeenCalledTimes(4);
   stop();
+});
+
+test('merges mutation branches by concrete identity when local IDs overlap', async () => {
+  const { client } = setup();
+  const { result } = await client.mutations.like({
+    input: '1',
+    select: {
+      nodes: { id: true },
+      ...viewFor(
+        'LikePayload',
+        view<Payload>()({
+          nodes: { ...viewFor('User', Author), ...viewFor('Post', Likes) },
+        }),
+      ),
+    },
+  });
+  expect(result?.nodes).toEqual([
+    { __typename: 'User', id: '1', name: 'Ada' },
+    { __typename: 'Post', id: '1', likes: 6 },
+  ]);
 });
 
 test('combines common fields and type branches in either selection order', async () => {

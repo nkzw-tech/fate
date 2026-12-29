@@ -74,11 +74,19 @@ export const mergeSelections = (
   indexes?: MergedIndexes,
 ): unknown => {
   if (Array.isArray(left) && Array.isArray(right)) {
-    const rightById = new Map<unknown, number>();
+    // GraphQL IDs have already been decoded to type-local IDs.
+    const byType = new Map<unknown, Map<unknown, number>>();
     for (let i = 0; i < right.length; i++) {
       const entry = right[i];
-      if (isRecord(entry) && entry.id !== undefined && !rightById.has(entry.id)) {
-        rightById.set(entry.id, i);
+      if (isRecord(entry) && entry.id != null) {
+        let byId = byType.get(entry.__typename);
+        if (!byId) {
+          byId = new Map();
+          byType.set(entry.__typename, byId);
+        }
+        if (!byId.has(entry.id)) {
+          byId.set(entry.id, i);
+        }
       }
     }
     const positions: Array<number> | undefined = indexes && [];
@@ -86,7 +94,8 @@ export const mergeSelections = (
       indexes?.set(right, positions);
     }
     return left.map((item, index) => {
-      const match = isRecord(item) && item.id !== undefined ? rightById.get(item.id) : index;
+      const match =
+        isRecord(item) && item.id != null ? byType.get(item.__typename)?.get(item.id) : index;
       if (match === undefined || right[match] === undefined) {
         return item;
       }
