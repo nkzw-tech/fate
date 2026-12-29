@@ -256,6 +256,9 @@ test.each(['hydrate', 'persist'] as const)(
     const first = create(storage);
     await first.persistence?.ready;
     await first.request(request, { persist: { maxAge: 60_000 } });
+    expect(Object.fromEntries(first.store.dehydrate().coverage)['Post:1']).toEqual([
+      'byline.author',
+    ]);
     await first.persistence?.flush();
     first.persistence?.dispose();
     const next = create(storage);
@@ -303,6 +306,9 @@ test('merges disjoint fields from concurrent reads of the same nested entity', a
   await started.promise;
   const Identity = view<Post>()({ byline: { author: { id: true } } });
   await client.request({ post: { id: '1', view: Identity } }, { mode: 'network-only' });
+  expect(Object.fromEntries(client.store.dehydrate().coverage)['Post:1']).toEqual([
+    'byline.author.id',
+  ]);
   result.resolve('Ada');
   await pending;
   expect(client.store.read('User:2')).toMatchObject({ name: 'Ada' });
@@ -378,6 +384,23 @@ test('adding a wrapper typename retains previously selected children', async () 
   await client.request({ post: { id: '1', view: Tag } }, { mode: 'network-only' });
   await client.request(request, { mode: 'cache-first' });
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test('groups reordered links and keeps the original leaves for omitted wrappers', () => {
+  const { client } = setup();
+  const select = new Set([
+    'byline.author.name',
+    'byline.contributors.name',
+    'byline.author.id',
+    'byline.contributors.id',
+  ]);
+  const coverage = () => Object.fromEntries(client.store.dehydrate().coverage)['Post:1'];
+  client.write('Post', { byline: { author: null, contributors: [] }, id: '1' }, select);
+  expect(coverage()).toEqual(['byline.author', 'byline.contributors']);
+  client.write('Post', { id: '1' }, select);
+  expect(new Set(coverage())).toEqual(select);
+  client.write('Post', { byline: undefined, id: '1' }, select);
+  expect(new Set(coverage())).toEqual(select);
 });
 
 test.each([true, false])(

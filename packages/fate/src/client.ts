@@ -47,6 +47,7 @@ import {
 } from './defer.ts';
 import {
   embeddedEntity,
+  embeddedLinkPath,
   embeddedOwner,
   embeddedRelation,
   hasMixedEntities,
@@ -8077,6 +8078,7 @@ export class FateClient<
     }
     const result: AnyRecord = {};
     let projected = false;
+    let omittedEmbedded = false;
     let replacedPaths: Set<string> | undefined;
     let rejectedPaths: Set<string> | undefined;
     let normalized = selections.get(select)?.get(type);
@@ -8527,6 +8529,7 @@ export class FateClient<
             acceptPath || undefined,
           );
           if (!acceptPath || writtenEmbeddedPaths !== previousSize) {
+            omittedEmbedded ||= embeddedValue === undefined;
             embeddedFields?.add(storageKey);
             setRecordValue(result, storageKey, embeddedValue);
           }
@@ -8590,26 +8593,29 @@ export class FateClient<
           keys.push(storageKey);
         }
         // Linked records keep their own coverage, so the owner records only the link.
-        if (
-          recordKey !== path &&
-          descriptor &&
-          descriptor !== 'scalar' &&
-          !('embedded' in descriptor)
-        ) {
-          let children = links.get(recordKey);
+        let link: string | undefined;
+        if (recordKey !== path && descriptor && descriptor !== 'scalar') {
+          if (!('embedded' in descriptor)) {
+            link = recordKey;
+          } else if (this.embedded && !this.embedded.aliases?.[type]?.[schemaField(recordKey)]) {
+            link = embeddedLinkPath(this.embedded, descriptor.embedded, path, end + 1);
+          }
+        }
+        if (link) {
+          let children = links.get(link);
           if (!children) {
             children = [];
-            links.set(recordKey, children);
+            links.set(link, children);
             storagePaths.push({
               children,
               path,
               recordKey,
               storageKey,
-              storagePath: storageKey,
+              storagePath: link === recordKey ? storageKey : getStoragePath(link, plan, prefix),
             });
           }
           children.push(path);
-          below = `${recordKey}.`;
+          below = `${link}.`;
           siblings = children;
           continue;
         }
@@ -8629,6 +8635,7 @@ export class FateClient<
       !rejectedPaths &&
       !contended &&
       !writtenPaths &&
+      !omittedEmbedded &&
       hasSelectedFields(result, storage.keys)
     ) {
       coverage = storage.complete ??= new CoverageSelection(
@@ -8641,6 +8648,24 @@ export class FateClient<
           continue;
         }
         if (Object.hasOwn(result, storageKey)) {
+          // Omitted wrappers and overlapping writes need the exact embedded leaves.
+          if (
+            children &&
+            storageKey !== storagePath &&
+            (contended || writtenPaths || result[storageKey] === undefined)
+          ) {
+            for (const child of children) {
+              const exact = getStoragePath(child, plan, prefix);
+              if (rejectedPaths && coversPath(rejectedPaths, exact)) {
+                continue;
+              }
+              if (projected) {
+                this.order.project(entityId, storageKey, exact, generation);
+              }
+              selectedPaths.push(exact);
+            }
+            continue;
+          }
           // Arrays and nulls stop normalization before their selection leaves.
           // Record those exact paths so a later mask change can recover them.
           if (projected && storageKey !== storagePath) {

@@ -13,7 +13,7 @@ import { view } from '../view.ts';
 import { viewFor } from '../viewFor.ts';
 
 type User = { __typename: 'User'; id: string; name: string };
-type Guest = { __typename: 'Guest'; name: string; reason: string };
+type Guest = { __typename: 'Guest'; name: string; owner: User; reason: string };
 type Preview = { __typename: 'Preview'; id: string | null; name: string };
 type Author = User | Guest | Preview;
 type Post = {
@@ -30,7 +30,7 @@ const schema = buildSchema(`
   interface Node { id: ID! }
   interface Named { name: String! }
   type User implements Node & Named { id: ID! name: String! }
-  type Guest implements Named { name: String! reason: String! }
+  type Guest implements Named { owner: User! name: String! reason: String! }
   type Preview { id: ID name: String! }
   union Author = User | Guest | Preview
   type Byline { author: Author! }
@@ -54,7 +54,7 @@ const request = { post: { id: '1', view: Detail } };
 
 function setup() {
   const user = { __typename: 'User', id: 'User-2', name: 'Ada' };
-  const guest = { __typename: 'Guest', name: 'Visitor', reason: 'anonymous' };
+  const guest = { __typename: 'Guest', name: 'Visitor', owner: user, reason: 'anonymous' };
   const preview: Preview = { __typename: 'Preview', id: null, name: 'Draft' };
   const post = {
     __typename: 'Post',
@@ -260,4 +260,25 @@ test('commits an entity returned directly by a mutation with a mixed union resul
   expect((await client.readView(Name, user)).data.name).toBe('Grace');
   await client.mutations.rename({ input: 'guest', select: { name: true } });
   expect((await client.readView(Name, user)).data.name).toBe('Grace');
+});
+
+test('retains exact paths below a mixed union arm', async () => {
+  const { client, fetch, rename } = setup();
+  const Owners = view<Post>()({
+    results: {
+      ...viewFor('Guest', view<Guest>()({ owner: { name: true } })),
+      ...viewFor('User', Name),
+    },
+  });
+  const req = { post: { id: '1', view: Owners } };
+  const { post } = await client.request(req);
+  await client.request(req, { mode: 'cache-first' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(Object.fromEntries(client.store.dehydrate().coverage)['Post:1']).toContain(
+    'results.owner.name',
+  );
+  await rename();
+  expect((await client.readView(Owners, post)).data.results[1]).toMatchObject({
+    owner: { name: 'Grace' },
+  });
 });

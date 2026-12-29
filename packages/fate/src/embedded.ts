@@ -79,6 +79,27 @@ export function embeddedEntity(relation: RelationDescriptor | undefined) {
   }
 }
 
+// The read path follows a declared link into the target record. Two union
+// members can share a storage key while only one returns a link.
+export function embeddedLinkPath(
+  schema: EmbeddedSchema,
+  owner: string,
+  path: string,
+  start: number,
+) {
+  for (let end = path.indexOf('.', start); end !== -1; end = path.indexOf('.', start)) {
+    if (schema.types.get(owner)?.possibleTypes?.length) {
+      break;
+    }
+    const field = embeddedRelation(schema, owner, path.slice(start, end));
+    if (!field || !('embedded' in field)) {
+      return embeddedEntity(field) ? path.slice(0, end) : undefined;
+    }
+    owner = field.embedded;
+    start = end + 1;
+  }
+}
+
 export function mixedEntity(schema: EmbeddedSchema, type: string, value: unknown) {
   const members = schema.members?.get(type);
   if (!members || !value || typeof value !== 'object') {
