@@ -6527,16 +6527,18 @@ export class FateClient<
       ) {
         // Resolve the relationship once per path, before iterating any arrays.
         let owner = relation.embedded;
-        let mixed = hasMixedEntities(schema, owner);
+        let polymorphic = !!schema.types.get(owner)?.possibleTypes?.length;
         let nested: Record<number, string> | undefined;
         let i = index + 1;
         for (; i < parts.length; i++) {
           const descriptor = embeddedRelation(schema, owner, parts[i]);
           if (descriptor && 'embedded' in descriptor) {
             owner = descriptor.embedded;
-            if (hasMixedEntities(schema, owner)) {
-              mixed = true;
-              (nested ??= {})[i + 1] = owner;
+            if (schema.types.get(owner)?.possibleTypes?.length) {
+              polymorphic = true;
+              if (hasMixedEntities(schema, owner)) {
+                (nested ??= {})[i + 1] = owner;
+              }
             }
             continue;
           }
@@ -6545,7 +6547,8 @@ export class FateClient<
           }
           break;
         }
-        if (mixed || i < parts.length) {
+        if (polymorphic || i < parts.length) {
+          let inlineCovered: boolean | undefined;
           const follow = (current: unknown, j: number, at: string): boolean => {
             if (Array.isArray(current)) {
               let ok = true;
@@ -6566,15 +6569,15 @@ export class FateClient<
               return j === parts.length || covered(getNodeRefId(current), parts, j, at);
             }
             const target = j === index + 1 ? relation.embedded : nested?.[j];
-            if (j > i || (mixed && target && mixedEntity(schema, target, current))) {
+            if (j > i || (polymorphic && target && mixedEntity(schema, target, current))) {
               // Old snapshots with inline children must refetch this selection.
               return false;
             }
             if (j === parts.length) {
-              return this.store.hasCoverage(
+              return (inlineCovered ??= this.store.hasCoverage(
                 id,
                 getStoragePath(parts.slice(index).join('.'), plan, prefix),
-              );
+              ));
             }
             if (!isRecord(current)) {
               return false;
@@ -6586,7 +6589,12 @@ export class FateClient<
               return true;
             }
             const sub = at + '.' + parts[j];
-            return follow(current[getFieldKey(sub, plan)], j + 1, sub);
+            const key = getFieldKey(sub, plan);
+            // Coverage strips type conditions. Another branch can cover the
+            // same path without this member having received the field.
+            return (
+              (!polymorphic || Object.hasOwn(current, key)) && follow(current[key], j + 1, sub)
+            );
           };
           return follow(value, index + 1, path);
         }

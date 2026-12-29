@@ -16,6 +16,10 @@ import { memoryStorage } from './persistenceStorage.ts';
 
 type User = { __typename: 'User'; id: string; name: string };
 type Byline = { __typename: 'Byline'; author: User; contributors: Array<User | null> };
+type Credit = {
+  __typename: 'Credit';
+  author: { __typename: 'Writer'; color: string; name: string };
+};
 type Post = {
   __typename: 'Post';
   attribution: Byline | { __typename: 'Other'; author: User };
@@ -23,6 +27,7 @@ type Post = {
   credits: Array<Byline>;
   id: string;
   likes: number;
+  source: Byline | Credit;
 };
 type Payload = { __typename: 'LikePayload'; post: Post };
 type Locked = { __typename: 'Locked'; reason: string };
@@ -33,6 +38,10 @@ const schema = buildSchema(`
   type Byline { author: User contributors: [User]! }
   type Other { author: User! }
   union Attribution = Byline | Other
+  type Writer { color: String! name: String! }
+  type Credit { author: Writer! }
+  union Source = Byline | Credit
+  extend type Post { source: Source! }
   type Post implements Node { attribution: Attribution! id: ID! likes: Int! byline: Byline! credits: [Byline!]! }
   type LikePayload { post: Post! }
   type Locked { reason: String! }
@@ -71,6 +80,7 @@ function setup() {
     credits: [byline],
     id: 'Post-1',
     likes: 5,
+    source: { __typename: 'Credit', author: { __typename: 'Writer', color: 'blue', name: 'Ada' } },
   };
   const like = () => {
     post.likes++;
@@ -369,3 +379,29 @@ test('adding a wrapper typename retains previously selected children', async () 
   await client.request(request, { mode: 'cache-first' });
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+test.each([true, false])(
+  'keeps inline fields separate from links on other branches (link first: %s)',
+  async (linkFirst) => {
+    const { client, fetch } = setup();
+    const link = viewFor('Byline', view<Byline>()({ author: { name: true } }));
+    const inline = viewFor('Credit', view<Credit>()({ author: { color: true } }));
+    const first = view<Post>()({
+      source: linkFirst ? { ...link, ...inline } : { ...inline, ...link },
+    });
+    const next = view<Post>()({
+      source: { ...viewFor('Credit', view<Credit>()({ author: { name: true } })) },
+    });
+    await client.request({ post: { id: '1', view: first } });
+    await client.request({ post: { id: '1', view: first } }, { mode: 'cache-first' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const { post } = await client.request(
+      { post: { id: '1', view: next } },
+      { mode: 'cache-first' },
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((await client.readView(next, post)).data.source).toMatchObject({
+      author: { name: 'Ada' },
+    });
+  },
+);
