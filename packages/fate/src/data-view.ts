@@ -379,6 +379,15 @@ interface OwnerQueryOptions<Context> extends ListQueryOptions<Context> {
 }
 
 type OwnerListOptions<Views extends ListViews, Context> = {
+  /** Return the current cursor only for a visible member whose position is stable. */
+  lookup?(options: {
+    args?: AnyRecord | undefined;
+    changed?: ReadonlyArray<string> | undefined;
+    ctx: Context;
+    id: string;
+    nodeType: Extract<keyof Views, string>;
+    ownerId: string;
+  }): Promise<string | null | undefined>;
   /** Return up to take ordered identities per owner. Omitted owners get an empty page. */
   queryByOwner: (
     options: OwnerQueryOptions<Context>,
@@ -450,7 +459,11 @@ export function list(
 
   const base = { kind: 'list' as const, typeName: options.typeName, views: view };
   return 'queryByOwner' in options
-    ? { ...base, queryByOwner: options.queryByOwner }
+    ? {
+        ...base,
+        ...(options.lookup && { lookup: options.lookup }),
+        queryByOwner: options.queryByOwner,
+      }
     : { ...base, query: options.query };
 }
 

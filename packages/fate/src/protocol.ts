@@ -1,4 +1,5 @@
 import type { FieldError } from './error-boundary.ts';
+import type { LiveRow } from './live-row.ts';
 import type { MutationIdentity } from './persistence-types.ts';
 import type { SelectionArgs, Pagination } from './types.ts';
 
@@ -13,6 +14,7 @@ export type FateOperation = Readonly<{
   ids?: Array<string | number>;
   input?: unknown;
   kind: FateOperationKind;
+  liveRow?: LiveRow;
   /** A graph host can lower the owner's result limit without changing the receipt identity. */
   maxPageSize?: number;
   mutation?: MutationIdentity;
@@ -77,7 +79,8 @@ export type FateLiveConnectionEvent =
         | 'insertEdgeAfter'
         | 'insertEdgeBefore'
         | 'prependEdge'
-        | 'prependNode';
+        | 'prependNode'
+        | 'updateNode';
     }>
   | Readonly<{
       id: string | number;
@@ -110,6 +113,7 @@ export type FateLiveConnectionSubscribeOperation = Readonly<{
   ownerScope?: string | false;
   procedure: string;
   resume?: true;
+  rowUpdates?: true;
   select: Array<string>;
   selectionArgs?: SelectionArgs;
   type: string;

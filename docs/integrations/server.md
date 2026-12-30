@@ -256,7 +256,34 @@ const viewer = {
 
 When you load the next page or refresh the list, fate looks up the user by ID. Check access in `queryByOwner` every time. With tRPC, register a by-ID procedure for the user.
 
-When someone closes a thread, call `live.connection('User.threads', { id: userId }).invalidate()`. Even if you publish a change to a single list item, fate runs the subscriber's query again. [Check access to this user's threads](/guide/live-views#authorizing-subscriptions) separately from broadcasts. The generated transport knows this is a mixed list. If you wrote your own transport, include `mixedLists: ['User.threads']`.
+When someone closes a thread, call `live.connection('User.threads', { id: userId }).invalidate()` to refresh the list. [Check access to this user's threads](/guide/live-views#authorizing-subscriptions) separately from broadcasts. The generated transport knows this is a mixed list. If you wrote your own HTTP transport, include `mixedLists: ['User.threads']`.
+
+#### Updating one thread in place
+
+Suppose we sort open threads by creation date. Renaming a thread won't move it. With the native server or Void, we can add `lookup` next to `queryByOwner` to load just that thread when its title changes.
+
+```ts
+async lookup({ args, changed, ctx, id, ownerId }) {
+  if (ownerId !== ctx.userId || args?.search || changed?.length !== 1 || changed[0] !== 'title') {
+    return;
+  }
+
+  const thread = await findOpenThread(ctx.userId, id);
+  return thread?.cursor;
+},
+```
+
+Use the same permissions and filters as `queryByOwner`. Treat `id`, `nodeType` and `changed` as request input. Always verify that the signed-in user can still see the thread in this list. Return its current cursor only when you know its position is stable. For example, a rename could change the results of a search, so we skip the shortcut above.
+
+After saving the title, publish to the matching list.
+
+```ts
+live.connection('User.threads', { id: userId }).updateNode('Thread', threadId, {
+  changed: ['title'],
+});
+```
+
+fate loads the selected fields through the thread source. The client updates the thread only if it's already on the page with the same cursor. Otherwise, or if `lookup` is missing or returns no cursor, fate refreshes the list. With Void, subscribers can see the ID and changed field names, so only publish to a topic whose readers may see them.
 
 ### References between custom sources
 

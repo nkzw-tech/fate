@@ -18,7 +18,8 @@ export type LiveConnectionEventType =
   | 'insertEdgeBefore'
   | 'invalidate'
   | 'prependEdge'
-  | 'prependNode';
+  | 'prependNode'
+  | 'updateNode';
 
 export type LiveSourceEvent = Readonly<{
   changed?: ReadonlyArray<string>;
@@ -31,6 +32,7 @@ export type LiveSourceEvent = Readonly<{
 }>;
 
 export type LiveConnectionSourceEvent = Readonly<{
+  changed?: ReadonlyArray<string>;
   cursor?: string;
   eventId?: string;
   fieldErrors?: ReadonlyArray<FieldError>;
@@ -49,6 +51,7 @@ type LiveConnectionTarget = Readonly<{
 }>;
 
 type LiveConnectionEmitOptions = Readonly<{
+  changed?: ReadonlyArray<string>;
   cursor?: string;
   eventId?: string;
   fieldErrors?: ReadonlyArray<FieldError>;
@@ -80,6 +83,11 @@ type LiveConnectionHandle = Readonly<{
   invalidate: (options?: { eventId?: string }) => void;
   prependEdge: (nodeType: string, id: string | number, options?: LiveConnectionEmitOptions) => void;
   prependNode: (nodeType: string, id: string | number, options?: LiveConnectionEmitOptions) => void;
+  updateNode?: (
+    nodeType: string,
+    id: string | number,
+    options?: { changed?: ReadonlyArray<string>; eventId?: string },
+  ) => void;
 }>;
 
 export type LiveEventBus = Readonly<{
@@ -208,8 +216,12 @@ const mergeEvents = <T>(
  * clients. It does not persist events or replay events after reconnects; provide
  * a durable custom bus for lossless `lastEventId` resume behavior.
  */
-export function createLiveEventBus(): LiveEventBus &
-  Required<Pick<LiveEventBus, 'invalidateOwner'>> {
+export function createLiveEventBus(): Omit<LiveEventBus, 'connection'> &
+  Required<Pick<LiveEventBus, 'invalidateOwner'>> & {
+    readonly connection: (
+      ...args: Parameters<LiveEventBus['connection']>
+    ) => Required<LiveConnectionHandle>;
+  } {
   const emitter = new EventEmitter();
   emitter.setMaxListeners(0);
 
@@ -289,6 +301,7 @@ export function createLiveEventBus(): LiveEventBus &
         options: LiveConnectionEmitOptions & { id?: string | number } = {},
       ) => {
         const event = {
+          ...(options.changed && { changed: options.changed }),
           cursor: options.cursor,
           eventId: options.eventId,
           ...(options.fieldErrors && { fieldErrors: options.fieldErrors }),
@@ -331,6 +344,9 @@ export function createLiveEventBus(): LiveEventBus &
         },
         prependNode(nodeType, id, options) {
           emitConnection('prependNode', { ...options, id, nodeType });
+        },
+        updateNode(nodeType, id, options) {
+          emitConnection('updateNode', { ...options, id, nodeType });
         },
       };
     },

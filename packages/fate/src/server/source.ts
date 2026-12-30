@@ -1,3 +1,4 @@
+import type { LiveRow } from '../live-row.ts';
 import { isRecord } from '../record.ts';
 import type { SelectionArgs, AnyRecord } from '../types.ts';
 import { pageLimit, selectPage, type ConnectionWindow } from './connection.ts';
@@ -14,7 +15,7 @@ import {
 } from './dataView.ts';
 import type { SourceRegistry } from './executor.ts';
 import { isGraphTarget } from './graph.ts';
-import { resolveOwnerLists } from './owner-lists.ts';
+import { liveRow, resolveOwnerLists } from './owner-lists.ts';
 import { getScopedArgs, nestedArgs } from './queryArgs.ts';
 import { referenceScope, type ReferenceScope } from './reference-reads.ts';
 import { resolveReferences, type CursorProjection } from './references.ts';
@@ -25,6 +26,7 @@ export type SourceInput<Args = Record<string, unknown> | undefined> = {
   [aliasBudget]?: ReturnType<typeof createAliasBudget>;
   args?: Args;
   fieldFailure?: FieldFailureHandler | undefined;
+  [liveRow]?: LiveRow;
   maxPageSize?: number | undefined;
   [referenceScope]?: ReferenceScope;
   select: Iterable<string>;

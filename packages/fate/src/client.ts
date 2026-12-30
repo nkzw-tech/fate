@@ -4300,6 +4300,33 @@ export class FateClient<
               invalidate();
               return;
             }
+            if (event.type === 'updateNode') {
+              const { cursor, node } = event.edge;
+              if (
+                !cursor ||
+                !isRecord(node) ||
+                (typeof node.id !== 'string' && typeof node.id !== 'number') ||
+                pending ||
+                !connections.size
+              ) {
+                invalidate();
+                return;
+              }
+              const id = toEntityId(event.nodeType, node.id);
+              for (const { connection } of getTargets()) {
+                const list = this.store.getListState(connection.key);
+                if (!list || list.cursors?.[list.ids.indexOf(id)] !== cursor) {
+                  invalidate();
+                  return;
+                }
+              }
+              this.store.update(() =>
+                this.withResponseWrite('live', () =>
+                  this.write(event.nodeType, node, plan.paths, plan, 'none'),
+                ),
+              );
+              return;
+            }
             for (const { connection, view } of getTargets()) {
               this.applyLiveConnectionEvent(view, connection, plan, event);
             }

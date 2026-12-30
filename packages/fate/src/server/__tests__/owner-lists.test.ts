@@ -10,6 +10,7 @@ import { view } from '../../view.ts';
 import { dataView, resolver, list, type DataView } from '../dataView.ts';
 import { resolveSourcePage, resolveSourceByIds, createSourceRegistry } from '../executor.ts';
 import { createFateServer } from '../http.ts';
+import { createLiveEventBus } from '../live.ts';
 import { createPrismaFate, createPrismaSourceAdapter } from '../prisma.ts';
 
 type ThreadRow = { id: string; ownerId: string; title: string };
@@ -69,13 +70,17 @@ const threadView = dataView<ThreadRow>('Thread')({ id: true, title: true });
 const ThreadView = view<Thread>()({ id: true, title: true });
 
 // A native fate server that signs requests in by their `authorization` header.
-const createViewerServer = (userView: DataView<UserRow>) => {
+const createViewerServer = (
+  userView: DataView<UserRow>,
+  live?: ReturnType<typeof createLiveEventBus>,
+) => {
   const sources = createPrismaSourceAdapter<ViewerContext>({ views: { threadView, userView } });
   const server = createFateServer({
     context: ({ request }): ViewerContext => ({
       prisma,
       userId: request.headers.get('authorization')!,
     }),
+    live,
     queries: {
       viewer: {
         resolve: ({ ctx, input }) =>
@@ -94,6 +99,7 @@ const signIn = (
   setup: ReturnType<typeof createViewerServer>,
   userId: string,
   roots: typeof viewerRoots,
+  native = false,
 ) => {
   const topics: Array<string> = [];
   const handlers = new Map<string, (event: any) => void>();
@@ -103,17 +109,21 @@ const signIn = (
       fetch: (input, init) => {
         const request = new Request(input, init);
         request.headers.set('authorization', userId);
-        return setup.server.handleRequest(request);
+        return request.url.includes('/live')
+          ? setup.server.handleLiveRequest(request)
+          : setup.server.handleRequest(request);
       },
-      live: () => ({
-        async subscribe({ onEvent, topic }) {
-          if (onEvent) {
-            handlers.set(topic, onEvent);
-          }
-          topics.push(topic);
-          return () => {};
-        },
-      }),
+      live: native
+        ? true
+        : () => ({
+            async subscribe({ onEvent, topic }) {
+              if (onEvent) {
+                handlers.set(topic, onEvent);
+              }
+              topics.push(topic);
+              return () => {};
+            },
+          }),
       mixedLists: ['User.threads'],
       url: 'http://test.local/fate',
     }),
@@ -329,47 +339,146 @@ test('only visible owners participate and member authorization failures abort th
   expect(query).toHaveBeenCalledExactlyOnceWith(['ada']);
 });
 
-test('a live node event refreshes the owner query instead of appending the published ID', async () => {
-  let visible = false;
-  const setup = createViewerServer(
-    dataView<UserRow>('User')({
-      id: true,
-      threads: list(
-        { Thread: threadView },
-        {
-          async queryByOwner({
-            ctx,
-            ownerIds,
-          }: {
-            ctx: ViewerContext;
-            ownerIds: ReadonlyArray<string>;
-          }) {
-            expect(ownerIds).toEqual([ctx.userId]);
-            return new Map([[ctx.userId, visible ? [entry('ada-1')] : []]]);
+test.each(['native', 'connector'])(
+  '%s live updates hydrate only a confirmed owner list member',
+  async (mode) => {
+    const bus = createLiveEventBus();
+    const listen = vi.spyOn(bus, 'listenConnection');
+    const pages = vi.fn();
+    let cursor: string | undefined = 'c-ada-1';
+    const lookup = vi.fn(async () => cursor);
+    const setup = createViewerServer(
+      dataView<UserRow>('User')({
+        id: true,
+        threads: list(
+          { Thread: threadView },
+          {
+            lookup,
+            async queryByOwner({ ownerIds }) {
+              pages();
+              return new Map([[ownerIds[0], (cursor ? ['ada-1', 'ada-2'] : ['ada-2']).map(entry)]]);
+            },
+            typeName: 'ThreadItem',
           },
-          typeName: 'ThreadItem',
-        },
-      ),
-    }),
-  );
-  const { client, handlers } = signIn(setup, 'ada', viewerRoots);
-  const { viewer } = await client.request({ viewer: { view: ViewerView } });
-  const read = async () => (await client.readView(ViewerView, viewer)).data.threads;
-  const page = await read();
-  expect(page.items).toEqual([]);
-  const unsubscribe = client.subscribeLiveListView(ThreadView, connectionOf(page));
-  try {
-    const topic = liveConnectionTopic('User.threads', { id: 'ada' });
-    await vi.waitFor(() => expect(handlers.has(topic)).toBe(true));
-    visible = true;
-    handlers.get(topic)!({ data: { id: 'bea-1', nodeType: 'Thread' }, topic, type: 'appendNode' });
-    await vi.waitFor(async () =>
-      expect((await read()).items.map(({ node }) => node.id)).toEqual(['ada-1']),
+        ),
+      }),
+      bus,
     );
-  } finally {
-    unsubscribe();
-  }
-});
+    const filtered = view<User>()({
+      id: true,
+      threads: { args: { category: 'open', first: 2 }, items: { node: ThreadView } },
+    });
+    const scope = { category: 'open', id: 'ada' };
+    const { client, handlers } = signIn(setup, 'ada', viewerRoots, mode === 'native');
+    const { viewer } = await client.request({ viewer: { view: filtered } });
+    const read = async () => (await client.readView(filtered, viewer)).data.threads;
+    const page = await read();
+    const unsubscribe = client.subscribeLiveListView(ThreadView, connectionOf(page));
+    const topic = liveConnectionTopic('User.threads', scope);
+    const publish = () =>
+      mode === 'native'
+        ? bus
+            .connection('User.threads', scope)
+            .updateNode('Thread', 'ada-1', { changed: ['title'] })
+        : handlers.get(topic)!({
+            data: { changed: ['title'], id: 'ada-1', nodeType: 'Thread' },
+            topic,
+            type: 'updateNode',
+          });
+    const rows = vi.spyOn(prisma.thread, 'findMany');
+    try {
+      await vi.waitFor(() =>
+        expect(mode === 'native' ? listen.mock.calls.length : handlers.has(topic)).toBeTruthy(),
+      );
+      threads[0].title = 'Renamed';
+      publish();
+      await vi.waitFor(async () =>
+        expect((await client.readView(ThreadView, (await read()).items[0].node)).data.title).toBe(
+          'Renamed',
+        ),
+      );
+      expect(lookup).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: expect.objectContaining({ category: 'open' }),
+          changed: ['title'],
+          ctx: expect.objectContaining({ userId: 'ada' }),
+          id: 'ada-1',
+          nodeType: 'Thread',
+          ownerId: 'ada',
+        }),
+      );
+      expect(rows.mock.calls.map(([input]) => input.where?.id?.in)).toEqual([['ada-1']]);
+      expect(pages).toHaveBeenCalledTimes(1);
+      cursor = 'moved';
+      publish();
+      await vi.waitFor(() => expect(pages).toHaveBeenCalledTimes(2));
+      cursor = undefined;
+      publish();
+      await vi.waitFor(async () =>
+        expect((await read()).items.map(({ node }) => node.id)).toEqual(['ada-2']),
+      );
+      expect(pages).toHaveBeenCalledTimes(3);
+      // The member is visible again but no longer on the page. Only the
+      // page query knows where to put it.
+      cursor = 'c-ada-1';
+      publish();
+      await vi.waitFor(async () =>
+        expect((await read()).items.map(({ node }) => node.id)).toEqual(['ada-1', 'ada-2']),
+      );
+      expect(pages).toHaveBeenCalledTimes(4);
+    } finally {
+      threads[0].title = 'Ada one';
+      unsubscribe();
+      rows.mockRestore();
+      listen.mockRestore();
+    }
+  },
+);
+
+test.each(['appendNode', 'updateNode'])(
+  '%s without a lookup refreshes the owner query instead of trusting the published ID',
+  async (type) => {
+    let visible = false;
+    const setup = createViewerServer(
+      dataView<UserRow>('User')({
+        id: true,
+        threads: list(
+          { Thread: threadView },
+          {
+            async queryByOwner({
+              ctx,
+              ownerIds,
+            }: {
+              ctx: ViewerContext;
+              ownerIds: ReadonlyArray<string>;
+            }) {
+              expect(ownerIds).toEqual([ctx.userId]);
+              return new Map([[ctx.userId, visible ? [entry('ada-1')] : []]]);
+            },
+            typeName: 'ThreadItem',
+          },
+        ),
+      }),
+    );
+    const { client, handlers } = signIn(setup, 'ada', viewerRoots);
+    const { viewer } = await client.request({ viewer: { view: ViewerView } });
+    const read = async () => (await client.readView(ViewerView, viewer)).data.threads;
+    const page = await read();
+    expect(page.items).toEqual([]);
+    const unsubscribe = client.subscribeLiveListView(ThreadView, connectionOf(page));
+    try {
+      const topic = liveConnectionTopic('User.threads', { id: 'ada' });
+      await vi.waitFor(() => expect(handlers.has(topic)).toBe(true));
+      visible = true;
+      handlers.get(topic)!({ data: { id: 'bea-1', nodeType: 'Thread' }, topic, type });
+      await vi.waitFor(async () =>
+        expect((await read()).items.map(({ node }) => node.id)).toEqual(['ada-1']),
+      );
+    } finally {
+      unsubscribe();
+    }
+  },
+);
 
 test('tRPC procedures and custom source plans share list hydration below a relation', async () => {
   const owners = vi.fn();

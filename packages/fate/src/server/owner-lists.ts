@@ -10,6 +10,8 @@ import { referenceScope } from './reference-reads.ts';
 import { aliasBudget } from './selection-limits.ts';
 import type { SourceInput } from './source.ts';
 
+export const liveRow = Symbol('fate.liveRow');
+
 export function appendOwners(next: Array<AnyRecord>, value: unknown) {
   if (isConnectionResult(value)) {
     for (const { node } of value.items) {
@@ -108,6 +110,28 @@ export async function resolveOwnerLists<Context>(
             sources,
           },
           async (window) => {
+            const row = input[liveRow];
+            if (row && row.field === path) {
+              if (
+                !list.lookup ||
+                ownerIds.length !== 1 ||
+                !Object.hasOwn(list.views, row.nodeType)
+              ) {
+                return [[]];
+              }
+              const { changed, id, nodeType } = row;
+              queryingOwners = true;
+              const cursor = await list.lookup({
+                args: window.args,
+                changed,
+                ctx,
+                id,
+                nodeType,
+                ownerId: ownerIds[0],
+              });
+              queryingOwners = false;
+              return [cursor ? [{ __typename: nodeType, cursor, id }] : []];
+            }
             queryingOwners = true;
             const pages = await list.queryByOwner({ ctx, ownerIds, ...window });
             queryingOwners = false;

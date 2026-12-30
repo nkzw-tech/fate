@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   createFateFetchHandler,
+  type createLiveEventBus,
   FateRequestError,
   type FateServer,
   type LiveConnectionEventType,
@@ -47,6 +48,7 @@ type EntityPayload = Readonly<{
 }>;
 
 type ConnectionPayload = Readonly<{
+  changed?: ReadonlyArray<string>;
   cursor?: string;
   id?: string | number;
   nodeType?: string;
@@ -109,9 +111,14 @@ function createPublisher<T>(
       ? liveConnectionTopic(procedure, args)
       : liveGlobalConnectionTopic(procedure);
 
+    // A broadcast cannot establish membership. Don't disclose a row ID on it.
+    if (type === 'updateNode' && typeof args?.id !== 'string' && typeof args?.id !== 'number') {
+      return publish(topic, {}, { eventId: options.eventId, type: 'invalidate' });
+    }
     return publish(
       topic,
       {
+        ...(options.changed && { changed: options.changed }),
         cursor: options.cursor,
         id: options.id,
         nodeType: options.nodeType,
@@ -169,6 +176,9 @@ function createPublisher<T>(
         prependNode(nodeType, id, options?: EdgeOptions) {
           return publishConnection(procedure, args, 'prependNode', { ...options, id, nodeType });
         },
+        updateNode(nodeType, id, options?: UpdateOptions) {
+          return publishConnection(procedure, args, 'updateNode', { ...options, id, nodeType });
+        },
       };
     },
     delete(type, id, options?: Parameters<LiveEventBus['delete']>[2]) {
@@ -195,7 +205,7 @@ export function createVoidFatePublisher(stream: VoidPublisher) {
 
 export function createVoidFateLive(
   _options: VoidFateLiveOptions = {},
-): VoidFateLive & { readonly live: Required<Pick<LiveEventBus, 'invalidateOwner'>> } {
+): Omit<VoidFateLive, 'live'> & { readonly live: ReturnType<typeof createLiveEventBus> } {
   const contextStore = new AsyncLocalStorage<FateLiveContext>();
   let reportedMissingContext = false;
   const publisher = createPublisher((topic, data, options) => {

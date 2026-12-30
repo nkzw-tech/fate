@@ -2,6 +2,7 @@ import type { TRPCClient } from '@trpc/client';
 import type { AnyRouter } from '@trpc/server';
 import type { FieldError } from './error-boundary.ts';
 import type { MutationIdentity } from './persistence-types.ts';
+import type { FateLiveConnectionEvent } from './protocol.ts';
 import { SelectionArgs, AnyRecord, Pagination, type MutationShape } from './types.ts';
 
 /**
@@ -59,26 +60,9 @@ type LiveEventHandlers = LiveHandlers &
     onDelete?: (id?: string | number, revision?: number) => void;
   }>;
 
-type LiveConnectionEvent =
-  | Readonly<{
-      edge: { cursor?: string; node: unknown };
-      fieldErrors?: ReadonlyArray<FieldError>;
-      nodeType: string;
-      targetCursor?: string;
-      type:
-        | 'appendEdge'
-        | 'appendNode'
-        | 'insertEdgeAfter'
-        | 'insertEdgeBefore'
-        | 'prependEdge'
-        | 'prependNode';
-    }>
-  | Readonly<{ id: string | number; nodeType: string; type: 'deleteEdge' }>
-  | Readonly<{ type: 'invalidate' }>;
-
 type LiveConnectionEventHandlers = LiveHandlers &
   Readonly<{
-    onEvent: (event: LiveConnectionEvent) => void;
+    onEvent: (event: FateLiveConnectionEvent) => void;
   }>;
 
 /**

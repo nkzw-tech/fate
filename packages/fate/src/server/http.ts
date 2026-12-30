@@ -1,6 +1,7 @@
 import type { ReadSchema, SchemaArgs, SchemaLike } from '../argument-schema.ts';
 import type { FieldError } from '../error-boundary.ts';
 import { isFieldError, publicFieldError } from '../field-errors.ts';
+import { validRow, readLiveRow } from '../live-row.ts';
 import { createLiveSelection } from '../liveSelection.ts';
 import { liveConnectionTopic, normalizeConnectionArgs } from '../liveTopics.ts';
 import type {
@@ -75,6 +76,7 @@ import {
 } from './live-scheduler.ts';
 import { parseLiveTopic, type LiveTopic } from './live-topic.ts';
 import type { LiveConnectionSourceEvent, LiveEventBus, LiveSourceEvent } from './live.ts';
+import { liveRow } from './owner-lists.ts';
 import { resolvePolymorphicList, type PolymorphicListResult } from './polymorphicList.ts';
 import { referenceScope, type ReferenceScope } from './reference-reads.ts';
 import {
@@ -755,6 +757,11 @@ const assertProtocolRequest = (value: unknown, maxIds: number): FateProtocolRequ
       typeof operation.id !== 'string' ||
       typeof operation.kind !== 'string' ||
       !operationKinds.has(operation.kind) ||
+      (operation.liveRow !== undefined &&
+        (operation.kind !== 'byId' ||
+          !validRow(operation.liveRow) ||
+          !Array.isArray(operation.ids) ||
+          operation.ids.length !== 1)) ||
       !validSelection(operation.select) ||
       !validSelectionArgs(operation.selectionArgs) ||
       (operation.args !== undefined &&
@@ -1093,7 +1100,7 @@ export function createFateServer<
     typeof maxQueueSize === 'number' && Number.isFinite(maxQueueSize) && maxQueueSize >= 0
       ? Math.floor(maxQueueSize)
       : 1000;
-  let ownerLists: Set<string> | undefined;
+  let ownerLists: Map<string, boolean> | undefined;
   const liveListTypes = liveBus && new Map<string, string>();
   let validateFields = false;
   const owners = ownerInvalidations?.length ? new Set(ownerInvalidations) : undefined;
@@ -1151,7 +1158,7 @@ export function createFateServer<
         if (register) {
           const procedure = `${view.typeName}.${name}`;
           nested?.set(procedure, view.typeName);
-          (ownerLists ??= new Set()).add(procedure);
+          (ownerLists ??= new Map()).set(procedure, !!field.lookup);
         }
         for (const member of Object.values(field.views)) {
           if (register) {
@@ -1404,10 +1411,19 @@ export function createFateServer<
           throw new FateRequestError('NOT_FOUND', `No source registered for '${operation.type}'.`);
         }
 
+        if (operation.liveRow && !ownerLists?.get(operation.type + '.' + operation.liveRow.field)) {
+          return { data: [], id: operation.id, ok: true };
+        }
         const ids = operation.ids.map(String);
         const { registry } = sources;
         const data = await resolveReadByIds(
-          { ctx, ids, input, registry, source },
+          {
+            ctx,
+            ids,
+            input: operation.liveRow ? { ...input, [liveRow]: operation.liveRow } : input,
+            registry,
+            source,
+          },
           scope?.batchByIds ? scope : undefined,
         );
         return { data: collect(data), id: operation.id, ok: true };
@@ -1969,13 +1985,33 @@ export function createFateServer<
 
       const { event, operation } = item;
       const root = rootLists.get(operation.procedure);
-      if ((root && 'views' in root) || ownerLists?.has(operation.procedure)) {
+      if (
+        event.type === 'updateNode' ||
+        (root && 'views' in root) ||
+        ownerLists?.has(operation.procedure)
+      ) {
+        let update: FateLiveConnectionEvent = { type: 'invalidate' };
+        if (
+          event.type === 'updateNode' &&
+          operation.rowUpdates === true &&
+          ownerLists?.get(operation.procedure)
+        ) {
+          update = await readLiveRow(operation, event, async (read) => {
+            const request = { ...read, id: operation.id };
+            checkComplexity?.([request]);
+            const result = await executeOperation(
+              request,
+              connection.ctx,
+              scope && { ...scope, batchByIds: false },
+            );
+            return result.ok ? result.data : undefined;
+          });
+          if (item.subscription.controller.signal.aborted) {
+            return;
+          }
+        }
         // Membership is decided by the list query in the subscriber's context.
-        return sse(
-          { event: { type: 'invalidate' }, id: operation.id, kind: 'connection' },
-          report,
-          event.eventId,
-        );
+        return sse({ event: update, id: operation.id, kind: 'connection' }, report, event.eventId);
       }
       const nodeType = event.nodeType ?? operation.type;
       const source = nodeType ? sourcesByType.get(nodeType) : null;

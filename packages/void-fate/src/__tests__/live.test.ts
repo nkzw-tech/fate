@@ -1,5 +1,5 @@
 import { createClient, createHTTPTransport, mutation, view, type InferFateAPI } from '@nkzw/fate';
-import { createFateFetchHandler, createFateServer } from '@nkzw/fate/server';
+import { liveConnectionTopic, createFateFetchHandler, createFateServer } from '@nkzw/fate/server';
 import { expect, expectTypeOf, test, vi } from 'vite-plus/test';
 import {
   createVoidFateLive,
@@ -88,6 +88,31 @@ test('publishes connection metadata without broadcasting node records', async ()
     'connection:posts:*',
     { cursor: 'cursor', id: 'post-1', nodeType: 'Post', targetCursor: 'previous' },
     { eventId: 'event-1', type: 'insertEdgeAfter' },
+  );
+});
+
+test('publishes a scoped row hint without the record', async () => {
+  const publish = vi.fn(() => Promise.resolve());
+  const publisher = createVoidFatePublisher({ publish });
+  await publisher
+    .connection('User.threads', { id: 'ada' })
+    .updateNode('Thread', '1', { changed: ['title'] });
+  expect(publish).toHaveBeenCalledExactlyOnceWith(
+    liveConnectionTopic('User.threads', { id: 'ada' }),
+    { changed: ['title'], id: '1', nodeType: 'Thread' },
+    { type: 'updateNode' },
+  );
+});
+
+test('broadcasts only an invalidation for an unscoped row update', async () => {
+  const publish = vi.fn(() => Promise.resolve());
+  await createVoidFatePublisher({ publish })
+    .connection('User.threads')
+    .updateNode('Thread', 'private', { changed: ['title'] });
+  expect(publish).toHaveBeenCalledExactlyOnceWith(
+    'connection:User.threads:*',
+    {},
+    { type: 'invalidate' },
   );
 });
 

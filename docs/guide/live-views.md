@@ -258,6 +258,8 @@ Pass the list's filters, such as `categoryId`, when emitting events. Pagination 
 
 What if you broadcast a new post with `live.connection('posts').prependNode('Post', post.id)`? The built-in bus and Void refetch each list with a filter or owner ID so the server can check whether the post belongs there. An unfiltered list can insert the post directly. If you implement a custom bus, send an `invalidate` event when you can't tell whether the new post matches.
 
+For a list with `queryByOwner`, you can [update a single row in place](/integrations/server#updating-one-thread-in-place) when a change preserves its membership and position.
+
 ### Refreshing all comment filters for one post
 
 Let's say you can search the comments on a post. When someone adds a comment, we know which post it belongs to, but we don't know what everyone is searching for. We can opt into owner invalidations for `Post.comments` on the server.

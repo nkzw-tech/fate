@@ -4,6 +4,7 @@ import { getPartial, isFieldError, partialError } from './field-errors.ts';
 import { readResults } from './http-stream.ts';
 import { createLiveEventQueue } from './live-event-queue.ts';
 import { liveRetry, liveRetryGroup, isTransientStatus } from './live-retry.ts';
+import { readLiveRow } from './live-row.ts';
 import { createLiveSelection } from './liveSelection.ts';
 import { liveConnectionTopics, liveEntityTopic } from './liveTopics.ts';
 import type {
@@ -1337,6 +1338,7 @@ export function createHTTPTransport<
           ...(scope && { ownerScope: scope.ownerScope }),
           id: liveId,
           ...(handlers.fieldErrors && { fieldErrors: true }),
+          ...(mixedLists?.includes(procedure) && { rowUpdates: true as const }),
           kind: scope?.scopedOnly ? 'subscribeScopedConnection' : 'subscribeConnection',
           procedure,
           select: subscription.select,
@@ -1359,6 +1361,22 @@ export function createHTTPTransport<
         }
         const data = isRecord(event.data) ? event.data : {};
         if (
+          event.type === 'updateNode' &&
+          event.topic === topics.exact &&
+          mixedLists?.includes(procedure)
+        ) {
+          return readLiveRow(
+            { args, procedure, select: subscription.select, selectionArgs },
+            data,
+            (read) => enqueue(read, { [IsolatedRead]: true, signal }),
+          ).then((event) => {
+            if (!signal.aborted) {
+              handlers.onEvent(event);
+            }
+          });
+        }
+        if (
+          event.type === 'updateNode' ||
           event.type === 'invalidate' ||
           mixedLists?.includes(procedure) ||
           (topics.owner && event.topic === topics.owner)
