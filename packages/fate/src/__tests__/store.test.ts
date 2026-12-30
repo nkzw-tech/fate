@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vite-plus/test';
 import ViewDataCache from '../cache.ts';
-import { CoverageSelection } from '../mask.ts';
 import { createNodeRef, getNodeRefId } from '../node-ref.ts';
+import { CoverageSelection } from '../record-coverage.ts';
 import { getListKey, Store } from '../store.ts';
 
 test('batch reference removal preserves cursor metadata and rolls back optimistic removals', () => {

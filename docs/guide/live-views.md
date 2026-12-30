@@ -347,6 +347,16 @@ If deleting the object also changes another object, emit an update for that obje
 live.update('Post', postId, { changed: ['commentCount', 'comments'] });
 ```
 
+## Changes before the first subscription
+
+Suppose someone edits a post after the server renders the page but before the browser starts listening. With the built-in native event bus, fate checks for changes as soon as the listener is in place. If the title changed, fate reads the post again. A quiet topic normally needs no second read.
+
+The server records the time before it reads the data. Keep the whole snapshot from `client.dehydrate()` when you send it to the browser. A live list checks the oldest page it still shows, and a newer read of one field doesn't make the other fields fresh.
+
+The built-in bus keeps a bounded history in one server process. If the read predates that history, or the browser only has data from disk, fate refreshes the view. For a custom bus, implement `hasPublishedSince(topic, since)` and return `true` if the topic changed at or after `since` (Unix milliseconds) or you can't tell. fate checks only topics the viewer can subscribe to.
+
+This check requires the read and the subscription to share a clock and publication history. Native subscriptions relayed from another graph keep their existing reconnect behavior. With Void, the first check requires a version of `void/live` that supports `since`. Earlier versions ignore it.
+
 ## Reconnecting
 
 Let's say you loaded three pages of comments before losing your connection. Someone adds a comment while you're offline. When the native server accepts your subscriptions again, the default event bus asks fate to refresh those three pages and the fields you're reading on the post. This works even if you disconnected before the first update arrived.

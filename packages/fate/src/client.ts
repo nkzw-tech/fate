@@ -105,7 +105,7 @@ import {
   nestedWindowKey,
   nestedWindowScope,
 } from './list.ts';
-import { CoverageSelection, type FieldMask } from './mask.ts';
+import type { FieldMask } from './mask.ts';
 import {
   collectImplicitSelectedPaths,
   FateMutations,
@@ -170,6 +170,7 @@ import {
   getAbortReason,
   throwIfAborted,
 } from './read-control.ts';
+import { CoverageSelection } from './record-coverage.ts';
 import { isRecord, setRecordValue } from './record.ts';
 import { recycleViewResult } from './recycle-view.ts';
 import {
@@ -228,6 +229,10 @@ import {
 import {
   IsolatedRead,
   LiveAliasPaths,
+  LiveSince,
+  ReadTime,
+  TracksReadTime,
+  type ReadContext,
   ReconcilesLiveUpdates,
   type ResolvedArgsPayload,
   type Transport,
@@ -391,7 +396,11 @@ type ConnectionRows = {
     | Error;
 };
 
-type EntityFetchResult = Readonly<{ generation: number; record: unknown }>;
+type EntityFetchResult = Readonly<{
+  generation: number;
+  readAt?: number | undefined;
+  record: unknown;
+}>;
 type ScalarEntityRead = Readonly<{
   fields: ReadonlySet<string>;
   generation: number;
@@ -972,6 +981,9 @@ export class FateClient<
     page: ReturnType<typeof indexPage>,
     policy: PagePolicy,
   ): List {
+    if (this.readAt !== undefined) {
+      policy.readAt = this.readAt;
+    }
     const next = reconcilePage(
       this.store,
       this.newerListEdits(key, generation),
@@ -994,11 +1006,22 @@ export class FateClient<
 
   private undoPreviewResolution?: () => void;
 
-  private withResponseWrite<T>(generation: number | 'live', apply: () => T): T {
+  private readAt?: number | undefined;
+  private withResponseWrite<T>(generation: number | 'live', apply: () => T, readAt?: number): T {
+    const previous = this.readAt;
+    // During a rolling upgrade an older response can fill fields in a newer record.
+    if (readAt === undefined && generation !== 'live' && this.store.readTimes) {
+      readAt = 0;
+    }
+    this.readAt = readAt;
+    if (readAt !== undefined || this.store.readTimes) {
+      this.store.trackReadTime(readAt);
+    }
     this.remoteWriteDepth++;
     try {
       return this.order.response(generation, apply);
     } finally {
+      this.readAt = previous;
       this.remoteWriteDepth--;
     }
   }
@@ -1530,12 +1553,23 @@ export class FateClient<
     });
   }
 
+  private readContext(context?: ReadContext & { [IsolatedRead]?: boolean }) {
+    return normalizationReadContext(
+      this.transport,
+      this.transport[TracksReadTime] ? { ...context, [ReadTime]: {} } : context,
+    );
+  }
+
   private prepareRead(type: string, plan: SelectionPlan, signal?: AbortSignal, value = false) {
     const selection = this.remoteSelection(type, plan.paths, plan);
     const selectionArgs = this.clientState.remoteArgs(type, resolvedArgsFromPlan(plan), plan);
-    const context = selectionArgs ? { selectionArgs, signal } : signal ? { signal } : undefined;
+    const context: ReadContext | undefined = selectionArgs
+      ? { selectionArgs, signal }
+      : signal
+        ? { signal }
+        : undefined;
     return {
-      context: value ? context : normalizationReadContext(this.transport, context),
+      context: value ? context : this.readContext(context),
       selection,
     };
   }
@@ -1626,14 +1660,17 @@ export class FateClient<
       }
     }
 
+    const store = this.store.dehydrate();
+    const readAt = this.store.readTimes?.snapshot(this.store, store, this);
     return {
+      ...(readAt !== undefined && { readAt }),
       data: encodeHydrationValue(
         {
           ...(missingIds && { missingIds }),
           rootLists: [...this.rootLists].map(([type, keys]) => [type, [...keys]]),
           rootRequests: [...this.rootRequests],
           rootValues: [...this.rootValues],
-          store: this.store.dehydrate(),
+          store,
         },
         this.hydrationLimits,
         this.hasOptimisticSnapshots,
@@ -1759,6 +1796,7 @@ export class FateClient<
     const notify = this.store.hydrate(decoded.store, mode, {
       deferNotifications: true,
       initialRecords: this.clientState.initialRecords,
+      readAt: Number.isSafeInteger(state.readAt) && state.readAt! >= 0 ? state.readAt : undefined,
       // Data restored from disk is older than a snapshot from this page load.
       restored: {
         fields: (id, record) => this.getRestoredFields(id, record),
@@ -2189,6 +2227,10 @@ export class FateClient<
 
   /** @internal Merge a small disk read beneath optimistic layers. */
   restorePersistenceData(state: ClientHydrationState) {
+    // Disk data has no server clock. Verify it on first registration.
+    if (this.transport[TracksReadTime]) {
+      this.store.trackReadTime(0);
+    }
     this.store.update(() => {
       const coverage = new Map(state.store.coverage);
       this.hasOptimisticSnapshots ||= state.store.records.some(
@@ -2252,6 +2294,9 @@ export class FateClient<
           incarnation ??
             (reconcile && existing ? preserveNewerOptimisticFields(record, merged) : merged),
           local ? paths.filter(isRemote) : paths,
+          undefined,
+          false,
+          this.store.readTimes ? 0 : undefined,
         );
         this.rememberRestoredFields(id, restoredFields);
         if (local) {
@@ -4055,6 +4100,7 @@ export class FateClient<
         this.clientState.remoteArgs(type, args, plan),
         {
           [LiveAliasPaths]: paths,
+          [LiveSince]: this.store.readTimes?.since(this.store, entityId, paths, plan),
           [ReconcilesLiveUpdates]: true,
           ...(plan.boundaries && { fieldErrors: true }),
           onClose: close,
@@ -4126,8 +4172,10 @@ export class FateClient<
                 return;
               }
               if (result?.record != null) {
-                this.withResponseWrite(result.generation, () =>
-                  this.write(type, result.record as AnyRecord, plan.paths, plan, 'none'),
+                this.withResponseWrite(
+                  result.generation,
+                  () => this.write(type, result.record as AnyRecord, plan.paths, plan, 'none'),
+                  result.readAt,
                 );
                 return;
               }
@@ -4259,6 +4307,7 @@ export class FateClient<
       const paths = this.clientState.definitions.size
         ? new Set(this.clientState.remoteSelection(connection.type, plan.paths, plan))
         : plan.paths;
+      const list = this.store.readConfirmedList(connection.key);
       unsubscribe = this.dispatch.subscribeConnection!(
         connection.procedure,
         connection.type,
@@ -4267,6 +4316,7 @@ export class FateClient<
         this.clientState.remoteArgs(connection.type, resolvedArgsFromPlan(plan), plan),
         {
           [LiveAliasPaths]: paths,
+          [LiveSince]: list && this.store.readTimes?.since(this.store, list, paths, plan),
           onClose: close,
           onError: (error) => {
             if (!this.persistenceDisposal?.signal.aborted) {
@@ -4734,6 +4784,8 @@ export class FateClient<
     options: ConnectionPageOptions = {},
   ) {
     let receivedPage: List | undefined;
+    let readAt: number | undefined;
+    let unstamped = false;
     let generation = this.order.next();
     const direction = options.direction ?? 'forward';
     const { invalidation, recovery } = options;
@@ -4747,8 +4799,10 @@ export class FateClient<
       (!replacing || this.liveConnectionInvalidations.get(connection.key) === invalidation) &&
       this.order.allowsPage(connection.key, generation, isPage, refreshVersion);
     const applyResponse = <T>(apply: () => T) =>
-      this.withResponseWrite(generation, () =>
-        isPage ? this.order.paginate(connection.key, generation, apply) : apply(),
+      this.withResponseWrite(
+        generation,
+        () => (isPage ? this.order.paginate(connection.key, generation, apply) : apply()),
+        readAt,
       );
     const target = this.prepareConnectionRead(connection, plan, recoverySignal);
     const { nodeSelection, owner } = target;
@@ -4840,12 +4894,13 @@ export class FateClient<
               this.registerRootList(connection.type, connection.key);
             }
           }
-          this.store.setList(
-            connection.key,
-            recovering
-              ? restoreWindows(recovering, nextListState, initialArgs, backward, pages.length)
-              : nextListState,
-          );
+          const next = recovering
+            ? restoreWindows(recovering, nextListState, initialArgs, backward, pages.length)
+            : nextListState;
+          if (next !== nextListState) {
+            this.store.readTimes?.copy(nextListState, next);
+          }
+          this.store.setList(connection.key, next);
           if (owner) {
             const key = argumentFieldKey(connection.field, connection.hash);
             const nextField = createNodeRefsForIds(
@@ -4889,6 +4944,7 @@ export class FateClient<
         }
         throwIfAborted(recoverySignal);
         this.assertPersistenceActive();
+        readAt = context?.[ReadTime]?.at;
         if (!result?.items) {
           if (
             result === null &&
@@ -4920,6 +4976,14 @@ export class FateClient<
         throwIfAborted(recoverySignal);
         this.assertPersistenceActive();
         generation = response?.generation ?? generation;
+        if (response?.readAt === undefined) {
+          unstamped = true;
+        } else {
+          readAt = Math.min(readAt ?? Infinity, response.readAt);
+        }
+        if (unstamped && readAt !== undefined) {
+          readAt = 0;
+        }
         const record = response?.record;
         if (!record || typeof record !== 'object') {
           return;
@@ -7310,8 +7374,7 @@ export class FateClient<
       plan,
     );
     if (!config.refetch) {
-      const context = normalizationReadContext(
-        this.transport,
+      const context = this.readContext(
         isolated ? { [IsolatedRead]: true, signal } : signal ? { signal } : undefined,
       );
       let records: Array<unknown>;
@@ -7323,7 +7386,8 @@ export class FateClient<
       } catch (error) {
         records = this.recoverResponse(error, plan, type);
       }
-      return records.map((record) => ({ generation, record }));
+      const readAt = context?.[ReadTime]?.at;
+      return records.map((record) => ({ generation, readAt, record }));
     }
     const recipe = config.refetch;
     if (!this.transport.fetchQuery) {
@@ -7348,19 +7412,15 @@ export class FateClient<
           key,
           async (signal) => {
             let record: unknown;
+            const context = this.readContext({
+              ...(isolated && { [IsolatedRead]: true }),
+              refetch: type,
+              selectionArgs: fieldArgs,
+              signal,
+            });
             try {
               record = await abortable(
-                this.dispatch.fetchQuery!(
-                  recipe.root,
-                  selection,
-                  locator,
-                  normalizationReadContext(this.transport, {
-                    ...(isolated && { [IsolatedRead]: true }),
-                    refetch: type,
-                    selectionArgs: fieldArgs,
-                    signal,
-                  }),
-                ),
+                this.dispatch.fetchQuery!(recipe.root, selection, locator, context),
                 signal,
               );
             } catch (error) {
@@ -7384,7 +7444,7 @@ export class FateClient<
                 `fate: Refetch query '${recipe.root}' returned a different entity for '${entityId}'.`,
               );
             }
-            return { generation, record };
+            return { generation, readAt: context?.[ReadTime]?.at, record };
           },
           signal,
           plan,
@@ -7566,17 +7626,20 @@ export class FateClient<
         // Expose the confirmed base once for the entire response. Rebasing each
         // root separately replays every pending mutation for every returned ID.
         const entityIds = this.store.update(() =>
-          records.map(({ generation, record }) =>
-            this.withResponseWrite(generation, () =>
-              this.writeEntity(
-                type,
-                record as AnyRecord,
-                select,
-                plan,
-                null,
-                undefined,
-                normalization,
-              ),
+          records.map(({ generation, readAt, record }) =>
+            this.withResponseWrite(
+              generation,
+              () =>
+                this.writeEntity(
+                  type,
+                  record as AnyRecord,
+                  select,
+                  plan,
+                  null,
+                  undefined,
+                  normalization,
+                ),
+              readAt,
             ),
           ),
         );
@@ -7769,8 +7832,10 @@ export class FateClient<
         return;
       }
 
-      const entityId = this.withResponseWrite(generation, () =>
-        this.writeEntity(item.type, record as AnyRecord, item.plan.paths, item.plan),
+      const entityId = this.withResponseWrite(
+        generation,
+        () => this.writeEntity(item.type, record as AnyRecord, item.plan.paths, item.plan),
+        context?.[ReadTime]?.at,
       );
       if (acceptRoot()) {
         this.rootRequests.set(item.queryKey, entityId);
@@ -7862,54 +7927,57 @@ export class FateClient<
       const { items, pagination } = connection;
       const input = normalizationInput(connection);
       const ids: Array<EntityId> = [];
-      this.withResponseWrite(generation, () =>
-        this.store.update(() => {
-          const acceptList = this.order.acceptList(listKey, generation);
-          if (acceptList) {
-            this.rootValues.delete(listKey);
-          }
-          const normalization = createNormalizationContext();
-          const cursors: Array<string | undefined> = [];
-          for (const entry of items) {
-            const id = this.writeEntity(
-              item.type,
-              entry.node as AnyRecord,
-              item.plan.paths,
-              item.plan,
-              null,
-              undefined,
-              normalization,
-              input,
-            );
-            if (!this.store.read(id) || !this.canReferenceEntity(id, entry.node as AnyRecord)) {
-              continue;
+      this.withResponseWrite(
+        generation,
+        () =>
+          this.store.update(() => {
+            const acceptList = this.order.acceptList(listKey, generation);
+            if (acceptList) {
+              this.rootValues.delete(listKey);
             }
-            ids.push(id);
-            cursors.push(entry.cursor);
-          }
-          if (!acceptList) {
-            return;
-          }
-          if (!filterConnectionArgs(item.argsPayload)) {
-            this.registerRootList(item.type, item.listKey);
-          }
+            const normalization = createNormalizationContext();
+            const cursors: Array<string | undefined> = [];
+            for (const entry of items) {
+              const id = this.writeEntity(
+                item.type,
+                entry.node as AnyRecord,
+                item.plan.paths,
+                item.plan,
+                null,
+                undefined,
+                normalization,
+                input,
+              );
+              if (!this.store.read(id) || !this.canReferenceEntity(id, entry.node as AnyRecord)) {
+                continue;
+              }
+              ids.push(id);
+              cursors.push(entry.cursor);
+            }
+            if (!acceptList) {
+              return;
+            }
+            if (!filterConnectionArgs(item.argsPayload)) {
+              this.registerRootList(item.type, item.listKey);
+            }
 
-          const previous = this.store.getListState(item.listKey);
-          this.store.setList(
-            item.listKey,
-            this.mergeListState(
+            const previous = this.store.getListState(item.listKey);
+            this.store.setList(
               item.listKey,
-              generation,
-              previous,
-              indexPage(ids, cursors, pagination),
-              {
-                ...getPaginationMergeInfo(item.argsPayload),
-                refreshStale: true,
-                replace: true,
-              },
-            ),
-          );
-        }),
+              this.mergeListState(
+                item.listKey,
+                generation,
+                previous,
+                indexPage(ids, cursors, pagination),
+                {
+                  ...getPaginationMergeInfo(item.argsPayload),
+                  refreshStale: true,
+                  replace: true,
+                },
+              ),
+            );
+          }),
+        context?.[ReadTime]?.at,
       );
       await this.loadClientEdges(ids, item.plan.paths, item.plan, signal, fetchAll);
     });
@@ -8666,6 +8734,9 @@ export class FateClient<
             previousList.beforeCursor === nextListState.beforeCursor
               ? previousList
               : nextListState;
+          if (list !== nextListState) {
+            this.store.readTimes?.copy(nextListState, list);
+          }
           this.store.setList(listKey, list, {
             field: field.name,
             hash: fieldArgs?.hash === 'default' ? undefined : fieldArgs?.hash,
@@ -8949,7 +9020,7 @@ export class FateClient<
     }
 
     if (this.order.applying === generation) {
-      this.store.merge(entityId, result, coverage, replacedPaths, !this.mutationWrite);
+      this.store.merge(entityId, result, coverage, replacedPaths, !this.mutationWrite, this.readAt);
     } else {
       this.order.apply(generation, () =>
         this.store.merge(entityId, result, coverage, replacedPaths),

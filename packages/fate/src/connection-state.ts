@@ -13,6 +13,7 @@ export type PagePolicy = {
   direction: 'forward' | 'backward';
   hasCursorArg: boolean;
   pageLimit?: number | null;
+  readAt?: number | undefined;
   refreshStale?: boolean;
   replace: boolean;
   resetInsertions?: boolean;
@@ -445,7 +446,7 @@ function spliceWindow(
 }
 
 export function reconcilePage(
-  store: Pick<Store, 'read'>,
+  store: Pick<Store, 'read' | 'readTimes'>,
   edits: ReadonlyArray<ListEdit> | undefined,
   generation: number,
   previous: List | undefined,
@@ -708,7 +709,7 @@ export function reconcilePage(
       initialPageSize = undefined;
     }
   }
-  return replayListEdits(store, edits, generation, {
+  const result = replayListEdits(store, edits, generation, {
     acknowledgedInsertions,
     afterCursor: keepLeading ? previousWindow?.afterCursor : options.after,
     backwardPageLimit:
@@ -734,6 +735,10 @@ export function reconcilePage(
     stale: previous?.stale,
     windows: previous?.windows,
   });
+  if (options.readAt !== undefined && 'ids' in result) {
+    store.readTimes?.page(previousWindow ? previous : undefined, result, options.readAt);
+  }
+  return result;
 }
 
 function replayListEdits(

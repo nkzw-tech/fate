@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 import { createClient } from '../client.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
+import { clientRoot } from '../root.ts';
 import { dataView, list } from '../server/dataView.ts';
 import { createSourceRegistry } from '../server/executor.ts';
 import { createFateServer } from '../server/http.ts';
@@ -38,6 +39,7 @@ const mountPost = ({ authorized = true, failedChecks = 0, failedSubscribes = 0 }
     failedReads: 0,
     failedStreams: 0,
     failedSubscribes,
+    reads: 0,
     streams: 0,
     subscribes: 0,
   };
@@ -128,12 +130,13 @@ const mountPost = ({ authorized = true, failedChecks = 0, failedSubscribes = 0 }
   const onLiveError = vi.fn();
   const client = createClient({
     onLiveError,
-    roots: {},
+    roots: { posts: clientRoot<Array<Post>, 'Post'>('Post') },
     transport: createHTTPTransport({
       eventSource: BrowserEventSource as never,
       fetch: async (url, init) => {
         const request = new Request(url, init);
         if (!request.url.endsWith('/live')) {
+          requests.reads++;
           return requests.failedReads-- > 0 ? badGateway() : server.handleRequest(request);
         }
         requests.subscribes++;
@@ -280,3 +283,28 @@ test('a refused live view is not retried', async () => {
   );
   expect(post.requests).toMatchObject({ streams: 1, subscribes: 1 });
 });
+
+test.each([true, false])(
+  'native first admission refreshes only when a publication was missed (changed: %s)',
+  async (changed) => {
+    const post = mountPost();
+    await vi.advanceTimersByTimeAsync(100);
+    post.dispose();
+    await vi.advanceTimersByTimeAsync(100);
+    const { client } = post;
+    const { posts } = await client.request(
+      { posts: { ids: ['1'], view: PostView } },
+      { mode: 'network-only' },
+    );
+    expect(post.requests.reads).toBe(1);
+    if (changed) {
+      post.update('Between read and subscribe');
+    }
+    const stop = client.subscribeLiveView(PostView, posts[0]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(post.requests.subscribes).toBeGreaterThan(1);
+    expect(post.title()).toBe(changed ? 'Between read and subscribe' : 'First');
+    expect(post.requests.reads).toBe(changed ? 2 : 1);
+    stop();
+  },
+);

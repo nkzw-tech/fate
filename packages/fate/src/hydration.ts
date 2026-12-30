@@ -25,6 +25,8 @@ declare const hydrationScopeBrand: unique symbol;
 export type FateDehydratedState<Scope extends string = string> = Readonly<{
   data: FateSerializedValue;
   readonly [hydrationScopeBrand]?: Scope;
+  /** Earliest server read represented by this snapshot. */
+  readAt?: number;
   scope: Scope;
   version: 1;
 }>;

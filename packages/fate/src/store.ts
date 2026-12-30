@@ -13,7 +13,6 @@ import {
   fromPaths,
   intersects,
   isCovered,
-  isCoverageSelection,
   removePath,
   toPaths,
   union,
@@ -33,6 +32,8 @@ import {
   rememberOptimisticDeletion,
   restoreField,
 } from './optimistic-snapshot.ts';
+import { ReadTimes } from './read-times.ts';
+import { cloneCoverage, isCoverageSelection, type RecordCoverage } from './record-coverage.ts';
 import { isDate } from './record.ts';
 import { parseEntityId } from './ref.ts';
 import {
@@ -71,7 +72,12 @@ export type List = Readonly<{
   windows?: Readonly<Record<string, ListWindow>>;
 }>;
 
-type Snapshot = { assigned?: AnyRecord; deleted: boolean; mask?: FieldMask; record?: AnyRecord };
+type Snapshot = {
+  assigned?: AnyRecord;
+  deleted: boolean;
+  mask?: RecordCoverage;
+  record?: AnyRecord;
+};
 type OptimisticWrite = { partial: AnyRecord; paths: Set<string>; replacedPaths?: Set<string> };
 
 type OptimisticLayer = {
@@ -581,6 +587,24 @@ export function withoutReferences(value: unknown, targetIds: ReadonlySet<EntityI
 }
 
 export class Store {
+  /** @internal Only allocated for timestamped responses. */
+  readTimes?: ReadTimes;
+
+  /** @internal A fresh store can use the snapshot time without walking its rows. */
+  trackReadTime(at: number | undefined, replace = false) {
+    if (replace || !this.readTimes) {
+      if (at !== undefined) {
+        this.readTimes = new ReadTimes(
+          replace || (!this.records.size && !this.lists.size) ? at : undefined,
+        );
+      } else if (replace) {
+        delete this.readTimes;
+      }
+    } else if (this.readTimes.common !== at) {
+      this.readTimes.common = undefined;
+    }
+  }
+
   private collectionRevision = 0;
   private sweeps = 0;
 
@@ -599,9 +623,8 @@ export class Store {
     return this.transactionSnapshots !== undefined;
   }
 
-  private coverage = new Map<EntityId, FieldMask>();
+  private coverage = new Map<EntityId, RecordCoverage>();
   private readonly stalePaths = new Map<EntityId, ReadonlyArray<string>>();
-  private readonly sharedCoverage = new WeakMap<FieldMask, ReadonlyArray<string>>();
   private listKeysByOwnerField: ReferenceIndex = new Map();
   private listKeysByReferencedEntity: ReferenceIndex = new Map();
   private lists = new Map<string, List>();
@@ -1101,7 +1124,7 @@ export class Store {
       this.transactionSnapshots.records.set(id, {
         deleted: this.deletedRecords.has(id),
         // Compiled coverage is immutable; mergeInternal copies it before edits.
-        mask: mask && (this.sharedCoverage.has(mask) ? mask : cloneMask(mask)),
+        mask: mask && (mask.sharedPaths ? mask : cloneCoverage(mask)),
         record: this.records.get(id),
       });
       this.transactionStale?.set(id, this.stalePaths.get(id));
@@ -1124,7 +1147,7 @@ export class Store {
         const mask = this.coverage.get(id);
         target.records.set(id, {
           deleted: this.deletedRecords.has(id),
-          mask: mask && (this.sharedCoverage.has(mask) ? mask : cloneMask(mask)),
+          mask: mask && (mask.sharedPaths ? mask : cloneCoverage(mask)),
           record: this.records.get(id),
         });
       }
@@ -1253,6 +1276,11 @@ export class Store {
   }
 
   /** @internal */
+  confirmedRelationList(owner: EntityId, field: string, hash?: string) {
+    return this.readConfirmedList(getListKey(owner, field, hash));
+  }
+
+  /** @internal */
   readConfirmedList(key: string) {
     return this.optimisticBase.lists.has(key)
       ? this.optimisticBase.lists.get(key)
@@ -1312,6 +1340,7 @@ export class Store {
     options: {
       deferNotifications?: boolean;
       initialRecords?: WeakSet<AnyRecord>;
+      readAt?: number | undefined;
       /** Data restored from disk, which `preserve-existing` lets the snapshot replace. */
       restored?: Readonly<{
         /** Paths in the confirmed record still supplied by disk. */
@@ -1363,8 +1392,8 @@ export class Store {
     }
     const coverage =
       mode === 'replace'
-        ? new Map<EntityId, FieldMask>()
-        : new Map([...previousCoverage].map(([id, mask]) => [id, cloneMask(mask)]));
+        ? new Map<EntityId, RecordCoverage>()
+        : new Map([...previousCoverage].map(([id, mask]) => [id, cloneCoverage(mask)]));
     const lists = mode === 'replace' ? new Map<string, List>() : new Map(previousLists);
     const records = mode === 'replace' ? new Map<EntityId, AnyRecord>() : new Map(previousRecords);
 
@@ -1376,6 +1405,7 @@ export class Store {
       }
     }
 
+    this.trackReadTime(options.readAt, mode === 'replace');
     const incomingCoverage = new Map(state.coverage);
     for (const [id, incoming] of state.records) {
       this.deletedRecords.delete(id);
@@ -1428,7 +1458,7 @@ export class Store {
       }
     }
 
-    let last: { mask: FieldMask; paths: ReadonlyArray<string> } | undefined;
+    let last: { mask: RecordCoverage; paths: ReadonlyArray<string> } | undefined;
     for (const [id, paths] of state.coverage) {
       if (this.hasVersionedDeletions && optimisticDeletionRevision(records.get(id)) !== undefined) {
         continue;
@@ -1440,14 +1470,19 @@ export class Store {
         !options.initialRecords?.has(previousRecords.get(id)!)
       ) {
         union(previous, fromPaths(paths));
+        if (previous.readAt !== undefined || options.readAt !== undefined) {
+          previous.readAt = Math.min(previous.readAt ?? 0, options.readAt ?? 0);
+          previous.latest = undefined;
+        }
       } else if (last?.paths === paths) {
         // Opt into the same copy-on-write behavior as shared network selections.
-        if (!this.sharedCoverage.has(last.mask)) {
-          this.sharedCoverage.set(last.mask, [...paths]);
-        }
+        last.mask.sharedPaths ??= [...paths];
         coverage.set(id, last.mask);
       } else {
         last = { mask: fromPaths(paths), paths };
+        if (options.readAt !== undefined) {
+          last.mask.readAt = options.readAt;
+        }
         coverage.set(id, last.mask);
       }
     }
@@ -1478,6 +1513,9 @@ export class Store {
           }
         }
         lists.set(key, list);
+        if (options.readAt !== undefined) {
+          this.readTimes?.page(undefined, list, options.readAt);
+        }
       }
     }
 
@@ -1681,14 +1719,15 @@ export class Store {
     paths: Iterable<string>,
     replacedPaths: Iterable<string> = [],
     refresh = false,
+    readAt?: number,
   ): void {
     if (!this.rebase && this.optimisticLayers.size) {
-      return this.update(() => this.merge(id, partial, paths, replacedPaths, refresh));
+      return this.update(() => this.merge(id, partial, paths, replacedPaths, refresh, readAt));
     }
     this.captureTransactionRecord(id);
     const stale = refresh && !this.recordingLayer ? this.stalePaths.get(id) : undefined;
     const refreshed = stale ? new Set([...paths, ...replacedPaths]) : undefined;
-    const change = this.mergeInternal(id, partial, paths, replacedPaths);
+    const change = this.mergeInternal(id, partial, paths, replacedPaths, readAt);
     if (stale && refreshed) {
       const mask = fromPaths(refreshed);
       const remaining = stale.filter((path) => {
@@ -1723,6 +1762,7 @@ export class Store {
     partial: AnyRecord,
     paths: Iterable<string>,
     replacedPaths: Iterable<string> = [],
+    readAt?: number,
   ): {
     patchPaths?: ReadonlySet<string>;
     paths: ReadonlySet<string>;
@@ -1755,25 +1795,23 @@ export class Store {
     const changedPaths = new Set<string>();
 
     let mask = this.coverage.get(id);
+    const selectedMask = readAt === undefined ? selection?.mask : selection?.at(readAt);
     if (!mask) {
-      mask = !previous && selection ? selection.mask : emptyMask();
-      if (!previous && selection) {
-        this.sharedCoverage.set(mask, selection.paths);
-      }
+      mask = !previous && selectedMask ? selectedMask : emptyMask();
       this.coverage.set(id, mask);
     }
 
     const coveragePaths = selection ? selection.paths : [...selectedPaths];
     const replacements = previous ? [...replacedPaths] : [];
     const previousMask = replacements.length ? cloneMask(mask) : undefined;
-    const sharedPaths = this.sharedCoverage.get(mask);
+    const sharedPaths = mask.sharedPaths;
     const sameCoverage =
-      mask === selection?.mask ||
+      mask === selectedMask ||
       (sharedPaths?.length === coveragePaths.length &&
         coveragePaths.every((path, index) => path === sharedPaths?.[index]));
     let shared = sharedPaths !== undefined;
     if (shared && replacements.length) {
-      mask = cloneMask(mask);
+      mask = cloneCoverage(mask);
       this.coverage.set(id, mask);
       shared = false;
     }
@@ -1786,7 +1824,7 @@ export class Store {
           if (isCovered(mask, path)) {
             continue;
           }
-          mask = cloneMask(mask);
+          mask = cloneCoverage(mask);
           this.coverage.set(id, mask);
           shared = false;
         }
@@ -1826,6 +1864,19 @@ export class Store {
         }
       }
 
+      if (readAt !== undefined && (selection || hasChanges)) {
+        if (selection && selectedMask && sameCoverage && !replacements.length) {
+          this.coverage.set(id, selectedMask);
+        } else {
+          // A partial response cannot certify fields left over from an older read.
+          if (shared) {
+            mask = { ...mask };
+            this.coverage.set(id, mask);
+          }
+          mask.readAt = Math.min(mask.readAt ?? 0, readAt);
+          mask.latest = selectedMask;
+        }
+      }
       if (!hasChanges) {
         return null;
       }
@@ -1928,8 +1979,14 @@ export class Store {
     return diffPaths(requested, mask);
   }
 
+  /** @internal */
+  confirmedMask(id: EntityId) {
+    const snapshot = this.optimisticBase.records.get(id);
+    return snapshot ? snapshot.mask : this.coverage.get(id);
+  }
+
   /** @internal Walk a selection alongside the record's coverage. */
-  coverageMask(id: EntityId): FieldMask | undefined {
+  coverageMask(id: EntityId): RecordCoverage | undefined {
     return this.coverage.get(id);
   }
 
@@ -2229,6 +2286,9 @@ export class Store {
       this.removeListIndexes(key, previous, owner);
     }
     if (state) {
+      if (previous) {
+        this.readTimes?.inherit(previous, state);
+      }
       this.lists.set(key, state);
       if (!sameReferences) {
         this.addListIndexes(key, state, owner);
@@ -2349,7 +2409,7 @@ export class Store {
     const previous = this.records.get(id)!;
     const record = { ...previous };
     const mask = this.coverage.get(id);
-    const coverage = mask && cloneMask(mask);
+    const coverage = mask && cloneCoverage(mask);
     for (const field of fields) {
       delete record[field];
       if (coverage) {
