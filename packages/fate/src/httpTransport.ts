@@ -325,10 +325,36 @@ function settle(entry: PendingOperation, result: FateOperationResult | undefined
   }
 }
 
+function scheduleReadBatch(reads: ReadonlyArray<PendingOperation>, send: () => void) {
+  const deadline = performance.now() + 5;
+  const { port1, port2 } = new MessageChannel();
+  let size = reads.length;
+  let quiet = 0;
+  const close = () => {
+    port1.onmessage = null;
+    port1.close();
+    port2.close();
+  };
+  port1.onmessage = () => {
+    // React can queue the next Suspense boundary just behind our first check.
+    quiet = reads.length === size ? quiet + 1 : 0;
+    size = reads.length;
+    if (quiet === 2 || performance.now() >= deadline) {
+      close();
+      send();
+    } else {
+      port2.postMessage(null);
+    }
+  };
+  port2.postMessage(null);
+  return close;
+}
+
 export function createHTTPTransport<
   API extends FateAPIShape,
   Mutations extends TransportMutations = MutationMapFromAPI<API>,
 >({
+  batchAcrossTasks = false,
   durableMutations,
   eventSource,
   fetch: fetchImpl = defaultFetch,
@@ -342,6 +368,8 @@ export function createHTTPTransport<
   streaming = false,
   url,
 }: {
+  /** Batch browser reads across nearby tasks. Defaults to microtask batching. */
+  batchAcrossTasks?: boolean | undefined;
   /** Server mutations eligible for persistence. Omit for all, or pass [] for none. */
   durableMutations?:
     | ReadonlyArray<keyof Mutations extends never ? string : keyof Mutations & string>
@@ -369,6 +397,9 @@ export function createHTTPTransport<
   // Read limits and cancellation must never prevent an unrelated write.
   const reads: Array<PendingOperation> = [];
   const writes: Array<PendingOperation> = [];
+  const acrossTasks =
+    batchAcrossTasks && typeof window !== 'undefined' && typeof MessageChannel !== 'undefined';
+  let cancelBatch: (() => void) | undefined;
 
   const enqueue = (
     operation: Omit<FateOperation, 'id'>,
@@ -388,6 +419,19 @@ export function createHTTPTransport<
         });
 
         if (pending.length === 1) {
+          if (acrossTasks && pending === reads) {
+            cancelBatch = scheduleReadBatch(reads, () => {
+              cancelBatch = undefined;
+              void flush(reads);
+            });
+            return;
+          }
+          // A write must not jump ahead of reads waiting for another task.
+          if (pending === writes && cancelBatch) {
+            cancelBatch();
+            cancelBatch = undefined;
+            queueMicrotask(() => flush(reads));
+          }
           queueMicrotask(() => flush(pending));
         }
       }),

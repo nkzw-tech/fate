@@ -235,6 +235,111 @@ test('split reads keep the arguments sent in the original request', async () => 
   expect(await Promise.all(reads)).toEqual([{ filter: 'original' }, { filter: 'original' }]);
 });
 
+// Drive each posted task explicitly so the test doesn't depend on browser scheduling.
+const browserTasks = () => {
+  const tasks: Array<() => void> = [];
+  vi.stubGlobal('window', {});
+  vi.stubGlobal(
+    'MessageChannel',
+    class {
+      port1 = { close: vi.fn(), onmessage: null as (() => void) | null };
+      port2 = { close: vi.fn(), postMessage: () => tasks.push(() => this.port1.onmessage?.()) };
+    },
+  );
+  return tasks;
+};
+
+test.each([false, true])(
+  'waits for two quiet tasks or the batch budget (expired: %s)',
+  async (expired) => {
+    vi.useFakeTimers();
+    const tasks = browserTasks();
+    try {
+      const sent: Array<Array<string>> = [];
+      const transport = createHTTPTransport({
+        batchAcrossTasks: true,
+        fetch: async (_, init) => {
+          const { operations }: { operations: Array<{ id: string; name: string }> } = JSON.parse(
+            String(init?.body),
+          );
+          sent.push(operations.map((op) => op.name));
+          return jsonResponse({
+            results: operations.map(({ id, name }) => ({ data: name, id, ok: true })),
+            version: 4,
+          });
+        },
+        url: '/fate',
+      });
+      const first = transport.fetchQuery!('first', []);
+      tasks.shift()!();
+      await vi.advanceTimersByTimeAsync(expired ? 5 : 0);
+      const controller = new AbortController();
+      const cancelled = transport.fetchQuery!('cancelled', [], undefined, {
+        signal: controller.signal,
+      });
+      controller.abort();
+      await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+      const last = transport.fetchQuery!('last', []);
+      expect(sent).toEqual([]);
+      tasks.shift()!();
+      if (!expired) {
+        tasks.shift()!();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent).toEqual([]);
+        tasks.shift()!();
+      }
+      expect(tasks).toHaveLength(0);
+      expect(await Promise.all([first, last])).toEqual(['first', 'last']);
+      expect(sent).toEqual([['first', 'last']]);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('writes flush waiting browser reads and server reads keep microtask batching', async () => {
+  vi.useFakeTimers();
+  try {
+    const sent: Array<string> = [];
+    const create = () =>
+      createHTTPTransport<{ mutations: { edit: { input: string; output: string } } }>({
+        batchAcrossTasks: true,
+        fetch: async (_, init) => {
+          const {
+            operations: [{ id, name }],
+          } = JSON.parse(String(init?.body));
+          sent.push(name);
+          return jsonResponse({ results: [{ data: name, id, ok: true }], version: 4 });
+        },
+        url: '/fate',
+      });
+    const server = create().fetchQuery!('server', []);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual(['server']);
+    const tasks = browserTasks();
+    const client = create();
+    const read = client.fetchQuery!('read', []);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent).toEqual(['server']);
+    const write = client.mutate!('edit', 'input', new Set());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual(['server', 'read', 'edit']);
+    await Promise.all([server, read, write]);
+    const next = client.fetchQuery!('next', []);
+    tasks.shift()!(); // A queued message from the flushed batch.
+    tasks.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual(['server', 'read', 'edit']);
+    tasks.shift()!();
+    expect(await next).toBe('next');
+    expect(tasks).toHaveLength(0);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 test('never splits writes or retries a generic bad request', async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()

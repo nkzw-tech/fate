@@ -17,6 +17,7 @@ export interface VoidClientState {}
 
 /** Options for the client factory generated for Void. */
 export type VoidClientOptions<MutationName extends string = never> = {
+  batchAcrossTasks?: boolean | undefined;
   /** Server mutations eligible for persistence. Omit for all, or pass [] for none. */
   durableMutations?: ReadonlyArray<MutationName> | undefined;
   eventSource?: EventSourceConstructor | undefined;

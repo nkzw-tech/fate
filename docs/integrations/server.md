@@ -478,6 +478,14 @@ Use the `/fate/live` route for [Live Views](/guide/live-views).
 
 Native request batches and live control POSTs require `Content-Type: application/json`. The built-in client sets it automatically. A missing or unsupported media type returns HTTP 415 before fate reads the body. If your app uses cookies for authentication, restrict credentialed CORS to trusted origins and keep your [CSRF protection](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) in place.
 
+### Batching reads across browser tasks
+
+By default, fate sends queued reads in the next microtask. If separate Suspense boundaries hydrate in consecutive browser tasks, try `<VoidFateClient batchAcrossTasks streaming>` or pass `batchAcrossTasks: true` to the generated HTTP client or `createHTTPTransport`.
+
+fate checks the queue in successive browser tasks. It sends the batch after two checks without new reads or at the first check 5 ms after the first read, whichever comes first. A busy browser can delay those checks. A mutation flushes waiting reads and goes out separately. Server rendering and live subscription controls are unaffected.
+
+Leave this option off if your reads already batch together or if one read depends on another. Even a single read waits for the checks.
+
 ### Streaming batched reads
 
 Suppose your home page shows the current user and a feed. If the feed takes a second to load, we can show the user menu as soon as the viewer query finishes. Put each component under its own `Suspense` boundary and call `useRequest` in each one. A single `useRequest` still waits for everything it asks for.

@@ -1263,6 +1263,7 @@ const createVoidFetch = (options: VoidClientOptions<string>): typeof fetch => {
   const createClientOptions = voidTransport
     ? `options: VoidClientOptions<keyof GeneratedClientMutations> = {}`
     : `options: {
+  batchAcrossTasks?: boolean | undefined;
   durableMutations?: ReadonlyArray<keyof GeneratedClientMutations> | undefined;
   fetch?: typeof fetch | undefined;
   headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined;
@@ -1368,6 +1369,7 @@ ${graphLive}
     requestMode: options.requestMode,
     roots,
     transport: ${graphLive ? 'relay(' : ''}createHTTPTransport<FateAPI>({
+      batchAcrossTasks: options.batchAcrossTasks,
       durableMutations: options.durableMutations,
 ${mixedLists}${indentBlock(owners, 6)}      eventSource: options.eventSource,
       fetch: createVoidFetch(options),
@@ -1396,6 +1398,7 @@ ${mixedLists}${indentBlock(owners, 6)}      eventSource: options.eventSource,
     requestMode: options.requestMode,
     roots,
     transport: ${graphLive ? 'relay(' : ''}createHTTPTransport<FateAPI>({
+      batchAcrossTasks: options.batchAcrossTasks,
       durableMutations: options.durableMutations,
 ${mixedLists}      fetch: options.fetch,
       headers: options.headers,

@@ -111,6 +111,7 @@ export function VoidFateClient<const S extends ClientSchema>(
 }
 
 function ManagedClient<const S extends ClientSchema>({
+  batchAcrossTasks,
   children,
   clientMutations,
   clientSchema,
@@ -173,6 +174,7 @@ function ManagedClient<const S extends ClientSchema>({
   const fate = useMemo(
     () =>
       createVoidFateClient(createFateClient, {
+        batchAcrossTasks,
         clientMutations,
         clientSchema,
         durableMutations,
@@ -208,6 +210,7 @@ function ManagedClient<const S extends ClientSchema>({
         userId,
       }),
     [
+      batchAcrossTasks,
       clientMutations,
       clientSchema,
       clientState,

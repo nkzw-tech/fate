@@ -317,15 +317,15 @@ test('VoidFateClient negotiates streaming through the generated client and Void 
     for (const streaming of [false, true]) {
       act(() => {
         root.render(
-          <VoidFateClient fetch={fetch} streaming={streaming}>
+          <VoidFateClient batchAcrossTasks fetch={fetch} streaming={streaming}>
             <Capture />
           </VoidFateClient>,
         );
       });
-      await Promise.all([
-        client!.request({ viewer: { view: PostView } }),
-        client!.request({ featured: { view: PostView } }),
-      ]);
+      const viewer = client!.request({ viewer: { view: PostView } });
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      const featured = client!.request({ featured: { view: PostView } });
+      await Promise.all([viewer, featured]);
     }
     expect(types).toEqual([
       'application/json; charset=utf-8',
