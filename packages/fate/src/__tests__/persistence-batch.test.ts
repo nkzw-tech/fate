@@ -73,13 +73,18 @@ test('fresh exact cache hits avoid node rewrites but changed policies and missin
   }
 });
 
-test.each([false, true])('restores a graph with bounded reads (readMany: %s)', async (batch) => {
+test.each([false, true])('bounds graph reads on save and restore (readMany: %s)', async (batch) => {
   const storage = memoryStorage();
   const sizes: Array<number> = [];
+  let sizeChecks = 0;
+  let rereads = 0;
   let active = 0;
   let peak = 0;
   const read = storage.read;
   storage.read = async (key) => {
+    if (sizeChecks && key.includes(':node:')) {
+      rereads++;
+    }
     peak = Math.max(peak, ++active);
     try {
       return await read(key);
@@ -90,6 +95,12 @@ test.each([false, true])('restores a graph with bounded reads (readMany: %s)', a
   if (batch) {
     storage.readMany = async (keys) => {
       sizes.push(keys.length);
+      if (
+        keys.some((key) => key.includes(':root:')) &&
+        keys.some((key) => key.includes(':node:'))
+      ) {
+        sizeChecks++;
+      }
       return Promise.all(keys.map(read));
     };
   }
@@ -120,6 +131,11 @@ test.each([false, true])('restores a graph with bounded reads (readMany: %s)', a
   await first.request(request);
   await first.persistence!.flush();
   first.persistence!.dispose();
+  if (batch) {
+    // Capacity checks are batched and writing must reuse the measured sizes.
+    expect(sizeChecks).toBeGreaterThan(0);
+    expect(rereads).toBe(0);
+  }
   const next = make();
   try {
     await next.persistence!.ready;

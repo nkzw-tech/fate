@@ -2052,16 +2052,25 @@ export class PersistenceCache {
       return writes;
     };
     let writes = await prepare();
+    const entries: Array<PutEntry> = [];
     for (;;) {
       let added = 0;
-      for (const [key, value] of writes) {
-        const before = await this.readStored(key);
-        // Reserve all growth before writing, including intermediate metadata.
-        added += Math.max(
-          0,
-          (value === undefined ? 0 : withStoredSize(key, value).bytes) - (before?.bytes ?? 0),
-        );
-        await this.step();
+      entries.length = 0;
+      const keys = [...writes.keys()];
+      for (let index = 0; index < keys.length; index += recordBatchSize) {
+        const page = keys.slice(index, index + recordBatchSize);
+        const values = await readPersistenceBatch(this.storage, page);
+        for (const [offset, key] of page.entries()) {
+          const value = writes.get(key);
+          const before = decodeStoredValue(values[offset]);
+          entries.push([key, value, before?.bytes ?? 0]);
+          // Reserve all growth before writing, including intermediate metadata.
+          added += Math.max(
+            0,
+            (value === undefined ? 0 : withStoredSize(key, value).bytes) - (before?.bytes ?? 0),
+          );
+          await this.step();
+        }
       }
       const used = ((await this.storage.read(`${this.prefix}bytes`)) as number | undefined) ?? 0;
       if (used + added + this.journalBytes + this.overhead <= this.maxBytes) {
@@ -2075,7 +2084,7 @@ export class PersistenceCache {
       }
       writes = await prepare();
     }
-    const entries = [...writes];
+
     for (let index = 0; index < entries.length; index += persistencePageSize) {
       await this.put(entries.slice(index, index + persistencePageSize));
       await yieldPersistenceTask();
