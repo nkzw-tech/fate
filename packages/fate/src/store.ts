@@ -1390,10 +1390,12 @@ export class Store {
       this.optimisticBase.records.clear();
       this.optimisticBase.lists.clear();
     }
-    const coverage =
-      mode === 'replace'
-        ? new Map<EntityId, RecordCoverage>()
-        : new Map([...previousCoverage].map(([id, mask]) => [id, cloneCoverage(mask)]));
+    const coverage = new Map<EntityId, RecordCoverage>();
+    if (mode === 'preserve-existing') {
+      for (const [id, mask] of previousCoverage) {
+        coverage.set(id, mask.sharedPaths ? mask : cloneCoverage(mask));
+      }
+    }
     const lists = mode === 'replace' ? new Map<string, List>() : new Map(previousLists);
     const records = mode === 'replace' ? new Map<EntityId, AnyRecord>() : new Map(previousRecords);
 
@@ -1469,10 +1471,14 @@ export class Store {
         mode === 'preserve-existing' &&
         !options.initialRecords?.has(previousRecords.get(id)!)
       ) {
-        union(previous, fromPaths(paths));
+        const merged = previous.sharedPaths ? cloneCoverage(previous) : previous;
+        if (merged !== previous) {
+          coverage.set(id, merged);
+        }
+        union(merged, fromPaths(paths));
         if (previous.readAt !== undefined || options.readAt !== undefined) {
-          previous.readAt = Math.min(previous.readAt ?? 0, options.readAt ?? 0);
-          previous.latest = undefined;
+          merged.readAt = Math.min(previous.readAt ?? 0, options.readAt ?? 0);
+          merged.latest = undefined;
         }
       } else if (last?.paths === paths) {
         // Opt into the same copy-on-write behavior as shared network selections.

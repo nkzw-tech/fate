@@ -2327,7 +2327,12 @@ test('hydrated records share coverage until a write adds or replaces fields', ()
   expect(store.coverageMask('Post:1')).toBe(store.coverageMask('Post:2'));
   expect(store.coverageMask('Post:2')).toBe(store.coverageMask('Post:3'));
 
-  store.merge('Post:1', { extra: 1 }, ['extra']);
+  const shared = store.coverageMask('Post:2');
+  const next = createMetadataClient();
+  next.store.merge('Post:1', { extra: 1 }, ['extra']);
+  client.hydrate(jsonRoundTrip(next.dehydrate()));
+  expect(store.coverageMask('Post:2')).toBe(shared);
+  expect(store.coverageMask('Post:3')).toBe(shared);
   store.merge('Post:2', { stats: { c: 3 } }, ['stats.c'], ['stats']);
   expect(store.hasCoverage('Post:1', 'extra')).toBe(true);
   expect(store.hasCoverage('Post:2', 'stats.a')).toBe(false);
