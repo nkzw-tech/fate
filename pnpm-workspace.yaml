@@ -63,7 +63,7 @@ minimumReleaseAgeExclude:
   - '@tsrs/win32-x64@7.1.0'
   - tsrs@7.1.0
   - '@electric-sql/pglite@0.6.4'
-  - '@lucide/vue@1.96.0'
+  - '@lucide/vue@1.97.0'
   - '@oxc-minify/binding-android-arm-eabi@0.164.0'
   - '@oxc-minify/binding-android-arm64@0.164.0'
   - '@oxc-minify/binding-darwin-arm64@0.164.0'
@@ -122,7 +122,7 @@ minimumReleaseAgeExclude:
   - '@oxlint/binding-win32-ia32-msvc@1.99.0'
   - '@oxlint/binding-win32-x64-msvc@1.99.0'
   - '@vitejs/plugin-react@6.4.0'
-  - lucide-react@1.96.0
+  - lucide-react@1.97.0
   - oxc-minify@0.164.0
   - oxc-transform-react@0.164.0
   - oxlint@1.99.0
@@ -148,3 +148,5 @@ minimumReleaseAgeExclude:
   - '@pothos/core@4.18.2'
   - '@pothos/plugin-directives@4.3.4'
   - '@pothos/plugin-prisma@4.18.0'
+  - hono@5.0.7
+  - markdown-it@15.3.0

@@ -22,12 +22,12 @@
     "test:all": "vp check && vp test"
   },
   "dependencies": {
-    "@nkzw/design": "1.6.0",
+    "@nkzw/design": "1.8.1",
     "@nkzw/fate": "latest",
     "@void/react": "1.21.1",
     "fbtee": "^7.0.0",
     "graphql-sse": "^2.6.4",
-    "lucide-react": "^1.96.0",
+    "lucide-react": "^1.97.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",

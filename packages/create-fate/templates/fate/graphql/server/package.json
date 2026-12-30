@@ -34,7 +34,7 @@
     "better-auth": "^1.7.32",
     "graphql": "^17.1.0",
     "graphql-yoga": "^6.2.1",
-    "hono": "^5.0.6"
+    "hono": "^5.0.7"
   },
   "devDependencies": {
     "@nkzw/eslint-plugin": "^3.0.0",
@@ -45,7 +45,7 @@
     "dotenv": "^18.0.10",
     "eslint-plugin-perfectionist": "^5.14.0",
     "glob": "^15.0.16",
-    "nodemon": "^3.1.14",
+    "nodemon": "^3.1.15",
     "oxlint": "^1.99.0",
     "prisma": "^7.10.1",
     "prisma-json-types-generator": "^6.0.1",
