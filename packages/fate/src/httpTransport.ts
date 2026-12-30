@@ -30,7 +30,14 @@ import {
 } from './protocol.ts';
 import { abortable, batchReadControl, getAbortReason, throwIfAborted } from './read-control.ts';
 import { isRecord } from './record.ts';
-import { IsolatedRead, type ReadContext, type Transport } from './transport.ts';
+import {
+  IsolatedRead,
+  LiveSince,
+  ReadTime,
+  TracksReadTime,
+  type ReadContext,
+  type Transport,
+} from './transport.ts';
 import type { SelectionArgs, MutationShape, Pagination } from './types.ts';
 
 type TransportMutations = Record<string, MutationShape>;
@@ -82,6 +89,7 @@ type LiveConnectorClient = {
     onEvent?: (event: VoidLiveClientEvent<Data>) => void;
     onStatus?: (status: LiveSubscriptionStatus) => void;
     signal?: AbortSignal;
+    since?: number;
     topic: string;
   }): Promise<() => Promise<void> | void>;
 };
@@ -90,6 +98,7 @@ type LiveConnector = (url: string | URL, options?: LiveConnectorOptions) => Live
 
 type PendingOperation = {
   operation: FateOperation;
+  readTime?: ReadContext[typeof ReadTime];
   reject: (error: unknown) => void;
   resolve: (value: unknown) => void;
   signal?: AbortSignal;
@@ -318,6 +327,18 @@ function settle(entry: PendingOperation, result: FateOperationResult | undefined
     entry.reject(new Error(`fate(http): Missing result for operation '${entry.operation.id}'.`));
   } else {
     try {
+      const time = entry.readTime;
+      if (time) {
+        const { readAt } = result;
+        const at =
+          readAt !== undefined && Number.isSafeInteger(readAt) && readAt >= 0 ? readAt : undefined;
+        // Mixing timestamped and legacy alias results cannot prove freshness.
+        if (!Object.hasOwn(time, 'at')) {
+          time.at = at;
+        } else if (at !== undefined || time.at !== undefined) {
+          time.at = Math.min(time.at ?? 0, at ?? 0);
+        }
+      }
       entry.resolve(resultValue(result, entry.operation));
     } catch (error) {
       entry.reject(error);
@@ -403,7 +424,11 @@ export function createHTTPTransport<
 
   const enqueue = (
     operation: Omit<FateOperation, 'id'>,
-    { [IsolatedRead]: isolated, signal }: ReadContext & { [IsolatedRead]?: boolean } = {},
+    {
+      [IsolatedRead]: isolated,
+      [ReadTime]: readTime,
+      signal,
+    }: ReadContext & { [IsolatedRead]?: boolean } = {},
   ) =>
     abortable(
       new Promise<unknown>((resolve, reject) => {
@@ -413,6 +438,7 @@ export function createHTTPTransport<
             ...operation,
             id: String(++nextId),
           },
+          readTime,
           reject,
           resolve,
           signal,
@@ -604,6 +630,8 @@ export function createHTTPTransport<
       }) as Promise<Mutations[Extract<keyof Mutations, string>]['output']>;
     },
     supportsFieldErrors: true,
+    // Server reads may hydrate a live browser client even without a local stream.
+    [TracksReadTime]: liveEnabled || typeof window === 'undefined' ? true : undefined,
   };
 
   if (liveEnabled) {
@@ -750,6 +778,9 @@ export function createHTTPTransport<
               }
             },
             signal: pending.signal,
+            ...(subscription.handlers[LiveSince] !== undefined && {
+              since: subscription.handlers[LiveSince],
+            }),
             topic,
           });
           if (active()) {
@@ -812,6 +843,7 @@ export function createHTTPTransport<
         ...operation,
         lastEventId: lastEventIds.get(operation.id),
         resume: true as const,
+        since: undefined,
       });
       const retries = liveRetry(() => {
         if (!source) {
@@ -1308,6 +1340,7 @@ export function createHTTPTransport<
           ...(handlers.fieldErrors && { fieldErrors: true }),
           kind: 'subscribe',
           select: subscription.select,
+          since: handlers[LiveSince],
           type,
         });
 
@@ -1387,6 +1420,7 @@ export function createHTTPTransport<
           procedure,
           select: subscription.select,
           selectionArgs,
+          since: handlers[LiveSince],
           type,
         });
 

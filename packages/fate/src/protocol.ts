@@ -30,6 +30,7 @@ export type FateOperationResult =
       data: unknown;
       id: string;
       ok: true;
+      readAt?: number;
     }>
   | Readonly<{
       committed?: true;
@@ -38,6 +39,7 @@ export type FateOperationResult =
       fieldErrors?: ReadonlyArray<FieldError>;
       id: string;
       ok: false;
+      readAt?: number;
     }>;
 
 export type FateProtocolRequest = Readonly<{
@@ -100,6 +102,7 @@ export type FateLiveSubscribeOperation = Readonly<{
   resume?: true;
   select: Array<string>;
   selectionArgs?: SelectionArgs;
+  since?: number;
   type: string;
 }>;
 
@@ -116,6 +119,7 @@ export type FateLiveConnectionSubscribeOperation = Readonly<{
   rowUpdates?: true;
   select: Array<string>;
   selectionArgs?: SelectionArgs;
+  since?: number;
   type: string;
 }>;
 

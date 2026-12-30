@@ -13,7 +13,17 @@ export type ResolvedArgsPayload = AnyRecord;
 /** @internal A speculative read must not consume another operation's batch budget. */
 export const IsolatedRead = Symbol('fate.isolatedRead');
 
+/** @internal Share the earliest read time across alias projections. */
+export const ReadTime = Symbol('fate.readTime');
+
+/** @internal Transport can report server read times for live subscriptions. */
+export const TracksReadTime = Symbol('fate.tracksReadTime');
+
+/** @internal Read time to check on first live registration. */
+export const LiveSince = Symbol('fate.liveSince');
+
 export type ReadContext = Readonly<{
+  [ReadTime]?: { at?: number } | undefined;
   refetch?: string;
   /** Arguments for each selected field, keyed by its full path in select. */
   selectionArgs?: SelectionArgs;
@@ -42,6 +52,7 @@ export const ReconcilesLiveUpdates = Symbol('fate.reconcilesLiveUpdates');
 export type LiveHandlers = Readonly<{
   fieldErrors?: boolean;
   [LiveAliasPaths]?: ReadonlySet<string>;
+  [LiveSince]?: number | undefined;
   /** The transport has permanently stopped this subscription. */
   onClose?: () => void;
   onError?: (error: unknown) => void;
@@ -134,6 +145,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
   /** Accept resultName:schemaField selection paths and return records with those encoded keys. */
   supportsAliases?: boolean;
   supportsFieldErrors?: boolean;
+  [TracksReadTime]?: true;
 }
 
 /**

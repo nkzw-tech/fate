@@ -1,9 +1,10 @@
 import { expect, test, vi } from 'vite-plus/test';
+import { withAliasSupport } from '../alias-transport.ts';
 import { createClient } from '../client.ts';
 import { createHTTPTransport } from '../httpTransport.ts';
 import { liveConnectionTopic, liveEntityTopic, liveGlobalConnectionTopic } from '../liveTopics.ts';
 import { FateEntityError } from '../protocol.ts';
-import { ReconcilesLiveUpdates } from '../transport.ts';
+import { LiveSince, ReadTime, ReconcilesLiveUpdates } from '../transport.ts';
 import { view } from '../view.ts';
 import waitFor from './waitFor.ts';
 
@@ -455,6 +456,92 @@ test('omits native SSE live support when disabled', () => {
   expect(transport.subscribeById).toBeUndefined();
 });
 
+test.each([
+  [false, 7, 4, 4],
+  [true, 7, 4, 4],
+  [false, undefined, 4, 0],
+  [true, undefined, 4, 0],
+  [false, undefined, undefined, undefined],
+] as const)(
+  'combines read times across partial alias results (streaming: %s, reads: %s, %s)',
+  async (streaming, first, second, expected) => {
+    const transport = withAliasSupport(
+      createHTTPTransport({
+        fetch: async () => {
+          const results = [
+            { data: { title: 'Original' }, id: '1', ok: true, readAt: first },
+            {
+              data: { title: null },
+              error: { code: 'INTERNAL_ERROR', message: 'Unavailable' },
+              fieldErrors: [{ message: 'Unavailable', path: ['title'] }],
+              id: '2',
+              ok: false,
+              readAt: second,
+            },
+          ];
+          return streaming
+            ? new Response(
+                results
+                  .reverse()
+                  .map((result) => JSON.stringify(result))
+                  .join('\n') + '\n',
+                { headers: { 'content-type': 'application/x-ndjson' } },
+              )
+            : jsonResponse({ results, version: 4 });
+        },
+        streaming,
+        url: '/fate',
+      }),
+    );
+    const time = {};
+    await expect(
+      transport.fetchQuery!('viewer', ['title', 'alternative:title'], undefined, {
+        [ReadTime]: time,
+      }),
+    ).rejects.toThrow('Unavailable');
+    expect(time).toEqual({ at: expected });
+  },
+);
+
+test('checks the initial read time for every live connector topic and coalesces simultaneous gaps', async () => {
+  const calls: Array<[string, number | undefined]> = [];
+  const transport = createHTTPTransport({
+    live: () => ({
+      async subscribe({ id, onStatus, since }) {
+        calls.push([id, since]);
+        onStatus!({ missed: true, state: 'live' });
+        return () => {};
+      },
+    }),
+    ownerInvalidations: ['Post.comments'],
+    url: '/fate',
+  });
+  const recover = vi.fn(async () => {});
+  const entity = transport.subscribeById!('Post', '1', ['title'], undefined, {
+    [LiveSince]: 6,
+    onData: vi.fn(),
+    onRecover: recover,
+  });
+  const list = transport.subscribeConnection!(
+    'Post.comments',
+    'Comment',
+    { id: '1' },
+    ['text'],
+    undefined,
+    { [LiveSince]: 0, onEvent: vi.fn(), onRecover: recover },
+  );
+  await Promise.resolve();
+  expect(calls).toEqual([
+    ['1', 6],
+    ['2', 0],
+    ['2:global', 0],
+    ['2:owner', 0],
+  ]);
+  expect(recover).toHaveBeenCalledTimes(2);
+  entity();
+  list();
+});
+
 test('handles named native SSE live entity events emitted by the server', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
     jsonResponse({
@@ -471,6 +558,7 @@ test('handles named native SSE live entity events emitted by the server', async 
   });
 
   const dispose = transport.subscribeById?.('Post', '1', new Set(['id', 'title']), undefined, {
+    [LiveSince]: 9,
     onData,
     onDelete,
   });
@@ -487,6 +575,7 @@ test('handles named native SSE live entity events emitted by the server', async 
         id: '1',
         kind: 'subscribe',
         select: ['id', 'title'],
+        since: 9,
         type: 'Post',
       },
     ],
@@ -522,7 +611,7 @@ test('subscribes after the native SSE stream recovers from an initial error', as
     fetch,
     url: 'http://local/fate',
   });
-  const handlers = { onData: vi.fn(), onError: vi.fn() };
+  const handlers = { [LiveSince]: 9, onData: vi.fn(), onError: vi.fn() };
   const dispose = transport.subscribeById!('Post', '1', new Set(['id']), undefined, handlers);
   const source = MockEventSource.instances[0]!;
   try {
@@ -733,7 +822,7 @@ test('handles named native SSE live connection events emitted by the server', as
     { categoryId: 'fruit' },
     new Set(['id', 'title']),
     undefined,
-    { onEvent },
+    { [LiveSince]: 12, onEvent },
   );
 
   const source = await openLiveStream();
@@ -746,6 +835,7 @@ test('handles named native SSE live connection events emitted by the server', as
       kind: 'subscribeConnection',
       procedure: 'posts',
       select: ['id', 'title'],
+      since: 12,
       type: 'Post',
     },
   ]);
