@@ -109,6 +109,8 @@ export type LiveEventBus = Readonly<{
       type?: LiveEventType;
     },
   ) => void;
+  /** Return true when this topic published at or after the read, or when history is incomplete. */
+  hasPublishedSince?: (topic: string, since: number) => boolean;
   /** Publish an invalidation for all live variants of a nested list. */
   invalidateOwner?: (
     procedure: string,
@@ -150,6 +152,9 @@ export type LiveEventBus = Readonly<{
     },
   ) => void;
 }>;
+
+const maxHistoryTopicLength = 512;
+const maxHistoryTopics = 4096;
 
 const mergeEvents = <T>(
   listen: (handler: (event: T) => void) => () => void,
@@ -225,8 +230,26 @@ export function createLiveEventBus(): Omit<LiveEventBus, 'connection'> &
   const emitter = new EventEmitter();
   emitter.setMaxListeners(0);
 
+  const latest = new Map<string, number>();
+  // Map updates keep their insertion order. Its live iterator sees new keys
+  // and never reaches the end because we advance it only on overflow.
+  const oldest = latest.entries();
+  let unknownThrough = Date.now();
+  const publish = (topic: string, event: LiveSourceEvent | LiveConnectionSourceEvent) => {
+    // IDs and filters can be arbitrarily large. Always recover these topics.
+    if (topic.length <= maxHistoryTopicLength) {
+      latest.set(topic, Date.now());
+      if (latest.size > maxHistoryTopics) {
+        const [key, time] = oldest.next().value!;
+        latest.delete(key);
+        unknownThrough = Math.max(unknownThrough, time);
+      }
+    }
+    emitter.emit(topic, event);
+  };
+
   const emit: LiveEventBus['emit'] = (type, id, options = {}) => {
-    emitter.emit(liveEntityTopic(type, id), {
+    publish(liveEntityTopic(type, id), {
       changed: options.changed,
       data: options.data,
       eventId: options.eventId,
@@ -313,9 +336,9 @@ export function createLiveEventBus(): Omit<LiveEventBus, 'connection'> &
         } satisfies LiveConnectionSourceEvent;
 
         if (args) {
-          emitter.emit(liveConnectionTopic(procedure, args), event);
+          publish(liveConnectionTopic(procedure, args), event);
         } else {
-          emitter.emit(liveGlobalConnectionTopic(procedure), event);
+          publish(liveGlobalConnectionTopic(procedure), event);
         }
       };
 
@@ -354,8 +377,17 @@ export function createLiveEventBus(): Omit<LiveEventBus, 'connection'> &
       emit(type, id, { ...options, type: 'delete' });
     },
     emit,
+    hasPublishedSince(topic, since) {
+      const time = latest.get(topic);
+      return (
+        topic.length > maxHistoryTopicLength ||
+        since <= unknownThrough ||
+        since > Date.now() ||
+        (time !== undefined && time >= since)
+      );
+    },
     invalidateOwner(procedure, id, options) {
-      emitter.emit(liveOwnerTopic(procedure, id), {
+      publish(liveOwnerTopic(procedure, id), {
         eventId: options?.eventId,
         type: 'invalidate',
       });

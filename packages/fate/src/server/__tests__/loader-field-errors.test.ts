@@ -107,6 +107,7 @@ test('a successful loader keeps selected columns and skips unselected failures',
     data: [{ id: 'p1', name: 'Ada', status: 'online' }],
     id: '1',
     ok: true,
+    readAt: expect.any(Number),
   });
 });
 

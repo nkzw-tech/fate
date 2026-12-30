@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vite-plus/test';
 import { createFateServer, partial } from '../http.ts';
+import { createLiveEventBus } from '../live.ts';
 
 const sources = { getSource: vi.fn(), registry: new Map() };
 const read = (name: string) => ({
@@ -191,4 +192,38 @@ test('times a receipt lookup once without charging it to unrelated reads', async
   );
   expect(response.status).toBe(200);
   expect(events).toEqual(['save', 'replay', 'done save', 'viewer', 'done viewer']);
+});
+
+test('timestamps complete and partial streaming results before creating context', async () => {
+  using now = vi.spyOn(Date, 'now').mockReturnValue(100);
+  const server = createFateServer({
+    context() {
+      now.mockReturnValue(101);
+      return {};
+    },
+    live: createLiveEventBus(),
+    queries: {
+      full: { resolve: () => ({ id: '1' }) },
+      partial: {
+        resolve: () =>
+          partial({ id: '2', title: null }, [
+            { code: 'INTERNAL_ERROR', message: 'failed', path: ['title'] },
+          ]),
+      },
+    },
+    roots: {},
+    sources,
+    streaming: true,
+  });
+  const response = await server.handleRequest(request(read('full'), read('partial')));
+  const results = (await response.text())
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: 'full', ok: true, readAt: 100 }),
+      expect.objectContaining({ id: 'partial', ok: false, readAt: 100 }),
+    ]),
+  );
 });

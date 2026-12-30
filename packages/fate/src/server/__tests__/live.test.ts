@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vite-plus/test';
+import { liveEntityTopic } from '../../liveTopics.ts';
 import { createLiveEventBus } from '../live.ts';
 
 test('live event bus yields update events', async () => {
@@ -177,4 +178,62 @@ test('live event bus matches numeric and string connection id args', async () =>
   });
 
   await iterator.return?.();
+});
+
+test('refreshes reads outside the retained publication history', () => {
+  using now = vi.spyOn(Date, 'now').mockReturnValue(100);
+  const bus = createLiveEventBus();
+  const missed = bus.hasPublishedSince!;
+  const topic = liveEntityTopic('Post', 'watched');
+  now.mockReturnValue(101);
+  expect(missed(topic, 100)).toBe(true);
+  expect(missed(topic, 101)).toBe(false);
+  expect(missed(topic, 102)).toBe(true);
+  expect(missed(liveEntityTopic('Post', 'x'.repeat(1024)), 101)).toBe(true);
+
+  for (let id = 0; id < 4096; id++) {
+    bus.update('Post', id);
+  }
+  expect(missed(topic, 101)).toBe(false);
+  bus.update('Post', 4096);
+  expect(missed(topic, 101)).toBe(true);
+  now.mockReturnValue(102);
+  expect(missed(topic, 102)).toBe(false);
+  bus.update('Post', 'watched');
+  expect(missed(topic, 102)).toBe(true);
+  now.mockReturnValue(103);
+  expect(missed(topic, 103)).toBe(false);
+});
+
+test('a busy topic cannot evict other topics or force unrelated refreshes', () => {
+  using now = vi.spyOn(Date, 'now').mockReturnValue(100);
+  const bus = createLiveEventBus();
+  const missed = bus.hasPublishedSince!;
+  now.mockReturnValue(101);
+  const quiet = liveEntityTopic('Post', 'quiet');
+  const busy = liveEntityTopic('Post', 'busy');
+  bus.update('Post', 'quiet');
+  now.mockReturnValue(102);
+  for (let i = 0; i < 10_000; i++) {
+    bus.update('Post', 'busy');
+  }
+  expect(missed(quiet, 101)).toBe(true);
+  expect(missed(quiet, 102)).toBe(false);
+  expect(missed(busy, 102)).toBe(true);
+  expect(missed(liveEntityTopic('Post', 'other'), 101)).toBe(false);
+});
+
+test('eviction accounts for the last update even when the oldest topic changed again', () => {
+  using now = vi.spyOn(Date, 'now').mockReturnValue(100);
+  const bus = createLiveEventBus();
+  now.mockReturnValue(101);
+  for (let id = 0; id < 4096; id++) {
+    bus.update('Post', id);
+  }
+  now.mockReturnValue(102);
+  bus.update('Post', 0);
+  expect(bus.hasPublishedSince!(liveEntityTopic('Post', 1), 102)).toBe(false);
+  bus.update('Post', 4096);
+  bus.update('Post', 4097);
+  expect(bus.hasPublishedSince!(liveEntityTopic('Post', 0), 102)).toBe(true);
 });

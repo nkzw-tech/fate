@@ -583,3 +583,71 @@ test('owner topics are opt-in, canonical, and use the owner visibility policy', 
   );
   expect(() => createServer(undefined, undefined, userView, ['users'])).toThrow('users');
 });
+
+test('includes publications between the read and listener registration in the first status', async () => {
+  using now = vi.spyOn(Date, 'now').mockReturnValue(100);
+  const { bus, server } = createServer(() => true);
+  now.mockReturnValue(101);
+  const { close, send } = await openAs(server, 'alice');
+  try {
+    const operation = {
+      entityId: 'alice',
+      id: 's',
+      kind: 'subscribe',
+      select: ['name'],
+      type: 'User',
+    };
+    const response = await server.handleRequest(
+      new Request('http://local/fate', {
+        body: JSON.stringify({
+          operations: [{ id: 'r', ids: ['alice'], kind: 'byId', select: ['name'], type: 'User' }],
+          version: 4,
+        }),
+        headers: { 'content-type': 'application/json', 'x-user': 'alice' },
+        method: 'POST',
+      }),
+    );
+    const {
+      results: [{ readAt: since }],
+    } = (await response.json()) as { results: Array<{ readAt: number }> };
+    expect(since).toBe(101);
+    bus.update('User', 'bob');
+    expect(await send({ ...operation, since })).toMatchObject([{ data: null, ok: true }]);
+    const listen = bus.listen!;
+    vi.spyOn(bus, 'listen').mockImplementationOnce((...args) => {
+      bus.update('User', 'alice');
+      return listen(...args);
+    });
+    expect(await send({ ...operation, since })).toMatchObject([
+      { data: { missed: true }, ok: true },
+    ]);
+    expect(await send(operation)).toMatchObject([{ data: null, ok: true }]);
+  } finally {
+    await close();
+  }
+});
+
+test('checks only authorized list topics on first registration', async () => {
+  using now = vi.spyOn(Date, 'now').mockReturnValue(100);
+  const { bus, server } = createServer(() => true, undefined, userView, ['User.threads']);
+  now.mockReturnValue(101);
+  const { close, send } = await openAs(server, 'alice');
+  try {
+    const sub = { ...scoped, args: { id: 'alice', lang: 'en' }, id: 's', since: Date.now() };
+    const restricted = { ...sub, kind: 'subscribeScopedConnection' };
+    const fresh = [{ data: null, ok: true }];
+    const stale = [{ data: { missed: true }, ok: true }];
+    bus.connection('User.threads', { id: 'bob' }).invalidate();
+    expect(await send(sub)).toMatchObject(fresh);
+    bus.invalidateOwner('User.threads', 'alice');
+    expect(await send(sub)).toMatchObject(stale);
+    expect(await send(restricted)).toMatchObject(fresh);
+    bus.connection('User.threads').invalidate();
+    expect(await send({ ...sub, ownerScope: false })).toMatchObject(stale);
+    expect(await send(restricted)).toMatchObject(fresh);
+    bus.connection('User.threads', sub.args).invalidate();
+    expect(await send(restricted)).toMatchObject(stale);
+  } finally {
+    await close();
+  }
+});

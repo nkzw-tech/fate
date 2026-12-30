@@ -3,7 +3,13 @@ import type { FieldError } from '../error-boundary.ts';
 import { isFieldError, publicFieldError } from '../field-errors.ts';
 import { validRow, readLiveRow } from '../live-row.ts';
 import { createLiveSelection } from '../liveSelection.ts';
-import { liveConnectionTopic, normalizeConnectionArgs } from '../liveTopics.ts';
+import {
+  liveConnectionTopic,
+  liveEntityTopic,
+  liveGlobalConnectionTopic,
+  liveOwnerTopic,
+  normalizeConnectionArgs,
+} from '../liveTopics.ts';
 import type {
   FateLiveControlOperation,
   FateLiveControlRequest,
@@ -843,7 +849,11 @@ const assertLiveControlRequest = (value: unknown): FateLiveControlRequest => {
     if (
       !isRecord(operation) ||
       typeof operation.id !== 'string' ||
-      typeof operation.kind !== 'string'
+      typeof operation.kind !== 'string' ||
+      (operation.since !== undefined &&
+        (typeof operation.since !== 'number' ||
+          !Number.isSafeInteger(operation.since) ||
+          operation.since < 0))
     ) {
       throw new FateRequestError('BAD_REQUEST', 'Invalid fate live operation.');
     }
@@ -1290,11 +1300,19 @@ export function createFateServer<
     operation: FateOperation,
     result: FateOperationResult,
     finish?: OperationFinish,
+    readAt?: number,
     serialize = true,
   ) => {
     let encoded: string;
     try {
       result = operationResult(operation, result);
+      if (
+        readAt !== undefined &&
+        operation.kind !== 'mutation' &&
+        (result.ok || result.fieldErrors)
+      ) {
+        result = { ...result, readAt };
+      }
       encoded = serialize ? JSON.stringify(result) : '';
     } catch (error) {
       result = {
@@ -1327,6 +1345,7 @@ export function createFateServer<
     operations: Array<FateOperation>,
     ctx: RequestContext,
     execute: (operation: FateOperation) => Promise<FateOperationResult>,
+    readAt?: number,
   ) => {
     let output: ReadableStreamDefaultController<Uint8Array> | undefined;
     const close = () => {
@@ -1353,7 +1372,7 @@ export function createFateServer<
               const finish = observe?.(operation, ctx);
               const result = await execute(operation);
               if (output || finish) {
-                const encoded = encodeResult(operation, result, finish, !!output);
+                const encoded = encodeResult(operation, result, finish, readAt, !!output);
                 output?.enqueue(encoder.encode(encoded + '\n'));
               }
             }),
@@ -2307,6 +2326,10 @@ export function createFateServer<
               }
             }
           }
+          // Only check authorized topics once their listeners are attached.
+          // The host clock cannot establish a remote graph owner's read position.
+          const since = operation.resume || graph ? undefined : operation.since;
+          let missed = operation.resume && !!(graph || liveBus?.recoverOnReconnect);
           // Context, filters and topic checks may finish after the stream ends.
           if (!signal.aborted && isActive(connection)) {
             if (graph) {
@@ -2324,6 +2347,12 @@ export function createFateServer<
               );
             } else if (operation.kind === 'subscribe') {
               subscribeLiveOperation(connection, operation, subscription, waitUntil);
+              if (since !== undefined && liveBus?.hasPublishedSince && !signal.aborted) {
+                missed = liveBus.hasPublishedSince(
+                  liveEntityTopic(operation.type, operation.entityId),
+                  since,
+                );
+              }
             } else {
               subscribeLiveConnectionOperation(
                 connection,
@@ -2333,15 +2362,22 @@ export function createFateServer<
                 ownerId,
                 waitUntil,
               );
+              if (since !== undefined && liveBus?.hasPublishedSince && !signal.aborted) {
+                const { procedure } = operation;
+                missed =
+                  liveBus.hasPublishedSince(subscription.topic!, since) ||
+                  (!!ownerId &&
+                    liveBus.hasPublishedSince(liveOwnerTopic(procedure, ownerId), since)) ||
+                  (!scopedOnly &&
+                    liveBus.hasPublishedSince(liveGlobalConnectionTopic(procedure), since));
+              }
             }
           }
           // A custom bus may synchronously replay events and close the stream.
           if (signal.aborted) {
             subscription.unsubscribe?.();
           }
-          const data =
-            operation.resume && (graph || liveBus?.recoverOnReconnect) ? { missed: true } : null;
-          return { data, id, ok: true };
+          return { data: missed ? { missed: true } : null, id, ok: true };
         } catch (error) {
           if (subscription && !subscription.controller.signal.aborted) {
             connection.subscriptions.delete(id);
@@ -2538,6 +2574,8 @@ export function createFateServer<
           }
           overflow = error;
         }
+        // Context can open a transaction or preload data before a resolver runs.
+        const readAt = liveBus ? Date.now() : undefined;
         const ctx = await getContext(request, adapterContext);
         const graphRequest = imported && {
           hops: Number(request.headers.get('x-fate-hops') ?? 0),
@@ -2564,8 +2602,12 @@ export function createFateServer<
             }
           : undefined;
         if (streaming && scope?.batchByIds && acceptsNDJSON(request.headers.get('accept'))) {
-          return streamResults(request.signal, body.operations, ctx, (operation) =>
-            executeOperation(operation, ctx, scope),
+          return streamResults(
+            request.signal,
+            body.operations,
+            ctx,
+            (operation) => executeOperation(operation, ctx, scope),
+            readAt,
           );
         }
         const results = await Promise.all(
@@ -2585,7 +2627,7 @@ export function createFateServer<
                     registry: sources.registry,
                   }),
               ));
-            return encodeResult(operation, result, finish);
+            return encodeResult(operation, result, finish, readAt);
           }),
         );
         return new Response(`{"results":[${results.join(',')}],"version":4}`, {
