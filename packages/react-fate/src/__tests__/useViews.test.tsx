@@ -222,8 +222,8 @@ test('retains distinct parameter bindings on the same entity and unions subscrip
   await Promise.all([client.readView(Name, first), client.readView(Name, second)]);
   const subscribe = vi.spyOn(client.store, 'subscribe');
   const renders = vi.fn();
-  const Component = () => {
-    const names = useViews(Name, [first, second, first]);
+  const Component = ({ both = true }) => {
+    const names = useViews(Name, both ? [first, second, first] : [first]);
     renders(names);
     return names.map((name) => name.name).join(',');
   };
@@ -268,6 +268,26 @@ test('retains distinct parameter bindings on the same entity and unions subscrip
       ),
     );
     expect(renders).toHaveBeenCalledTimes(count);
+
+    // The union must not add Japanese dependencies to the cached English snapshot.
+    await act(async () =>
+      root.render(
+        <FateClient client={client}>
+          <Component both={false} />
+        </FateClient>,
+      ),
+    );
+    expect(container.textContent).toBe('English');
+    const single = renders.mock.calls.length;
+    await act(async () =>
+      client.write(
+        'User',
+        { id: '1', name: 'Updated' },
+        new Set(['name']),
+        getSelectionPlan(ja, null),
+      ),
+    );
+    expect(renders).toHaveBeenCalledTimes(single);
   } finally {
     await act(async () => root.unmount());
   }

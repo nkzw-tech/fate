@@ -155,16 +155,30 @@ const sameCoverage = (coverage: Snapshot['coverage'], previous: Snapshot['covera
   );
 
 const combineCoverage = (snapshots: ReadonlyArray<Snapshot>): Snapshot['coverage'] => {
-  const coverage = new Map<EntityId, Set<string>>();
+  if (snapshots.length === 1) {
+    return snapshots[0].coverage;
+  }
+  const coverage = new Map<EntityId, ReadonlySet<string>>();
+  let merged: Map<EntityId, Set<string>> | undefined;
   for (const snapshot of snapshots) {
     for (const [id, paths] of snapshot.coverage) {
       const selected = coverage.get(id);
-      if (selected) {
+      if (!selected) {
+        coverage.set(id, paths);
+      } else if (selected !== paths) {
+        let fields: Set<string> | undefined;
         for (const path of paths) {
-          selected.add(path);
+          if (selected.has(path)) {
+            continue;
+          }
+          fields ??= merged?.get(id);
+          if (!fields) {
+            fields = new Set(selected);
+            (merged ??= new Map()).set(id, fields);
+            coverage.set(id, fields);
+          }
+          fields.add(path);
         }
-      } else {
-        coverage.set(id, new Set(paths));
       }
     }
   }
