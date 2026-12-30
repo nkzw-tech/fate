@@ -147,6 +147,35 @@ test('a newer partial response only certifies the selection it supplied', async 
   expect(times).toEqual([300, 100]);
 });
 
+test.each([true, false])(
+  'shared list topics recover an edit before either cursor subscribes (newer first: %s)',
+  async (newerFirst) => {
+    const { advance, client, reads, times } = fixture(100, 200);
+    const open = async (args: { after?: string; first: number }) => {
+      const { posts } = await client.request({ posts: { args, list: Title } });
+      const metadata = (posts as typeof posts & { [ConnectionTag]: ConnectionMetadata })[
+        ConnectionTag
+      ];
+      return { metadata, post: posts[0] };
+    };
+    const older = await open({ after: '1', first: 1 });
+    advance(300);
+    const newer = await open({ first: 1 });
+    const [first, second] = newerFirst ? [newer, older] : [older, newer];
+    client.subscribeLiveListView(Title, first.metadata);
+    const topics = times.length;
+    client.subscribeLiveListView(Title, second.metadata);
+    client.subscribeLiveListView(Title, second.metadata);
+    await vi.waitFor(async () =>
+      expect((await client.readView(Title, older.post)).data.title).toBe('New'),
+    );
+    expect(times).toHaveLength(topics);
+    if (newerFirst) {
+      expect(reads()).toBe(3);
+    }
+  },
+);
+
 test('every list topic uses the oldest loaded page after pagination', async () => {
   const { advance, client, times } = fixture(100);
   const { posts } = await client.request({ posts: { args: { first: 1 }, list: Title } });

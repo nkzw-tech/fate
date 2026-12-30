@@ -1168,6 +1168,7 @@ export class FateClient<
       connections?: Set<LiveConnectionTarget>;
       count: number;
       releaseScheduled?: boolean;
+      since?: number | undefined;
       unsubscribe: () => void;
     }
   >();
@@ -4209,6 +4210,12 @@ export class FateClient<
     };
   }
 
+  private liveListPaths(connection: ConnectionMetadata, plan: SelectionPlan) {
+    return this.clientState.definitions.size
+      ? new Set(this.clientState.remoteSelection(connection.type, plan.paths, plan))
+      : plan.paths;
+  }
+
   subscribeLiveListView<V extends View<any, any>>(
     view: V,
     connection: ConnectionMetadata,
@@ -4248,6 +4255,25 @@ export class FateClient<
     if (existing) {
       existing.count += 1;
       existing.releaseScheduled = false;
+      // Different starting cursors share a topic. The first registration
+      // couldn't check changes before its own window was read.
+      if (existing.since !== undefined) {
+        for (const reader of connections) {
+          if (reader !== target && reader.connection.key === connection.key) {
+            return dispose;
+          }
+        }
+        const list = this.store.readConfirmedList(connection.key);
+        const since =
+          list &&
+          this.store.readTimes?.since(this.store, list, this.liveListPaths(connection, plan), plan);
+        if (since !== undefined && since < existing.since) {
+          void this.refreshLiveConnection(view, connection, {
+            readers: [target],
+            signal: this.persistenceDisposal?.signal,
+          }).catch((error) => this.reportLiveError(error));
+        }
+      }
       return dispose;
     }
 
@@ -4302,12 +4328,12 @@ export class FateClient<
         current.unsubscribe();
       }
     };
+    let since: number | undefined;
     let unsubscribe: () => void;
     try {
-      const paths = this.clientState.definitions.size
-        ? new Set(this.clientState.remoteSelection(connection.type, plan.paths, plan))
-        : plan.paths;
+      const paths = this.liveListPaths(connection, plan);
       const list = this.store.readConfirmedList(connection.key);
+      since = list && this.store.readTimes?.since(this.store, list, paths, plan);
       unsubscribe = this.dispatch.subscribeConnection!(
         connection.procedure,
         connection.type,
@@ -4316,7 +4342,7 @@ export class FateClient<
         this.clientState.remoteArgs(connection.type, resolvedArgsFromPlan(plan), plan),
         {
           [LiveAliasPaths]: paths,
-          [LiveSince]: list && this.store.readTimes?.since(this.store, list, paths, plan),
+          [LiveSince]: since,
           onClose: close,
           onError: (error) => {
             if (!this.persistenceDisposal?.signal.aborted) {
@@ -4402,7 +4428,7 @@ export class FateClient<
       unsubscribe();
       return emptyDispose;
     }
-    this.liveSubscriptions.set(key, { connections, count: 1, unsubscribe });
+    this.liveSubscriptions.set(key, { connections, count: 1, since, unsubscribe });
     return dispose;
   }
 
@@ -4883,7 +4909,7 @@ export class FateClient<
                   replace: true,
                 }
               : {
-                  ...getPaginationMergeInfo(recoverySignal ? initialArgs : requestArgs, isPage),
+                  ...getPaginationMergeInfo(recovery ? initialArgs : requestArgs, isPage),
                   refreshStale: true,
                   replace: true,
                 },

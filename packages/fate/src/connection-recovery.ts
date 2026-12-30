@@ -76,7 +76,7 @@ export function restoreWindows(
 
 export type LiveRecovery = {
   readers: ReadonlyArray<{ connection: ConnectionMetadata; pageLimit: number | null }>;
-  signal: AbortSignal;
+  signal: AbortSignal | undefined;
 };
 
 export async function recoverConnection(
