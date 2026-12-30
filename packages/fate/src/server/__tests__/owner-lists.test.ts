@@ -342,7 +342,10 @@ test('only visible owners participate and member authorization failures abort th
 test.each(['native', 'connector'])(
   '%s live updates hydrate only a confirmed owner list member',
   async (mode) => {
+    // The bus must predate the initial read or it requests a full catch-up.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
     const bus = createLiveEventBus();
+    clock.mockRestore();
     const listen = vi.spyOn(bus, 'listenConnection');
     const pages = vi.fn();
     let cursor: string | undefined = 'c-ada-1';
