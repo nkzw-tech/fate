@@ -983,7 +983,7 @@ export class FateClient<
     if ('ids' in next) {
       return next;
     }
-    this.invalidateLiveConnection(next.action.view, next.action.connection);
+    void this.invalidateLiveConnection(next.action.view, next.action.connection);
     return this.store.getListState(key) ?? next.list;
   }
 
@@ -4220,6 +4220,31 @@ export class FateClient<
       return widest.values();
     };
 
+    // A burst needs one trailing read. Recompute the mounted windows before
+    // each pass, and let reconnect recovery supersede a stalled refresh.
+    let pending: { dirty: boolean } | undefined;
+    const invalidate = () => {
+      if (pending) {
+        pending.dirty = true;
+        return;
+      }
+      const pass = { dirty: false };
+      pending = pass;
+      void Promise.all(
+        Array.from(getTargets(), ({ connection, view }) =>
+          this.invalidateLiveConnection(view, connection),
+        ),
+      ).then(() => {
+        if (pending !== pass) {
+          return;
+        }
+        pending = undefined;
+        if (pass.dirty && connections.size && !this.persistenceDisposal?.signal.aborted) {
+          invalidate();
+        }
+      });
+    };
+
     const close = () => {
       // Old disposers must never release a subsequent subscription.
       connections.clear();
@@ -4271,11 +4296,16 @@ export class FateClient<
                 return;
               }
             }
+            if (event.type === 'invalidate') {
+              invalidate();
+              return;
+            }
             for (const { connection, view } of getTargets()) {
               this.applyLiveConnectionEvent(view, connection, plan, event);
             }
           },
           onRecover: async (signal) => {
+            pending = undefined;
             const groups = Map.groupBy(connections, ({ connection }) => connection.key);
             await Promise.all(
               Array.from(groups.values(), (readers) => {
@@ -4303,14 +4333,11 @@ export class FateClient<
     view: V,
     connection: ConnectionMetadata,
     plan: SelectionPlan,
-    event: FateLiveConnectionEvent & { [LiveAliasPaths]?: ReadonlySet<string> },
+    event: Exclude<FateLiveConnectionEvent, { type: 'invalidate' }> & {
+      [LiveAliasPaths]?: ReadonlySet<string>;
+    },
   ) {
     return this.store.update(() => {
-      if (event.type === 'invalidate') {
-        this.invalidateLiveConnection(view, connection);
-        return;
-      }
-
       if (event.type === 'deleteEdge') {
         this.deleteConnectionEdge(connection, toEntityId(event.nodeType, event.id));
         return;
@@ -4355,7 +4382,7 @@ export class FateClient<
       const list = previous ?? { ids: [] };
       const next = applyEdit(list, entityId, action);
       if (!next) {
-        this.invalidateLiveConnection(view, connection);
+        void this.invalidateLiveConnection(view, connection);
         return;
       }
       this.recordListEdit(connection.key, entityId, action);
@@ -4369,7 +4396,9 @@ export class FateClient<
     view: V,
     connection: ConnectionMetadata,
   ) {
-    void this.refreshLiveConnection(view, connection).catch((error) => this.reportLiveError(error));
+    return this.refreshLiveConnection(view, connection).catch((error) =>
+      this.reportLiveError(error),
+    );
   }
 
   private async refreshLiveConnection<V extends View<any, any>>(

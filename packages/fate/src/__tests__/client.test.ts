@@ -1741,6 +1741,56 @@ test('live connection inserts invalidate when the target cursor is not loaded', 
   });
 });
 
+test.each([false, true])(
+  'coalesces live invalidations while a read is pending (dispose: %s)',
+  async (dispose) => {
+    const gate = Promise.withResolvers<void>();
+    const subscribeConnection = vi.fn<NonNullable<Transport['subscribeConnection']>>(
+      () => () => {},
+    );
+    let head = 'first';
+    const fetchList = vi.fn(async () => {
+      const id = head;
+      await gate.promise;
+      return {
+        items: [{ cursor: id, node: { __typename: 'Post', id } }],
+        pagination: { hasNext: false, hasPrevious: false },
+      };
+    });
+    const client = createClient({
+      roots: {},
+      transport: { fetchById: async () => [], fetchList, subscribeConnection },
+      types: [{ type: 'Post' }],
+    });
+    const stop = client.subscribeLiveListView(view<Post>()({ id: true }), {
+      field: 'posts',
+      key: 'posts',
+      owner: 'posts',
+      procedure: 'posts',
+      root: true,
+      type: 'Post',
+    });
+    const invalidate = () => subscribeConnection.mock.calls[0][5].onEvent({ type: 'invalidate' });
+    invalidate();
+    await vi.waitFor(() => expect(fetchList).toHaveBeenCalledTimes(1));
+    for (let i = 0; i < 9; i++) {
+      invalidate();
+    }
+    head = 'latest';
+    if (dispose) {
+      stop();
+    }
+    gate.resolve();
+    await vi.waitFor(() =>
+      expect(client.store.getListState('posts')?.ids).toEqual([
+        dispose ? 'Post:first' : 'Post:latest',
+      ]),
+    );
+    expect(fetchList).toHaveBeenCalledTimes(dispose ? 1 : 2);
+    stop();
+  },
+);
+
 test('keeps the cached list when overlapping live refreshes fail', async () => {
   let invalidate: (() => void) | undefined;
   const onLiveError = vi.fn();
@@ -1777,7 +1827,7 @@ test('keeps the cached list when overlapping live refreshes fail', async () => {
   dispose();
 });
 
-test('older failed live connection invalidations do not restore over newer results', async () => {
+test('reconnect recovery bypasses a stalled invalidation and survives its late failure', async () => {
   let handlers: any;
   const pending: Array<{
     reject: (error: Error) => void;
@@ -1836,6 +1886,7 @@ test('older failed live connection invalidations do not restore over newer resul
 
   handlers.onEvent({ type: 'invalidate' });
   handlers.onEvent({ type: 'invalidate' });
+  const recovery = handlers.onRecover(new AbortController().signal);
 
   await vi.waitFor(() => expect(fetchList).toHaveBeenCalledTimes(2));
 
@@ -1859,6 +1910,7 @@ test('older failed live connection invalidations do not restore over newer resul
     }),
   );
 
+  await recovery;
   pending[0]!.reject(new Error('stale failure'));
   await Promise.resolve();
 
