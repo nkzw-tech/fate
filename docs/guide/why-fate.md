@@ -12,29 +12,29 @@ Instead of caching requests, _fate_ caches normalized objects, shifts thinking t
 
 Components declare their data requirements using co-located “views”. Views are composed into a single request per screen, minimizing network requests and eliminating waterfalls.
 
-[Thinking in Views →](/guide/core-concepts)
+[Thinking in Views](/guide/core-concepts)
 
 ### Data Masking & Strict Selection
 
 fate prevents accidental coupling and overfetching by enforcing strict data selection for each view, and masks (hides) data that components did not request.
 
-[Data Masking →](/guide/views#type-safety-and-data-masking)
+[Data Masking](/guide/views#type-safety-and-data-masking)
 
 ### AI-Ready
 
 fate’s minimal, predictable API and explicit data selection enable local reasoning, enabling humans and AI tools to generate stable, type-safe data-fetching code.
 
-[AGENTS.md ↗](https://github.com/nkzw-tech/fate/blob/main/packages/create-fate/templates/fate/drizzle/AGENTS.md)
+[AGENTS.md](https://github.com/nkzw-tech/fate/blob/main/packages/create-fate/templates/fate/drizzle/AGENTS.md)
 
 ### Async React & Vue
 
 fate uses modern Async React features like Actions, Suspense, and `use` for a seamless user experience. Optimistic updates enable instant UI feedback and rollbacks are handled automatically. Vue brings the same view model to composables, resources, Suspense, and a reactive FateClient provider.
 
-[Actions in fate →](/guide/actions) · [Vue guide →](/guide/vue)
+[Actions in fate](/guide/actions) · [Vue guide](/guide/vue)
 
 ## Get Started
 
-[Getting Started →](/guide/getting-started)
+[Getting Started](/guide/getting-started)
 
 Read about the [Core Concepts](/guide/core-concepts), or jump right in and learn about [Views](/guide/views).
 

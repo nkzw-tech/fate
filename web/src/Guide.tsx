@@ -1,6 +1,4 @@
 import { SearchField, TableOfContents, useSearch } from '@nkzw/design';
-import { ArrowLeftIcon } from '@phosphor-icons/react/ArrowLeft';
-import { ArrowRightIcon } from '@phosphor-icons/react/ArrowRight';
 import { ArticleIcon } from '@phosphor-icons/react/Article';
 import { BookOpenIcon } from '@phosphor-icons/react/BookOpen';
 import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
@@ -275,15 +273,13 @@ export default function Guide({ links, page }: DocumentProps) {
           {index >= 0 && (
             <nav aria-label="More guides" className="guide-pager">
               {previous && (
-                <Link href={previous.href}>
-                  <ArrowLeftIcon aria-hidden />
+                <Link href={previous.href} rel="prev">
                   {previous.title}
                 </Link>
               )}
               {next && (
                 <Link href={next.href} rel="next">
                   {next.title}
-                  <ArrowRightIcon aria-hidden />
                 </Link>
               )}
             </nav>

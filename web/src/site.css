@@ -138,6 +138,9 @@ body {
   }
 }
 
+#stack .nkzw-card-row > svg:last-child {
+  display: none;
+}
 #stack h4 span {
   color: var(--nkzw-accent);
 }

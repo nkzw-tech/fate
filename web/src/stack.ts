@@ -137,17 +137,6 @@ export const layers = [
       },
     ],
   },
-  {
-    name: 'Developer tools',
-    projects: [
-      {
-        description: 'A fast local diff viewer.',
-        href: 'https://codiff.dev',
-        name: 'Codiff',
-        tone: 'blue',
-      },
-    ],
-  },
 ] as const;
 
 export const commands = 'vp create fate\ncd my-app\nvp run dev:setup\nvp run dev';

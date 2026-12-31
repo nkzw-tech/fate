@@ -36,7 +36,7 @@ export default function Home() {
                 href="/guide/getting-started/"
                 prefetch="hover"
               >
-                Get started →
+                Get started
               </Link>
               <Link
                 className="nkzw-button"
@@ -78,7 +78,7 @@ export default function Home() {
             </p>
             <div className="actions">
               <CopyButton text={agentPrompt}>Copy prompt</CopyButton>
-              <a href={github + '/tree/main/packages/create-fate'}>Explore templates ↗</a>
+              <a href={github + '/tree/main/packages/create-fate'}>Explore templates</a>
             </div>
           </Box>
         </Grid>
