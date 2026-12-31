@@ -11,11 +11,21 @@ test('bundles guides and the matching API reference for every package that ships
   const root = mkdtempSync(join(tmpdir(), 'fate-package-docs-'));
   try {
     const sources = [
-      'api/fate/src/index.md',
-      'api/@nkzw/fate/server/index.md',
-      'api/react-fate/src/index.md',
-      'api/vue-fate/index.md',
+      'api/client/index.md',
+      'api/server/index.md',
+      'api/react/index.md',
+      'api/vue/index.md',
       'guide/getting-started.md',
+      ...[
+        'drizzle',
+        'prisma',
+        'persistence',
+        'codegen',
+        'vite',
+        'receipts',
+        'vue/vite',
+        'react/vite',
+      ].map((path) => 'api/' + path + '/index.md'),
       'guide/vue.md',
       'integrations/server.md',
     ];
@@ -24,22 +34,22 @@ test('bundles guides and the matching API reference for every package that ships
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, '# Docs\n\n[Vue](/guide/vue#installation)\n[API](/api)\n');
     }
-    const sharedApi = 'docs/api/react-fate/src/type-aliases/Deferred.md';
-    const referencedApi = 'docs/api/fate/src/type-aliases/ViewRef.md';
+    const sharedApi = 'docs/api/react/types/Deferred.md';
+    const referencedApi = 'docs/api/client/types/ViewRef.md';
     for (const file of [sharedApi, referencedApi]) {
       mkdirSync(dirname(join(root, file)), { recursive: true });
     }
     writeFileSync(
       join(root, sharedApi),
-      '# Deferred\n\n[ViewRef](../../../fate/src/type-aliases/ViewRef.md#type-parameters)\n',
+      '# Deferred\n\n[ViewRef](../../client/types/ViewRef.md#type-parameters)\n',
     );
     writeFileSync(
       join(root, referencedApi),
-      '# ViewRef\n\n[Deferred](../../../react-fate/src/type-aliases/Deferred.md)\n',
+      '# ViewRef\n\n[Deferred](../../react/types/Deferred.md)\n',
     );
     writeFileSync(
-      join(root, 'docs/api/vue-fate/index.md'),
-      '# Vue\n\n[Deferred](../react-fate/src/type-aliases/Deferred.md)\n',
+      join(root, 'docs/api/vue/index.md'),
+      '# Vue\n\n[Deferred](../react/types/Deferred.md)\n',
     );
 
     await execFileAsync(process.execPath, [join(import.meta.dirname, '../copy-package-docs.ts')], {
@@ -48,13 +58,18 @@ test('bundles guides and the matching API reference for every package that ships
     });
 
     const packages = [
-      ['fate', 'api/fate/src/index.md'],
-      ['react-fate', 'api/react-fate/src/index.md'],
-      ['vue-fate', 'api/vue-fate/index.md'],
+      ['fate', 'api/client/index.md'],
+      ['react-fate', 'api/react/index.md'],
+      ['vue-fate', 'api/vue/index.md'],
     ] as const;
     for (const [packageDir, apiIndex] of packages) {
       const docs = join(root, 'packages', packageDir, 'docs');
-      for (const file of ['index.md', 'api/index.md', apiIndex, ...sources.slice(4)]) {
+      for (const file of [
+        'index.md',
+        'api/index.md',
+        apiIndex,
+        ...sources.filter((p) => !p.startsWith('api/')),
+      ]) {
         expect(existsSync(join(docs, file)), `${packageDir}/${file}`).toBe(true);
       }
       for (const index of ['index.md', 'api/index.md']) {
@@ -73,7 +88,7 @@ test('bundles guides and the matching API reference for every package that ships
       );
     }
     expect(readFileSync(join(root, 'packages/vue-fate/docs/api/index.md'), 'utf8')).toContain(
-      '[Vue](vue-fate/index.md)',
+      '[Vue](vue/index.md)',
     );
     for (const file of [sharedApi, referencedApi]) {
       expect(readFileSync(join(root, 'packages/vue-fate', file), 'utf8')).toBe(

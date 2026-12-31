@@ -278,9 +278,6 @@
   color: inherit;
 }
 
-.guide-sidebar a[href^='/api/'] {
-  padding-inline-start: 12px;
-}
 .guide article h1 {
   text-wrap: balance;
 }

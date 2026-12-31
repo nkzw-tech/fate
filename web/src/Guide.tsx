@@ -2,14 +2,15 @@ import { SearchField, TableOfContents, useSearch } from '@nkzw/design';
 import { ArticleIcon } from '@phosphor-icons/react/Article';
 import { BookOpenIcon } from '@phosphor-icons/react/BookOpen';
 import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
-import { CodeIcon } from '@phosphor-icons/react/Code';
 import { DatabaseIcon } from '@phosphor-icons/react/Database';
 import { EyeIcon } from '@phosphor-icons/react/Eye';
 import { PlugsIcon } from '@phosphor-icons/react/Plugs';
+import { SquaresFourIcon } from '@phosphor-icons/react/SquaresFour';
 import { ToolboxIcon } from '@phosphor-icons/react/Toolbox';
 import { TreeStructureIcon } from '@phosphor-icons/react/TreeStructure';
 import { useRouter } from '@void/react';
 import { useMemo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import Api, { packageIcons } from './Api.tsx';
 import Body from './Body.tsx';
 import type { DocumentProps, Page } from './content.ts';
 import Site, { canAnimate, Logo, SiteLink } from './Site.tsx';
@@ -17,7 +18,8 @@ import './guide.css';
 
 const defaultOpen = new Set(['Introduction', 'Reading data', 'Managing data', 'Server']);
 const icons = {
-  API: CodeIcon,
+  ...packageIcons,
+  API: SquaresFourIcon,
   Blog: ArticleIcon,
   Integrations: PlugsIcon,
   Introduction: BookOpenIcon,
@@ -25,6 +27,7 @@ const icons = {
   'Reading data': EyeIcon,
   Resources: ToolboxIcon,
   Server: TreeStructureIcon,
+  Tooling: ToolboxIcon,
 };
 const subscribeToPlatform = () => () => {};
 
@@ -174,11 +177,19 @@ function Navigation({ links, page }: DocumentProps) {
                 href={href}
                 key={href}
               >
+                {name === 'API' && <Icon aria-hidden size={17} />}
                 {title}
               </SiteLink>
             ));
-            return page.chapter === 'Guide' ? (
-              <details key={name} open={defaultOpen.has(name) || name === current?.group}>
+            return name !== 'Blog' && name !== 'API' ? (
+              <details
+                key={name}
+                open={
+                  (page.chapter === 'Guide' && defaultOpen.has(name)) ||
+                  name === current?.group ||
+                  (page.href === '/api/' && name === 'Client')
+                }
+              >
                 <summary>
                   {label}
                   <CaretDownIcon aria-hidden size={14} />
@@ -187,7 +198,7 @@ function Navigation({ links, page }: DocumentProps) {
               </details>
             ) : (
               <div key={name}>
-                <h2>{label}</h2>
+                {name === 'Blog' && <h2>{label}</h2>}
                 {pages}
               </div>
             );
@@ -199,7 +210,27 @@ function Navigation({ links, page }: DocumentProps) {
 }
 
 function Outline({ page }: { page: Page }) {
-  const sections = useMemo(() => page.sections.filter((section) => section.level <= 3), [page]);
+  const sections = useMemo(
+    () =>
+      page.sections.flatMap(({ id, label, level }) => {
+        if (level > 3) {
+          return [];
+        }
+        const item = { id, label, level };
+        if (id !== 'members' || !page.api?.ref) {
+          return [item];
+        }
+        return [
+          item,
+          ...page.api.ref.members.map(({ name }) => ({
+            id: name.toLowerCase(),
+            label: name,
+            level: 3,
+          })),
+        ];
+      }),
+    [page],
+  );
   const [active, setActive] = useState('');
   useEffect(() => {
     const headings = sections.map(({ id }) => document.getElementById(id));
@@ -242,7 +273,7 @@ export default function Guide({ links, page }: DocumentProps) {
   const logo = page.date ? page.title.indexOf('fate') : -1;
   return (
     <Site active={page.chapter}>
-      <main className="guide" key={page.slug}>
+      <main className={page.api ? 'guide api' : 'guide'} key={page.slug}>
         <Navigation links={links} page={page} />
         <article
           onClick={(event) => {
@@ -265,51 +296,57 @@ export default function Guide({ links, page }: DocumentProps) {
             void router.visit(new URL(link.href), { viewTransition: canAnimate() });
           }}
         >
-          <h1 id={page.id}>
-            {logo >= 0 ? (
-              <>
-                {page.title.slice(0, logo)}
-                <Logo />
-                {page.title.slice(logo + 'fate'.length)}
-              </>
-            ) : (
-              page.title
-            )}
-          </h1>
-          {page.date && (
-            <p className="byline">
-              {page.date} by <a href="https://x.com/cnakazawa">Christoph Nakazawa</a>
-            </p>
-          )}
-          {page.intro && (
-            <div className="guide-intro">
-              <Body source={page.intro} />
-            </div>
-          )}
-          {page.sections.map(({ body, id, label, level }) => {
-            const Heading = (['h2', 'h3', 'h4', 'h5', 'h6'] as const)[level - 2];
-            return (
-              <section key={id}>
-                <Heading id={id}>
-                  <a href={'#' + id}>{label}</a>
-                </Heading>
-                {body && <Body source={body} />}
-              </section>
-            );
-          })}
-          {index >= 0 && (
-            <nav aria-label="More guides" className="guide-pager">
-              {previous && (
-                <SiteLink href={previous.href} rel="prev">
-                  {previous.title}
-                </SiteLink>
+          {page.api ? (
+            <Api page={page} />
+          ) : (
+            <>
+              <h1 id={page.id}>
+                {logo >= 0 ? (
+                  <>
+                    {page.title.slice(0, logo)}
+                    <Logo />
+                    {page.title.slice(logo + 'fate'.length)}
+                  </>
+                ) : (
+                  page.title
+                )}
+              </h1>
+              {page.date && (
+                <p className="byline">
+                  {page.date} by <a href="https://x.com/cnakazawa">Christoph Nakazawa</a>
+                </p>
               )}
-              {next && (
-                <SiteLink href={next.href} rel="next">
-                  {next.title}
-                </SiteLink>
+              {page.intro && (
+                <div className="guide-intro">
+                  <Body source={page.intro} />
+                </div>
               )}
-            </nav>
+              {page.sections.map(({ body, id, label, level }) => {
+                const Heading = (['h2', 'h3', 'h4', 'h5', 'h6'] as const)[level - 2];
+                return (
+                  <section key={id}>
+                    <Heading id={id}>
+                      <a href={'#' + id}>{label}</a>
+                    </Heading>
+                    {body && <Body source={body} />}
+                  </section>
+                );
+              })}
+              {index >= 0 && (
+                <nav aria-label="More guides" className="guide-pager">
+                  {previous && (
+                    <SiteLink href={previous.href} rel="prev">
+                      {previous.title}
+                    </SiteLink>
+                  )}
+                  {next && (
+                    <SiteLink href={next.href} rel="next">
+                      {next.title}
+                    </SiteLink>
+                  )}
+                </nav>
+              )}
+            </>
           )}
         </article>
         {page.sections.length > 0 && <Outline page={page} />}

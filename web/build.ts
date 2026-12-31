@@ -1,5 +1,6 @@
-import { globSync, readFileSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { modules, type Reference } from '../scripts/api.ts';
 
 const output = 'dist/client';
 const origin = 'https://fate.technology';
@@ -56,3 +57,57 @@ for (const folder of ['guide', 'integrations']) {
 }
 writeFileSync(join(output, 'llms.txt'), index.join('\n\n') + '\n');
 writeFileSync(join(output, 'llms-full.txt'), full.join('\n'));
+
+// Keep previously published URLs working on GitHub Pages without indexing duplicate pages.
+function redirect(from: string, to: string) {
+  const href = '/api/' + to + '/';
+  if (!pages.has(href)) {
+    throw new Error('Unknown API redirect target ' + href);
+  }
+  const dir = join(output, 'api', from);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'index.html'),
+    `<!doctype html><meta charset="utf-8"><link rel="canonical" href="${origin}${href}"><meta http-equiv="refresh" content="0;url=${href}"><a href="${href}">API reference</a>`,
+  );
+}
+
+const legacy = {
+  '@nkzw/fate-devtools': 'devtools',
+  '@nkzw/fate-devtools/react': 'devtools/react',
+  '@nkzw/fate-devtools/vite': 'devtools/vite',
+  '@nkzw/fate/server': 'server',
+  '@nkzw/fate/server/drizzle': 'drizzle',
+  '@nkzw/fate/server/prisma': 'prisma',
+  'fate-indexeddb/src': 'indexeddb',
+  'fate/src': 'client',
+  'fate/src/codegen': 'codegen',
+  'fate/src/idempotency': 'receipts',
+  'fate/src/persistence': 'persistence',
+  'fate/src/vite': 'vite',
+  'react-fate/src': 'react',
+  'vue-fate': 'vue',
+};
+
+const refs: Array<Reference> = JSON.parse(readFileSync('../docs/api/reference.json', 'utf8'));
+const kinds = {
+  class: 'classes',
+  constant: 'variables',
+  function: 'functions',
+  interface: 'interfaces',
+  type: 'type-aliases',
+};
+for (const [old, path] of Object.entries(legacy)) {
+  const [id] = modules.find((m) => m[1] === path)!;
+  redirect(old, path);
+  for (const ref of refs) {
+    if (ref.imports.includes(id)) {
+      redirect(old + '/' + kinds[ref.kind] + '/' + ref.name, ref.path);
+    }
+  }
+}
+for (const name of ['field', 'temporaryId', 'toEntityId']) {
+  redirect('react-fate/src/variables/' + name, 'client/' + name);
+}
+redirect('react-fate/src/namespaces/clientQuery', 'client/clientQuery');
+redirect('react-fate/src/namespaces/clientQuery/variables/byId', 'client/clientQuery');

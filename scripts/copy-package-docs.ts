@@ -8,29 +8,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { modules } from './api.ts';
 
 const root = process.cwd();
 
 const packages = [
-  {
-    api: [
-      { index: 'fate/src/index.md', path: 'fate', title: 'Client' },
-      { index: '@nkzw/fate/server/index.md', path: '@nkzw/fate', title: 'Server' },
-    ],
-    name: '@nkzw/fate',
-    target: 'packages/fate/docs',
-  },
-  {
-    api: [{ index: 'react-fate/src/index.md', path: 'react-fate', title: 'React' }],
-    name: 'react-fate',
-    target: 'packages/react-fate/docs',
-  },
-  {
-    api: [{ index: 'vue-fate/index.md', path: 'vue-fate', title: 'Vue' }],
-    name: 'vue-fate',
-    target: 'packages/vue-fate/docs',
-  },
-] as const;
+  { name: '@nkzw/fate', target: 'packages/fate/docs' },
+  { name: 'react-fate', target: 'packages/react-fate/docs' },
+  { name: 'vue-fate', target: 'packages/vue-fate/docs' },
+];
 
 const assertDirectory = (path: string) => {
   if (!existsSync(path)) {
@@ -50,7 +36,7 @@ const markdownFiles = (directory: string): Array<string> =>
     return entry.isFile() && entry.name.endsWith('.md') ? [path] : [];
   });
 
-// TypeDoc can document a shared export under another entry point. Keep those
+// Shared exports have one canonical page across entry points. Keep those
 // linked pages, including their own references, available in each npm bundle.
 const copyApiReferences = (targetRoot: string) => {
   const files = markdownFiles(targetRoot);
@@ -102,9 +88,12 @@ for (const packageDocs of packages) {
   const guideSource = join(root, 'docs/guide');
   const integrationsSource = join(root, 'docs/integrations');
   const target = join(root, packageDocs.target);
+  const entries = modules.filter(
+    ([id]) => id === packageDocs.name || id.startsWith(packageDocs.name + '/'),
+  );
 
-  for (const api of packageDocs.api) {
-    assertDirectory(join(root, 'docs/api', api.path));
+  for (const [, path] of entries) {
+    assertDirectory(join(root, 'docs/api', path));
   }
   assertDirectory(guideSource);
   assertDirectory(integrationsSource);
@@ -112,17 +101,16 @@ for (const packageDocs of packages) {
   rmSync(target, { force: true, recursive: true });
   mkdirSync(target, { recursive: true });
 
-  for (const api of packageDocs.api) {
-    cpSync(join(root, 'docs/api', api.path), join(target, 'api', api.path), {
-      recursive: true,
-    });
+  for (const [, path] of entries) {
+    mkdirSync(join(target, 'api', path), { recursive: true });
+    cpSync(join(root, 'docs/api', path, 'index.md'), join(target, 'api', path, 'index.md'));
   }
   copyApiReferences(join(target, 'api'));
   cpSync(guideSource, join(target, 'guide'), { recursive: true });
   cpSync(integrationsSource, join(target, 'integrations'), { recursive: true });
   writeFileSync(
     join(target, 'api/index.md'),
-    `# ${packageDocs.name} API\n\n${packageDocs.api.map(({ index, title }) => `- [${title}](${index})`).join('\n')}\n`,
+    `# ${packageDocs.name} API\n\n${entries.map(([, path, title]) => `- [${title}](${path}/index.md)`).join('\n')}\n`,
   );
   rewriteDocsLinks(target);
 

@@ -145,8 +145,7 @@ export default defineConfig({
           input: [{ auto: true }, '!docs/api', '!docs/api/**'],
           output: ['docs/api/**'],
         },
-        command: './node_modules/.bin/typedoc --options ../../typedoc.json',
-        cwd: 'packages/docs-toolchain',
+        command: 'node scripts/generate-api.ts',
       },
       'build:docs': {
         command: [
