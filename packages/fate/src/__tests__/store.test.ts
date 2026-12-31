@@ -188,6 +188,23 @@ test('updates list metadata and notifications while preserving unchanged members
   expect(store.getListState(key)?.liveAfterIds).toEqual([]);
 });
 
+test('indexes appended rows and removes only the affected list memberships', () => {
+  const store = new Store();
+  store.setList('feed', { ids: ['Post:1'] });
+  store.setList('saved', { ids: ['Post:1', 'Post:2'] });
+  store.setList('feed', { ids: ['Post:1', 'Post:2', 'Post:3'] });
+
+  expect(store.getListKeysForEntity('Post:1')).toContain('feed');
+  expect(store.getListKeysForEntity('Post:2')).toContain('feed');
+  expect(store.getListKeysForEntity('Post:3')).toEqual(['feed']);
+  store.removeReferencesTo('Post:2', new ViewDataCache());
+  expect(store.getListState('feed')?.ids).toEqual(['Post:1', 'Post:3']);
+  expect(store.getListState('saved')?.ids).toEqual(['Post:1']);
+  store.setList('feed', { ids: ['Post:3'] });
+  expect(store.getListKeysForEntity('Post:1')).toEqual(['saved']);
+  expect(store.getListKeysForEntity('Post:3')).toEqual(['feed']);
+});
+
 test('keeps cursor alignment when removing ids with undefined cursors', () => {
   const store = new Store();
   const cache = new ViewDataCache();

@@ -2280,25 +2280,34 @@ export class Store {
   ) {
     this.captureList(key);
     const previous = this.lists.get(key);
-    const sameReferences =
+    // An appended page keeps the existing reverse indexes, including the owner.
+    if (
       previous &&
       state &&
-      areListIdsEqual(previous.ids, state.ids) &&
+      (previous.ids === state.ids ||
+        (previous.ids.length <= state.ids.length &&
+          previous.ids.every((id, i) => state.ids[i] === id))) &&
       areListIdsEqual(previous.liveAfterIds, state.liveAfterIds) &&
       areListIdsEqual(previous.liveBeforeIds, state.liveBeforeIds) &&
       areListIdsEqual(previous.pendingAfterIds, state.pendingAfterIds) &&
-      areListIdsEqual(previous.pendingBeforeIds, state.pendingBeforeIds);
-    if (previous && !sameReferences) {
-      this.removeListIndexes(key, previous, owner);
+      areListIdsEqual(previous.pendingBeforeIds, state.pendingBeforeIds)
+    ) {
+      for (let i = previous.ids.length; i < state.ids.length; i++) {
+        addIndexValue(this.listKeysByReferencedEntity, state.ids[i], key);
+      }
+    } else {
+      if (previous) {
+        this.removeListIndexes(key, previous, owner);
+      }
+      if (state) {
+        this.addListIndexes(key, state, owner);
+      }
     }
     if (state) {
       if (previous) {
         this.readTimes?.inherit(previous, state);
       }
       this.lists.set(key, state);
-      if (!sameReferences) {
-        this.addListIndexes(key, state, owner);
-      }
     } else {
       this.lists.delete(key);
     }
