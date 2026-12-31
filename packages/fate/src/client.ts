@@ -724,6 +724,9 @@ const omitUndefinedValues = (record: AnyRecord): AnyRecord => {
   return result;
 };
 
+const reuseNodeRef = (id: EntityId, previous: unknown) =>
+  isNodeRef(previous) && getNodeRefId(previous) === id ? previous : createNodeRef(id);
+
 const reuseNormalizedField = (value: unknown, previous: unknown): unknown => {
   if (
     Object.is(value, previous) ||
@@ -8069,7 +8072,7 @@ export class FateClient<
         if (!this.canReferenceEntity(id, record)) {
           return null;
         }
-        return isNodeRef(old) && getNodeRefId(old) === id ? old : createNodeRef(id);
+        return reuseNodeRef(id, old);
       };
       const related = Array.isArray(value)
         ? reuseNormalizedField(
@@ -8530,9 +8533,9 @@ export class FateClient<
           if (acceptField) {
             const previous = this.store.read(entityId)?.[storageKey];
             const related = this.canReferenceEntity(childId, childRecord)
-              ? createNodeRef(childId)
+              ? reuseNodeRef(childId, previous)
               : (previous ?? null);
-            setRecordValue(result, storageKey, reuseNormalizedField(related, previous));
+            setRecordValue(result, storageKey, related);
           }
         }
       } else if (
