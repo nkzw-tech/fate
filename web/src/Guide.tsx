@@ -15,7 +15,7 @@ import type { DocumentProps, Page } from './content.ts';
 import Site, { canAnimate, Logo, SiteLink } from './Site.tsx';
 import './guide.css';
 
-const defaultOpen = new Set(['Introduction', 'Reading data', 'Managing data']);
+const defaultOpen = new Set(['Introduction', 'Reading data', 'Managing data', 'Server']);
 const icons = {
   API: CodeIcon,
   Blog: ArticleIcon,
