@@ -3,7 +3,11 @@ import { ArticleIcon } from '@phosphor-icons/react/Article';
 import { BookOpenIcon } from '@phosphor-icons/react/BookOpen';
 import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
 import { CodeIcon } from '@phosphor-icons/react/Code';
+import { DatabaseIcon } from '@phosphor-icons/react/Database';
+import { EyeIcon } from '@phosphor-icons/react/Eye';
 import { PlugsIcon } from '@phosphor-icons/react/Plugs';
+import { ToolboxIcon } from '@phosphor-icons/react/Toolbox';
+import { TreeStructureIcon } from '@phosphor-icons/react/TreeStructure';
 import { useRouter } from '@void/react';
 import { useMemo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Body from './Body.tsx';
@@ -11,7 +15,16 @@ import type { DocumentProps, Page } from './content.ts';
 import Site, { canAnimate, Logo, SiteLink } from './Site.tsx';
 import './guide.css';
 
-const icons = { API: CodeIcon, Blog: ArticleIcon, Guide: BookOpenIcon, Integrations: PlugsIcon };
+const icons = {
+  API: CodeIcon,
+  Blog: ArticleIcon,
+  Integrations: PlugsIcon,
+  Introduction: BookOpenIcon,
+  'Managing data': DatabaseIcon,
+  'Reading data': EyeIcon,
+  Resources: ToolboxIcon,
+  Server: TreeStructureIcon,
+};
 const subscribeToPlatform = () => () => {};
 
 type SearchEntry = (typeof import('./search.ts').entries)[number];
@@ -110,8 +123,12 @@ function Navigation({ links, page }: DocumentProps) {
             event.currentTarget.querySelector<HTMLAnchorElement>('.guide-results a')?.click();
           } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
-            const links = Array.from(event.currentTarget.querySelectorAll('a'));
-            const index = links.indexOf(event.target as HTMLAnchorElement);
+            const links = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>(
+                'summary, details[open] a, div > a',
+              ),
+            );
+            const index = links.indexOf(event.target as HTMLElement);
             const next =
               event.key === 'ArrowDown' ? index + 1 : index === -1 ? links.length - 1 : index - 1;
             (links[next] ?? input.current)?.focus();
@@ -142,25 +159,35 @@ function Navigation({ links, page }: DocumentProps) {
             )}
           </div>
         ) : (
-          [...new Set(links.map((link) => link.chapter))].map((name) => {
+          [...Map.groupBy(links, (link) => link.group)].map(([name, items]) => {
             const Icon = icons[name];
-            return (
+            const label = (
+              <>
+                <Icon aria-hidden size={17} />
+                {name}
+              </>
+            );
+            const pages = items.map(({ href, title }) => (
+              <SiteLink
+                aria-current={current?.href === href ? 'page' : undefined}
+                href={href}
+                key={href}
+              >
+                {title}
+              </SiteLink>
+            ));
+            return page.chapter === 'Guide' ? (
+              <details key={name} open={name === 'Introduction' || name === current?.group}>
+                <summary>
+                  {label}
+                  <CaretDownIcon aria-hidden size={14} />
+                </summary>
+                {pages}
+              </details>
+            ) : (
               <div key={name}>
-                <h2>
-                  <Icon aria-hidden size={17} />
-                  {name}
-                </h2>
-                {links
-                  .filter((p) => p.chapter === name)
-                  .map(({ href, title }) => (
-                    <SiteLink
-                      aria-current={current?.href === href ? 'page' : undefined}
-                      href={href}
-                      key={href}
-                    >
-                      {title}
-                    </SiteLink>
-                  ))}
+                <h2>{label}</h2>
+                {pages}
               </div>
             );
           })

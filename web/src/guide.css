@@ -47,7 +47,7 @@
   gap: 20px;
   padding: 4px;
 }
-.guide-sidebar h2,
+.guide-sidebar :is(h2, summary),
 .guide-pager a,
 .guide-mobile summary {
   display: flex;
@@ -58,6 +58,28 @@
   font-size: 14px;
   font-weight: 650;
   margin: 0 0 6px 8px;
+}
+.guide-sidebar:has(details) {
+  gap: 4px;
+}
+.guide-sidebar summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 8px;
+  border-radius: var(--nkzw-radius);
+  font-weight: 650;
+}
+.guide-sidebar summary:hover {
+  background: var(--nkzw-subtle);
+}
+.guide summary::-webkit-details-marker {
+  display: none;
+}
+.guide summary svg:last-child {
+  margin-left: auto;
+}
+.guide details[open] summary svg:last-child {
+  transform: rotate(180deg);
 }
 .guide nav svg {
   flex-shrink: 0;
@@ -218,15 +240,6 @@
     cursor: pointer;
     font-size: 14px;
     list-style: none;
-  }
-  .guide-mobile summary::-webkit-details-marker {
-    display: none;
-  }
-  .guide-mobile summary svg:last-child {
-    margin-left: auto;
-  }
-  .guide-mobile[open] summary svg:last-child {
-    transform: rotate(180deg);
   }
   .guide .guide-sidebar {
     position: static;

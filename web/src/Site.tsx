@@ -45,10 +45,7 @@ export default function Site({ active, children }: { active?: string; children: 
         }
         github={github}
       >
-        <SiteLink
-          aria-current={active === 'Guide' || active === 'Integrations' ? 'page' : undefined}
-          href="/guide/why-fate/"
-        >
+        <SiteLink aria-current={active === 'Guide' ? 'page' : undefined} href="/guide/why-fate/">
           Guide
         </SiteLink>
         <SiteLink aria-current={active === 'API' ? 'page' : undefined} href="/api/">

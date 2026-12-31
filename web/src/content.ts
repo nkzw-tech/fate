@@ -1,25 +1,27 @@
-const order = [
-  'guide/why-fate',
-  'guide/getting-started',
-  'guide/core-concepts',
-  'guide/views',
-  'guide/list-views',
-  'guide/live-views',
-  'guide/actions',
-  'guide/client-state',
-  'guide/persistence',
-  'guide/requests',
-  'guide/deferred-views',
-  'guide/vue',
-  'guide/devtools',
-  'guide/upgrading-to-3',
-  'integrations/graphql',
-  'integrations/server',
-  'integrations/graphs',
-  'integrations/effect',
-  'integrations/cloudflare',
-  'integrations/void',
-];
+const guide = [
+  ['Introduction', 'guide/why-fate', 'Why fate?'],
+  ['Introduction', 'guide/getting-started', 'Getting started'],
+  ['Introduction', 'guide/core-concepts', 'Core concepts'],
+  ['Reading data', 'guide/views', 'Views'],
+  ['Reading data', 'guide/requests', 'Requests'],
+  ['Reading data', 'guide/list-views', 'List views'],
+  ['Reading data', 'guide/live-views', 'Live views'],
+  ['Reading data', 'guide/deferred-views', 'Deferred views'],
+  ['Managing data', 'guide/actions', 'Actions'],
+  ['Managing data', 'guide/client-state', 'Client state'],
+  ['Managing data', 'guide/persistence', 'Persistence'],
+  ['Server', 'integrations/server', 'fate server'],
+  ['Server', 'integrations/graphql', 'GraphQL'],
+  ['Server', 'integrations/graphs', 'Connecting fate servers'],
+  ['Integrations', 'integrations/void', 'Void'],
+  ['Integrations', 'guide/vue', 'Vue'],
+  ['Integrations', 'integrations/effect', 'Effect and Effect UI'],
+  ['Integrations', 'integrations/cloudflare', 'Cloudflare'],
+  ['Resources', 'guide/devtools', 'Devtools'],
+  ['Resources', 'guide/upgrading-to-3', 'Upgrading to fate 3.0'],
+] as const;
+
+const order: Array<string> = guide.map(([, slug]) => slug);
 
 const plain = (text: string) =>
   text
@@ -84,18 +86,15 @@ function parsePage(filename: string, source: string) {
         /\[([^\]]+)\]\([^)]+\)/g,
         '$1',
       );
-  const chapter: 'API' | 'Blog' | 'Guide' | 'Integrations' = api
-    ? 'API'
-    : date
-      ? 'Blog'
-      : slug.startsWith('guide/')
-        ? 'Guide'
-        : 'Integrations';
+  const chapter: 'API' | 'Blog' | 'Guide' = api ? 'API' : date ? 'Blog' : 'Guide';
+
   return { chapter, date, description, href, id, intro, sections, slug, title };
 }
 
 export type Page = ReturnType<typeof parsePage>;
-export type Entry = Pick<Page, 'href' | 'title' | 'chapter'>;
+export type Entry = Pick<Page, 'href' | 'title'> & {
+  group: (typeof guide)[number][0] | 'API' | 'Blog';
+};
 export type DocumentProps = { links: Array<Entry>; page: Page };
 
 const files = import.meta.glob<string>('../../docs/{guide,posts,integrations,api}/**/*.md', {
@@ -115,26 +114,22 @@ export const pages = Object.entries(files)
     return order.indexOf(a.slug) - order.indexOf(b.slug);
   });
 
-export function navigation(page: Page) {
+export function navigation(page: Page): Array<Entry> {
+  const { chapter } = page;
+  if (chapter === 'Guide') {
+    return guide.map(([group, slug, title]) => ({ group, href: `/${slug}/`, title }));
+  }
   return pages
-    .filter(({ chapter, slug }) => {
-      if (page.chapter === 'API') {
-        return (
-          chapter === 'API' &&
-          (slug === 'api' || Object.hasOwn(files, '../../docs/' + slug + '/index.md'))
-        );
-      }
-      if (page.chapter === 'Blog') {
-        return chapter === 'Blog';
-      }
-      return chapter === 'Guide' || chapter === 'Integrations';
-    })
-    .map(({ chapter, href, title }) => ({
-      chapter,
+    .filter(
+      (p) =>
+        p.chapter === chapter &&
+        (chapter === 'Blog' ||
+          p.slug === 'api' ||
+          Object.hasOwn(files, '../../docs/' + p.slug + '/index.md')),
+    )
+    .map(({ href, title }) => ({
+      group: chapter,
       href,
-      title: title
-        .replace(/ Integration$/, '')
-        .replace(/\/src(\/|$)/, '$1')
-        .replace(/^fate(\/|$)/, '@nkzw/fate$1'),
+      title: title.replace(/\/src(\/|$)/, '$1').replace(/^fate(\/|$)/, '@nkzw/fate$1'),
     }));
 }
