@@ -52,12 +52,14 @@ export type GraphBindings<Context, Graphs extends ReadonlyArray<GraphSpec>> = {
 };
 
 type Targets<G> = G extends Graph ? G[keyof G & string] : never;
+/** Infers the entity types available from a collection of graphs. */
 export type GraphTypes<Graphs extends ReadonlyArray<Graph>> = {
   [T in Targets<Graphs[number]> as T['typeName']]: T extends GraphTarget<infer Item, string>
     ? Item
     : never;
 };
 
+/** A data view that another graph can reference by name. */
 export type GraphTarget<Item extends AnyRecord, Name extends string> = DefinedDataView<
   Item,
   { [P in keyof Item]: true }
@@ -65,6 +67,7 @@ export type GraphTarget<Item extends AnyRecord, Name extends string> = DefinedDa
   readonly [graphTarget]: Metadata;
   typeName: Name;
 };
+/** The entities and API exposed by a graph to other servers. */
 export type PublishedGraph<
   Entities extends Record<string, AnyRecord>,
   A extends Actions = Record<never, never>,

@@ -8,6 +8,7 @@ import type {
 import { getPageClient, type PrefetchContextOptions, requestsFor } from './page-prefetch.ts';
 import type { VoidFatePrefetchClient } from './prefetch.ts';
 
+/** The query roots available to a Void page during prefetch. */
 export type PageRoots =
   ClientDefinitionOf<VoidFatePrefetchClient> extends { roots: infer R extends FateRoots }
     ? R
@@ -16,6 +17,7 @@ type Options = Pick<RequestOptions, 'deferred' | 'persist'> & {
   mode?: Extract<RequestOptions['mode'], object>;
 };
 
+/** Adds a typed fate request helper to the Void page prefetch context. */
 export default function prefetchContext(context: PrefetchContextOptions) {
   return {
     fate: {

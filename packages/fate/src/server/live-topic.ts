@@ -7,6 +7,7 @@ import {
 import { isRecord } from '../record.ts';
 import type { AnyRecord } from '../types.ts';
 
+/** Identifies the entity or connection targeted by a live subscription. */
 export type LiveTopic =
   | { readonly id: string; readonly kind: 'entity'; readonly type: string }
   | { readonly args: Readonly<AnyRecord>; readonly kind: 'connection'; readonly procedure: string }

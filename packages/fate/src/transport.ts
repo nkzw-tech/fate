@@ -22,6 +22,7 @@ export const TracksReadTime = Symbol('fate.tracksReadTime');
 /** @internal Read time to check on first live registration. */
 export const LiveSince = Symbol('fate.liveSince');
 
+/** Information a transport uses to resolve a read, including field arguments and refetch information. */
 export type ReadContext = Readonly<{
   [ReadTime]?: { at?: number } | undefined;
   refetch?: string;

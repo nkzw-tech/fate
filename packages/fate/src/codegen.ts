@@ -11,7 +11,7 @@ export type LiveConnectionStatus =
   | { state: 'closed' | 'connecting' | 'open' | 'paused' }
   | { retryAt: number; state: 'retrying' };
 
-// The generated Void client declares the shape required by its hooks and loaders.
+/** Extension point for the client state declared by the Void generator. */
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface VoidClientState {}
 

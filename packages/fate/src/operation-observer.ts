@@ -4,6 +4,7 @@ import type { Transport } from './transport.ts';
 import type { MutationShape } from './types.ts';
 
 type Outcome = Readonly<{ error?: unknown }>;
+/** Observes the start of an operation and can return a callback to receive its outcome. */
 export type OperationListener = (
   operation: Readonly<{ kind: FateOperationKind; name: string; select: ReadonlyArray<string> }>,
 ) => void | ((outcome: Outcome) => void);

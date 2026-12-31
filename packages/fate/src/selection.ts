@@ -95,6 +95,7 @@ export function isCachedSelection({ args, paths }: SelectionPlan) {
 
 type PlanOptions = { deferred?: 'include'; includeNestedViews?: boolean };
 
+/** Gets the field paths and dependencies required to read a view. */
 export const getSelectionPlan = <T extends Entity, S extends Selection<T>, V extends View<T, S>>(
   viewComposition: V,
   ref: ViewRef<T['__typename']> | null,

@@ -26,6 +26,7 @@ type VoidPublisher = {
   ): Promise<void>;
 };
 
+/** The stream interface a Void route uses to connect clients and manage subscriptions. */
 export type VoidFateLiveStream = {
   connect(context: unknown, options?: unknown): Promise<Response>;
   control(context: unknown, options?: unknown): Promise<Response>;
@@ -55,18 +56,23 @@ type ConnectionPayload = Readonly<{
   targetCursor?: string;
 }>;
 
+/** Reserved options for the Void live publisher. No configuration is required. */
 export type VoidFateLiveOptions = Record<string, never>;
 
+/** Selects the Void stream used by a fate route. */
 export type VoidFateRouteOptions = {
   stream: VoidFateLiveStream;
 };
 
+/** Publishes live events and lets you supply a context outside a Void route. */
 export type VoidFateLive = Readonly<{
   live: LiveEventBus;
   withContext: <T>(context: Omit<FateLiveContext, 'pending'>, callback: () => T) => T;
 }>;
 
+/** The default URL path for fate operations in Void. */
 export const defaultVoidFateRpcPath = '/fate';
+/** The default URL path for Void live connections. */
 export const defaultVoidFateLivePath = '/fate-live';
 
 const isPromiseLike = (value: unknown): value is MaybePromiseLike =>
@@ -203,6 +209,7 @@ export function createVoidFatePublisher(stream: VoidPublisher) {
   return createPublisher(async (topic, data, options) => stream.publish(topic, data, options));
 }
 
+/** Creates a live event publisher that uses the current Void request context. */
 export function createVoidFateLive(
   _options: VoidFateLiveOptions = {},
 ): Omit<VoidFateLive, 'live'> & { readonly live: ReturnType<typeof createLiveEventBus> } {
@@ -265,6 +272,12 @@ export function createVoidFateLive(
   };
 }
 
+/**
+ * Creates Void route handlers for a native fate server.
+ *
+ * @example
+ * export const { GET, POST } = defineVoidFateRoute(server, live, { stream });
+ */
 export function defineVoidFateRoute<AdapterContext>(
   server: FateServer<unknown, AdapterContext>,
   live: VoidFateLive,
@@ -305,6 +318,7 @@ export function createVoidFateSubscriptionHandler(server: FateServer<unknown, Cl
   };
 }
 
+/** Exposes a Void stream through a route that accepts live connections. */
 export function defineVoidFateLiveRoute(stream: VoidFateLiveStream) {
   return {
     GET: defineHandler((context) => stream.connect(context)),

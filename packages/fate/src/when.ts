@@ -1,5 +1,6 @@
 const ConditionTag = Symbol('fate.condition');
 
+/** A selection included only when its condition holds. */
 export type ConditionalSelection<C extends boolean = boolean, S = unknown> = Readonly<{
   condition: C;
   [ConditionTag]: true;

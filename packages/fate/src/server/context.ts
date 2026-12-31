@@ -26,6 +26,7 @@ function requireContext<Context>(context: Context | undefined): Context {
   return context;
 }
 
+/** Defines a computed field with access to the context type of its server. */
 export type BoundMemoConfig<
   Context,
   Item extends AnyRecord,
@@ -45,6 +46,7 @@ export type BoundMemoConfig<
     select?: Select | undefined;
   };
 
+/** Defines a field resolver whose context type comes from the server. */
 export type BoundResolverConfig<
   Context,
   Item extends AnyRecord,

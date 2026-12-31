@@ -22,6 +22,7 @@ export type Roots = [GeneratedFateClient] extends [never]
     ? R
     : FateRoots;
 
+/** A reactive request result with its loading state, error and refresh controls. */
 export type RequestResource<T> = {
   data: ShallowRef<T | null>;
   dispose: () => void;

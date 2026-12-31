@@ -82,6 +82,7 @@ export function mutation<T extends Entity, I, R>(
   return definition;
 }
 
+/** Defines the input and result of a mutation that returns a value instead of an entity. */
 export function valueMutation<I, R>(): MutationDefinitionFor<{ __typename: '__value__' }, I, R> {
   return mutation<{ __typename: '__value__' }, I, R>('__value__');
 }
@@ -112,6 +113,7 @@ export type ListInsertion<TName extends string = string> = Readonly<{
   position: Exclude<InsertPosition, 'none'>;
 }>;
 
+/** Where to insert a mutation result in one or more lists. */
 export type MutationInsertion<TName extends string = string> =
   | InsertPosition
   | ListInsertion<TName>
@@ -123,6 +125,7 @@ export type ListRemoval<TName extends string = string> = Readonly<{
   node: ViewRef<TName>;
 }>;
 
+/** Which list entries to remove when a mutation succeeds. */
 export type MutationRemoval<TName extends string = string> =
   | ListRemoval<TName>
   | ReadonlyArray<ListRemoval<TName>>;
@@ -413,6 +416,7 @@ export function wrapAction<I extends MutationIdentifier<any, any, any>>(
 type MutationIdentifierFor<K extends string, Def extends MutationDefinition<any, any, any>> = Def &
   Readonly<{ key: K }>;
 
+/** Maps mutation names to the definitions available on a client. */
 export type FateMutations = Record<string, MutationDefinition<any, any, any>>;
 
 type Segment<Path> = Path extends `${infer Name}.${string}` ? Name : Path;

@@ -3,6 +3,7 @@ import { isViewTag, type View } from './types.ts';
 const AliasTag = Symbol('fate.alias');
 const FragmentAliasTag = Symbol('fate.fragment-alias');
 
+/** A nested view whose reference appears under a separate key. */
 export type AliasedView<V extends View<any, any> = View<any, any>> = Readonly<{
   [FragmentAliasTag]: true;
   view: V;
@@ -11,6 +12,7 @@ export type AliasedView<V extends View<any, any> = View<any, any>> = Readonly<{
 export const isAliasedView = (value: unknown): value is AliasedView =>
   Boolean(value && typeof value === 'object' && FragmentAliasTag in value);
 
+/** A selection that reads one field under a different key in the result. */
 export type AliasedSelection<Field extends string = string, S = unknown> = Readonly<{
   [AliasTag]: true;
   field: Field;

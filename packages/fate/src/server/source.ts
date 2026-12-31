@@ -33,13 +33,16 @@ export type SourceInput<Args = Record<string, unknown> | undefined> = {
   selectionArgs?: SelectionArgs;
 };
 
+/** The ascending or descending direction of a source ordering rule. */
 export type OrderDirection = 'asc' | 'desc';
 
+/** A field and its sort direction within a source query. */
 export type SourceOrderField = {
   direction: OrderDirection;
   field: string;
 };
 
+/** An ordered sequence of sort fields for a source query. */
 export type SourceOrder = Array<SourceOrderField>;
 
 export type SourceReference<Item extends AnyRecord = AnyRecord, Adapter = unknown> =
@@ -52,6 +55,7 @@ type SourceRelationBase<Item extends AnyRecord = AnyRecord, Adapter = unknown> =
   source: SourceReference<Item, Adapter>;
 };
 
+/** A relationship that a source can follow to load another set of records. */
 export type SourceRelation<
   Item extends AnyRecord = AnyRecord,
   Adapter = unknown,
@@ -82,6 +86,7 @@ type SourceRelationKeyConfig = {
   localKey: string;
 };
 
+/** Configures relation keys and ordering when loading related records. */
 export type SourceRelationConfig = Partial<SourceRelationKeyConfig> & {
   orderBy?: SourceOrder;
   through?: {
@@ -90,6 +95,7 @@ export type SourceRelationConfig = Partial<SourceRelationKeyConfig> & {
   };
 };
 
+/** A configured source that the server can use to resolve a data view. */
 export type SourceDefinition<Item extends AnyRecord = AnyRecord, Adapter = unknown> = {
   adapter?: Adapter;
   id: string;
@@ -101,6 +107,7 @@ export type SourceDefinition<Item extends AnyRecord = AnyRecord, Adapter = unkno
   view: DataView<Item>;
 };
 
+/** Configures how a source reads records, resolves relations and orders results. */
 export type SourceConfig<Item extends AnyRecord = AnyRecord, Adapter = unknown> = {
   adapter?: Adapter;
   id?: string;
@@ -109,12 +116,14 @@ export type SourceConfig<Item extends AnyRecord = AnyRecord, Adapter = unknown> 
   view: DataView<Item>;
 };
 
+/** One step in a source plan, including any nested selections. */
 export type SourcePlanNode<Context = unknown, Adapter = unknown> = ViewPlanNode<Context> & {
   orderBy: SourceOrder;
   relations: Map<string, SourcePlanNode<Context, Adapter>>;
   source: SourceDefinition<AnyRecord, Adapter>;
 };
 
+/** Describes which fields and relations a source must load to satisfy a selection. */
 export type SourcePlan<
   Item extends AnyRecord = AnyRecord,
   Context = unknown,
@@ -356,6 +365,7 @@ export function createSourceDefinitions<Adapter = unknown>(
   return sources;
 }
 
+/** Checks whether a selection includes a field or any of its descendants. */
 export const hasNestedSelection = (select: Iterable<string>, field: string) => {
   for (const path of select) {
     if (path === field || path.startsWith(`${field}.`)) {
@@ -366,6 +376,7 @@ export const hasNestedSelection = (select: Iterable<string>, field: string) => {
   return false;
 };
 
+/** Returns paths below a field with the parent prefix removed. */
 export const getNestedSelection = (select: Iterable<string>, field: string): Array<string> => {
   const nested: Array<string> = [];
 
@@ -378,6 +389,7 @@ export const getNestedSelection = (select: Iterable<string>, field: string): Arr
   return nested;
 };
 
+/** Carries the relevant selection, arguments and read limits into a related source. */
 export const getNestedSourceInput = (
   {
     [aliasBudget]: budget,
@@ -448,6 +460,7 @@ type PlanOptions<Item extends AnyRecord, Context, Adapter> = SourceInput & {
   source: SourceDefinition<Item, Adapter>;
 };
 
+/** Builds a read plan from a source definition and the requested fields. */
 export function createSourcePlan<Item extends AnyRecord, Context = unknown, Adapter = unknown>(
   options: PlanOptions<Item, Context, Adapter>,
   window?: ConnectionWindow,
@@ -535,6 +548,7 @@ export function buildSourcePlan<Item extends AnyRecord, Context, Adapter>(
   return result;
 }
 
+/** Plans the fields a related source needs to load for a nested selection. */
 export function createNestedSourcePlan<
   Item extends AnyRecord,
   Context = unknown,

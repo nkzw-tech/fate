@@ -33,6 +33,7 @@ import {
 } from './protocol.ts';
 import { errorMessage, toJSONValue } from './serialize.ts';
 
+/** Controls how much activity the devtools retain for inspection. */
 export type FateDevtoolsOptions = Readonly<{
   /** Number of network operations and cache changes kept in the log. Defaults to 300. */
   logSize?: number;

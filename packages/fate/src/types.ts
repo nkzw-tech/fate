@@ -401,6 +401,7 @@ type PreviewData<T> = T extends
           >
         : T;
 
+/** The available part of a view snapshot and the fields it covers. */
 export type PartialViewSnapshot<T extends Entity, S extends Selection<T>> = Readonly<{
   coverage: ViewSnapshot<T, S>['coverage'];
   data: PreviewData<ViewData<T, S>>;
@@ -523,6 +524,7 @@ type MaskField<T, S> =
   S extends ErrorBoundary<infer Value, infer Mode>
     ? BoundaryValue<Mask<T, Value>, Mode>
     : Mask<T, S>;
+/** The part of a value visible to a particular selection, preserving nulls and list shapes. */
 export type Mask<T, S> = S extends FieldWithArgs
   ? Exclude<keyof S, 'args'> extends never
     ? T
@@ -554,6 +556,7 @@ export type QueryItem<V extends View<any, any>> = Readonly<{
   view: V;
 }>;
 
+/** A request for a root value that does not need an entity ID. */
 export type ValueItem = Readonly<{
   args?: Record<string, unknown>;
   value: true | Record<string, unknown>;
@@ -663,6 +666,7 @@ type CheckRequestItem<Roots extends FateRoots, K, Item> = Item extends AnyNodeIt
       : unknown
     : unknown;
 
+/** Checks the arguments and selections of a request against the client's roots. */
 export type CheckedRequest<Roots extends FateRoots, R extends Request> = R & {
   [K in keyof R]: R[K] extends AliasedSelection<infer Field, infer Item>
     ? { selection: CheckRequestItem<Roots, Field, Item> }
@@ -720,6 +724,7 @@ export type MutationDefinition<T extends Entity, I, R> = Readonly<{
   __MutationInputAnchor<I> &
   __MutationResultAnchor<R>;
 
+/** A mutation definition paired with the key used to call it. */
 export type MutationIdentifier<T extends Entity, I, R> = MutationDefinition<T, I, R> &
   Readonly<{ key: string }>;
 

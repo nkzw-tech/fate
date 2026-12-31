@@ -47,6 +47,7 @@ import {
 } from './reference-index.ts';
 import type { AnyRecord, ConnectionMetadata, EntityId, Pagination } from './types.ts';
 
+/** Cached membership and pagination state for a collection of entities. */
 export type List = Readonly<{
   acknowledgedInsertions?: ReadonlyArray<EntityId>;
   afterCursor?: string;

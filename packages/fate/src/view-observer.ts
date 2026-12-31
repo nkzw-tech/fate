@@ -2,11 +2,13 @@ import type { Store } from './store.ts';
 import type { ViewSnapshot } from './types.ts';
 import { InvalidViewError } from './view.ts';
 
+/** The latest result of reading a view, discriminated by its status. */
 export type ViewState<T> =
   | Readonly<{ data: T; status: 'ready' }>
   | Readonly<{ error: unknown; status: 'error' }>
   | Readonly<{ status: 'missing' }>;
 
+/** Subscribes to changes in a view and exposes its current snapshot. */
 export type ViewObserver<T> = Readonly<{
   getSnapshot: () => ViewState<T>;
   subscribe: (listener: () => void) => () => void;

@@ -13,6 +13,12 @@ export function clientRoot<Result, Type extends TypeName, Args = AnyRecord>(
   }) as RootDefinition<Type, Result, Args>;
 }
 
+/**
+ * Declares a client query root that returns a value without an entity ID.
+ *
+ * @example
+ * const unread = clientValueRoot<number>();
+ */
 export function clientValueRoot<Result, Args = AnyRecord>(): RootDefinition<
   '__value__',
   Result,

@@ -66,16 +66,20 @@ type GraphQLRootConfig = {
   type: string;
 };
 
+/** Describes a GraphQL query field whose result is read as a value. */
 export type GraphQLValueRootDefinition<Output = unknown, Input = unknown> = GraphQLRootConfig & {
   readonly __fateGraphQLRoot?: { input: Input; output: Output };
   embedded: true;
 };
 
+/** Extracts the arguments accepted by a GraphQL value root. */
 export type GraphQLRootInput<Definition> =
   Definition extends GraphQLValueRootDefinition<infer _Output, infer Input> ? Input : never;
+/** Extracts the result returned by a GraphQL value root. */
 export type GraphQLRootOutput<Definition> =
   Definition extends GraphQLValueRootDefinition<infer Output, infer _Input> ? Output : never;
 
+/** Defines a GraphQL query root for a value such as a count or a settings object. */
 export function graphqlValueRoot<Output, Input = Record<string, never>>(options: {
   field?: string;
   type: string;
@@ -83,6 +87,7 @@ export function graphqlValueRoot<Output, Input = Record<string, never>>(options:
   return Object.freeze({ ...options, embedded: true }) as GraphQLValueRootDefinition<Output, Input>;
 }
 
+/** Describes how a fate mutation maps to a GraphQL mutation field and its result. */
 export type GraphQLMutationDefinition<
   T extends Entity = Entity,
   Input = unknown,
@@ -98,12 +103,15 @@ export type GraphQLMutationDefinition<
   type?: string;
 }>;
 
+/** Extracts the input accepted by a GraphQL mutation definition. */
 export type GraphQLMutationInput<Definition> =
   Definition extends GraphQLMutationDefinition<any, infer Input, any> ? Input : never;
 
+/** Extracts the result type of a GraphQL mutation definition. */
 export type GraphQLMutationOutput<Definition> =
   Definition extends GraphQLMutationDefinition<any, any, infer Output> ? Output : never;
 
+/** Maps GraphQL mutation definitions to the input and output types used by the transport. */
 export type GraphQLMutationMap<Mutations> =
   Mutations extends Record<string, GraphQLMutationDefinition>
     ? {
@@ -130,6 +138,7 @@ type GraphQLLiveOptions = {
   withCredentials?: boolean | undefined;
 };
 
+/** Configures the GraphQL endpoint, request headers and mappings between roots and schema fields. */
 export type GraphQLTransportOptions<
   Mutations extends TransportMutations = EmptyTransportMutations,
 > = {
@@ -882,6 +891,7 @@ const terminalLiveErrors = new Set([
   'GRAPHQL_PARSE_FAILED',
 ]);
 
+/** Maps a mutation to a GraphQL field that returns an entity. */
 export function graphqlMutation<T extends Entity, Input, Output>(
   entity: T['__typename'],
   options: { field: string; inputArg?: false | string },
@@ -893,6 +903,7 @@ export function graphqlMutation<T extends Entity, Input, Output>(
   }) as GraphQLMutationDefinition<T, Input, Output>;
 }
 
+/** Maps a mutation to a GraphQL field that returns a value without an entity ID. */
 export function graphqlValueMutation<Input, Output>(options: {
   field: string;
   inputArg?: false | string;
@@ -905,6 +916,12 @@ export function graphqlValueMutation<Input, Output>(options: {
   >;
 }
 
+/**
+ * Sends fate selections to a GraphQL endpoint and maps the response back to the client.
+ *
+ * @example
+ * const transport = createGraphQLTransport({ types: [{ type: 'Post' }], url: '/graphql' });
+ */
 export function createGraphQLTransport<
   Mutations extends TransportMutations = EmptyTransportMutations,
 >({

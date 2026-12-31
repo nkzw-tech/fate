@@ -7,6 +7,7 @@ export type SchemaLike = {
   parse?: (value: unknown) => unknown;
 };
 
+/** A runtime schema that validates arguments before a read runs. */
 export type ReadSchema =
   | { parse: NonNullable<SchemaLike['parse']> }
   | { '~standard': NonNullable<SchemaLike['~standard']> };

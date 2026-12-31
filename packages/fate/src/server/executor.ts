@@ -64,6 +64,7 @@ export type SourceExecutor<
   connection?: SourceConnectionHandler<Context, ConnectionExtra, Item>;
 };
 
+/** Maps source definitions to the adapters that execute their reads. */
 export type SourceRegistry<Context> = Map<
   SourceDefinition<AnyRecord, unknown>,
   SourceExecutor<Context, AnyRecord, any, any, any>
@@ -100,6 +101,7 @@ type ByIdsOptions<Context, Item extends AnyRecord> = {
   source: SourceDefinition<Item, unknown>;
 };
 
+/** Loads a batch of records by ID using a shared selection and request context. */
 export const resolveSourceByIds = <Context, Item extends AnyRecord>(
   options: ByIdsOptions<Context, Item>,
 ) => resolveReadByIds(options);
@@ -158,6 +160,7 @@ export const resolveReadByIds = async <Context, Item extends AnyRecord>(
   return plan.resolveMany(items.flatMap((item) => (item ? [item] : [])));
 };
 
+/** Loads a single record by ID and resolves the fields selected for it. */
 export const resolveSourceById = async <Context, Item extends AnyRecord>({
   ctx,
   extra,
@@ -207,6 +210,7 @@ type SourceConnectionOptions<Context, Item extends AnyRecord> = {
   take: number;
 };
 
+/** Resolves a page of records and its connection metadata from a source. */
 export async function resolveSourceConnection<Context, Item extends AnyRecord>(
   options: SourceConnectionOptions<Context, Item>,
 ) {
@@ -260,6 +264,7 @@ async function readConnection<Context, Item extends AnyRecord>(
   return { items, plan };
 }
 
+/** Reads a record again by ID to resolve a fresh selection. */
 export const refetchSourceById = async <Context, Item extends AnyRecord>({
   ctx,
   extra,

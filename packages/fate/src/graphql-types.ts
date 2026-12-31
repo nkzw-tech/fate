@@ -25,6 +25,7 @@ export declare const MutationSelectionBrand: unique symbol;
 export type SelectedMutationResult<T, Objects extends boolean = true> = {
   readonly [SelectedResultKind]: { readonly objects: Objects; readonly result: T };
 };
+/** The GraphQL mutation result after applying the requested selection. */
 export type GraphQLSelectedResult<T> = SelectedMutationResult<T, false>;
 
 export type SelectedGraphQLResult<T, S> = SelectedResult<T, S, false>;

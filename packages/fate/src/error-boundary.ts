@@ -1,17 +1,20 @@
 const Boundary = Symbol('fate.errorBoundary');
 
+/** A field failure and the path to it, including list indices. */
 export type FieldError = Readonly<{
   code?: string;
   message: string;
   path: ReadonlyArray<string | number>;
 }>;
 
+/** The selected value on success, or the field errors caught while reading it. */
 export type FieldResult<T> =
   | Readonly<{ ok: true; value: T }>
   | Readonly<{ errors: ReadonlyArray<FieldError>; ok: false }>;
 
 export type BoundaryMode = 'result' | 'null';
 export type BoundaryValue<T, M extends BoundaryMode> = M extends 'null' ? T | null : FieldResult<T>;
+/** A selection that catches field errors and returns a result or null at the boundary. */
 export type ErrorBoundary<S, M extends BoundaryMode = BoundaryMode> = Readonly<{
   [Boundary]: M;
   selection: S;

@@ -4,10 +4,12 @@ import type { VoidClientOptions } from '@nkzw/fate/codegen';
 import { type ClientSchemaOptions, createVoidFateClient } from './client.ts';
 import type { VoidFateSnapshot } from './page.ts';
 
+/** Configures the client used to load fate data before rendering a Void page. */
 export type VoidFatePrefetchOptions<S extends ClientSchema = ClientSchema> = Readonly<
   Pick<VoidClientOptions, 'fetch' | 'headers'> & ClientSchemaOptions<S>
 >;
 
+/** The result of prefetching a request, including the snapshot used to hydrate the page. */
 export type VoidFatePrefetchResult<T> = Readonly<{
   /** Pass to `<FateHydrate>` or `<FatePage>` to render without fetching again. */
   snapshot: VoidFateSnapshot;

@@ -5,8 +5,10 @@ import { parseEntityId } from './ref.ts';
 import { getListKey, parseListKey } from './store.ts';
 import type { AnyRecord } from './types.ts';
 
+/** Updates persisted client state when the app moves to a new schema version. */
 export type ClientStateMigration = (state: ClientStateMigrationState) => void;
 
+/** Operations available to a migration for transforming saved client records. */
 export interface ClientStateMigrationState {
   /** Replace saved fields on each record of this type. The record's identity must stay the same. */
   mapRecords(type: string, map: (record: Readonly<AnyRecord>, id: string) => AnyRecord): void;
@@ -14,6 +16,7 @@ export interface ClientStateMigrationState {
   renameField(type: string, from: string, to: string): void;
 }
 
+/** Configures how client state is serialized, versioned and migrated. */
 export type ClientStatePersistenceOptions = Readonly<{
   /** Serialization limits for each saved entry. */
   limits?: HydrationLimitOptions | undefined;

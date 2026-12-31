@@ -145,6 +145,7 @@ export { FateFieldError } from './field-error.ts';
 type ServerOperation = FateOperation | FateLiveControlOperation;
 type ReportError = (error: unknown, source?: ServerOperation | LiveTopic, field?: string) => void;
 
+/** Reports a failed server operation and the affected field path when available. */
 export type FateServerFailure = Readonly<{
   /** Selected field path when fieldErrors is enabled. */
   field?: string;
@@ -394,6 +395,7 @@ type ContextRoot<Context> =
   | ContextView<Context>
   | PolymorphicList<Record<string, ContextView<Context>>, Context>;
 
+/** Creates a server with a shared context type for its roots, queries and mutations. */
 export type ContextServer<Context> = <
   Roots extends Record<
     string,
@@ -609,6 +611,7 @@ type MutationAPI<Mutations extends Record<string, MutationDefinition<any, any, a
   };
 };
 
+/** Infers the native client contract from the server's roots, queries and mutations. */
 export type NativeFateAPI<
   Roots extends RootMap,
   Queries extends Record<string, QueryDefinition<any, any, any>>,
@@ -623,6 +626,7 @@ export type NativeFateAPI<
   ? unknown
   : { graphTypes: GraphTypes<Array<Graphs[number]['graph']>> });
 
+/** A native server with its inferred API and handlers for requests and live subscriptions. */
 export type FateServer<API, AdapterContext = unknown> = {
   readonly __api?: API;
   /** Apply this server's live policy to a connector topic. Denies access without a policy. */
@@ -632,8 +636,10 @@ export type FateServer<API, AdapterContext = unknown> = {
   readonly manifest: FateServerManifest;
 };
 
+/** Extracts the client API type from a server definition without importing the server at runtime. */
 export type InferFateAPI<Server> = Server extends { readonly __api?: infer API } ? API : never;
 
+/** Describes the server roots and operations used to generate a client. */
 export type FateServerManifest = Readonly<{
   lists: Record<string, { type: string }>;
   live: Record<string, true>;
@@ -989,6 +995,7 @@ const liveConnectionPayload = (
 const sourceScore = (source: SourceDefinition<AnyRecord>) =>
   Object.keys(source.view.fields).length + Object.keys(source.relations ?? {}).length;
 
+/** Defines a native fate server from the data sources and operations your app exposes. */
 export function createFateServer<
   RequestContext = unknown,
   Roots extends RootMap = RootMap,
@@ -2673,6 +2680,7 @@ export function createFateServer<
   return server;
 }
 
+/** Adapts a fate server to the Fetch API so it can handle a Request and return a Response. */
 export function createFateFetchHandler<AdapterContext>(
   server: FateServer<unknown, AdapterContext>,
 ): (request: Request, adapterContext?: AdapterContext) => Promise<Response> {
@@ -2684,6 +2692,7 @@ export function createFateFetchHandler<AdapterContext>(
   };
 }
 
+/** Adapts a fate server to a Hono route handler. */
 export function createHonoFateHandler<Context>(
   server: FateServer<unknown, Context>,
 ): (context: Context & { req: { raw: Request } }) => Promise<Response> {

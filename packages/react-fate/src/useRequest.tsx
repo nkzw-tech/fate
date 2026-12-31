@@ -35,6 +35,7 @@ type RenderOptions = RequestOptions & {
     | undefined;
 };
 
+/** Controls how useRequest reads data, including whether it can fetch missing records. */
 export type UseRequestOptions = Omit<RenderOptions, 'mode'> & {
   mode?: RequestOptions['mode'] | 'cache-only';
 };

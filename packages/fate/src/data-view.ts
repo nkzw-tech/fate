@@ -28,6 +28,7 @@ type MemoFieldOptions = {
   args?: AnyRecord | ((args: AnyRecord) => AnyRecord) | undefined;
 };
 
+/** A path and options identifying a field used by a memo. */
 export type FieldSelection<Path extends string = string> = MemoFieldOptions & {
   /** @hidden */
   children?: Record<string, FieldSelection>;
@@ -39,17 +40,20 @@ type SQLWrapperLike = {
   getSQL: () => unknown;
 };
 
+/** A filter that limits which related rows contribute to a count. */
 export type CountWhere =
   | AnyRecord
   | SQLWrapperLike
   | ((columns: Record<string, any>) => SQLWrapperLike | undefined);
 
+/** A request to count related rows, optionally restricted by a filter. */
 export type CountSelection = {
   kind: 'count';
   relation: string;
   where?: CountWhere;
 };
 
+/** A field or relation count selected as a memo dependency. */
 export type MemoSelection = CountSelection | FieldSelection;
 
 type MemoLeaf = MemoFieldOptions & { kind?: never };
@@ -59,6 +63,7 @@ type MemoValue =
   | MemoLeaf
   | MemoFields
   | AliasedSelection<string, true | MemoLeaf | MemoFields>;
+/** The fields and computed selections a memo needs to produce its value. */
 export type MemoSelectInput = Record<string, MemoSelection | MemoValue>;
 type NormalizeMemoSelection<Selection, Name extends string> = Selection extends FieldSelection
   ? Selection
@@ -75,6 +80,7 @@ type NormalizeMemoSelection<Selection, Name extends string> = Selection extends 
               };
             }
           : FieldSelection<Name>;
+/** Converts shorthand memo dependencies to their selection types. */
 export type NormalizeMemoSelect<Select> = {
   [Key in keyof Select]: Select[Key] extends CountSelection
     ? Select[Key]
@@ -110,6 +116,7 @@ type MemoDependency<Item, Selection> = Selection extends CountSelection
       : MemoPathValue<Item, Path>
     : unknown;
 
+/** The values a memo receives from its declared dependencies. */
 export type MemoDeps<Item, Select extends Record<string, MemoSelection> | undefined> =
   Select extends Record<string, MemoSelection>
     ? { [Key in keyof Select]: MemoDependency<Item, Select[Key]> }
@@ -132,6 +139,7 @@ export type ResolverField<Item extends AnyRecord, Result, Context> = {
   select?: ResolverSelect<Context> | undefined;
 };
 
+/** A computed field with a typed dependency selection and resolver. */
 export type MemoField<
   Item extends AnyRecord,
   Result,
@@ -182,6 +190,7 @@ export type DataView<Item extends AnyRecord> = {
   typeName: string;
 };
 
+/** A data view with the field definitions inferred from its selection. */
 export type DefinedDataView<Item extends AnyRecord, Fields> = DataView<Item> & {
   readonly [dataViewFieldsKey]: Fields;
 };
@@ -209,12 +218,15 @@ type DataViewInternals<Item extends AnyRecord> = {
  */
 export type DataViewConfig<Item extends AnyRecord> = Record<string, DataField<Item>>;
 
+/** The ascending or descending order of a field in a data view list. */
 export type DataViewOrderDirection = 'asc' | 'desc';
 
+/** One or more ordering rules applied to a data view list in priority order. */
 export type DataViewOrderBy =
   | Record<string, DataViewOrderDirection>
   | Array<Record<string, DataViewOrderDirection>>;
 
+/** Configures the ordering of a list declared on a data view. */
 export type DataViewListOptions = {
   orderBy?: DataViewOrderBy | undefined;
 };
@@ -323,6 +335,7 @@ export function dataView<Item extends AnyRecord>(typeName: string) {
   };
 }
 
+/** A field that links a record to another data view. */
 export type ReferenceField<
   V extends DataView<AnyRecord> = DataView<AnyRecord>,
   Key extends string = string,
@@ -369,6 +382,7 @@ type PolymorphicListOptions<Views extends ListViews, Context> = {
   typeName: string;
 };
 
+/** A list whose items can belong to different data views. */
 export type PolymorphicList<
   Views extends ListViews = ListViews,
   Context = any,
@@ -395,6 +409,7 @@ type OwnerListOptions<Views extends ListViews, Context> = {
   typeName: string;
 };
 
+/** A list that loads rows for a particular parent, such as the comments on one post. */
 export type OwnerList<Views extends ListViews = ListViews, Context = any> = OwnerListOptions<
   Views,
   Context
@@ -403,6 +418,7 @@ export type OwnerList<Views extends ListViews = ListViews, Context = any> = Owne
 export const isOwnerList = (value: unknown): value is OwnerList =>
   isRecord(value) && value.kind === 'list' && typeof value.queryByOwner === 'function';
 
+/** A data view marked as a list so it can produce a paginated connection. */
 export type DefinedDataViewList<V extends DataView<any>> = V &
   DataViewInternals<any> & { kind: 'list' };
 
@@ -522,7 +538,10 @@ export function resolver<
   };
 }
 
-/** @deprecated Use nested selections or alias() in memo.select. Scheduled for removal in fate 4.0. */
+/**
+ * Selects a dependency by path for a computed field.
+ * @deprecated Use nested selections or alias() in memo.select. Scheduled for removal in fate 4.0.
+ */
 export const field = <Path extends string>(
   path: Path,
   options?: MemoFieldOptions,
@@ -532,6 +551,12 @@ export const field = <Path extends string>(
   path,
 });
 
+/**
+ * Selects the number of related records as a dependency of a computed field.
+ *
+ * @example
+ * const commentCount = count('comments');
+ */
 export const count = (relation: string, options?: { where?: CountWhere }): CountSelection => ({
   kind: 'count',
   relation,
@@ -729,6 +754,7 @@ export type RawDataViewResult<V extends DataView<AnyRecord>> =
       }
     : never;
 
+/** The serializable result inferred from a server data view. */
 export type DataViewResult<V extends DataView<AnyRecord>> = Serializable<RawDataViewResult<V>>;
 
 type WithTypename<T, Name extends string> = T & { __typename: Name };

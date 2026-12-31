@@ -8,8 +8,10 @@ import {
   liveOwnerTopic,
 } from '../liveTopics.ts';
 
+/** Whether a live entity was updated or deleted. */
 export type LiveEventType = 'delete' | 'update';
 
+/** The kinds of changes a publisher can send to a live connection. */
 export type LiveConnectionEventType =
   | 'appendEdge'
   | 'appendNode'
@@ -21,6 +23,7 @@ export type LiveConnectionEventType =
   | 'prependNode'
   | 'updateNode';
 
+/** A change to a source record before the server resolves the fields requested by subscribers. */
 export type LiveSourceEvent = Readonly<{
   changed?: ReadonlyArray<string>;
   data?: unknown;
@@ -31,6 +34,7 @@ export type LiveSourceEvent = Readonly<{
   type: LiveEventType;
 }>;
 
+/** A connection change that the server resolves for each subscribed selection. */
 export type LiveConnectionSourceEvent = Readonly<{
   changed?: ReadonlyArray<string>;
   cursor?: string;
@@ -90,6 +94,7 @@ type LiveConnectionHandle = Readonly<{
   ) => void;
 }>;
 
+/** Publishes entity and connection changes to live subscribers. */
 export type LiveEventBus = Readonly<{
   connection: (procedure: string, args?: Record<string, unknown>) => LiveConnectionHandle;
   delete: (

@@ -22,6 +22,7 @@ type FateSerializedValue =
 /** Versioned, JSON-safe durable cache snapshot produced by `FateClient.dehydrate()`. */
 declare const hydrationScopeBrand: unique symbol;
 
+/** A serialized client snapshot that lets the browser resume a server render within the same scope. */
 export type FateDehydratedState<Scope extends string = string> = Readonly<{
   data: FateSerializedValue;
   readonly [hydrationScopeBrand]?: Scope;

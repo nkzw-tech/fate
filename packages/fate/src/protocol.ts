@@ -8,6 +8,7 @@ export type FateProtocolVersion = 4;
 
 export type FateOperationKind = 'byId' | 'list' | 'mutation' | 'query';
 
+/** A single read, write or subscription operation in a native protocol batch. */
 export type FateOperation = Readonly<{
   args?: Record<string, unknown>;
   id: string;
@@ -42,11 +43,13 @@ export type FateOperationResult =
       readAt?: number;
     }>;
 
+/** A versioned batch of operations sent to a native server. */
 export type FateProtocolRequest = Readonly<{
   operations: Array<FateOperation>;
   version: FateProtocolVersion;
 }>;
 
+/** A versioned set of results returned for a batch of operations. */
 export type FateProtocolResponse = Readonly<{
   results: Array<FateOperationResult>;
   version: FateProtocolVersion;
@@ -67,8 +70,10 @@ export type FateLiveDeleteEvent = Readonly<{
   type?: 'delete';
 }>;
 
+/** An update or deletion delivered to a live entity subscriber. */
 export type FateLiveEvent = FateLiveDataEvent | FateLiveDeleteEvent;
 
+/** A live change to the membership or ordering of a connection. */
 export type FateLiveConnectionEvent =
   | Readonly<{
       edge: { cursor?: string; node: unknown };
@@ -178,6 +183,7 @@ export type FateProtocolError = Readonly<{
   status?: number;
 }>;
 
+/** A failed protocol operation with a machine-readable error code and optional validation issues. */
 export class FateRequestError extends Error {
   readonly code: FateProtocolErrorCode;
   readonly issues?: unknown;

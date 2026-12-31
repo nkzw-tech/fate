@@ -205,6 +205,7 @@ function persistenceScope() {
 }`;
 }
 
+/** Configures the runtime imports, transport and schema used to generate client code. */
 export type ClientSourceOptions = {
   /** Package providing the client runtime. Defaults to `@nkzw/fate`. */
   clientModule?: ClientModule;

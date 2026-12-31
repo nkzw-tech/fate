@@ -35,6 +35,7 @@ const initialItems = <C extends ListInput>(value: C): ConnectionItems<C> =>
     ? pendingConnectionItems(value)
     : connectionItems(value, connectionValue(value)?.items)) as ConnectionItems<C>;
 
+/** Reactive list items and pagination controls with loading, refresh and disposal helpers. */
 export type ListViewState<C> = [
   ShallowRef<ConnectionItems<C>>,
   ShallowRef<LoadMoreFn | null>,

@@ -15,8 +15,10 @@ import { createGraphSource, createClientSource, type ClientSourceOptions } from 
 type ModuleExports = Record<string, unknown>;
 type VoidPluginApi = { voidPrefetchContext?: string };
 
+/** The transport the Vite plugin configures for the generated client. */
 export type FateViteTransport = NonNullable<ClientSourceOptions['transport']>;
 
+/** Configures the schema module, runtime and transport used during client generation. */
 export type FateVitePluginOptions = {
   clientModule?: ClientSourceOptions['clientModule'];
   /** Module exporting fateOptions with the client schema and optional client mutations. */
@@ -144,6 +146,7 @@ const collectPlugins = async (options: Array<PluginOption>, plugins = new Set<Pl
   return plugins;
 };
 
+/** Generates a typed client from your schema as part of the Vite build. */
 export const fate = (options: FateVitePluginOptions): Plugin => {
   const voidPages = options.transport === 'void' && options.clientModule === 'react-fate';
   const api: VoidPluginApi = {};

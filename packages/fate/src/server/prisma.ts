@@ -37,14 +37,17 @@ import { bindViewProcedures } from './sourceRouter.ts';
 
 type Source = SourceDefinition<AnyRecord, unknown>;
 
+/** The part of a Prisma model delegate used to query a source. */
 export type PrismaDelegate = {
   findMany?: (args: any) => Promise<Array<AnyRecord>>;
   findUnique?: (args: any) => Promise<AnyRecord | null>;
   groupBy?: (args: any) => Promise<Array<AnyRecord>>;
 };
 
+/** Additional Prisma query arguments supplied by the app. */
 export type PrismaQueryExtra = AnyRecord;
 
+/** Maps a data view to its Prisma model and query options. */
 export type PrismaViewConfig<Context, Item extends AnyRecord = AnyRecord> = {
   delegate: (ctx: Context) => unknown;
 } & SourceConfig<Item, unknown>;
@@ -64,6 +67,7 @@ type SourceTarget<Item extends AnyRecord = AnyRecord> =
   | SourceDefinition<Item, unknown>;
 type ViewTarget<Item extends AnyRecord = AnyRecord> = DataView<Item>;
 
+/** Loads selected records and connections through Prisma. */
 export type PrismaSourceAdapter<Context> = {
   fetchById: <Item extends AnyRecord = AnyRecord>({
     ctx,
@@ -245,6 +249,7 @@ const isSourceDefinition = <Item extends AnyRecord>(
 const toPrismaOrderBy = (orderBy: SourceOrder) =>
   orderBy.map((entry) => ({ [entry.field]: entry.direction }));
 
+/** Converts a connection cursor and page direction into Prisma query arguments. */
 export const prismaConnectionArgs = ({
   cursor,
   direction,
@@ -268,6 +273,7 @@ export const prismaConnectionArgs = ({
   take: direction === 'forward' ? take : -take,
 });
 
+/** Creates an adapter that translates source reads into Prisma queries. */
 export function createPrismaSourceAdapter<Context>({
   maxPageSize,
   prisma,
@@ -654,10 +660,12 @@ export function createPrismaSourceAdapter<Context>({
   };
 }
 
+/** Binds the configured data views to a Prisma adapter for source resolution. */
 export const createPrismaSourceRegistry = <Context>(
   options: Parameters<typeof createPrismaSourceAdapter<Context>>[0],
 ) => createPrismaSourceAdapter<Context>(options).registry;
 
+/** Builds fate procedures for data views backed by Prisma. */
 export function createPrismaFate<Context, Procedure extends ProcedureLike>({
   maxIds,
   procedure,

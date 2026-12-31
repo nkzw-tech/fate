@@ -93,6 +93,7 @@ type DrizzleDatabase = {
 
 type DrizzleDatabaseInput<Context> = DrizzleDatabase | ((ctx: Context) => DrizzleDatabase);
 
+/** Extra columns and filters to apply when querying a Drizzle table. */
 export type DrizzleQueryExtra = {
   extraFields?: Array<string> | undefined;
   where?: SQLWrapper | undefined;
@@ -108,13 +109,16 @@ type DrizzleManyToManyColumns =
       localColumn?: never;
     };
 
+/** Describes how a join table connects two Drizzle sources. */
 export type DrizzleManyToManyConfig = DrizzleManyToManyColumns & {
   columns?: ColumnMap;
   table: DrizzleTable;
 };
 
+/** A Drizzle join table or an explicit mapping of its relation columns. */
 export type DrizzleManyToManyInput = DrizzleManyToManyConfig | DrizzleTable;
 
+/** Maps a data view to its Drizzle table and query options. */
 export type DrizzleViewConfig<
   Item extends AnyRecord = AnyRecord,
   TTable extends DrizzleTable = DrizzleTable,
@@ -142,6 +146,7 @@ type DrizzleSchemaMetadata = {
   tableNamesMap: Record<string, string>;
 };
 
+/** Loads selected records and connections through Drizzle. */
 export type DrizzleSourceAdapter<Context> = {
   fetchById: <Item extends AnyRecord = AnyRecord>({
     ctx,
@@ -894,6 +899,7 @@ const resolveManyToManyConfig = ({
   };
 };
 
+/** Creates an adapter that translates source reads into Drizzle queries. */
 export function createDrizzleSourceAdapter<Context>({
   db,
   maxPageSize,
@@ -1962,10 +1968,12 @@ export function createDrizzleSourceAdapter<Context>({
   };
 }
 
+/** Binds the configured data views to a Drizzle adapter for source resolution. */
 export const createDrizzleSourceRegistry = <Context>(
   options: Parameters<typeof createDrizzleSourceAdapter<Context>>[0],
 ) => createDrizzleSourceAdapter<Context>(options).registry;
 
+/** Builds fate procedures for data views backed by Drizzle. */
 export function createDrizzleFate<Context, Procedure extends ProcedureLike>({
   maxIds,
   procedure,

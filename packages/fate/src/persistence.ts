@@ -178,8 +178,10 @@ const mutationDiscardedError = () => new Error('fate: Mutation was discarded.');
  * (including other tabs/processes). Use distinct lock names independently.
  */
 export type PersistenceStorageEntry = Readonly<{ key: string; value: unknown }>;
+/** A key and its replacement value in a batch of storage writes. */
 export type PersistenceStorageWrite = readonly [key: string, value: unknown];
 
+/** Storage contract for loading, updating and removing persisted client data. */
 export interface PersistenceStorage {
   /** Atomically remove exact keys and all rows under the prefixes. Notify the exact keys. */
   deleteRanges?(ranges: {
@@ -197,6 +199,7 @@ export interface PersistenceStorage {
   writeBatch(entries: ReadonlyArray<PersistenceStorageWrite>): Promise<void>;
 }
 
+/** Configures storage, synchronization and delivery of persisted mutations. */
 export type PersistenceOptions = Readonly<{
   /** Start storage subscriptions and mutation delivery when the client is created. Defaults to true. */
   autoConnect?: boolean | undefined;

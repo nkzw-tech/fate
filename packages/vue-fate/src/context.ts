@@ -32,6 +32,7 @@ type Mutations = [GeneratedFateClient] extends [never]
 
 type FateClientSource = ComputedRef<FateClientT<any, any>> | Ref<FateClientT<any, any>>;
 
+/** The injection key Vue uses to find the nearest fate client. */
 export const FateClientKey: InjectionKey<FateClientSource> = Symbol('FateClient');
 
 // Wait for mount to skip SSR, unless the caller is already in a mounted hook.
@@ -74,10 +75,22 @@ const toClientSource = (client: MaybeRefOrGetter<FateClientT<any, any>>): FateCl
       ? client
       : shallowRef(toValue(client));
 
+/**
+ * Provides a fate client to descendants of the current Vue component.
+ *
+ * @example
+ * provideFateClient(client);
+ */
 export const provideFateClient = (client: MaybeRefOrGetter<FateClientT<any, any>>) => {
   provide(FateClientKey, toClientSource(client));
 };
 
+/**
+ * Creates a Vue plugin that provides a client to every component in the app.
+ *
+ * @example
+ * app.use(createFatePlugin(client));
+ */
 export const createFatePlugin = (client: MaybeRefOrGetter<FateClientT<any, any>>): Plugin => ({
   install(app: App) {
     app.provide(FateClientKey, toClientSource(client));

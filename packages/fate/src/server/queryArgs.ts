@@ -13,6 +13,7 @@ type PreparedArgs = AnyRecord & {
   [prepared]?: { missing: boolean; values: Map<Fields, AnyRecord> };
 };
 
+/** Looks up the arguments that apply to a particular selection path. */
 export function getScopedArgs(
   selectionArgs: AnyRecord | undefined,
   path: string,

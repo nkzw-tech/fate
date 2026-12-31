@@ -371,6 +371,12 @@ function scheduleReadBatch(reads: ReadonlyArray<PendingOperation>, send: () => v
   return close;
 }
 
+/**
+ * Sends batched operations to a native fate server over HTTP.
+ *
+ * @example
+ * const transport = createHTTPTransport({ url: '/fate' });
+ */
 export function createHTTPTransport<
   API extends FateAPIShape,
   Mutations extends TransportMutations = MutationMapFromAPI<API>,

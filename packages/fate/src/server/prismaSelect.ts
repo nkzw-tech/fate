@@ -186,6 +186,7 @@ const buildNodeSelect = <Context>(node: ViewPlanNode<Context>) => {
   return select;
 };
 
+/** Converts a source plan into a Prisma selection for the fields and relations it needs. */
 export function toPrismaSelect<Item extends AnyRecord, Context = unknown>(
   plan: ViewPlan<Item, Context>,
 ): AnyRecord {

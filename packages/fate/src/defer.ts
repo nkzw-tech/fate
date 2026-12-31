@@ -6,6 +6,12 @@ import {
   type DeferredSelection,
 } from './types.ts';
 
+/**
+ * Marks a selection so the rest of the view can render before those fields arrive.
+ *
+ * @example
+ * const selection = { title: true, author: defer(UserView) };
+ */
 export function defer<const S>(selection: S): DeferredSelection<S> {
   return Object.freeze({
     [DeferTag]: selection,
@@ -22,8 +28,10 @@ export const createDeferred = <T>(metadata: DeferredMetadata): Deferred<T> =>
     [DeferredTag]: metadata,
   }) as Deferred<T>;
 
+/** Checks whether a value represents a deferred selection. */
 export const isDeferred = (value: unknown): value is Deferred<unknown> =>
   typeof value === 'object' && value !== null && DeferredTag in value;
 
+/** Reads the metadata attached to a deferred value without waiting for it to resolve. */
 export const getDeferredMetadata = <T>(deferred: Deferred<T>): DeferredMetadata =>
   deferred[DeferredTag];

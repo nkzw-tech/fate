@@ -107,6 +107,7 @@ export function createGraphQLArgumentSchema(source: string | GraphQLSchema): Gra
   };
 }
 
+/** Maps custom GraphQL scalar names to the TypeScript types used in generated code. */
 export type GraphQLScalarTypes = Readonly<
   Record<string, string | Readonly<{ input: string; output: string }>>
 >;

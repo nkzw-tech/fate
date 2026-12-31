@@ -26,6 +26,7 @@ export type VoidFateDatabase = Readonly<{
   update: unknown;
 }>;
 
+/** Configures how Void stores and retrieves receipts for retried mutations. */
 export type VoidIdempotencyStoreOptions<
   Context,
   TransactionContext extends Context = Context,
@@ -48,6 +49,7 @@ export type VoidIdempotencyStoreOptions<
     | undefined;
 }>;
 
+/** Configures how a Void mutation identifies retries and reuses a saved response. */
 export type VoidMutationIdempotencyOptions<
   Context,
   TransactionContext extends Context = Context,

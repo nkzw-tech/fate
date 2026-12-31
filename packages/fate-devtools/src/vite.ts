@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import icon from './icon.ts';
 
+/** Configures where Vite serves the fate devtools panel. */
 export type FateDevtoolsPluginOptions = Readonly<{
   /** Path the panel is served from. Defaults to `/__fate-devtools/`. */
   base?: string;
@@ -44,6 +45,7 @@ type DevToolsSetupContext = {
   };
 };
 
+/** A Vite plugin that registers the fate panel with Vite DevTools. */
 export type FateDevtoolsPlugin = Plugin & {
   devtools: { setup: (context: DevToolsSetupContext) => void };
 };

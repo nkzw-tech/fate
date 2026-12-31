@@ -1,3 +1,4 @@
+/** A field failure with a code and message intended for the client. */
 export class FateFieldError extends Error {
   readonly code: string;
 

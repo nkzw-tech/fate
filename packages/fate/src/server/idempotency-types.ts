@@ -6,6 +6,7 @@ export interface MutationIdempotency<Context> {
   execute<Result>(options: MutationIdempotencyOptions<Context, Result>): Promise<Result>;
 }
 
+/** Supplies the request context and mutation identity needed to recognize a retry. */
 export type MutationIdempotencyOptions<Context, Result> = Readonly<{
   ctx: Context;
   identity: MutationIdentity;

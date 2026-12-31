@@ -82,8 +82,10 @@ export const connectionItems = (
   return input && 'ok' in input ? (input.ok ? { ok: true, value: items } : input) : items;
 };
 
+/** The entity ID and optional pagination cursor for one item in a list. */
 export type ListEntry = Readonly<{ cursor?: string; id: EntityId }>;
 
+/** Reads the ordered entity IDs and cursors from a cached list. A missing list yields no entries. */
 export const getListEntries = (listState: List | undefined): Array<ListEntry> => {
   if (!listState) {
     return [];

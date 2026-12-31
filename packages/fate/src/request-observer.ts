@@ -1,6 +1,7 @@
 import type { RequestOptions } from './client.ts';
 import { isFieldFailure } from './field-errors.ts';
 
+/** Controls when a request observer runs and how it reads and retains cached data. */
 export type RequestStateOptions = Omit<RequestOptions, 'mode'> & {
   enabled?: boolean | undefined;
   mode?: RequestOptions['mode'] | 'cache-only';
@@ -8,6 +9,7 @@ export type RequestStateOptions = Omit<RequestOptions, 'mode'> & {
   retention?: 'mounted' | undefined;
 };
 
+/** The latest data, error and fetch status for an observed request, with a way to refetch it. */
 export type RequestState<T> = Readonly<{
   data: T | undefined;
   error: unknown;
@@ -16,6 +18,7 @@ export type RequestState<T> = Readonly<{
   status: 'disabled' | 'missing' | 'pending' | 'ready' | 'error';
 }>;
 
+/** Lets a UI subscribe to a request and read its latest snapshot. */
 export type RequestObserver<T> = Readonly<{
   getSnapshot: () => RequestState<T>;
   subscribe: (listener: () => void) => () => void;

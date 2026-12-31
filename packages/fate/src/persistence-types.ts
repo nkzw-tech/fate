@@ -18,6 +18,7 @@ export interface Persistence {
   attach(client: FateClient<any, any, any>): PersistenceRuntime;
 }
 
+/** Delivery status for a saved mutation, including any failure or expiry information. */
 export type PersistedMutationStatus = Readonly<{
   error?: string;
   expiresAt?: number;
@@ -28,12 +29,14 @@ export type PersistedMutationStatus = Readonly<{
   status: 'queued' | 'sending' | 'failed';
 }>;
 
+/** The current state of persistence, including queued mutations and storage errors. */
 export type PersistenceSnapshot = Readonly<{
   error?: Error;
   mutations: ReadonlyArray<PersistedMutationStatus>;
   status: 'restoring' | 'ready' | 'error' | 'disposed';
 }>;
 
+/** Sets how long a saved request can be reused, in milliseconds. */
 export type RequestPersistenceOptions = Readonly<{ maxAge: number }>;
 
 /** User-facing observability and lifecycle of an attached persistence integration. */

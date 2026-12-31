@@ -48,6 +48,7 @@ import type { PageRoots } from './prefetch-context.ts';
 export type { FatePageMode, FatePageStatus, VoidFateSnapshot } from './page.ts';
 export { getVoidFatePersistenceKey } from './persistence.ts';
 
+/** Configures the data a Void client saves and restores across visits. */
 export type VoidFatePersistenceOptions = Omit<
   PersistenceOptions,
   'autoConnect' | 'key' | 'storage'
@@ -66,6 +67,7 @@ export type VoidFatePersistenceOptions = Omit<
 
 type MutationName = keyof ClientMutations extends never ? string : keyof ClientMutations & string;
 
+/** Configures the client shared by React components in a Void app. */
 export type VoidFateClientProps<S extends ClientSchema = ClientSchema> = ClientSchemaOptions<S> &
   Omit<VoidClientOptions<MutationName>, 'persistence'> & {
     children: ReactNode;
@@ -324,6 +326,7 @@ export function usePageRequest<const R extends Request>(
   });
 }
 
+/** Supplies the prefetched snapshot and children to render during hydration. */
 export type FateHydrateProps = Readonly<{
   children: ReactNode;
   /** A snapshot from `prefetch`. */
@@ -457,6 +460,7 @@ function PageContent({
   );
 }
 
+/** Describes the data and rendering options for a Void page backed by fate. */
 export type FatePageProps = FatePageBaseProps &
   (
     | Readonly<{

@@ -28,6 +28,7 @@ type ViewEntityWithTypename<V extends View<any, any>> = ViewEntity<V> & {
   __typename: ViewEntityName<V>;
 };
 
+/** A reactive view result that tracks changes to the selected fields until disposed. */
 export type ViewResource<T> = ShallowRef<T> & {
   dispose: () => void;
   error: ShallowRef<unknown>;

@@ -13,6 +13,7 @@ export function createByIdInput(maxIds: number) {
   });
 }
 
+/** Validates a batch of IDs, selected field paths and optional field arguments. */
 export const byIdInput = createByIdInput(defaultMaxIds);
 
 export type ByIdInput = z.infer<typeof byIdInput>;

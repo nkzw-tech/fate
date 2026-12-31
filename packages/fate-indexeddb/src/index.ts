@@ -1,6 +1,7 @@
 import type { PersistenceStorage, PersistenceStorageWrite } from '@nkzw/fate/persistence';
 import { openDB } from 'idb';
 
+/** Chooses the IndexedDB database used to store client data. */
 export type IndexedDBStorageOptions = Readonly<{ name?: string | undefined }>;
 
 const localLocks = new Map<string, Promise<unknown>>();
@@ -22,6 +23,12 @@ const prefixRange = (prefix: string, lower = prefix, lowerOpen = false) => {
     : IDBKeyRange.bound(lower, upper, lowerOpen, true);
 };
 
+/**
+ * Creates a browser storage adapter that persists client data and mutation writes in IndexedDB.
+ *
+ * @example
+ * const storage = createIndexedDBStorage({ name: 'shop' });
+ */
 export function createIndexedDBStorage({
   name = 'fate',
 }: IndexedDBStorageOptions = {}): PersistenceStorage {

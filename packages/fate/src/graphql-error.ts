@@ -1,5 +1,6 @@
 import { isRecord } from './record.ts';
 
+/** The message, response path and extensions supplied by a GraphQL error. */
 export type GraphQLErrorPayload = Readonly<{
   extensions?: Record<string, unknown>;
   message?: string;

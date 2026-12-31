@@ -316,6 +316,7 @@ const getNestedSelection = (selection: AnyRecord): NestedSelection => {
   return nested;
 };
 
+/** Controls when a read uses cached data, fetches from the network or revalidates stale data. */
 export type RequestMode =
   /** (default) Use cached data if present, otherwise fetch. */
   | 'cache-first'
@@ -358,6 +359,7 @@ type ReadExecutionOptions = {
   signal?: AbortSignal;
 };
 
+/** The data and field coverage captured for a deferred read. */
 export type DeferredSnapshot<T> = Readonly<{
   coverage: ReadonlyArray<readonly [id: EntityId, paths: ReadonlySet<string>]>;
   data: T;
@@ -10002,6 +10004,12 @@ export class FateClient<
   }
 }
 
+/**
+ * Creates a client that shares normalized data between requests, views and mutations.
+ *
+ * @example
+ * const client = createClient({ roots, transport, types });
+ */
 export function createClient(): FateClient<Record<never, never>, Record<never, never>>;
 export function createClient<
   T extends [FateRoots, FateMutations] = [

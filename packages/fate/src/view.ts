@@ -25,6 +25,7 @@ const namePayloads = new WeakMap<ReadonlySet<string>, Map<string, ViewPayload<an
 const viewNames = new WeakMap<View<any, any>, ReadonlySet<ViewTag>>();
 const viewPayloads = new WeakMap<View<any, any>, ReadonlyArray<[string, ViewPayload<any, any>]>>();
 
+/** A view whose selection depends on parameters supplied by the caller. */
 export type ParameterizedView<T extends Entity, P extends object, S extends Selection<T>> = View<
   T,
   S

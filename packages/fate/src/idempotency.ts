@@ -18,8 +18,10 @@ export type {
   MutationIdempotencyOptions,
 } from './server/idempotency-types.ts';
 
+/** Identifies a saved mutation receipt within its storage scope. */
 export type MutationReceiptKey = Readonly<{ id: string; key: string }>;
 
+/** Stores a mutation fingerprint and serialized result so a retry can reuse the original response. */
 export type MutationReceipt = Readonly<{
   expiresAt?: number;
   fingerprint: string;

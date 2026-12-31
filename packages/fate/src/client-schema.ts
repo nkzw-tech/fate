@@ -21,6 +21,7 @@ import { MutationKind } from './types.ts';
 
 export declare const ClientDefinition: unique symbol;
 export declare const ClientEntities: unique symbol;
+/** Extracts the schema definition carried by a typed client. */
 export type ClientDefinitionOf<C> = C extends { readonly [ClientDefinition]: infer D } ? D : never;
 export type ClientDefinitionShape = {
   hydrationScope: string;
@@ -76,6 +77,7 @@ clientQuery.byId = <const Type extends string>(
 
 export type ClientRoot = { id: string | number; type: string } | ClientQuery<string, any>;
 
+/** Declares client-only roots and fields that extend the server schema. */
 export type ClientSchema = {
   roots?: Record<string, ClientRoot>;
   typeExtensions?: Record<string, ClientTypeDefinition & { maxAge?: never }>;
@@ -254,6 +256,7 @@ type ListKeys<S extends ClientSchema, N extends PropertyKey> = N extends keyof D
 type ListMemberId<T> =
   NonNullable<T> extends ReadonlyArray<{ id: infer Id extends string | number }> ? Id : never;
 
+/** Typed operations for reading and updating entities and lists in client state. */
 export type ClientStore<Entities, S extends ClientSchema> = {
   /** Append existing entities by ID without materializing the list. Duplicate IDs keep their position. */
   append<
@@ -303,6 +306,7 @@ type MutationContext<Store, M extends FateMutations, I> = {
   store: Store;
 };
 
+/** Gives a local mutation access to the client store and related mutation operations. */
 export type ClientMutationContext<
   Entities,
   M extends FateMutations,
@@ -354,6 +358,7 @@ type ClientInput<P extends ClientInputParser> = P extends {
   ? Input
   : ReturnType<P['parse']>;
 
+/** Builds a local mutation using the roots, mutations and client state available to the app. */
 export type ClientMutationBuilder<
   R extends FateRoots,
   M extends FateMutations,
@@ -435,6 +440,7 @@ export const clientMutationBuilder = {
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface ClientRegistration {}
 
+/** Resolves the client registered by the application or uses the supplied fallback type. */
 export type RegisteredClient<Fallback> = ClientRegistration extends { client: infer C }
   ? C
   : Fallback;

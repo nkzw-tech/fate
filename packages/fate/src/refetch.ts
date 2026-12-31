@@ -11,6 +11,7 @@ type JSONValue =
   | ReadonlyArray<JSONValue>
   | { readonly [key: string]: JSONValue };
 
+/** Describes how to obtain an argument when fetching an entity again. */
 export type RefetchArgument =
   | Readonly<{ field: string }>
   | Readonly<{ value: JSONValue }>
