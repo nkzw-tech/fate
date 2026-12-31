@@ -1213,6 +1213,7 @@ export class FateClient<
   private readonly persistenceDisposal?: AbortController;
   private readonly persistenceRuntime?: PersistenceRuntime;
   private embedded?: EmbeddedSchema | undefined;
+  /** The normalized records and lists shared by this client. */
   readonly store = new Store(
     (ids, lists) => {
       for (const id of ids) {
@@ -1338,14 +1339,20 @@ export class FateClient<
   >();
   private liveConnectionInvalidationToken = 0;
 
+  /** The attached storage session, if persistence is enabled. */
   readonly persistence?: PersistenceSession;
+  /** The cache policy used when a request does not specify a mode. */
   readonly requestMode: RequestMode;
+  /** Mutation actions suitable for binding to forms and action hooks. */
   readonly actions: MutationActionsFor<Mutations>;
+  /** Calls the mutations registered with this client by name. */
   readonly mutations: MutationFunctionsFor<Mutations>;
   /** @internal */
   hasOptimisticSnapshots = false;
+  /** The root definitions used to interpret requests. */
   readonly roots: Roots;
 
+  /** Creates a client with its own cache and subscriptions. */
   constructor(options: FateClientOptions<Roots, Mutations, HydrationScope>) {
     this.persistenceDisposal = options.persistence ? new AbortController() : undefined;
     this.actions = Object.create(null) as MutationActionsFor<Mutations>;
@@ -2704,6 +2711,7 @@ export class FateClient<
     return this.embedded && embeddedRelation(this.embedded, type, field);
   }
 
+  /** Looks up the identity and relation settings for an entity type. */
   getTypeConfig(type: string): TypeConfig {
     const config = this.types.get(type);
     if (!config) {
@@ -2827,6 +2835,7 @@ export class FateClient<
     }
   }
 
+  /** Runs a mutation through the transport with the requested selection. */
   async executeMutation(
     key: string,
     input: unknown,
@@ -2879,6 +2888,7 @@ export class FateClient<
     return entity ? this.clientState.sanitize(entity, result) : result;
   }
 
+  /** Merges the selected fields of a record into the normalized store. */
   write(
     type: string,
     data: AnyRecord,
@@ -3131,6 +3141,7 @@ export class FateClient<
     }
   }
 
+  /** Removes a record by type and ID, respecting the supplied revision. */
   deleteRecord(type: string, id: string | number, revision?: number) {
     this.deleteRecords(new Set([toEntityId(type, id)]), revision);
   }
@@ -3253,6 +3264,7 @@ export class FateClient<
     return ref;
   }
 
+  /** Creates a reference to an entity for a particular view. */
   ref<T extends Entity>(
     type: T['__typename'],
     id: string | number,
@@ -3261,6 +3273,7 @@ export class FateClient<
     return this.stableRefWithViewNames(type, id, getViewNames(view));
   }
 
+  /** Creates a reference for a root connection and its selection. */
   rootListRef<M extends BoundaryMode>(
     entityId: EntityId,
     rootView: View<any, any> & { items: { node: ErrorBoundary<unknown, M> } },
@@ -3432,6 +3445,7 @@ export class FateClient<
     return this.store.isRecordDeleted(this.resolveEntityId(id, ref));
   }
 
+  /** Reads the fields a view selects from a reference. */
   readView<V extends View<any, any>>(
     view: V,
     ref: ViewRef<ViewEntityName<V>>,
@@ -3810,6 +3824,7 @@ export class FateClient<
     return resolveSnapshot();
   }
 
+  /** Resolves deferred data and records which fields the snapshot covers. */
   readDeferred<T>(deferred: Deferred<T>): PromiseLike<DeferredSnapshot<T>> {
     return this.readDeferredInternal(deferred, undefined);
   }
@@ -3986,6 +4001,7 @@ export class FateClient<
     });
   }
 
+  /** Throws if the transport cannot subscribe to individual entities. */
   assertLiveViewSupport() {
     if (!this.transport.subscribeById) {
       throw new Error(
@@ -3994,6 +4010,7 @@ export class FateClient<
     }
   }
 
+  /** Throws if the transport cannot subscribe to connection changes. */
   assertLiveConnectionSupport() {
     if (!this.transport.subscribeConnection) {
       throw new Error(
@@ -4022,6 +4039,7 @@ export class FateClient<
     return ref ? this.ref(ref.__typename, ref.id, resolveView(view, ref)) : null;
   }
 
+  /** Listens for updates to the entity selected by a live view. */
   subscribeLiveView<T extends Entity, S extends Selection<T>, V extends View<T, S>>(
     view: V,
     ref: ViewRef<T['__typename']>,
@@ -4221,6 +4239,7 @@ export class FateClient<
       : plan.paths;
   }
 
+  /** Listens for changes to a connection and its selected rows. */
   subscribeLiveListView<V extends View<any, any>>(
     view: V,
     connection: ConnectionMetadata,
@@ -4584,6 +4603,7 @@ export class FateClient<
     this.store.merge(connection.owner, { [key]: refs }, [key]);
   }
 
+  /** Tracks an in-flight write against the entity it updates optimistically. */
   registerPendingOptimisticMutation(
     entityId: EntityId,
     promise: Promise<unknown>,
@@ -4613,6 +4633,7 @@ export class FateClient<
     });
   }
 
+  /** Associates an optimistic entity with the ID returned by the server. */
   resolveOptimisticEntity(optimisticEntityId: EntityId, resolvedEntityId: EntityId) {
     if (
       optimisticEntityId === resolvedEntityId ||
@@ -4694,6 +4715,7 @@ export class FateClient<
     return waits.length ? waits : null;
   }
 
+  /** Loads a page of a connection using the supplied view. */
   async loadConnection<V extends View<any, any>>(
     view: V,
     connection: ConnectionMetadata,
@@ -5481,6 +5503,7 @@ export class FateClient<
     };
   }
 
+  /** Resolves a request using the configured cache policy and fetches missing data as needed. */
   request<const R extends Request>(
     request: CheckedRequest<Roots, R>,
     options?: RequestOptions,
@@ -5497,6 +5520,7 @@ export class FateClient<
     );
   }
 
+  /** Returns the promise a rendering adapter can read to suspend until data is ready. */
   requestForRender<R extends Request>(
     request: R,
     options?: RequestOptions,
@@ -5504,6 +5528,7 @@ export class FateClient<
     return this.prepareRequestForRender(request, options).promise;
   }
 
+  /** Prepares a read for rendering and exposes its cache mode and pending work. */
   prepareRequestForRender<R extends Request>(
     request: R,
     options: (RequestOptions & Pick<RequestStateOptions, 'retention'>) | undefined,
@@ -5829,6 +5854,7 @@ export class FateClient<
     }
   }
 
+  /** Releases a reader's interest in the result of a request. */
   releaseRequest(request: Request, mode: RequestMode, options?: RequestSelection): void {
     const key = this.createRequestDescriptor(request, options).key;
     this.releaseRequestKey(key, mode);
@@ -5837,6 +5863,7 @@ export class FateClient<
     }
   }
 
+  /** Releases a retained result using its previously computed request key. */
   releaseRequestKey(requestKey: string, mode: RequestMode, expected?: PromiseLike<unknown>): void {
     this.dropRequest(requestKey, modeKey(mode), expected);
   }
@@ -5865,6 +5892,7 @@ export class FateClient<
     }
   }
 
+  /** Keeps a request result available while a reader depends on it. */
   retainRequestKey(
     requestKey: string,
     mode?: RequestMode,
@@ -6534,6 +6562,7 @@ export class FateClient<
     }
   }
 
+  /** Coordinates a pending read with storage restoration and session disposal. */
   async trackPendingRequest<T>(request: () => Promise<T>): Promise<T> {
     return this.withPersistenceLifecycle(async () => {
       if (this.persistence) {
@@ -6583,6 +6612,7 @@ export class FateClient<
     return descriptor;
   }
 
+  /** Computes the cache key for a request and its selection options. */
   getRequestKey(request: Request, options?: RequestSelection): string {
     return this.createRequestDescriptor(request, options).key;
   }
@@ -7238,6 +7268,7 @@ export class FateClient<
     return true;
   }
 
+  /** Looks up the result of a request without starting a network read. */
   getRequestResult<R extends Request>(
     request: R,
     options?: RequestSelection,

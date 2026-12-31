@@ -3,7 +3,12 @@ import { useCallback } from 'react';
 import { useFateClient } from './context.tsx';
 import type { Roots } from './useRequest.tsx';
 
-/** Returns a stable function that refreshes a request without fetching during render. */
+/**
+ * Returns a stable function that refreshes a request without fetching during render.
+ *
+ * @example
+ * const refresh = useRefetch({ posts: { list: PostView } });
+ */
 export function useRefetch<const R extends Request>(
   request: CheckedRequest<Roots, R>,
   options?: Omit<RequestOptions, 'mode'>,

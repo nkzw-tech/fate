@@ -3,6 +3,7 @@ import type { SelectionArgs } from '../types.ts';
 
 /** Server enforcement for a durable mutation. The resolver must use the supplied context. */
 export interface MutationIdempotency<Context> {
+  /** Runs a mutation once or returns its previous result for a matching retry. */
   execute<Result>(options: MutationIdempotencyOptions<Context, Result>): Promise<Result>;
 }
 

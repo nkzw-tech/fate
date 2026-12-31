@@ -36,6 +36,7 @@ export type MutationReceipt = Readonly<{
  * identities are accepted.
  */
 export interface IdempotencyStore<Context, TransactionContext extends Context = Context> {
+  /** Runs receipt handling and the mutation in the same transaction. */
   transaction<T>(
     context: Context,
     scope: string,

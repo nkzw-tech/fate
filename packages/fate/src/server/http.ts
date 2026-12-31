@@ -995,7 +995,12 @@ const liveConnectionPayload = (
 const sourceScore = (source: SourceDefinition<AnyRecord>) =>
   Object.keys(source.view.fields).length + Object.keys(source.relations ?? {}).length;
 
-/** Defines a native fate server from the data sources and operations your app exposes. */
+/**
+ * Defines a native fate server from the data sources and operations your app exposes.
+ *
+ * @example
+ * export const fate = createFateServer({ context, queries, roots: Root, sources });
+ */
 export function createFateServer<
   RequestContext = unknown,
   Roots extends RootMap = RootMap,

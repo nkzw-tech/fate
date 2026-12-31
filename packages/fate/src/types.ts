@@ -771,6 +771,8 @@ export type OptimisticUpdater<T, I = never> = (
 
 /** Promise-like value returned by cache reads that already have a resolved payload for React `use`. */
 export interface FateThenable<T> extends PromiseLike<T> {
+  /** Signals that the thenable can be read synchronously. */
   status: 'fulfilled';
+  /** The resolved value available to React. */
   value: T;
 }

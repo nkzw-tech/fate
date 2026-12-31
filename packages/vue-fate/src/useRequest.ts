@@ -40,6 +40,10 @@ const releaseDisposable = (dispose: (() => void) | null) => {
 
 /**
  * Declares the data a component or screen needs and exposes it as a Vue resource.
+ *
+ * @example
+ * const posts = useRequest({ posts: { list: PostView } });
+ * await posts.ready();
  */
 export function useRequest<const R extends Request, O extends FateRoots = Roots>(
   request: MaybeRefOrGetter<CheckedRequest<O, R>>,

@@ -113,7 +113,12 @@ type Observer<T> = Readonly<{
   subscribe: (changed: () => void) => () => void;
 }>;
 
-/** Read a fate observer or create one from the Atom's current dependencies. */
+/**
+ * Read a fate observer or create one from the Atom's current dependencies.
+ *
+ * @example
+ * const albums = toAtom(client.observeRequest(catalog));
+ */
 export function toAtom<T>(
   create: ((get: Atom.AtomContext) => Observer<T>) & { getSnapshot?: never },
 ): Atom.Atom<T>;

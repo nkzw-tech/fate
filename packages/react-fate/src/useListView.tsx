@@ -16,6 +16,9 @@ import { useDeferredValueSnapshot } from './useViewSnapshots.ts';
 /**
  * Subscribes to a connection field, returning the current items and pagination
  * helpers to load the next or previous page. Nullish connections return undefined items.
+ *
+ * @example
+ * const [comments, loadNext] = useListView(CommentConnectionView, post.comments);
  */
 export function useListView<C extends ListInput>(
   selection: ConnectionSelection,

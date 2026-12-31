@@ -85,7 +85,9 @@ type LiveConnectionEventHandlers = LiveHandlers &
 export interface Transport<Mutations extends TransportMutations = EmptyTransportMutations> {
   /** Close the live stream and discard its subscriptions without individual unsubscribe requests. */
   closeLiveSubscriptions?(): void;
+  /** Mutation names the transport can deliver from the persistent queue. */
   durableMutations?: ReadonlyArray<string>;
+  /** Reads the selected fields for a batch of entity IDs. */
   fetchById(
     type: string,
     ids: Array<string | number>,
@@ -93,6 +95,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
     selectionArgs?: SelectionArgs,
     context?: ReadContext,
   ): Promise<Array<unknown>>;
+  /** Loads a connection page for a list procedure. */
   fetchList?(
     proc: string,
     select: Iterable<string>,
@@ -102,6 +105,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
     items: Array<{ cursor: string | undefined; node: unknown }>;
     pagination: Pagination;
   } | null>;
+  /** Runs a root query with the requested selection. */
   fetchQuery?(
     proc: string,
     select: Iterable<string>,
@@ -110,6 +114,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
   ): Promise<unknown>;
   /** List procedures that handle aliases and type conditions on the server. */
   mixedLists?: ReadonlyArray<string>;
+  /** Sends a mutation and reads the selected fields of its result. */
   mutate?<K extends Extract<keyof Mutations, string>>(
     proc: K,
     input: Mutations[K]['input'],
@@ -128,6 +133,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
     identity: MutationIdentity,
     selectionArgs?: SelectionArgs,
   ): Promise<Mutations[K]['output']>;
+  /** Listens for changes to an individual entity. */
   subscribeById?(
     type: string,
     id: string | number,
@@ -135,6 +141,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
     selectionArgs: SelectionArgs | undefined,
     handlers: LiveEventHandlers,
   ): () => void;
+  /** Listens for updates to a list with the supplied arguments. */
   subscribeConnection?(
     procedure: string,
     type: string,
@@ -145,6 +152,7 @@ export interface Transport<Mutations extends TransportMutations = EmptyTransport
   ): () => void;
   /** Accept resultName:schemaField selection paths and return records with those encoded keys. */
   supportsAliases?: boolean;
+  /** Whether the transport can deliver partial data with errors for individual fields. */
   supportsFieldErrors?: boolean;
   [TracksReadTime]?: true;
 }

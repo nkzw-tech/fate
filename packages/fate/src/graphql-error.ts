@@ -9,12 +9,18 @@ export type GraphQLErrorPayload = Readonly<{
 
 /** A failed GraphQL operation. Only selected boundaries may recover partial data. */
 export class GraphQLRequestError extends Error {
+  /** Identifies the exception as a GraphQL request error. */
   override readonly name = 'GraphQLRequestError';
+  /** Errors returned by the GraphQL endpoint. */
   readonly errors: ReadonlyArray<GraphQLErrorPayload>;
+  /** Distinguishes execution failures from invalid protocol responses. */
   readonly kind: 'execution' | 'protocol';
+  /** HTTP status returned by the endpoint, if known. */
   readonly status?: number;
+  /** Partial response data returned with the errors, if available. */
   readonly data?: unknown;
 
+  /** Captures the errors and response metadata for a failed operation. */
   constructor(
     errors: ReadonlyArray<GraphQLErrorPayload>,
     options: {
@@ -31,10 +37,12 @@ export class GraphQLRequestError extends Error {
     this.data = options.data;
   }
 
+  /** Additional metadata from the first GraphQL error. */
   get extensions() {
     return this.errors[0]?.extensions;
   }
 
+  /** The response path of the first GraphQL error. */
   get path() {
     return this.errors[0]?.path;
   }

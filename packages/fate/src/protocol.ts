@@ -185,10 +185,14 @@ export type FateProtocolError = Readonly<{
 
 /** A failed protocol operation with a machine-readable error code and optional validation issues. */
 export class FateRequestError extends Error {
+  /** Identifies the failed operation's protocol error. */
   readonly code: FateProtocolErrorCode;
+  /** Validation details supplied with the failure, when available. */
   readonly issues?: unknown;
+  /** HTTP status associated with the request failure. */
   readonly status: number;
 
+  /** Creates a request error with a protocol code and optional validation details. */
   constructor(
     code: FateProtocolErrorCode,
     message: string,

@@ -41,17 +41,25 @@ export type RequestPersistenceOptions = Readonly<{ maxAge: number }>;
 
 /** User-facing observability and lifecycle of an attached persistence integration. */
 export interface PersistenceSession {
+  /** Clears persisted cache entries for the session. */
   clearCache(): Promise<void>;
+  /** Removes a mutation from the queue by its ID. */
   discard(id: string): Promise<void>;
+  /** Stops the session without erasing saved data. */
   dispose(): void;
   /** Atomically erase saved data for this key and dispose the session. */
   erase(options?: { discardPending?: boolean | undefined }): Promise<void>;
+  /** Writes pending cache changes to storage. */
   flush(): Promise<void>;
+  /** Returns the current storage and mutation delivery status. */
   getSnapshot(): PersistenceSnapshot;
+  /** Resolves when the initial restore has finished. */
   readonly ready: Promise<void>;
+  /** Attempts to resume delivery of queued mutations. */
   retry(): void;
   /** Connect or disconnect background delivery and storage subscriptions. */
   setConnected?(connected: boolean): void;
+  /** Registers a listener and returns a function that unsubscribes it. */
   subscribe(listener: () => void): () => void;
 }
 

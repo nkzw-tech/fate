@@ -188,12 +188,15 @@ export interface PersistenceStorage {
     keys: ReadonlyArray<string>;
     prefixes: ReadonlyArray<string>;
   }): Promise<void>;
+  /** Runs a storage operation under an exclusive lock for this key. */
   exclusive<T>(key: string, run: () => Promise<T>): Promise<T>;
+  /** Reads the value saved under a storage key. */
   read(key: string): Promise<unknown>;
   /** Read a bounded batch in input order, including undefined for absent keys. */
   readMany?(keys: ReadonlyArray<string>): Promise<Array<unknown>>;
   /** Ordered, bounded scan. Return keys strictly after `after`, under `prefix`. */
   scan(prefix: string, after?: string, limit?: number): Promise<Array<PersistenceStorageEntry>>;
+  /** Listens for changes to a storage key and returns an unsubscribe function. */
   subscribe?(key: string, listener: () => void): () => void;
   /** Atomically apply a batch. Undefined deletes the key. */
   writeBatch(entries: ReadonlyArray<PersistenceStorageWrite>): Promise<void>;
