@@ -15,6 +15,7 @@ import type { DocumentProps, Page } from './content.ts';
 import Site, { canAnimate, Logo, SiteLink } from './Site.tsx';
 import './guide.css';
 
+const defaultOpen = new Set(['Introduction', 'Reading data', 'Managing data']);
 const icons = {
   API: CodeIcon,
   Blog: ArticleIcon,
@@ -177,7 +178,7 @@ function Navigation({ links, page }: DocumentProps) {
               </SiteLink>
             ));
             return page.chapter === 'Guide' ? (
-              <details key={name} open={name === 'Introduction' || name === current?.group}>
+              <details key={name} open={defaultOpen.has(name) || name === current?.group}>
                 <summary>
                   {label}
                   <CaretDownIcon aria-hidden size={14} />
