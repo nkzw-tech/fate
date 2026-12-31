@@ -18,6 +18,51 @@ body {
   height: 32px;
   display: block;
 }
+.home-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.home-header:has(.nkzw-site-menu[aria-expanded='true']) {
+  z-index: 7;
+}
+.home-header::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--nkzw-surface) 86%, transparent);
+  backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: 0 1px var(--nkzw-border);
+  opacity: calc(5 * var(--progress, 0) - 4);
+}
+.home-header .nkzw-nakazawa {
+  opacity: calc(1.8 - 3 * var(--progress, 0));
+}
+.home-header .dock {
+  position: absolute;
+  visibility: hidden;
+}
+.home-header[data-docked] .dock {
+  visibility: visible;
+}
+.home-header[data-docked] + .home #hero-title {
+  opacity: 0;
+}
+@container nkzw-site (width < 360px) {
+  .home-header .version {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #hero-title img {
+    position: relative;
+    z-index: 6;
+    pointer-events: none;
+    transform-origin: top left;
+    transform: translateX(calc(var(--progress) * var(--shift)))
+      scale(calc(1 - var(--progress) * (1 - var(--scale))));
+  }
+}
 .version {
   color: var(--nkzw-muted);
   text-decoration: none;
