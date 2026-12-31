@@ -15,7 +15,7 @@
     "dev": "npm-run-all --parallel dev:client dev:server",
     "dev:client": "cd example/client && vp dev",
     "dev:client:graphql": "cd example/client && VITE_FATE_TRANSPORT=graphql vp dev --config vite.graphql.config.ts",
-    "dev:docs": "vp run build:api-docs && vitepress dev",
+    "dev:docs": "vp run build:api-docs && cd web && vp dev",
     "dev:drizzle": "npm-run-all --parallel dev:client dev:drizzle-server",
     "dev:drizzle-server": "cd example/server-drizzle && vp run dev",
     "dev:effect": "vp run --filter @nkzw/fate build && vp run --filter effect-fate build && vp run --filter react-fate build && vp run --filter @nkzw/fate-effect-example dev",
@@ -34,12 +34,10 @@
     "test:selective-hydration": "node node_modules/@playwright/test/cli.js test --config example/client/__tests__/selective-hydration/playwright.config.ts"
   },
   "devDependencies": {
-    "@nkzw/design": "1.8.1",
     "@nkzw/eslint-plugin": "^3.0.0",
     "@nkzw/fate-server": "workspace:*",
     "@nkzw/oxlint-config": "^4.2.1",
     "@oxc-node/core": "^1.2.1",
-    "@paper-design/shaders": "^0.0.84",
     "@playwright/test": "^1.66.1",
     "@swc/core": "^1.16.32",
     "@types/node": "^26.6.12",
@@ -57,7 +55,6 @@
     "tsrs": "7.1.0",
     "vite": "catalog:",
     "vite-plus": "catalog:",
-    "vitepress": "2.0.0-alpha.21",
     "vitest": "catalog:",
     "vitest-pool-fastforks": "0.1.8"
   },

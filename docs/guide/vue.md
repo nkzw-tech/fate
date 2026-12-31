@@ -6,8 +6,6 @@ _fate_ supports Vue through `vue-fate`, with the same views, requests, cache, an
 
 Install `vue-fate` in your Vue client:
 
-::: code-group
-
 ```bash [npm]
 npm add vue-fate
 ```
@@ -19,8 +17,6 @@ pnpm add vue-fate
 ```bash [yarn]
 yarn add vue-fate
 ```
-
-:::
 
 If your server lives in a separate package, install `@nkzw/fate` there as a runtime dependency too.
 

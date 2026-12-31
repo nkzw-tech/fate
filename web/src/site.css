@@ -1,0 +1,143 @@
+html,
+body {
+  margin: 0;
+  background: var(--nkzw-canvas);
+  color: var(--nkzw-text);
+  font-family: var(--nkzw-font);
+}
+.site {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.site > main {
+  flex: 1;
+}
+.logo img {
+  width: auto;
+  height: 32px;
+  display: block;
+}
+.version {
+  color: var(--nkzw-muted);
+  text-decoration: none;
+  font-size: 14px;
+}
+.home {
+  width: min(1040px, 100% - 48px);
+  margin: 0 auto 64px;
+  line-height: 1.6;
+}
+.home :is(h1, h2, h3, p) {
+  margin: 0;
+}
+.home h2,
+.home h3 {
+  letter-spacing: -0.03em;
+  line-height: 1.25;
+}
+.home a:not([class]) {
+  color: var(--nkzw-accent);
+  text-decoration: none;
+}
+.home a:not([class]):hover,
+.version:hover {
+  text-decoration: underline;
+}
+.hero {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  gap: 48px;
+  margin: 64px auto 72px;
+}
+.hero .logo img {
+  height: 124px;
+}
+.hero p {
+  font-size: clamp(22px, 2.4vw, 30px);
+  line-height: 1.25;
+  letter-spacing: -0.04em;
+  margin: 16px 0 24px;
+  text-wrap: balance;
+}
+.actions,
+.command {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.example {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.example > :last-child {
+  justify-self: center;
+}
+.setup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px;
+}
+.setup h2 {
+  font-size: 21px;
+}
+.setup p {
+  color: var(--nkzw-muted);
+  margin-bottom: 8px;
+}
+.setup > :last-child {
+  margin-top: auto;
+  font-size: 14px;
+}
+.command {
+  justify-content: space-between;
+  background: var(--nkzw-subtle);
+  border-radius: var(--nkzw-radius);
+  padding: 8px 8px 8px 16px;
+}
+.command code {
+  white-space: pre;
+  font-family: var(--nkzw-mono);
+}
+#stack {
+  margin-top: 64px;
+}
+#stack h2 {
+  font-size: 32px;
+}
+#stack h3 {
+  margin: 32px 0 16px;
+  font-size: 20px;
+}
+#stack small {
+  font-size: 14px;
+  letter-spacing: normal;
+  color: var(--nkzw-muted);
+  margin-left: 12px;
+  font-weight: 400;
+}
+@media (max-width: 760px) {
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+    margin: 32px 0;
+  }
+  .hero .logo img {
+    height: 90px;
+  }
+  .setup {
+    padding: 18px;
+  }
+  .home {
+    width: calc(100% - 40px);
+  }
+}
+
+#stack h4 span {
+  color: var(--nkzw-accent);
+}

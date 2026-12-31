@@ -22,8 +22,6 @@ export default defineConfig({
       sortScripts: true,
     },
     ignorePatterns: [
-      '.vitepress/cache',
-      '.vitepress/dist',
       'coverage/',
       'dist/',
       '**/.void/**',
@@ -38,8 +36,6 @@ export default defineConfig({
   lint: {
     extends: [nkzw],
     ignorePatterns: [
-      '.vitepress/cache',
-      '.vitepress/dist',
       'coverage',
       'dist',
       '**/.void/**',
@@ -104,11 +100,6 @@ export default defineConfig({
         rules: { 'quality/no-object-parameters': 'off' },
       },
       {
-        env: { browser: true },
-        files: ['.vitepress/**/*.vue'],
-        globals: { defineProps: 'readonly' },
-      },
-      {
         files: [
           'example/server-prisma/scripts/**/*.tsx',
           'example/server-prisma/src/index.tsx',
@@ -158,7 +149,11 @@ export default defineConfig({
         cwd: 'packages/docs-toolchain',
       },
       'build:docs': {
-        command: ['vp run build:api-docs', 'vp run copy-package-docs', 'vitepress build'],
+        command: [
+          'vp run build:api-docs',
+          'vp run copy-package-docs',
+          'vp run --filter @nkzw/fate-website build:site',
+        ],
       },
       'dev:generate': {
         command: [],
@@ -236,7 +231,6 @@ export default defineConfig({
     exclude: [
       ...configDefaults.exclude,
       '.template-tests/**',
-      '.vitepress/cache/**',
       '**/dist/**',
       'packages/*/lib/**',
       'packages/create-fate/templates/fate/{drizzle,graphql,graphql-client,http,prisma,void}/**',

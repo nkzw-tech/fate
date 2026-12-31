@@ -1,6 +1,5 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "docsRoot": "./docs",
   "entryPoints": [
     "packages/fate/src/index.ts",
     "packages/fate/src/codegen.ts",
@@ -29,10 +28,9 @@
   "packageOptions": {
     "basePath": "./src"
   },
-  "plugin": ["typedoc-plugin-markdown", "typedoc-vitepress-theme"],
+  "plugin": ["typedoc-plugin-markdown"],
   "readme": "none",
-  "sidebar": {
-    "pretty": true
-  },
-  "tsconfig": "packages/docs-toolchain/tsconfig.json"
+  "tsconfig": "packages/docs-toolchain/tsconfig.json",
+  "entryFileName": "index.md",
+  "hidePageHeader": true
 }

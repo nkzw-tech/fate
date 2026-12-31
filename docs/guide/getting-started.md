@@ -35,8 +35,6 @@ Ready to put your app online? See [Deploying a starter](#deploying-a-starter).
 
 For a React client, install `react-fate`. It requires React 19.2+:
 
-::: code-group
-
 ```bash [npm]
 npm add react-fate
 ```
@@ -49,11 +47,7 @@ pnpm add react-fate
 yarn add react-fate
 ```
 
-:::
-
 For a Vue client, install `vue-fate`:
-
-::: code-group
 
 ```bash [npm]
 npm add vue-fate
@@ -67,11 +61,7 @@ pnpm add vue-fate
 yarn add vue-fate
 ```
 
-:::
-
 If your server is a separate package, install `@nkzw/fate` there as a runtime dependency too. Install `@nkzw/fate` on the client only for a barebones integration without a framework adapter:
-
-::: code-group
 
 ```bash [npm]
 npm add @nkzw/fate
@@ -84,8 +74,6 @@ pnpm add @nkzw/fate
 ```bash [yarn]
 yarn add @nkzw/fate
 ```
-
-:::
 
 ## Deploying a starter
 

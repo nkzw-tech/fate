@@ -74,8 +74,6 @@ You can also define a mapping manually with [data views](/integrations/server#da
 
 Configure the fate Vite plugin with the GraphQL transport and point it at the mapping module:
 
-::: code-group
-
 ```tsx [React]
 import { fate } from 'react-fate/vite';
 import { defineConfig } from 'vite';
@@ -105,8 +103,6 @@ export default defineConfig({
   ],
 });
 ```
-
-:::
 
 The plugin generates a typed `createFateClient` helper from your schema and GraphQL mapping. It also watches the mapping module and the files it imports during development.
 
@@ -189,8 +185,6 @@ When `comment.parent.__typename` is `'Post'`, `comment.parent` is a ref for `Pos
 
 Create the client with your GraphQL endpoint and provide it through the `FateClient` provider:
 
-::: code-group
-
 ```tsx [React]
 import { FateClient } from 'react-fate';
 import { createFateClient } from 'react-fate/client';
@@ -227,8 +221,6 @@ const fate = createFateClient({
   </FateClient>
 </template>
 ```
-
-:::
 
 Use `fetch` when you need to customize credentials or reuse an application fetch wrapper:
 

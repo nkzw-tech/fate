@@ -23,8 +23,6 @@ To follow an optimistic update, click “Like” and open **Changes**. To see wh
 
 Install the devtools and Vite DevTools as development dependencies of your client:
 
-::: code-group
-
 ```bash [npm]
 npm add -D @nkzw/fate-devtools @vitejs/devtools
 ```
@@ -36,8 +34,6 @@ pnpm add -D @nkzw/fate-devtools @vitejs/devtools
 ```bash [yarn]
 yarn add -D @nkzw/fate-devtools @vitejs/devtools
 ```
-
-:::
 
 ## Vite Plugin
 

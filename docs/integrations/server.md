@@ -26,8 +26,6 @@ Since clients can send arbitrary selection objects to the server, we need to imp
 
 Create a `views.ts` file next to your server entry that exports the data views for each type. The same data view shape works with both Prisma model types and Drizzle row types:
 
-::: code-group
-
 ```tsx [Prisma]
 import { dataView, type Entity } from '@nkzw/fate/server';
 import type { User as PrismaUser } from '../prisma/prisma-client/client.ts';
@@ -53,8 +51,6 @@ export const userDataView = dataView<UserRow>('User')({
 
 export type User = Entity<typeof userDataView, 'User'>;
 ```
-
-:::
 
 Now that we apply `userDataView` to the `byId` query, the server limits the selection to the fields defined in the data view, keeping private fields hidden from the client, and providing type safety for client views:
 
@@ -414,8 +410,6 @@ app.all('/fate/live', handler);
 
 Configure the Vite plugin with the native transport:
 
-::: code-group
-
 ```tsx [React]
 import { fate } from 'react-fate/vite';
 import { defineConfig } from 'vite';
@@ -446,13 +440,9 @@ export default defineConfig({
 });
 ```
 
-:::
-
 Client generation runs the server module in Node. It uses your Vite aliases, `ssr.noExternal` rules, and the `resolveId` and `load` hooks of active app plugins to load virtual modules. Keep runtime-only work such as [accessing Worker bindings](/integrations/cloudflare#worker-bindings-during-client-generation) inside request handlers.
 
 With the native transport, the Vite plugin handles the HTTP transport setup. If you need to create a client manually, use `createFateClient` with the same route:
-
-::: code-group
 
 ```tsx [React]
 import { createFateClient } from 'react-fate/client';
@@ -469,8 +459,6 @@ const client = createFateClient({
   url: '/fate',
 });
 ```
-
-:::
 
 When you like a post and fetch the feed at the same time, the native and Void clients send two separate requests. Either one can finish first. If the feed needs to include your like, `await` the mutation before requesting the posts. An expensive read can't cause the server to reject the mutation, but mutations sent together share a [complexity limit](#limiting-request-complexity).
 
@@ -1206,8 +1194,6 @@ export * from './views.ts';
 
 Configure the fate Vite plugin with your server module:
 
-::: code-group
-
 ```tsx [React]
 import { fate } from 'react-fate/vite';
 import { defineConfig } from 'vite';
@@ -1235,8 +1221,6 @@ export default defineConfig({
   ],
 });
 ```
-
-:::
 
 _Note: fate uses the specified server module name to find the server types it needs. Make sure that the module is available to the client package's Vite config._
 
@@ -1289,8 +1273,6 @@ export const client = createFateClient({ url: '/fate' });
 ## Creating a _fate_ Client
 
 Now that the Vite plugin has connected the types, create a fate client instance and provide it to your app with the `FateClient` provider:
-
-::: code-group
 
 ```tsx [React]
 import { httpBatchLink } from '@trpc/client';
@@ -1348,7 +1330,5 @@ const fate = computed(() =>
   </FateClient>
 </template>
 ```
-
-:::
 
 _And you are all set. Happy building!_

@@ -92,8 +92,6 @@ Ready to put your app online? See [Deploying a starter](#deploying-a-starter).
 
 For a React client, install `react-fate`. It requires React 19.2+:
 
-::: code-group
-
 ```bash [npm]
 npm add react-fate
 ```
@@ -106,11 +104,7 @@ pnpm add react-fate
 yarn add react-fate
 ```
 
-:::
-
 For a Vue client, install `vue-fate`:
-
-::: code-group
 
 ```bash [npm]
 npm add vue-fate
@@ -124,11 +118,7 @@ pnpm add vue-fate
 yarn add vue-fate
 ```
 
-:::
-
 If your server is a separate package, install `@nkzw/fate` there as a runtime dependency too. Install `@nkzw/fate` on the client only for a barebones integration without a framework adapter:
-
-::: code-group
 
 ```bash [npm]
 npm add @nkzw/fate
@@ -141,8 +131,6 @@ pnpm add @nkzw/fate
 ```bash [yarn]
 yarn add @nkzw/fate
 ```
-
-:::
 
 ### Deploying a starter
 
@@ -2563,8 +2551,6 @@ _fate_ supports Vue through `vue-fate`, with the same views, requests, cache, an
 
 Install `vue-fate` in your Vue client:
 
-::: code-group
-
 ```bash [npm]
 npm add vue-fate
 ```
@@ -2576,8 +2562,6 @@ pnpm add vue-fate
 ```bash [yarn]
 yarn add vue-fate
 ```
-
-:::
 
 If your server lives in a separate package, install `@nkzw/fate` there as a runtime dependency too.
 
@@ -2872,8 +2856,6 @@ To follow an optimistic update, click “Like” and open **Changes**. To see wh
 
 Install the devtools and Vite DevTools as development dependencies of your client:
 
-::: code-group
-
 ```bash [npm]
 npm add -D @nkzw/fate-devtools @vitejs/devtools
 ```
@@ -2885,8 +2867,6 @@ pnpm add -D @nkzw/fate-devtools @vitejs/devtools
 ```bash [yarn]
 yarn add -D @nkzw/fate-devtools @vitejs/devtools
 ```
-
-:::
 
 ### Vite Plugin
 
@@ -3041,8 +3021,6 @@ You can also define a mapping manually with [data views](/docs/integrations/serv
 
 Configure the fate Vite plugin with the GraphQL transport and point it at the mapping module:
 
-::: code-group
-
 ```tsx [React]
 import { fate } from 'react-fate/vite';
 import { defineConfig } from 'vite';
@@ -3072,8 +3050,6 @@ export default defineConfig({
   ],
 });
 ```
-
-:::
 
 The plugin generates a typed `createFateClient` helper from your schema and GraphQL mapping. It also watches the mapping module and the files it imports during development.
 
@@ -3156,8 +3132,6 @@ When `comment.parent.__typename` is `'Post'`, `comment.parent` is a ref for `Pos
 
 Create the client with your GraphQL endpoint and provide it through the `FateClient` provider:
 
-::: code-group
-
 ```tsx [React]
 import { FateClient } from 'react-fate';
 import { createFateClient } from 'react-fate/client';
@@ -3194,8 +3168,6 @@ const fate = createFateClient({
   </FateClient>
 </template>
 ```
-
-:::
 
 Use `fetch` when you need to customize credentials or reuse an application fetch wrapper:
 
@@ -3580,8 +3552,6 @@ Since clients can send arbitrary selection objects to the server, we need to imp
 
 Create a `views.ts` file next to your server entry that exports the data views for each type. The same data view shape works with both Prisma model types and Drizzle row types:
 
-::: code-group
-
 ```tsx [Prisma]
 import { dataView, type Entity } from '@nkzw/fate/server';
 import type { User as PrismaUser } from '../prisma/prisma-client/client.ts';
@@ -3607,8 +3577,6 @@ export const userDataView = dataView<UserRow>('User')({
 
 export type User = Entity<typeof userDataView, 'User'>;
 ```
-
-:::
 
 Now that we apply `userDataView` to the `byId` query, the server limits the selection to the fields defined in the data view, keeping private fields hidden from the client, and providing type safety for client views:
 
@@ -3968,8 +3936,6 @@ app.all('/fate/live', handler);
 
 Configure the Vite plugin with the native transport:
 
-::: code-group
-
 ```tsx [React]
 import { fate } from 'react-fate/vite';
 import { defineConfig } from 'vite';
@@ -4000,13 +3966,9 @@ export default defineConfig({
 });
 ```
 
-:::
-
 Client generation runs the server module in Node. It uses your Vite aliases, `ssr.noExternal` rules, and the `resolveId` and `load` hooks of active app plugins to load virtual modules. Keep runtime-only work such as [accessing Worker bindings](/docs/integrations/cloudflare.md#worker-bindings-during-client-generation) inside request handlers.
 
 With the native transport, the Vite plugin handles the HTTP transport setup. If you need to create a client manually, use `createFateClient` with the same route:
-
-::: code-group
 
 ```tsx [React]
 import { createFateClient } from 'react-fate/client';
@@ -4023,8 +3985,6 @@ const client = createFateClient({
   url: '/fate',
 });
 ```
-
-:::
 
 When you like a post and fetch the feed at the same time, the native and Void clients send two separate requests. Either one can finish first. If the feed needs to include your like, `await` the mutation before requesting the posts. An expensive read can't cause the server to reject the mutation, but mutations sent together share a [complexity limit](#limiting-request-complexity).
 
@@ -4113,6 +4073,30 @@ For a list, only include the filters in your schema. If you request ten search r
 fate also validates filters before checking access to a live list. Void picks the channel before validation, so trim the search term on the client before subscribing. If applying a default or transforming a value changes the channel, Void refuses the subscription.
 
 Without a schema, your resolver gets the original arguments. You can also [validate arguments on a field](#validating-field-arguments).
+
+#### Timing server operations
+
+If the `viewer` query and the posts take 300 ms together, which one should we speed up? Pass `onOperation` to `createFateServer` to time each read and mutation separately, even when they share a request.
+
+```ts
+const fate = createFateServer({
+  ...serverOptions,
+  onOperation({ ctx, kind, name }) {
+    const start = performance.now();
+    return ({ committed, error }) => {
+      const duration = performance.now() - start;
+      ctx.timings.push(duration);
+      logger.info({ committed, duration, error: error?.code, kind, name });
+    };
+  },
+});
+```
+
+Create a fresh `timings` array in your request context. For a buffered response, the callbacks run before `handleRequest` resolves, so you can use the durations in a `Server-Timing` header. With streaming, each callback runs as its result becomes ready. The headers have already been sent.
+
+For a by-ID read, `name` is the entity type. You also get the selected paths in `select`. Treat names and paths as user input and keep them out of response headers. The observer receives no arguments, record IDs or mutation inputs.
+
+A successful operation has no `error`. If the write succeeded but its result failed, you get both `error.code` and `committed: true`. A saved mutation can replay a receipt, so a success doesn't imply a new write. fate ignores listener errors and doesn't wait for asynchronous logging.
 
 #### Reporting unexpected errors
 
@@ -4736,8 +4720,6 @@ export * from './views.ts';
 
 Configure the fate Vite plugin with your server module:
 
-::: code-group
-
 ```tsx [React]
 import { fate } from 'react-fate/vite';
 import { defineConfig } from 'vite';
@@ -4765,8 +4747,6 @@ export default defineConfig({
   ],
 });
 ```
-
-:::
 
 _Note: fate uses the specified server module name to find the server types it needs. Make sure that the module is available to the client package's Vite config._
 
@@ -4819,8 +4799,6 @@ export const client = createFateClient({ url: '/fate' });
 ### Creating a _fate_ Client
 
 Now that the Vite plugin has connected the types, create a fate client instance and provide it to your app with the `FateClient` provider:
-
-::: code-group
 
 ```tsx [React]
 import { httpBatchLink } from '@trpc/client';
@@ -4879,8 +4857,6 @@ const fate = computed(() =>
 </template>
 ```
 
-:::
-
 _And you are all set. Happy building!_
 
 ## Void Integration
@@ -4906,8 +4882,6 @@ vp create fate -- --template void --framework effect
 
 `void-fate` requires Void 1.17.0 or later. Use the same version of `void` and your framework adapter (`@void/react` or `@void/vue`).
 
-::: code-group
-
 ```sh [React]
 pnpm add @nkzw/fate react-fate void-fate void @void/react
 ```
@@ -4916,13 +4890,9 @@ pnpm add @nkzw/fate react-fate void-fate void @void/react
 pnpm add @nkzw/fate vue-fate void-fate void @void/vue
 ```
 
-:::
-
 ### Vite
 
 Use the framework adapter's Vite plugin with the Void transport:
-
-::: code-group
 
 ```tsx [React]
 import { voidReact } from '@void/react/plugin';
@@ -4959,8 +4929,6 @@ export default defineConfig({
   ],
 });
 ```
-
-:::
 
 The default routes are `/fate` for requests and `/fate-live` for live updates. Server rendering calls your fate server directly.
 
@@ -5082,8 +5050,6 @@ In a mutation, keep using `live` from `createVoidFateLive()`. The route waits fo
 Wrap your app with the Void fate client for your framework. It creates and
 provides the fate client through the matching adapter.
 
-::: code-group
-
 ```tsx [React]
 import { useShared } from '@void/react';
 import { Suspense, type ReactNode } from 'react';
@@ -5128,8 +5094,6 @@ const fate = computed(() =>
 </template>
 ```
 
-:::
-
 `userId` is optional, but passing it lets the client be recreated when the
 signed-in user changes. Browser requests include credentials when a `userId` is
 present.
@@ -5167,8 +5131,6 @@ With [persistence](/docs/guide/persistence.md), you can reload a page and keep t
 #### Client
 
 Pass `persistence` to `VoidFateClient` in React. In Vue, create the IndexedDB storage when you create the client.
-
-::: code-group
 
 ```tsx [React]
 <VoidFateClient origin={origin} persistence userId={userId}>
@@ -5215,8 +5177,6 @@ onUnmounted(() => fate.value.persistence?.dispose());
 </template>
 ```
 
-:::
-
 Sign in, open a post and reload the page. The browser saves the data in IndexedDB under `void-fate:user:<userId>`. Nothing is saved during server rendering or without a `userId`. When you switch accounts in the [layout](#layout), fate stops sending the previous user's mutations and keeps them on the device until that user signs in again.
 
 By default, fate queues all server mutations. If you're only saving drafts and cached posts, pass `durableMutations={[]}` to send every mutation immediately. You can skip the receipts table in that case. To queue just likes, pass `durableMutations={['post.like']}`. In Vue, set `durableMutations` on `createFateClient`.
@@ -5253,8 +5213,6 @@ function App({ children, userId }: { children: React.ReactNode; userId: string }
 
 If a comment is saved but the response never reaches the browser, fate will try to post it again. The receipt lets the server return the comment it already saved. Re-export the table for your database from your schema.
 
-::: code-group
-
 ```ts [D1]
 // db/schema.ts
 export { fateMutationReceipts } from 'void-fate/schema-d1';
@@ -5269,8 +5227,6 @@ export { fateMutationReceipts } from 'void-fate/schema-pg';
 // db/schema.ts
 export { fateMutationReceipts } from 'void-fate/schema-mysql';
 ```
-
-:::
 
 Then run `vp exec void db generate`, and review and commit the migration.
 
@@ -5564,8 +5520,6 @@ If you saved a post yesterday and reload the page today, `FatePage` uses the ser
 The default route pair is `/fate` and `/fate-live`. If your Void app uses
 different paths, update your route filenames and configure the matching client paths.
 
-::: code-group
-
 ```tsx [React]
 <VoidFateClient livePath="/custom-fate-live" origin={origin} rpcPath="/custom-fate" userId={userId}>
   {children}
@@ -5590,8 +5544,6 @@ const fate = computed(() =>
   </FateClient>
 </template>
 ```
-
-:::
 
 Make sure your route filenames match the paths passed to the client.
 

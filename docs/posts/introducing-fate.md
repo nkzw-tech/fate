@@ -1,22 +1,8 @@
-<script setup lang="ts">
-import PostByline from '../../.vitepress/theme/PostByline.vue';
-</script>
-
-<h1 style="font-weight: 500; color: var(--vp-post-headline);">
-  Introducing
-  <picture class="fate-logo">
-    <source media="(prefers-color-scheme: dark)" srcset="/fate-logo-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="/fate-logo.svg">
-    <img alt="fate" src="/fate-logo.svg">
-  </picture>
-  <div style="display: none">
+---
+date: December 9, 2025
+---
 
 # Introducing fate
-
-  </div>
-</h1>
-
-<PostByline>December 9<sup>th</sup> 2025</PostByline>
 
 I'm excited to announce the initial alpha release of **_fate_**, a modern data client for the web. _fate_ combines view composition, normalized caching, data masking, Async React features, and tRPC's type safety.
 
@@ -24,7 +10,40 @@ I'm excited to announce the initial alpha release of **_fate_**, a modern data c
 
 ## A modern data client for the web
 
-<!--@include: ../parts/intro.md#a-modern-data-client-for-the-web-->
+**_fate_** is designed to make data fetching and state management in React applications more composable, declarative, and predictable. The framework has a minimal API, no DSL, and no magic—_it's just JavaScript_.
+
+GraphQL and Relay introduced several novel ideas: fragments co‑located with components, [a normalized cache](https://relay.dev/docs/principles-and-architecture/thinking-in-graphql/#caching-a-graph) keyed by global identifiers, and a compiler that hoists fragments into a single network request. These innovations made it possible to build large applications where data requirements are modular and self‑contained.
+
+[Nakazawa Tech](https://nakazawa.tech) builds apps and [games](https://athenacrisis.com) primarily with GraphQL and Relay. We advocate for these technologies in [talks](https://www.youtube.com/watch?v=rxPTEko8J7c&t=36s) and provide templates ([server](https://github.com/nkzw-tech/server-template), [client](https://github.com/nkzw-tech/web-app-template/tree/with-relay)) to help developers get started quickly.
+
+However, GraphQL comes with its own type system and query language. If you are already using tRPC or another type‑safe RPC framework, it's a significant investment to adopt and implement GraphQL on the backend. This investment often prevents teams from adopting Relay on the frontend.
+
+Many React data frameworks lack Relay's ergonomics, especially fragment composition, co-located data requirements, predictable caching, and deep integration with modern React features. Optimistic updates usually require manually managing keys and imperative data updates, which is error-prone and tedious.
+
+_fate_ takes the great ideas from Relay and applies them to plain TypeScript data fetching. You get type safety between the client and server, a native protocol with optional adapters such as tRPC, and GraphQL-like ergonomics for data fetching. Using _fate_ usually looks like this:
+
+```tsx
+export const PostView = view<Post>()({
+  author: UserView,
+  content: true,
+  id: true,
+  title: true,
+});
+
+export const PostCard = ({ post: postRef }: { post: ViewRef<'Post'> }) => {
+  const post = useView(PostView, postRef);
+
+  return (
+    <Card>
+      <h2>{post.title}</h2>
+      <p>{post.content}</p>
+      <UserCard user={post.author} />
+    </Card>
+  );
+};
+```
+
+_[Learn more](/guide/getting-started) about fate's core concepts or create an app from one of the templates._
 
 ## Journey to _fate_
 
@@ -66,13 +85,7 @@ mutate({
 
 When your data client is an abstraction over `fetch`, keeping client state consistent gets hard quickly. Correctly handling mutations often requires knowing every place in your application that might fetch the same data. That often leads to defensive refetching and waterfalls down the component tree. Component trees frequently look like this:
 
-<p align="center">
-  <picture class="fetch-tree">
-    <source media="(prefers-color-scheme: dark)" srcset="/public/fetch-tree-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="/public/fetch-tree.svg">
-    <img alt="Tree" src="/public/fetch-tree.svg" width="90%">
-  </picture>
-</p>
+![Component tree](/fetch-tree.svg)
 
 To be clear: These libraries are _great at fetching data_. I know better patterns are available in most of these libraries, and advanced developers can avoid many of the downsides. Sync engines address these problems, but they're challenging to adopt and also come with trade-offs.
 
@@ -86,13 +99,7 @@ When fetch-based APIs cache data based on _requests_, people think about _when_ 
 
 A typical component tree in a React application using _fate_ might look like this:
 
-<p align="center">
-  <picture class="fate-tree">
-    <source media="(prefers-color-scheme: dark)" srcset="/public/fate-tree-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="/public/fate-tree.svg">
-    <img alt="Tree" src="/public/fate-tree.svg" width="90%">
-  </picture>
-</p>
+![Component tree](/fate-tree.svg)
 
 ## Using _fate_
 
@@ -194,9 +201,17 @@ Read about the [Core Concepts](/guide/core-concepts), or jump right in and learn
 
 ## Future
 
-<!--@include: ../parts/outro.md#future -->
+**_fate_** is not complete yet. The current implementation of _fate_ ships with tRPC, Prisma, and Drizzle support, but the core ideas are not tied to a particular transport or database. We welcome contributions and ideas to improve fate. Here are some features we'd like to add:
 
-<!--@include: ../parts/outro.md#how-was-fate-built-->
+- Live views for pagination
+- Additional backend adapters
+- Persistent storage for offline support
+- Better code generation and less type repetition
+
+> [!NOTE]
+> 80% of _fate_'s code was written by OpenAI's Codex – four versions per task, carefully curated by a human. The remaining 20% was written by [@cnakazawa](https://x.com/cnakazawa). _You get to decide which parts are the good ones!_ The docs were 100% written by a human.
+>
+> If you contribute to _fate_, we [require you to disclose your use of AI tools](https://github.com/nkzw-tech/fate/blob/main/CONTRIBUTING.md#ai-assistance-notice).
 
 ## Hope
 

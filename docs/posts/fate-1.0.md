@@ -1,22 +1,8 @@
-<script setup lang="ts">
-import PostByline from '../../.vitepress/theme/PostByline.vue';
-</script>
-
-<h1 style="font-weight: 500; color: var(--vp-post-headline);">
-  <picture class="fate-logo">
-    <source media="(prefers-color-scheme: dark)" srcset="/fate-logo-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="/fate-logo.svg">
-    <img alt="fate" src="/fate-logo.svg">
-  </picture>
-  1.0
-  <div style="display: none">
+---
+date: May 14, 2026
+---
 
 # fate 1.0
-
-  </div>
-</h1>
-
-<PostByline>May 14<sup>th</sup> 2026</PostByline>
 
 **_fate_** 1.0 is now ready for production use. _fate_ combines view composition, normalized caching, data masking, and Async React features. The 1.0 release includes live views through Server-Sent Events (SSE), Drizzle support, garbage collection, and more.
 
@@ -32,13 +18,7 @@ Check out the [initial announcement](/posts/introducing-fate#a-modern-data-clien
 
 _fate_ composes `Views` up to a single `Request` per screen at the root of your application. Actions can be used to issue data mutations. A typical component tree in a React application using _fate_ might look like this:
 
-<p align="center">
-  <picture class="fate-tree">
-    <source media="(prefers-color-scheme: dark)" srcset="/public/fate-tree-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="/public/fate-tree.svg">
-    <img alt="Tree" src="/public/fate-tree.svg" width="90%">
-  </picture>
-</p>
+![Component tree](/fate-tree.svg)
 
 A `View` is co-located with your React Components and might look like this:
 

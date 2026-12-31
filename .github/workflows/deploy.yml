@@ -34,13 +34,13 @@ jobs:
       - name: Install dependencies
         run: vp install && vp run dev:setup
 
-      - name: Build with VitePress
+      - name: Build the static Void site
         run: vp run build:all && vp run build:docs
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
-          path: .vitepress/dist
+          path: web/dist/client
 
   deploy:
     permissions:

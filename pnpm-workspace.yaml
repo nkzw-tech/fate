@@ -1,6 +1,7 @@
 packages:
   - example/*
   - packages/*
+  - web
 
 allowBuilds:
   '@prisma/engines': true

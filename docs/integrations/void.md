@@ -21,8 +21,6 @@ vp create fate -- --template void --framework effect
 
 `void-fate` requires Void 1.17.0 or later. Use the same version of `void` and your framework adapter (`@void/react` or `@void/vue`).
 
-::: code-group
-
 ```sh [React]
 pnpm add @nkzw/fate react-fate void-fate void @void/react
 ```
@@ -31,13 +29,9 @@ pnpm add @nkzw/fate react-fate void-fate void @void/react
 pnpm add @nkzw/fate vue-fate void-fate void @void/vue
 ```
 
-:::
-
 ## Vite
 
 Use the framework adapter's Vite plugin with the Void transport:
-
-::: code-group
 
 ```tsx [React]
 import { voidReact } from '@void/react/plugin';
@@ -74,8 +68,6 @@ export default defineConfig({
   ],
 });
 ```
-
-:::
 
 The default routes are `/fate` for requests and `/fate-live` for live updates. Server rendering calls your fate server directly.
 
@@ -197,8 +189,6 @@ In a mutation, keep using `live` from `createVoidFateLive()`. The route waits fo
 Wrap your app with the Void fate client for your framework. It creates and
 provides the fate client through the matching adapter.
 
-::: code-group
-
 ```tsx [React]
 import { useShared } from '@void/react';
 import { Suspense, type ReactNode } from 'react';
@@ -243,8 +233,6 @@ const fate = computed(() =>
 </template>
 ```
 
-:::
-
 `userId` is optional, but passing it lets the client be recreated when the
 signed-in user changes. Browser requests include credentials when a `userId` is
 present.
@@ -282,8 +270,6 @@ With [persistence](/guide/persistence), you can reload a page and keep the comme
 ### Client
 
 Pass `persistence` to `VoidFateClient` in React. In Vue, create the IndexedDB storage when you create the client.
-
-::: code-group
 
 ```tsx [React]
 <VoidFateClient origin={origin} persistence userId={userId}>
@@ -330,8 +316,6 @@ onUnmounted(() => fate.value.persistence?.dispose());
 </template>
 ```
 
-:::
-
 Sign in, open a post and reload the page. The browser saves the data in IndexedDB under `void-fate:user:<userId>`. Nothing is saved during server rendering or without a `userId`. When you switch accounts in the [layout](#layout), fate stops sending the previous user's mutations and keeps them on the device until that user signs in again.
 
 By default, fate queues all server mutations. If you're only saving drafts and cached posts, pass `durableMutations={[]}` to send every mutation immediately. You can skip the receipts table in that case. To queue just likes, pass `durableMutations={['post.like']}`. In Vue, set `durableMutations` on `createFateClient`.
@@ -368,8 +352,6 @@ function App({ children, userId }: { children: React.ReactNode; userId: string }
 
 If a comment is saved but the response never reaches the browser, fate will try to post it again. The receipt lets the server return the comment it already saved. Re-export the table for your database from your schema.
 
-::: code-group
-
 ```ts [D1]
 // db/schema.ts
 export { fateMutationReceipts } from 'void-fate/schema-d1';
@@ -384,8 +366,6 @@ export { fateMutationReceipts } from 'void-fate/schema-pg';
 // db/schema.ts
 export { fateMutationReceipts } from 'void-fate/schema-mysql';
 ```
-
-:::
 
 Then run `vp exec void db generate`, and review and commit the migration.
 
@@ -679,8 +659,6 @@ If you saved a post yesterday and reload the page today, `FatePage` uses the ser
 The default route pair is `/fate` and `/fate-live`. If your Void app uses
 different paths, update your route filenames and configure the matching client paths.
 
-::: code-group
-
 ```tsx [React]
 <VoidFateClient livePath="/custom-fate-live" origin={origin} rpcPath="/custom-fate" userId={userId}>
   {children}
@@ -705,8 +683,6 @@ const fate = computed(() =>
   </FateClient>
 </template>
 ```
-
-:::
 
 Make sure your route filenames match the paths passed to the client.
 

@@ -1,0 +1,24 @@
+{
+  "name": "@nkzw/fate-website",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:site": "vp build && node build.ts"
+  },
+  "dependencies": {
+    "@nkzw/design": "1.9.0",
+    "@phosphor-icons/react": "^2.1.10",
+    "@void/react": "1.21.1",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "void": "1.21.1"
+  },
+  "devDependencies": {
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "^6.4.0",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
