@@ -110,16 +110,60 @@ body {
 #stack h2 {
   font-size: 32px;
 }
-#stack h3 {
-  margin: 32px 0 16px;
-  font-size: 20px;
+#stack .nkzw-grid {
+  margin-top: 16px;
 }
-#stack small {
-  font-size: 14px;
-  letter-spacing: normal;
-  color: var(--nkzw-muted);
-  margin-left: 12px;
-  font-weight: 400;
+#stack .nkzw-project-card {
+  --nkzw-card-padding: 24px;
+  gap: 12px;
+  background: linear-gradient(135deg, var(--tint), var(--nkzw-surface) 90%);
+}
+#stack .nkzw-card-row {
+  min-height: 40px;
+}
+#stack .nkzw-card-title {
+  white-space: nowrap;
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+#stack .nkzw-card-title a {
+  color: inherit;
+}
+.project-fate {
+  --tint: light-dark(#e3edff, #182c58);
+  overflow: hidden;
+}
+.project-fate .logo img {
+  height: 40px;
+}
+.folds {
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  width: 70%;
+  height: 88px;
+  mask-image: linear-gradient(black 65%, transparent);
+  inset: -8px 0 auto auto;
+}
+.project-apollo {
+  --tint: light-dark(#e0f4ff, #162d41);
+}
+.project-void {
+  --tint: light-dark(#fbe6ff, #401747);
+}
+.project-fbtee {
+  --tint: light-dark(#eee6ff, #2d1c49);
+}
+.project-oxlint {
+  --tint: light-dark(#e0f7f2, #143638);
+}
+.project-oxlint svg {
+  color: light-dark(#147564, #70dbc8);
+}
+@media (max-width: 370px) {
+  #stack .project-oxlint .nkzw-card-title {
+    font-size: 1.2rem;
+  }
 }
 @media (max-width: 760px) {
   .hero {
@@ -140,7 +184,4 @@ body {
 
 #stack .nkzw-card-row > svg:last-child {
   display: none;
-}
-#stack h4 span {
-  color: var(--nkzw-accent);
 }

@@ -1,0 +1,9 @@
+<svg viewBox="4.5 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="11.5" cy="7" r="7" fill="#CB00E8"/>
+    <mask id="void-icon-m" x="4.5" y="0" width="14" height="14" maskUnits="userSpaceOnUse" style="mask-type:alpha"><circle cx="11.5" cy="7" r="7" fill="black"/></mask>
+    <g mask="url(#void-icon-m)">
+        <g filter="url(#void-icon-b)"><ellipse cx="5.62" cy="6.44" rx="2.24" ry="8.4" fill="#8400C4" transform="rotate(35 5.62 6.44)"/><ellipse cx="8.14" cy="0.28" rx="1.4" ry="4.76" fill="#8400C4" transform="rotate(35 8.14 0.28)"/><ellipse cx="17.94" cy="9.52" rx="1.96" ry="6.72" fill="#FF6E5C" transform="rotate(35 17.94 9.52)"/><ellipse cx="13.74" cy="14.28" rx="1.4" ry="4.2" fill="#FF6E5C" transform="rotate(35 13.74 14.28)"/></g>
+        <g filter="url(#void-icon-h)" opacity=".55"><ellipse cx="14.86" cy="2.8" rx="0.98" ry="3.64" fill="#FFE4DC" transform="rotate(35 14.86 2.8)"/></g>
+    </g>
+    <defs><filter id="void-icon-b" x="-3.9" y="-8.4" width="30.8" height="30.8" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="1.12"/></filter><filter id="void-icon-h" x="-3.9" y="-8.4" width="30.8" height="30.8" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feGaussianBlur stdDeviation="0.98"/></filter></defs>
+</svg>

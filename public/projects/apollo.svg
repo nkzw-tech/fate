@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <linearGradient id="rise">
+    <stop stop-color="#368bff"/>
+    <stop offset=".5" stop-color="#9055fa"/>
+    <stop offset="1" stop-color="#ec78ff"/>
+  </linearGradient>
+  <style>
+    @media (prefers-color-scheme: light) {
+      #mark { fill: #242035 }
+    }
+  </style>
+  <path id="mark" fill="#fff" d="M1 57 28 12C34 2 49 4 51 16L59 57H46L39 18 16 57Z"/>
+  <path fill="url(#rise)" d="M24 55C29 34 46 44 63 28 58 46 43 39 24 55Z"/>
+</svg>
