@@ -8471,10 +8471,12 @@ export class FateClient<
         setRecordValue(
           result,
           storageKey,
-          reuseNormalizedField(
-            childInput ? childInput.materialize(value) : value,
-            this.store.read(entityId)?.[storageKey],
-          ),
+          value && typeof value === 'object'
+            ? reuseNormalizedField(
+                childInput ? childInput.materialize(value) : value,
+                this.store.read(entityId)?.[storageKey],
+              )
+            : value,
         );
       } else if (
         relationDescriptor &&
@@ -8839,12 +8841,12 @@ export class FateClient<
         setRecordValue(
           result,
           storageKey,
-          reuseNormalizedField(
-            input && value && typeof value === 'object'
-              ? input.child(record, key).materialize(value)
-              : value,
-            this.store.read(entityId)?.[storageKey],
-          ),
+          value && typeof value === 'object'
+            ? reuseNormalizedField(
+                input ? input.child(record, key).materialize(value) : value,
+                this.store.read(entityId)?.[storageKey],
+              )
+            : value,
         );
       }
     }
