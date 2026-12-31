@@ -4,11 +4,11 @@ import { BookOpenIcon } from '@phosphor-icons/react/BookOpen';
 import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
 import { CodeIcon } from '@phosphor-icons/react/Code';
 import { PlugsIcon } from '@phosphor-icons/react/Plugs';
-import { Link, useRouter } from '@void/react';
+import { useRouter } from '@void/react';
 import { useMemo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Body from './Body.tsx';
 import type { DocumentProps, Page } from './content.ts';
-import Site, { Logo } from './Site.tsx';
+import Site, { canAnimate, Logo, SiteLink } from './Site.tsx';
 import './guide.css';
 
 const icons = { API: CodeIcon, Blog: ArticleIcon, Guide: BookOpenIcon, Integrations: PlugsIcon };
@@ -126,10 +126,10 @@ function Navigation({ links, page }: DocumentProps) {
           <div className="guide-results">
             {results.length ? (
               results.slice(0, 50).map(({ href, label, title }) => (
-                <Link href={href} key={href}>
+                <SiteLink href={href} key={href}>
                   {label !== title && <small>{title}</small>}
                   {label}
-                </Link>
+                </SiteLink>
               ))
             ) : (
               <p>
@@ -153,14 +153,13 @@ function Navigation({ links, page }: DocumentProps) {
                 {links
                   .filter((p) => p.chapter === name)
                   .map(({ href, title }) => (
-                    <Link
+                    <SiteLink
                       aria-current={current?.href === href ? 'page' : undefined}
                       href={href}
                       key={href}
-                      prefetch="hover"
                     >
                       {title}
-                    </Link>
+                    </SiteLink>
                   ))}
               </div>
             );
@@ -235,7 +234,7 @@ export default function Guide({ links, page }: DocumentProps) {
               return;
             }
             event.preventDefault();
-            void router.visit(new URL(link.href));
+            void router.visit(new URL(link.href), { viewTransition: canAnimate() });
           }}
         >
           <h1 id={page.id}>
@@ -273,14 +272,14 @@ export default function Guide({ links, page }: DocumentProps) {
           {index >= 0 && (
             <nav aria-label="More guides" className="guide-pager">
               {previous && (
-                <Link href={previous.href} rel="prev">
+                <SiteLink href={previous.href} rel="prev">
                   {previous.title}
-                </Link>
+                </SiteLink>
               )}
               {next && (
-                <Link href={next.href} rel="next">
+                <SiteLink href={next.href} rel="next">
                   {next.title}
-                </Link>
+                </SiteLink>
               )}
             </nav>
           )}

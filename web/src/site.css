@@ -185,3 +185,10 @@ body {
 #stack .nkzw-card-row > svg:last-child {
   display: none;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 160ms;
+  }
+}

@@ -2,9 +2,8 @@ import { Box, CopyButton, Holo, ProjectCard, SegmentedControl } from '@nkzw/desi
 import { CodeBlock } from '@nkzw/design/code-block';
 import { Grid } from '@nkzw/design/layout';
 import { SlidersHorizontalIcon } from '@phosphor-icons/react/SlidersHorizontal';
-import { Link } from '@void/react';
 import { useState } from 'react';
-import Site, { github, Logo } from '../src/Site.tsx';
+import Site, { github, Logo, SiteLink } from '../src/Site.tsx';
 import { commands, agentPrompt } from '../src/stack.ts';
 
 const examples = {
@@ -61,22 +60,12 @@ export default function Home() {
             </h1>
             <p>A modern data client for the web.</p>
             <div className="actions">
-              <Link
-                className="nkzw-button"
-                data-size="large"
-                href="/guide/getting-started/"
-                prefetch="hover"
-              >
+              <SiteLink className="nkzw-button" data-size="large" href="/guide/getting-started/">
                 Get started
-              </Link>
-              <Link
-                className="nkzw-button"
-                data-size="large"
-                href="/guide/why-fate/"
-                prefetch="hover"
-              >
+              </SiteLink>
+              <SiteLink className="nkzw-button" data-size="large" href="/guide/why-fate/">
                 Why fate?
-              </Link>
+              </SiteLink>
             </div>
           </div>
           <div className="example">
@@ -121,7 +110,7 @@ export default function Home() {
             <ProjectCard
               className="project-fate"
               href="/guide/why-fate/"
-              renderLink={({ children }) => <Link href="/guide/why-fate/">{children}</Link>}
+              renderLink={({ children }) => <SiteLink href="/guide/why-fate/">{children}</SiteLink>}
               title={<Logo />}
               titleAs="h3"
             >

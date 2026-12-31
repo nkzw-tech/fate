@@ -1,11 +1,24 @@
 import { Holo } from '@nkzw/design';
 import { Footer, Header } from '@nkzw/design/site';
-import { Link } from '@void/react';
-import type { ReactNode } from 'react';
+import { Link, type LinkProps } from '@void/react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 import '@nkzw/design/apollo.css';
 import '@nkzw/design/site.css';
 import '@nkzw/design/nakazawa.css';
 import './site.css';
+
+const motion = globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)');
+const subscribeToMotion = (notify: () => void) => {
+  motion?.addEventListener('change', notify);
+  return () => motion?.removeEventListener('change', notify);
+};
+
+export const canAnimate = () => motion?.matches ?? false;
+
+export function SiteLink(props: LinkProps) {
+  const animate = useSyncExternalStore(subscribeToMotion, canAnimate, () => false);
+  return <Link {...props} prefetch="hover" viewTransition={animate} />;
+}
 
 export const github = 'https://github.com/nkzw-tech/fate';
 export function Logo() {
@@ -26,29 +39,27 @@ export default function Site({ active, children }: { active?: string; children: 
           </a>
         }
         brand={
-          <Link href="/" prefetch="hover">
+          <SiteLink href="/">
             <Logo />
-          </Link>
+          </SiteLink>
         }
         github={github}
       >
-        <Link
+        <SiteLink
           aria-current={active === 'Guide' || active === 'Integrations' ? 'page' : undefined}
           href="/guide/why-fate/"
-          prefetch="hover"
         >
           Guide
-        </Link>
-        <Link aria-current={active === 'API' ? 'page' : undefined} href="/api/" prefetch="hover">
+        </SiteLink>
+        <SiteLink aria-current={active === 'API' ? 'page' : undefined} href="/api/">
           API
-        </Link>
-        <Link
+        </SiteLink>
+        <SiteLink
           aria-current={active === 'Blog' ? 'page' : undefined}
           href="/posts/whats-new-in-fate-2.0/"
-          prefetch="hover"
         >
           Blog
-        </Link>
+        </SiteLink>
       </Header>
       {children}
       <Footer
