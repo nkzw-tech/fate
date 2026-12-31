@@ -108,7 +108,49 @@ export type StorePreview = {
   >;
 };
 
-type Subscription = Readonly<{ fn: () => void; mask: FieldMask | null }>;
+const viewSelection = Symbol('viewSelection');
+
+// Completed view coverage is immutable. Flat selections already have the index we need.
+function viewMask(fields: ReadonlySet<string>) {
+  for (const field of fields) {
+    if (field.includes('.')) {
+      return fromPaths(fields);
+    }
+  }
+  return fields;
+}
+
+function matchesFields(fields: ReadonlySet<string>, changes: FieldMask) {
+  if (fields.size < changes.children.size) {
+    return !fields.isDisjointFrom(changes.children);
+  }
+  for (const field of changes.children.keys()) {
+    if (fields.has(field)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesChanges(mask: FieldMask | ReadonlySet<string>, paths: Array<string>) {
+  if ('children' in mask) {
+    for (const path of paths) {
+      if (isCovered(mask, path, true)) {
+        return true;
+      }
+    }
+  } else {
+    for (const path of paths) {
+      const dot = path.indexOf('.');
+      if (mask.has(dot < 0 ? path : path.slice(0, dot))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+type Subscription = Readonly<{ fn: () => void; mask: FieldMask | ReadonlySet<string> | null }>;
 
 export type Subscriptions = Map<EntityId, Set<Subscription>>;
 
@@ -2003,7 +2045,7 @@ export class Store {
 
   hasFieldSubscribers(id: EntityId, field: string) {
     for (const { mask } of this.subscriptions.get(id) ?? []) {
-      if (!mask || mask.all || mask.children.has(field)) {
+      if (!mask || ('children' in mask ? mask.all || mask.children.has(field) : mask.has(field))) {
         return true;
       }
     }
@@ -2059,7 +2101,7 @@ export class Store {
             subscriptions.set(id, {
               fields,
               seen: revision,
-              stop: this.subscribe(id, fields, changed),
+              stop: this.subscribe(id, fields, changed, viewSelection),
             });
           }
         }
@@ -2073,6 +2115,14 @@ export class Store {
     };
   }
 
+  /** @internal */
+  subscribe(
+    id: EntityId,
+    selection: ReadonlySet<string>,
+    fn: () => void,
+    source: typeof viewSelection,
+  ): () => void;
+
   subscribe(id: EntityId, selection: ReadonlySet<string> | null, fn: () => void): () => void;
 
   subscribe(id: EntityId, fn: () => void): () => void;
@@ -2081,14 +2131,17 @@ export class Store {
     id: EntityId,
     selectionOrFn: ReadonlySet<string> | (() => void) | null,
     callback?: () => void,
+    source?: typeof viewSelection,
   ): () => void {
-    let mask: FieldMask | null = null;
+    let mask: Subscription['mask'] = null;
     let fn = emptyFunction;
 
     if (typeof selectionOrFn === 'function') {
       fn = selectionOrFn;
     } else if (callback) {
-      mask = selectionOrFn ? fromPaths(selectionOrFn) : null;
+      if (selectionOrFn) {
+        mask = source === viewSelection ? viewMask(selectionOrFn) : fromPaths(selectionOrFn);
+      }
       fn = callback;
     }
 
@@ -2136,13 +2189,18 @@ export class Store {
     }
 
     const changedPaths = paths ? [...paths] : [];
-    const changedMask = changedPaths.length > 0 ? fromPaths(changedPaths) : null;
-
+    // Only build an index of changes when multiple subscribers can share it.
+    const changes = set.size > 1 && changedPaths.length ? fromPaths(changedPaths) : null;
     for (const { fn, mask } of set) {
-      if (mask && changedMask && !intersects(changedMask, mask)) {
-        continue;
+      if (mask && changedPaths.length) {
+        if (changes) {
+          if ('children' in mask ? !intersects(changes, mask) : !matchesFields(mask, changes)) {
+            continue;
+          }
+        } else if (!matchesChanges(mask, changedPaths)) {
+          continue;
+        }
       }
-
       const subscribers = this.transactionSubscribers ?? this.batchSubscribers;
       if (subscribers) {
         subscribers.add(fn);

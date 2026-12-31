@@ -146,17 +146,9 @@ export function intersects(a: FieldMask, b: FieldMask): boolean {
     return true;
   }
 
-  for (const [key, child] of a.children) {
-    const otherChild = b.children.get(key);
-    if (!otherChild) {
-      continue;
-    }
-
-    if (child.all || otherChild.all) {
-      return true;
-    }
-
-    if (intersects(child, otherChild)) {
+  for (const key of a.children.keys()) {
+    const other = b.children.get(key);
+    if (other && (other.all || intersects(a.children.get(key)!, other))) {
       return true;
     }
   }

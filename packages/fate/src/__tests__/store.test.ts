@@ -328,6 +328,52 @@ test('only notifies subscribers with intersecting selections', () => {
   expect(catchAllSubscriber).toHaveBeenCalledTimes(2);
 });
 
+test('field observers follow nested changes alone and alongside other observers', () => {
+  const store = new Store();
+  const id = 'Post:1';
+  store.merge(id, { author: { name: 'Ada' } }, ['author.name']);
+  const name = vi.fn();
+  const author = vi.fn();
+  const nested = store.observeFields(name, false);
+  const flat = store.observeFields(author, false);
+  nested.update([[id, new Set(['author.name'])]]);
+
+  // Extending coverage alone changes the specific paths. Replacing author changes the parent.
+  store.merge(id, {}, ['author.score', 'likes']);
+  expect(name).not.toHaveBeenCalled();
+  flat.update([[id, new Set(['author'])]]);
+  store.merge(id, {}, ['author.bio', 'replies']);
+  expect(name).not.toHaveBeenCalled();
+  expect(author).toHaveBeenCalledTimes(1);
+  store.merge(id, { author: null }, ['author.name']);
+  expect(name).toHaveBeenCalledTimes(1);
+  expect(author).toHaveBeenCalledTimes(2);
+
+  nested.dispose();
+  expect(store.hasFieldSubscribers(id, 'author')).toBe(true);
+  store.merge(id, {}, ['author.title']);
+  expect(author).toHaveBeenCalledTimes(3);
+  flat.update([[id, new Set(['title'])]]);
+  expect(store.hasFieldSubscribers(id, 'author')).toBe(false);
+  store.merge(id, { author: { name: 'Bob' } }, ['author.name']);
+  expect(author).toHaveBeenCalledTimes(3);
+  flat.dispose();
+});
+
+test('subscribe snapshots caller-owned fields even when the selection is flat', () => {
+  const store = new Store();
+  store.merge('Post:1', { likes: 0, title: 'Initial' }, ['likes', 'title']);
+  const fields = new Set(['title']);
+  const notify = vi.fn();
+  store.subscribe('Post:1', fields, notify);
+  fields.clear();
+  fields.add('likes');
+  store.merge('Post:1', { likes: 1 }, ['likes']);
+  expect(notify).not.toHaveBeenCalled();
+  store.merge('Post:1', { title: 'Updated' }, ['title']);
+  expect(notify).toHaveBeenCalledTimes(1);
+});
+
 test('updates coverage when merging identical values', () => {
   const store = new Store();
   const entityId = 'Post:1';
