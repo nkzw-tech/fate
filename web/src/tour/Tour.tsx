@@ -106,7 +106,7 @@ export function SharedPost({ tour }: Demo) {
         <Heart label="the reading list" tour={tour} />
       </Box>
       <div className="shared-hint">Tap either heart</div>
-      <div className="shared-caption">fate stores the post once and updates both views.</div>
+      <div className="shared-caption">Both components read the same post from fate’s cache.</div>
     </div>
   );
 }
@@ -295,15 +295,12 @@ function Live({ tour }: Demo) {
       <span className="wire" />
       <Mark />
       {(['Tokyo', 'Vienna'] as const).map((city) => (
-        <div className="handset" key={city}>
-          <strong>{city === 'Tokyo' ? 'You in Tokyo' : 'Ari in Vienna'}</strong>
-          <div className="phone">
-            <img alt="" src={city === 'Tokyo' ? '/tour/tokyo.svg' : '/tour/vienna.svg'} />
-            <div className="notice">
-              <img alt="" src={post.photo} />
-              <strong>{post.title}</strong>
-              <Heart city={city} label={city} tour={tour} />
-            </div>
+        <div className="phone" key={city}>
+          <img alt="" src={city === 'Tokyo' ? '/tour/tokyo.svg' : '/tour/vienna.svg'} />
+          <div className="notice">
+            <img alt="" src={post.photo} />
+            <strong>{post.title}</strong>
+            <Heart city={city} label={city} tour={tour} />
           </div>
         </div>
       ))}
@@ -316,34 +313,39 @@ export function TourSections({ tour }: Demo) {
     <>
       <section className="lesson">
         <div>
-          <h2>One screen, one request.</h2>
+          <h2>One request per screen.</h2>
           <p>
-            Each component picks the fields it needs. Add or remove the author or location and watch
-            fate combine the views into a single request.
+            Each component declares the data it needs in a view. Try removing the author. We no
+            longer fetch the author’s name. Add the component back and fate still fetches all the
+            data for this screen in a single request.
           </p>
-          <SiteLink href="/guide/views/#composing-views">Learn how to compose views</SiteLink>
+          <SiteLink href="/guide/views/#composing-views">Composing views</SiteLink>
         </div>
         <Composer />
       </section>
       <section className="lesson">
         <div>
-          <h2>See changes instantly.</h2>
+          <h2>Optimistic updates.</h2>
           <p>
-            Save the photo to your favorites. An optimistic update shows your change while the
-            server responds. Turn on “Fail next save” to see fate undo it.
+            When you save a photo, you’d expect it to show up in your favorites right away. What if
+            the request fails? Turn on “Fail next save” and click “Save” to see fate roll back the
+            change.
           </p>
-          <SiteLink href="/guide/actions/#optimistic-updates">Explore optimistic updates</SiteLink>
+          <SiteLink href="/guide/actions/#optimistic-updates">
+            Optimistic updates with actions
+          </SiteLink>
         </div>
         <Save tour={tour} />
       </section>
       <section className="lesson">
         <div>
-          <h2>Keep everyone in sync.</h2>
+          <h2>Live views.</h2>
           <p>
-            Tap a heart in Tokyo or Vienna. Each phone has its own store. A live subscription keeps
-            the counts in sync, even when only one of you likes the post.
+            What happens when somebody else likes the same post? Try liking it on either phone. With
+            a live view, fate updates the number of likes on the other phone without refetching the
+            post.
           </p>
-          <SiteLink href="/guide/live-views/">Build a live view</SiteLink>
+          <SiteLink href="/guide/live-views/">How live views work</SiteLink>
         </div>
         <Live tour={tour} />
       </section>

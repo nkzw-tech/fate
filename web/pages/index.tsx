@@ -62,8 +62,8 @@ export default function Home() {
           <Box as="section" className="setup">
             <h2>Create a project</h2>
             <p>
-              Start with <a href="https://viteplus.dev/guide/">Vite+</a> and Node.js 24 or newer.
-              Choose React, Vue or Effect UI.
+              Use <a href="https://viteplus.dev/guide/">Vite+</a> to create a new fate app with
+              React, Vue or Effect UI. You’ll need Node.js 24 or newer.
             </p>
             <div className="command">
               <code>{commands}</code>
@@ -73,8 +73,8 @@ export default function Home() {
           <Box as="section" className="setup">
             <h2>Set up with an agent</h2>
             <p>
-              Copy a prompt to have your coding agent create a full-stack React app with fate and
-              Void, run the checks and start the development server.
+              Give this prompt to your coding agent to create a React app with fate and Void, run
+              the tests and start the development server.
             </p>
             <div className="actions">
               <CopyButton text={agentPrompt}>Copy prompt</CopyButton>
@@ -94,7 +94,7 @@ export default function Home() {
               title={<Logo />}
               titleAs="h3"
             >
-              A modern data client for the web.
+              Fetch and update data in React, Vue and Effect UI.
               <Folds />
             </ProjectCard>
             <ProjectCard
@@ -104,7 +104,7 @@ export default function Home() {
               title={<Holo>Apollo</Holo>}
               titleAs="h3"
             >
-              A design system for apps, interactive reports and mockups.
+              Build your app with the same components we use on this site.
             </ProjectCard>
             <ProjectCard
               className="project-void"
@@ -113,7 +113,7 @@ export default function Home() {
               title={<Holo>Void</Holo>}
               titleAs="h3"
             >
-              A full-stack framework for building and deploying apps to Cloudflare.
+              Build a full-stack app and deploy it to Cloudflare.
             </ProjectCard>
           </Grid>
           <Grid columns={2}>
@@ -124,7 +124,7 @@ export default function Home() {
               title={<Holo>fbtee</Holo>}
               titleAs="h3"
             >
-              An internationalization framework for JavaScript and React.
+              Translate your JavaScript and React apps.
             </ProjectCard>
             <ProjectCard
               className="project-oxlint"
@@ -133,7 +133,7 @@ export default function Home() {
               title={<Holo>@nkzw/oxlint-config</Holo>}
               titleAs="h3"
             >
-              Shared lint rules for Oxlint.
+              Use the same Oxlint rules we use to build fate.
             </ProjectCard>
           </Grid>
         </section>

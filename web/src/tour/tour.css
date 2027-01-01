@@ -354,11 +354,9 @@
   display: flex;
   justify-content: space-between;
 }
-.handset {
+.phone {
   width: 37%;
   text-align: center;
-}
-.phone {
   position: relative;
   isolation: isolate;
   overflow: hidden;
@@ -369,7 +367,6 @@
     0 0 0 1.6px #79798c,
     0 18px 32px -16px #24134b5c;
   height: 310px;
-  margin-top: 14px;
 }
 .phone > img {
   position: absolute;
@@ -418,11 +415,8 @@
   object-fit: cover;
   border-radius: var(--nkzw-radius);
 }
-.live-demo .tour-mark,
 .wire {
-  top: 55%;
-}
-.wire {
+  top: 50%;
   position: absolute;
   left: 36%;
   width: 28%;
@@ -476,8 +470,7 @@
   .phone {
     height: 275px;
   }
-  .notice strong,
-  .handset > strong {
+  .notice strong {
     font-size: 14px;
   }
 }
@@ -542,8 +535,7 @@
   .tour .byline span,
   .part strong,
   .reading strong,
-  .notice strong,
-  .handset > strong {
+  .notice strong {
     font-size: 12px;
   }
   .phone {
