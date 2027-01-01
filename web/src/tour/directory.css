@@ -1,0 +1,417 @@
+.lesson.directory-lesson {
+  display: block;
+  text-align: center;
+}
+.directory-lesson h2 span {
+  color: var(--nkzw-accent);
+}
+.lesson.directory-lesson p {
+  max-width: 62ch;
+  margin-inline: auto;
+  text-wrap: balance;
+}
+.directory-lesson .directory {
+  max-width: 968px;
+  margin: 44px auto 32px;
+  display: grid;
+  grid-template-columns: 32% 62%;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+}
+.directory:before {
+  inset: -34px -18px;
+  mask-image: radial-gradient(ellipse, black 46%, transparent 78%);
+}
+.directory button {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.directory button:focus-visible {
+  outline: 2px solid var(--nkzw-focus);
+  outline-offset: 4px;
+}
+.directory-app {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.people {
+  display: grid;
+  height: 300px;
+  gap: 12px;
+}
+.directory .person {
+  display: grid;
+  grid-template-rows: 88px 1fr;
+  overflow: hidden;
+  align-items: stretch;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  width: 100%;
+}
+.directory button.sheet:hover {
+  box-shadow:
+    var(--shadow),
+    0 0 0 2px var(--nkzw-accent-fill);
+}
+.person .landscape {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 42%;
+  min-width: 0;
+}
+.person .bio {
+  display: grid;
+  align-content: center;
+  padding-inline: 18px;
+  color: var(--nkzw-text);
+  background: linear-gradient(135deg, light-dark(#ffe7cd, #37273f), light-dark(#efdffd, #32235a));
+  font-size: 15px;
+  font-weight: 550;
+  text-wrap: balance;
+}
+.signature {
+  display: flex;
+  align-items: center;
+  padding-inline: 12px;
+  gap: 10px;
+}
+.signature > img,
+.initials {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--nkzw-subtle);
+}
+.initials {
+  display: grid;
+  place-items: center;
+  font-weight: 650;
+}
+.signature > span > span,
+.open-profile {
+  display: block;
+  font-size: 13px;
+  color: var(--nkzw-muted);
+}
+.open-profile {
+  margin-left: auto;
+  color: var(--nkzw-accent);
+  font-weight: 550;
+}
+.people[data-page='profile'] .person {
+  grid-template-rows: 154px 1fr;
+}
+.people[data-page='profile'] .signature {
+  flex-direction: column;
+  gap: 4px;
+  text-align: center;
+}
+.people[data-page='profile'] .signature > :first-child {
+  width: 80px;
+  height: 80px;
+  margin-top: -30px;
+  box-shadow: 0 0 0 5px var(--paper);
+  font-size: 28px;
+}
+.people[data-page='profile'] strong {
+  font-size: 24px;
+}
+.people[data-page='profile'] .signature span span {
+  font-size: 15px;
+}
+.people[data-page='profile'] .bio {
+  font-size: 19px;
+}
+.directory-flow {
+  display: grid;
+  grid-template-columns: 39% 25% 36%;
+  margin-top: 42px;
+  height: 300px;
+}
+.directory .components {
+  display: grid;
+  gap: 12px;
+  grid-template-rows: repeat(3, 92px);
+}
+.directory .sheet.component {
+  padding: 0 16px;
+  font: inherit;
+  color: inherit;
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  text-align: left;
+}
+.component strong,
+.component span {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.component strong {
+  justify-content: space-between;
+}
+.component svg {
+  background: var(--nkzw-subtle);
+  color: var(--nkzw-muted);
+  width: 28px;
+  height: 26px;
+  border-radius: var(--nkzw-radius);
+  padding: 4px;
+}
+.component:hover svg {
+  color: var(--nkzw-accent);
+}
+.directory [data-field] {
+  --ink: light-dark(#6551cf, #c5b5ff);
+}
+.directory [data-field='city'] {
+  --ink: light-dark(#097667, #69e9ca);
+}
+.directory [data-field='name'] {
+  --ink: light-dark(#2856cb, #9bbaff);
+}
+.directory [data-field='photo'],
+.directory [data-field='bio'] {
+  --ink: light-dark(#ae436c, #ffabc4);
+}
+.directory [data-field='followers'] {
+  --ink: light-dark(#a65f03, #fed39a);
+}
+.directory code {
+  font: 500 13px var(--nkzw-mono);
+  letter-spacing: -0.04em;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  border-radius: 7px;
+  padding: 4px 7px;
+}
+.connections {
+  height: 300px;
+  width: 100%;
+}
+.connections path {
+  stroke: var(--ink);
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.5;
+}
+.connections .packet {
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 5 108;
+  stroke-dashoffset: 10;
+}
+.directory .receipt {
+  height: 300px;
+  display: grid;
+  grid-template-rows: 55px 190px 55px;
+  align-items: center;
+  justify-items: center;
+  position: relative;
+}
+.receipt[data-cached='true'] strong {
+  color: light-dark(#0b7664, #7ad9bd);
+}
+.receipt [role='status'] {
+  align-self: end;
+  text-align: center;
+}
+.tour .receipt strong {
+  font-size: 19px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.receipt strong img {
+  width: 25px;
+}
+.receipt span {
+  font-size: 13px;
+  color: var(--nkzw-muted);
+}
+.received {
+  width: 100%;
+  display: grid;
+  gap: 0;
+}
+.received > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 16px;
+  height: 38px;
+}
+.try-directory {
+  font-size: 15px;
+  color: var(--nkzw-muted);
+  text-wrap: balance;
+}
+.try-directory a {
+  white-space: nowrap;
+}
+@container (max-width:820px) {
+  .directory .sheet.component,
+  .received > div {
+    padding-inline: 10px;
+  }
+  .directory code {
+    font-size: 12px;
+    padding: 4px 5px;
+  }
+  .signature {
+    gap: 6px;
+    padding-inline: 9px;
+  }
+  .tour .signature strong {
+    font-size: 14px;
+  }
+  .received span {
+    font-size: 12px;
+  }
+}
+@media (max-width: 760px) {
+  .lesson.directory-lesson .directory {
+    max-width: 500px;
+    grid-template-columns: 100%;
+    margin: 24px auto;
+  }
+  .directory-flow {
+    margin-top: 16px;
+    grid-template-columns: 45% 16% 39%;
+  }
+  .directory-app .nkzw-segments {
+    max-width: 245px;
+    justify-self: center;
+    width: 100%;
+  }
+  .people {
+    height: 144px;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .directory .person {
+    grid-template-rows: 82px 1fr;
+  }
+  .people[data-page='profile'] {
+    display: block;
+  }
+  .people[data-page='profile'] .person {
+    grid-template-rows: 1fr;
+    grid-template-columns: 50% 1fr;
+    height: 100%;
+  }
+  .people[data-page='profile'] .signature {
+    justify-content: center;
+  }
+  .people[data-page='profile'] .signature > :first-child {
+    width: 54px;
+    height: 54px;
+    margin: 0;
+    font-size: 18px;
+  }
+  .people[data-page='profile'] strong {
+    font-size: 17px;
+  }
+  .open-profile {
+    display: none;
+  }
+  .person .bio,
+  .people[data-page='profile'] .bio {
+    font-size: 13px;
+    padding-inline: 8px;
+  }
+}
+@container (max-width:405px) {
+  .tour .component strong,
+  .tour .receipt strong {
+    font-size: 14px;
+  }
+  .component span {
+    gap: 3px;
+  }
+  .directory code {
+    font-size: 11px;
+    padding: 3px 4px;
+  }
+  .directory .sheet.component,
+  .received > div {
+    padding-inline: 8px;
+  }
+  .receipt strong img {
+    width: 20px;
+  }
+  .receipt span {
+    font-size: 12px;
+  }
+  .received span {
+    font-size: 11px;
+  }
+  .signature > img,
+  .initials {
+    width: 30px;
+    height: 30px;
+  }
+}
+@container (max-width:335px) {
+  .directory .sheet.component {
+    padding-inline: 5px;
+  }
+  .component span {
+    flex-wrap: wrap;
+  }
+  .directory code {
+    font-size: 10px;
+  }
+  .tour .signature strong {
+    font-size: 12px;
+  }
+  .signature {
+    padding-inline: 4px;
+    gap: 4px;
+  }
+  .tour .receipt strong {
+    font-size: 13px;
+  }
+  .receipt strong img {
+    display: none;
+  }
+  .received > div {
+    padding-inline: 4px;
+  }
+  .received span {
+    font-size: 10px;
+  }
+  .people[data-page='profile'] strong {
+    font-size: 15px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .directory-flow[data-visible] .packet {
+    animation: merge-fields 0.62s ease-in-out;
+  }
+  .directory .signature,
+  .directory .landscape,
+  .directory .bio,
+  .component > span {
+    animation: pop 0.26s ease-out;
+  }
+  .directory-flow[data-visible] .received code {
+    animation: light-field 0.7s ease;
+  }
+  @keyframes merge-fields {
+    to {
+      stroke-dashoffset: -102;
+    }
+  }
+  @keyframes light-field {
+    75% {
+      background: color-mix(in srgb, var(--ink) 26%, transparent);
+      scale: 1.07;
+    }
+  }
+}

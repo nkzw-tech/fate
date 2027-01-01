@@ -6,7 +6,6 @@ type Post = {
   id: string;
   liked: boolean;
   likes: number;
-  location: string;
   photo: string;
   saved: boolean;
   title: string;
@@ -18,7 +17,6 @@ export const post: Post = {
   id: '42',
   liked: false,
   likes: 128,
-  location: 'Yamanashi',
   photo: '/tour/dawn.svg',
   saved: false,
   title: 'Fuji at dawn',
@@ -26,39 +24,6 @@ export const post: Post = {
 
 const types = [{ type: 'Post' }];
 const roots = { post: clientRoot('Post') };
-const Story = view<Post>()({ photo: true, title: true });
-const Byline = view<Post>()({ author: true });
-const Place = view<Post>()({ location: true });
-
-// Count calls at the transport boundary, including the fields fate actually requested.
-export async function loadScreen(author: boolean, location: boolean) {
-  const requests: Array<Array<string>> = [];
-  const client = createClient<[typeof roots, Record<never, never>]>({
-    roots,
-    transport: {
-      async fetchById(_, __, select) {
-        const fields = [...select];
-        requests.push(fields);
-        return [
-          Object.fromEntries(['id', ...fields].map((field) => [field, post[field as keyof Post]])),
-        ];
-      },
-    },
-    types,
-  });
-  const screen = { ...Story, ...(author && Byline), ...(location && Place) };
-  const { post: ref } = await client.request({ post: { id: post.id, view: screen } });
-  const story = client.peekView(Story, ref)!.data;
-  return {
-    data: {
-      author: author ? client.peekView(Byline, ref)?.data.author : undefined,
-      location: location ? client.peekView(Place, ref)?.data.location : undefined,
-      photo: story.photo,
-      title: story.title,
-    },
-    requests,
-  };
-}
 
 type Change = { fail?: boolean; field: 'saved' | 'liked'; id: string; value: boolean };
 const mutations = { update: mutation<Post, Change, Partial<Post>>('Post') };

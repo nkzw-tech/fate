@@ -81,7 +81,6 @@
 .tour-heart,
 .story-info,
 .tour .reading,
-.tour .part,
 .save-controls {
   display: flex;
   align-items: center;
@@ -158,9 +157,7 @@
   height: 76px;
   padding: 0 14px;
 }
-.reading img,
-.part img,
-.part .pin {
+.reading img {
   height: 46px;
   width: 46px;
   object-fit: cover;
@@ -204,79 +201,6 @@
   stroke-linecap: round;
   stroke-dasharray: 7 103;
   stroke-dashoffset: 9;
-}
-.composer {
-  height: 256px;
-}
-.composer .tour-mark {
-  left: 58%;
-}
-.parts {
-  display: grid;
-  gap: 8px;
-  width: 48%;
-}
-.tour .part,
-.parts .add {
-  height: 80px;
-  padding: 0 12px;
-  gap: 10px;
-}
-.parts .add {
-  border: 1px dashed var(--nkzw-border);
-  background: var(--nkzw-canvas);
-  color: var(--nkzw-accent);
-  border-radius: var(--nkzw-panel-radius);
-}
-.part .pin {
-  display: grid;
-  place-items: center;
-  background: linear-gradient(
-    45deg,
-    #a2d8bf 37%,
-    #faf2d5 38% 43%,
-    #aedaed 44% 62%,
-    #faf2d5 63% 69%,
-    #aed9bc 70%
-  );
-  color: #c33857;
-  font-size: 23px;
-}
-.part .nkzw-button {
-  flex-shrink: 0;
-  box-shadow: none;
-  background: none;
-  color: var(--nkzw-muted);
-  border: 0;
-}
-.part .nkzw-button:hover {
-  background: var(--nkzw-subtle);
-}
-.composer .request {
-  position: absolute;
-  right: 0;
-  top: 50%;
-  translate: 0 -50%;
-  width: 32%;
-  padding: 18px 10px;
-  text-align: center;
-}
-.request strong {
-  font-size: 19px;
-}
-.request .fields {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-content: center;
-  gap: 5px;
-  min-height: 104px;
-}
-.fields code {
-  background: var(--nkzw-subtle);
-  font: 12px var(--nkzw-mono);
-  padding: 4px 6px;
-  border-radius: 7px;
 }
 .save-demo:before {
   background: radial-gradient(ellipse, light-dark(#f9b29a77, #d276ad33), transparent 72%);
@@ -424,21 +348,8 @@
   background: linear-gradient(90deg, #68adfc, #927af7);
 }
 @container (max-width:470px) {
-  .tour .part {
-    gap: 6px;
-    padding-inline: 8px;
-  }
-  .part img,
-  .part .pin {
-    width: 33px;
-    height: 36px;
-  }
-  .part strong,
   .reading strong {
     font-size: 14px;
-  }
-  .request strong {
-    font-size: 16px;
   }
   .tour .tour-heart {
     min-width: 63px;
@@ -475,16 +386,6 @@
   }
 }
 @container (max-width:410px) {
-  .part:not(:first-child) img,
-  .part .pin {
-    display: none;
-  }
-  .part strong {
-    font-size: 13px;
-  }
-  .request .fields {
-    min-height: 135px;
-  }
   .tour-mark {
     width: 34px;
     height: 34px;
@@ -513,7 +414,6 @@
   }
 }
 @container (max-width:335px) {
-  .part:first-child img,
   .reading img {
     display: none;
   }
@@ -528,12 +428,7 @@
   .shared .reading {
     width: 69%;
   }
-  .tour .part {
-    padding-inline: 6px;
-    gap: 3px;
-  }
   .tour .byline span,
-  .part strong,
   .reading strong,
   .notice strong {
     font-size: 12px;
@@ -542,16 +437,6 @@
     height: 242px;
     border-radius: 24px;
     border-width: 4px;
-  }
-  .composer .request {
-    padding-inline: 4px;
-  }
-  .request strong {
-    font-size: 14px;
-  }
-  .request .nkzw-button {
-    padding-inline: 4px;
-    gap: 3px;
   }
   .save-controls {
     flex-direction: column;
@@ -580,20 +465,14 @@
   .tour-heart svg {
     animation: beat 0.3s ease-out;
   }
-  .tour-heart span,
-  .part,
-  .request code {
+  .tour-heart span {
     animation: pop 0.25s ease-out;
   }
   .tour[data-sending] .tour-mark {
     animation: hub 0.58s ease;
   }
-  .tour[data-sending] .pulse,
-  .composer .pulse {
+  .tour[data-sending] .pulse {
     animation: trace 0.58s ease-out;
-  }
-  .composer .pulse {
-    animation-duration: 0.8s;
   }
   .ribbon {
     transition: transform 180ms ease-in;

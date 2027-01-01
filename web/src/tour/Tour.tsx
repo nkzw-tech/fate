@@ -1,14 +1,11 @@
 import { Box, Button, Switch } from '@nkzw/design';
-import { ArrowClockwiseIcon } from '@phosphor-icons/react/ArrowClockwise';
 import { BookmarkSimpleIcon } from '@phosphor-icons/react/BookmarkSimple';
 import { HeartIcon } from '@phosphor-icons/react/Heart';
-import { MapPinIcon } from '@phosphor-icons/react/MapPin';
-import { PlusIcon } from '@phosphor-icons/react/Plus';
 import { StarIcon } from '@phosphor-icons/react/Star';
-import { XIcon } from '@phosphor-icons/react/X';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { SiteLink } from '../Site.tsx';
-import { Bookmark, type City, createTour, loadScreen, post, Reaction } from './client.ts';
+import { Bookmark, type City, createTour, post, Reaction } from './client.ts';
+import { DirectoryLesson } from './Directory.tsx';
 import './tour.css';
 
 export function useTour() {
@@ -111,108 +108,6 @@ export function SharedPost({ tour }: Demo) {
   );
 }
 
-function Composer() {
-  const [author, setAuthor] = useState(true);
-  const [location, setLocation] = useState(true);
-  const [reload, setReload] = useState(0);
-  const [screen, setScreen] = useState<Awaited<ReturnType<typeof loadScreen>>>();
-  const { data, requests } = screen ?? { data: post, requests: [] };
-  useEffect(() => {
-    let active = true;
-    void loadScreen(author, location).then((result) => {
-      if (active) {
-        setScreen(result);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [author, location, reload]);
-  return (
-    <div className="tour composer">
-      <svg
-        aria-hidden="true"
-        className="threads"
-        fill="none"
-        key={reload + String(author) + String(location)}
-        preserveAspectRatio="none"
-        viewBox="0 0 496 256"
-      >
-        {[true, author, location].map(
-          (active, i) =>
-            active && (
-              <g key={i}>
-                <path d={`M200 ${40 + i * 88} C280 ${40 + i * 88} 232 128 345 128`} />
-                <path
-                  className="pulse"
-                  d={`M200 ${40 + i * 88} C280 ${40 + i * 88} 232 128 345 128`}
-                  pathLength="100"
-                />
-              </g>
-            ),
-        )}
-      </svg>
-      <div className="parts">
-        <Box className="part sheet">
-          <img alt="" src={data.photo} />
-          <div className="byline">
-            <span>Post</span>
-            <strong>{data.title}</strong>
-          </div>
-        </Box>
-        {(
-          [
-            ['Author', author, setAuthor, data.author],
-            ['Location', location, setLocation, data.location],
-          ] as const
-        ).map(([name, enabled, set, value]) =>
-          enabled ? (
-            <Box className="part sheet" key={name}>
-              {name === 'Author' ? (
-                <img alt="" src="/tour/mina.svg" />
-              ) : (
-                <span className="pin">
-                  <MapPinIcon weight="fill" />
-                </span>
-              )}
-              <div className="byline">
-                <span>{name}</span>
-                <strong>{value}</strong>
-              </div>
-              <Button
-                aria-label={'Remove ' + name.toLowerCase()}
-                icon={<XIcon />}
-                iconOnly
-                onClick={() => set(false)}
-              />
-            </Box>
-          ) : (
-            <Button className="add" icon={<PlusIcon />} key={name} onClick={() => set(true)}>
-              Add {name.toLowerCase()}
-            </Button>
-          ),
-        )}
-      </div>
-      <Mark />
-      <Box className="sheet request">
-        <div key={reload} role="status">
-          <strong>
-            {requests.length || '–'} {requests.length > 1 ? 'requests' : 'request'}
-          </strong>
-          <div className="fields">
-            {requests.flat().map((field) => (
-              <code key={field}>{field}</code>
-            ))}
-          </div>
-        </div>
-        <Button icon={<ArrowClockwiseIcon />} onClick={() => setReload((i) => i + 1)}>
-          Reload
-        </Button>
-      </Box>
-    </div>
-  );
-}
-
 function Save({ tour }: Demo) {
   const client = tour.Tokyo;
   const observer = useMemo(
@@ -311,18 +206,7 @@ function Live({ tour }: Demo) {
 export function TourSections({ tour }: Demo) {
   return (
     <>
-      <section className="lesson">
-        <div>
-          <h2>One request per screen.</h2>
-          <p>
-            Each component declares the data it needs in a view. Try removing the author. We no
-            longer fetch the author’s name. Add the component back and fate still fetches all the
-            data for this screen in a single request.
-          </p>
-          <SiteLink href="/guide/views/#composing-views">Composing views</SiteLink>
-        </div>
-        <Composer />
-      </section>
+      <DirectoryLesson />
       <section className="lesson">
         <div>
           <h2>Optimistic updates.</h2>
