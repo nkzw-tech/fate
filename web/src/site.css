@@ -113,15 +113,6 @@ body {
   gap: 12px;
   flex-wrap: wrap;
 }
-.example {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-}
-.example > :last-child {
-  justify-self: center;
-}
 .setup {
   display: flex;
   flex-direction: column;

@@ -1045,6 +1045,9 @@ importers:
       '@nkzw/design':
         specifier: 1.9.0
         version: 1.9.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@nkzw/fate':
+        specifier: workspace:*
+        version: link:../packages/fate
       '@phosphor-icons/react':
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

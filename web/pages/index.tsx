@@ -1,23 +1,10 @@
-import { Box, CopyButton, Holo, ProjectCard, SegmentedControl } from '@nkzw/design';
-import { CodeBlock } from '@nkzw/design/code-block';
+import { Box, CopyButton, Holo, ProjectCard } from '@nkzw/design';
 import { Grid } from '@nkzw/design/layout';
 import { SlidersHorizontalIcon } from '@phosphor-icons/react/SlidersHorizontal';
-import { useState } from 'react';
 import Site, { github, Logo, SiteLink } from '../src/Site.tsx';
 import { commands, agentPrompt } from '../src/stack.ts';
+import { SharedPost, TourSections, useTour } from '../src/tour/Tour.tsx';
 
-const examples = {
-  Component: `function PostCard({ post }: Props) {
-  const data = useView(PostView, post);
-  const { title, author, likes } = data;
-  return <p>{author.name} · {title} · {likes}</p>;
-}`,
-  View: `const PostView = view<Post>()({
-  title: true,
-  likes: true,
-  author: { name: true },
-});`,
-};
 function Folds() {
   return (
     <svg
@@ -49,7 +36,7 @@ function Folds() {
 }
 
 export default function Home() {
-  const [tab, setTab] = useState<keyof typeof examples>('View');
+  const tour = useTour();
   return (
     <Site>
       <main className="home">
@@ -68,16 +55,9 @@ export default function Home() {
               </SiteLink>
             </div>
           </div>
-          <div className="example">
-            <CodeBlock code={examples[tab]} language="tsx" />
-            <SegmentedControl
-              label="Example"
-              onChange={(value) => setTab(value as keyof typeof examples)}
-              options={['View', 'Component'].map((value) => ({ label: value, value }))}
-              value={tab}
-            />
-          </div>
+          <SharedPost tour={tour} />
         </section>
+        <TourSections tour={tour} />
         <Grid columns={2}>
           <Box as="section" className="setup">
             <h2>Create a project</h2>
