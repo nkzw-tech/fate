@@ -4,6 +4,7 @@ import { BookmarkSimpleIcon } from '@phosphor-icons/react/BookmarkSimple';
 import { HeartIcon } from '@phosphor-icons/react/Heart';
 import { MapPinIcon } from '@phosphor-icons/react/MapPin';
 import { PlusIcon } from '@phosphor-icons/react/Plus';
+import { StarIcon } from '@phosphor-icons/react/Star';
 import { XIcon } from '@phosphor-icons/react/X';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { SiteLink } from '../Site.tsx';
@@ -229,9 +230,9 @@ function Save({ tour }: Demo) {
   const pending = phase === 'pending';
   const status = {
     confirmed: saved ? 'Saved to favorites.' : 'Removed from favorites.',
-    failed: 'Save failed. Change undone.',
+    failed: saved ? 'Remove failed. Still in favorites.' : 'Save failed. Change undone.',
     idle: saved ? 'In favorites' : 'Save to favorites',
-    pending: 'Saving…',
+    pending: saved ? 'Saving…' : 'Removing…',
   }[phase];
   async function save() {
     if (pending) {
@@ -253,13 +254,12 @@ function Save({ tour }: Demo) {
           <img alt="" src="/tour/vienna.svg" />
         </div>
         <div className="print front">
-          {saved && (
-            <span className="stamp">
-              <BookmarkSimpleIcon weight="fill" />
-              Favorites
+          <div className="print-photo">
+            <img alt="" src={post.photo} />
+            <span aria-hidden="true" className="ribbon">
+              <StarIcon size={20} weight="fill" />
             </span>
-          )}
-          <img alt="" src={post.photo} />
+          </div>
           <div className="story-info">
             <strong>{post.title}</strong>
             <Button
