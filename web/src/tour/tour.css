@@ -80,8 +80,7 @@
 }
 .tour-heart,
 .story-info,
-.tour .reading,
-.save-controls {
+.tour .reading {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -125,7 +124,7 @@
   letter-spacing: -0.03em;
 }
 .shared {
-  height: 364px;
+  height: 320px;
 }
 .shared .feature,
 .shared .reading {
@@ -166,22 +165,6 @@
 .shared .tour-mark {
   top: 204px;
   left: 87%;
-}
-.shared-hint {
-  position: absolute;
-  top: 280px;
-  translate: 0 -50%;
-  width: 24%;
-  text-align: center;
-  color: var(--nkzw-muted);
-  text-wrap: balance;
-}
-.shared-caption {
-  position: absolute;
-  top: 340px;
-  width: 100%;
-  text-align: center;
-  font-size: 15px;
 }
 .threads {
   position: absolute;
@@ -258,20 +241,20 @@
 .album[data-saved='true'] .ribbon {
   transform: translateY(0);
 }
-.print .nkzw-button {
-  min-width: 86px;
+.album .nkzw-button[data-tone='danger'] {
+  background: var(--nkzw-danger);
+  color: light-dark(white, #311616);
 }
 .album [aria-pressed='true'] {
   color: var(--nkzw-accent);
 }
 .save-controls {
-  max-width: 385px;
-  margin: 15px auto 0;
-  font-size: 14px;
+  display: grid;
+  place-items: center;
+  margin-top: 15px;
   min-height: 44px;
 }
 .save-controls .nkzw-switch {
-  flex-shrink: 0;
   font-size: 13px;
 }
 .live-demo {
@@ -396,16 +379,6 @@
   .feature strong {
     font-size: 16px;
   }
-  .shared-caption {
-    font-size: 13px;
-  }
-  .shared-hint {
-    font-size: 13px;
-  }
-  .save-controls {
-    font-size: 13px;
-    gap: 6px;
-  }
   .print {
     width: 83%;
   }
@@ -438,9 +411,6 @@
     border-radius: 24px;
     border-width: 4px;
   }
-  .save-controls {
-    flex-direction: column;
-  }
 }
 @media (max-width: 760px) {
   .lesson {
@@ -468,10 +438,11 @@
   .tour-heart span {
     animation: pop 0.25s ease-out;
   }
+  .shared .tour-mark,
   .tour[data-sending] .tour-mark {
     animation: hub 0.58s ease;
   }
-  .tour[data-sending] .pulse {
+  .shared .pulse {
     animation: trace 0.58s ease-out;
   }
   .ribbon {

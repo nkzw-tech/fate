@@ -35,14 +35,18 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Each browser owns its own store. Only the simulated server shares the like count.
 export function createTour() {
-  let likes = post.likes;
-  const events = new Map<City, (count: number) => void>();
+  const liked = { Tokyo: false, Vienna: false };
+  const events = new Map<City, () => void>();
+  const reaction = (city: City) => ({
+    id: post.id,
+    liked: liked[city],
+    likes: post.likes + Number(liked.Tokyo) + Number(liked.Vienna),
+  });
   function connect(city: City) {
-    let liked = false;
     let saved = false;
     const transport: Transport<{ update: { input: Change; output: Partial<Post> } }> = {
       async fetchById() {
-        return [{ ...post, liked, likes, saved }];
+        return [{ ...post, ...reaction(city), saved }];
       },
       async mutate(_key, change) {
         const { id } = change;
@@ -55,14 +59,11 @@ export function createTour() {
           return { id, saved };
         }
         await wait(320);
-        if (liked !== change.value) {
-          likes += change.value ? 1 : -1;
-        }
-        liked = change.value;
-        return { id, liked, likes };
+        liked[city] = change.value;
+        return reaction(city);
       },
       subscribeById(_type, _id, _select, _args, handlers) {
-        events.set(city, (count) => handlers.onData({ id: post.id, liked, likes: count }));
+        events.set(city, () => handlers.onData(reaction(city)));
         return () => events.delete(city);
       },
     };
@@ -88,7 +89,13 @@ export function createTour() {
         throw error;
       }
       await wait(260);
-      events.get(city === 'Tokyo' ? 'Vienna' : 'Tokyo')?.(likes);
+      events.get(city === 'Tokyo' ? 'Vienna' : 'Tokyo')?.();
+    },
+    previewLike() {
+      liked.Tokyo = !liked.Tokyo;
+      for (const notify of events.values()) {
+        notify();
+      }
     },
     async save(saved: boolean, fail: boolean) {
       const { error } = await clients.Tokyo.mutations.update({

@@ -224,13 +224,13 @@ export function DirectoryLesson() {
         </h2>
         <p>
           Let’s say we’re building a list of photographers. The avatar and the byline both need the
-          photographer’s name. fate only requests it once.
+          photographer’s name. <i>fate</i> only requests it once.
         </p>
       </div>
       <Directory key={reset} reset={() => setReset((i) => i + 1)} />
       <div className="try-directory">
-        Open a profile. If the list already fetched all the fields, fate skips the request. Try
-        swapping the cover for a bio.{' '}
+        Open a profile. If the list already fetched all the fields, <i>fate</i> skips the request.
+        Try swapping the cover for a bio.{' '}
         <SiteLink href="/guide/views/#composing-views">Composing views</SiteLink>
       </div>
     </section>

@@ -51,7 +51,9 @@ export default function Home() {
                 Get started
               </SiteLink>
               <SiteLink className="nkzw-button" data-size="large" href="/guide/why-fate/">
-                Why fate?
+                <span>
+                  Why <i>fate</i>?
+                </span>
               </SiteLink>
             </div>
           </div>
@@ -62,8 +64,8 @@ export default function Home() {
           <Box as="section" className="setup">
             <h2>Create a project</h2>
             <p>
-              Use <a href="https://viteplus.dev/guide/">Vite+</a> to create a new fate app with
-              React, Vue or Effect UI. You’ll need Node.js 24 or newer.
+              Use <a href="https://viteplus.dev/guide/">Vite+</a> to create a new <i>fate</i> app
+              with React, Vue or Effect UI. You’ll need Node.js 24 or newer.
             </p>
             <div className="command">
               <code>{commands}</code>
@@ -73,8 +75,8 @@ export default function Home() {
           <Box as="section" className="setup">
             <h2>Set up with an agent</h2>
             <p>
-              Give this prompt to your coding agent to create a React app with fate and Void, run
-              the tests and start the development server.
+              Give this prompt to your coding agent to create a React app with <i>fate</i> and Void,
+              run the tests and start the development server.
             </p>
             <div className="actions">
               <CopyButton text={agentPrompt}>Copy prompt</CopyButton>
@@ -133,7 +135,7 @@ export default function Home() {
               title={<Holo>@nkzw/oxlint-config</Holo>}
               titleAs="h3"
             >
-              Use the same Oxlint rules we use to build fate.
+              Use the same Oxlint rules we use to build <i>fate</i>.
             </ProjectCard>
           </Grid>
         </section>

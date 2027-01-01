@@ -2,7 +2,8 @@ import { Box, Button, Switch } from '@nkzw/design';
 import { BookmarkSimpleIcon } from '@phosphor-icons/react/BookmarkSimple';
 import { HeartIcon } from '@phosphor-icons/react/Heart';
 import { StarIcon } from '@phosphor-icons/react/Star';
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { XCircleIcon } from '@phosphor-icons/react/XCircle';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { SiteLink } from '../Site.tsx';
 import { Bookmark, type City, createTour, post, Reaction } from './client.ts';
 import { DirectoryLesson } from './Directory.tsx';
@@ -10,13 +11,16 @@ import './tour.css';
 
 export function useTour() {
   const [clients] = useState(createTour);
+  const [automatic, setAutomatic] = useState(true);
   const [sending, setSending] = useState<City | null>(null);
   return {
     ...clients,
+    automatic,
     async react(city: City, liked: boolean, likes: number) {
       if (sending) {
         return;
       }
+      setAutomatic(false);
       setSending(city);
       try {
         await clients.like(city, !liked, likes);
@@ -30,7 +34,7 @@ export function useTour() {
 
 type Demo = { tour: ReturnType<typeof useTour> };
 
-function Heart({ city = 'Tokyo', label, tour }: Demo & { city?: City; label: string }) {
+function useReaction(tour: Demo['tour'], city: City) {
   const client = tour[city];
   const observer = useMemo(
     () => client.observeView(Reaction, client.ref('Post', post.id, Reaction), { live: true }),
@@ -41,7 +45,21 @@ function Heart({ city = 'Tokyo', label, tour }: Demo & { city?: City; label: str
     observer.getSnapshot,
     observer.getSnapshot,
   );
-  const { liked, likes } = snapshot.status === 'ready' ? snapshot.data : post;
+  return snapshot.status === 'ready' ? snapshot.data : post;
+}
+
+type HeartProps = Demo & { city?: City; label: string };
+function Heart(props: HeartProps) {
+  const reaction = useReaction(props.tour, props.city ?? 'Tokyo');
+  return <HeartButton {...props} reaction={reaction} />;
+}
+
+function HeartButton({
+  city = 'Tokyo',
+  label,
+  reaction: { liked, likes },
+  tour,
+}: HeartProps & { reaction: ReturnType<typeof useReaction> }) {
   return (
     <Button
       aria-disabled={!!tour.sending}
@@ -65,8 +83,38 @@ function Mark() {
 }
 
 export function SharedPost({ tour }: Demo) {
+  const area = useRef<HTMLDivElement>(null);
+  const reaction = useReaction(tour, 'Tokyo');
+  const { automatic, previewLike } = tour;
+  useEffect(() => {
+    const element = area.current;
+    if (!automatic || !element) {
+      return;
+    }
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let timer: ReturnType<typeof setInterval>;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        clearInterval(timer);
+        if (entry.intersectionRatio >= 0.6) {
+          timer = setInterval(() => {
+            if (!document.hidden && !motion.matches && !element.matches(':hover, :focus-within')) {
+              previewLike();
+            }
+          }, 2000);
+        }
+      },
+      { threshold: 0.6 },
+    );
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      clearInterval(timer);
+    };
+  }, [automatic, previewLike]);
+
   return (
-    <div className="tour shared" data-sending={tour.sending}>
+    <div className="tour shared" ref={area}>
       <svg
         aria-hidden="true"
         className="threads"
@@ -81,7 +129,12 @@ export function SharedPost({ tour }: Demo) {
             opacity=".24"
           />
         ))}
-        <path className="pulse" d="M325 165 Q495 165 396 261" pathLength="100" />
+        <path
+          className="pulse"
+          d="M325 165 Q495 165 396 261"
+          key={String(reaction.liked)}
+          pathLength="100"
+        />
       </svg>
       <Box className="feature sheet">
         <img alt="Mount Fuji at sunrise" src={post.photo} />
@@ -90,10 +143,10 @@ export function SharedPost({ tour }: Demo) {
             <strong>{post.title}</strong>
             <span>{post.author}</span>
           </div>
-          <Heart label="the post" tour={tour} />
+          <HeartButton label="the post" reaction={reaction} tour={tour} />
         </div>
       </Box>
-      <Mark />
+      <Mark key={String(reaction.liked)} />
       <Box className="reading sheet">
         <img alt="" src={post.photo} />
         <div className="byline">
@@ -102,8 +155,6 @@ export function SharedPost({ tour }: Demo) {
         </div>
         <Heart label="the reading list" tour={tour} />
       </Box>
-      <div className="shared-hint">Tap either heart</div>
-      <div className="shared-caption">Both components read the same post from fate’s cache.</div>
     </div>
   );
 }
@@ -121,24 +172,25 @@ function Save({ tour }: Demo) {
   );
   const saved = snapshot.status === 'ready' && snapshot.data.saved;
   const [fail, setFail] = useState(false);
-  const [phase, setPhase] = useState<'idle' | 'pending' | 'confirmed' | 'failed'>('idle');
-  const pending = phase === 'pending';
-  const status = {
-    confirmed: saved ? 'Saved to favorites.' : 'Removed from favorites.',
-    failed: saved ? 'Remove failed. Still in favorites.' : 'Save failed. Change undone.',
-    idle: saved ? 'In favorites' : 'Save to favorites',
-    pending: saved ? 'Saving…' : 'Removing…',
-  }[phase];
+  const [phase, setPhase] = useState<'idle' | 'pending' | 'failed'>('idle');
+  const failed = phase === 'failed';
+  useEffect(() => {
+    if (failed) {
+      const timer = setTimeout(() => setPhase('idle'), 1600);
+      return () => clearTimeout(timer);
+    }
+  }, [failed]);
+
   async function save() {
-    if (pending) {
+    if (phase === 'pending') {
       return;
     }
     setPhase('pending');
+    setFail(false);
     try {
       await tour.save(!saved, fail);
-      setPhase('confirmed');
+      setPhase('idle');
     } catch {
-      setFail(false);
       setPhase('failed');
     }
   }
@@ -158,27 +210,27 @@ function Save({ tour }: Demo) {
           <div className="story-info">
             <strong>{post.title}</strong>
             <Button
-              aria-disabled={pending}
+              aria-disabled={phase === 'pending'}
+              aria-live="polite"
               aria-pressed={saved}
-              icon={<BookmarkSimpleIcon weight={saved ? 'fill' : 'regular'} />}
+              fixedWidth={92}
+              icon={
+                failed ? (
+                  <XCircleIcon />
+                ) : (
+                  <BookmarkSimpleIcon weight={saved ? 'fill' : 'regular'} />
+                )
+              }
               onClick={save}
+              tone={failed ? 'danger' : 'neutral'}
             >
-              {saved ? 'Saved' : 'Save'}
+              {failed ? 'Failed' : saved ? 'Saved' : 'Save'}
             </Button>
           </div>
         </div>
       </div>
       <div className="save-controls">
-        <span role="status">{status}</span>
-        <Switch
-          checked={fail}
-          disabled={pending}
-          label="Fail next save"
-          onChange={(value) => {
-            setFail(value);
-            setPhase('idle');
-          }}
-        />
+        <Switch checked={fail} label="Fail next save" onChange={setFail} />
       </div>
     </div>
   );
@@ -212,8 +264,8 @@ export function TourSections({ tour }: Demo) {
           <h2>Optimistic updates.</h2>
           <p>
             When you save a photo, you’d expect it to show up in your favorites right away. What if
-            the request fails? Turn on “Fail next save” and click “Save” to see fate roll back the
-            change.
+            the request fails? Turn on “Fail next save” and click “Save” to see <i>fate</i> roll
+            back the change.
           </p>
           <SiteLink href="/guide/actions/#optimistic-updates">
             Optimistic updates with actions
@@ -226,8 +278,8 @@ export function TourSections({ tour }: Demo) {
           <h2>Live views.</h2>
           <p>
             What happens when somebody else likes the same post? Try liking it on either phone. With
-            a live view, fate updates the number of likes on the other phone without refetching the
-            post.
+            a live view, <i>fate</i> updates the number of likes on the other phone without
+            refetching the post.
           </p>
           <SiteLink href="/guide/live-views/">How live views work</SiteLink>
         </div>
