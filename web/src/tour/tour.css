@@ -438,8 +438,7 @@
   .tour-heart span {
     animation: pop 0.25s ease-out;
   }
-  .shared .tour-mark,
-  .tour[data-sending] .tour-mark {
+  .tour-mark {
     animation: hub 0.58s ease;
   }
   .shared .pulse {
@@ -457,8 +456,8 @@
   .album[data-saved='true'] .print-photo img {
     scale: 1.045;
   }
-  .tour[data-sending] .wire:before {
-    content: '';
+  .wire > span {
+    opacity: 0;
     position: absolute;
     top: -4px;
     border-radius: 50%;
@@ -468,7 +467,7 @@
     box-shadow: 0 0 0 4px #a7bbff70;
     animation: signal 0.58s ease-in;
   }
-  .tour[data-sending='Vienna'] .wire:before {
+  .wire [data-from='Vienna'] {
     animation-direction: reverse;
   }
   @keyframes trace {
@@ -498,9 +497,11 @@
   }
   @keyframes signal {
     from {
+      opacity: 1;
       left: 0;
     }
     to {
+      opacity: 1;
       left: 94%;
     }
   }

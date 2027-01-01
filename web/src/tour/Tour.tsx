@@ -9,26 +9,19 @@ import { Bookmark, type City, createTour, post, Reaction } from './client.ts';
 import { DirectoryLesson } from './Directory.tsx';
 import './tour.css';
 
+const cities = ['Tokyo', 'Vienna'] as const;
+
 export function useTour() {
   const [clients] = useState(createTour);
-  const [automatic, setAutomatic] = useState(true);
-  const [sending, setSending] = useState<City | null>(null);
+  const [signals, setSignals] = useState({ Tokyo: 0, Vienna: 0 });
   return {
     ...clients,
-    automatic,
-    async react(city: City, liked: boolean, likes: number) {
-      if (sending) {
-        return;
-      }
-      setAutomatic(false);
-      setSending(city);
-      try {
-        await clients.like(city, !liked, likes);
-      } finally {
-        setSending(null);
-      }
+    automatic: !signals.Tokyo && !signals.Vienna,
+    react(city: City, liked: boolean, likes: number) {
+      setSignals((current) => ({ ...current, [city]: current[city] + 1 }));
+      return clients.like(city, !liked, likes);
     },
-    sending,
+    signals,
   };
 }
 
@@ -62,7 +55,6 @@ function HeartButton({
 }: HeartProps & { reaction: ReturnType<typeof useReaction> }) {
   return (
     <Button
-      aria-disabled={!!tour.sending}
       aria-label={`${liked ? 'Unlike' : 'Like'} in ${label}, ${likes} likes`}
       aria-pressed={liked}
       className="tour-heart"
@@ -238,10 +230,15 @@ function Save({ tour }: Demo) {
 
 function Live({ tour }: Demo) {
   return (
-    <div className="tour live-demo" data-sending={tour.sending}>
-      <span className="wire" />
-      <Mark />
-      {(['Tokyo', 'Vienna'] as const).map((city) => (
+    <div className="tour live-demo">
+      <span aria-hidden="true" className="wire">
+        {cities.map(
+          (city) =>
+            tour.signals[city] > 0 && <span data-from={city} key={city + tour.signals[city]} />,
+        )}
+      </span>
+      <Mark key={tour.signals.Tokyo + tour.signals.Vienna} />
+      {cities.map((city) => (
         <div className="phone" key={city}>
           <img alt="" src={city === 'Tokyo' ? '/tour/tokyo.svg' : '/tour/vienna.svg'} />
           <div className="notice">
